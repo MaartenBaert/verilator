@@ -1,31 +1,26 @@
--- DESCRIPTION: Verilator: a signal assignment with a nonzero delay
+-- DESCRIPTION: Verilator: a delayed assignment to a VHDL external name
 --
 -- This program is free software; you can redistribute it and/or modify it
--- under the terms of either the GNU Lesser General Public License Version 3
+-- under the terms of either the GNU Lesser General Public License Version 3,
 -- or the Perl Artistic License Version 2.0.
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- `x <= value after 5 ns` inside a process needs a scheduled update, which a cycle
--- model has no notion of; a delay of zero is a delta and is accepted (t_vhdl_after).
+entity child is end entity;
 
-library ieee;
-use ieee.std_logic_1164.all;
-
-entity t_vhdl_delay_unsup is
-  port (
-    clk : in  std_logic;
-    d   : in  std_logic;
-    q   : out std_logic
-  );
-end entity;
-
-architecture rtl of t_vhdl_delay_unsup is
+architecture sim of child is
+  signal q : bit;
 begin
-  regs : process (clk)
+end architecture;
+
+entity t is end entity;
+
+architecture sim of t is
+begin
+  dut : entity work.child;
+  process
   begin
-    if rising_edge(clk) then
-      q <= d after 5 ns;
-    end if;
+    <<signal dut.q : bit>> <= '1' after 1 ns;
+    wait;
   end process;
 end architecture;

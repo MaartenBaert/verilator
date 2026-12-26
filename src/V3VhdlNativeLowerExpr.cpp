@@ -180,6 +180,8 @@ AstNodeExpr* Lowering::unknownName(const Expr& expr) const {
         }
         expr.flp->v3error("VHDL: '" + expr.spelling.substr(0, tick) + "' has no attribute '"
                           + expr.spelling.substr(tick + 1) + "' (IEEE 1076-2008 8.6).");
+    } else if (expr.text == "open") {
+        unsupportedError(expr.flp, "'open' as the actual of a subprogram parameter");
     } else {
         expr.flp->v3error("VHDL: unknown identifier '" + expr.spelling + "'.");
     }
@@ -581,7 +583,8 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
             // A narrow unsigned value has no sign bit; every other integer is signed
             const bool sign = constp->width() >= 32 || type.intLow < 0;
             text = std::to_string(sign ? static_cast<int64_t>(constp->num().toSQuad())
-                                       : static_cast<int64_t>(constp->num().toUQuad()));
+                                       : static_cast<int64_t>(constp->num().toUQuad()))
+                   + unitSuffix(actual);
         } else if (boolean) {
             text = constp->num().isNeqZero() ? "true" : "false";
         } else {
@@ -4303,7 +4306,7 @@ AstNodeExpr* Lowering::lowerCond(const Expr& expr) {
             m_edges.push_back(edge);
             if (m_initial) return bitConst(flp, '0');
             if (m_edgeAsLevel) return edgeLevel(flp, varp, level == '1');
-            if (m_edgeAsPrev) return edgeChanged(flp, varp);
+            if (m_edgeAsPrev) return edgeFromChanged(flp, varp, level == '1');
             return bitConst(flp, '1');
         }
     }
@@ -4644,6 +4647,7 @@ AstNodeExpr* Lowering::waitEvent(FileLine* flp, AstVar* varp) {
                            "__Vevent_" + std::to_string(++m_edgeSeq) + "__" + varp->name(),
                            findBasic(flp, VBasicDTypeKwd::LOGIC)};
         m_modp->addStmtsp(flagp);
+        m_variables.insert(flagp);
     }
     return new AstVarRef{flp, flagp, VAccess::READ};
 }
@@ -4958,6 +4962,223 @@ AstNodeExpr* Lowering::lowerPathName(const Expr& expr) {
     return makeStringConst(expr.flp, ":" + m_entityName + arch + ":" + (unit ? "" : name));
 }
 
+//! The record of what happened to a signal, or to a static part of one
+Lowering::SignalHistory& Lowering::historyOf(AstNodeExpr* signalp, AstVar* varp, int lsb) {
+    SignalHistory& history = m_histories[std::make_tuple(varp, lsb, signalp->width())];
+    if (history.alwaysp) return history;
+    FileLine* const flp = signalp->fileline();
+    history.prefix = "__Vhist_" + std::to_string(++m_loopSeq) + "__";
+    history.signalp = signalp->cloneTree(false);
+    history.alwaysp = new AstAlways{
+        flp, VAlwaysKwd::ALWAYS,
+        new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_CHANGED, history.signalp}}, nullptr};
+    m_modp->addStmtsp(history.alwaysp);
+    history.beforep
+        = newHistoryVar(history, "before", signalp->dtypep(), history.signalp->cloneTree(false),
+                        history.signalp->cloneTree(false));
+    return history;
+}
+
+//! A variable of a history: its value at the start, and the one an event gives it a delta later
+AstVar* Lowering::newHistoryVar(SignalHistory& history, const std::string& name, AstNodeDType* dtp,
+                                AstNodeExpr* initialp, AstNodeExpr* eventp, AstNode* delayp) {
+    FileLine* const flp = history.signalp->fileline();
+    AstVar* const varp = newInternalVar(flp, history.prefix + name, dtp);
+    m_modp->addStmtsp(varp);
+    m_modp->addStmtsp(new AstInitialStatic{
+        flp, new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initialp}});
+    history.alwaysp->addStmtsp(
+        new AstAssignDly{flp, new AstVarRef{flp, varp, VAccess::WRITE}, eventp, delayp});
+    return varp;
+}
+
+//! Whether an attribute tells what happened to a signal before (IEEE 1076-2008 16.2.4)
+bool Lowering::isHistoryAttribute(const std::string& name) {
+    return isSignalAttribute(name) || name == "active" || name == "last_active"
+           || name == "last_event" || name == "last_value";
+}
+
+//! Lower an attribute of the history of a signal. The history is one delta behind the signal,
+//! so in the delta of an event the signal differs from its value there. No order between the
+//! processes that read the history and the one that updates it matters then.
+AstNodeExpr* Lowering::lowerHistoryAttr(const Expr& expr) {
+    FileLine* const flp = expr.flp;
+    const std::string& attribute = expr.text;
+    AstNodeExpr* signalp = lowerDesignator(*expr.a, false);
+    if (!signalp) return nullptr;
+    AstVarRef* const refp = VN_CAST(signalp->baseFromp(true), VarRef);
+    int lsb = 0;
+    int width = 0;
+    if (!refp || !m_modp || m_variables.count(refp->varp()) || !selectedBits(refp, lsb, width)) {
+        flp->v3error("VHDL: prefix of attribute '" + attribute
+                     + "' is not a static signal name (IEEE 1076-2008 16.2.4).");
+        signalp->deleteTree();
+        return nullptr;
+    }
+    AstVar* varp = refp->varp();
+    const VType time = timeType(flp);
+    int64_t fs = 0;
+    if (!expr.args.empty()) {
+        const Expr& delay = *expr.args[0];
+        bool ok = valueConforms(time, delay, "attribute parameter");
+        if (ok && (!staticIntFold(expr.args[0], fs) || fs < 0)) {
+            ok = false;
+            if (fs < 0) {
+                flp->v3error("VHDL: parameter of attribute '" + attribute
+                             + "' is negative (IEEE 1076-2008 16.2.4).");
+            } else {
+                unsupportedError(flp, "parameter of attribute '" + attribute + "'");
+            }
+        }
+        if (!ok) {
+            signalp->deleteTree();
+            return nullptr;
+        }
+    }
+    const auto read = [&](AstVar* readp) { return new AstVarRef{flp, readp, VAccess::READ}; };
+    const bool transaction = attribute == "transaction" || attribute == "quiet"
+                             || attribute == "active" || attribute == "last_active";
+    if (transaction) {
+        if (signalp != refp) {
+            unsupportedError(flp, "attribute '" + attribute + "' of a part of a signal");
+            signalp->deleteTree();
+            return nullptr;
+        }
+        // The other attributes are those of the events of 'transaction
+        Transactions& toggle = m_transactions[varp];
+        if (!toggle.togglep) {
+            toggle.flp = flp;
+            toggle.togglep = newInternalVar(
+                flp, "__Vtrans_" + std::to_string(++m_loopSeq) + "__" + varp->name(),
+                findBasic(flp, VBasicDTypeKwd::BIT));
+            m_modp->addStmtsp(toggle.togglep);
+        }
+        varp = toggle.togglep;
+        lsb = 0;
+        VL_DO_DANGLING(signalp->deleteTree(), signalp);
+        signalp = read(varp);
+        if (attribute == "transaction") return signalp;
+    }
+    SignalHistory& history = historyOf(signalp, varp, lsb);
+    if (attribute == "delayed" && !fs) {
+        VL_DO_DANGLING(signalp->deleteTree(), signalp);
+        return read(history.beforep);
+    }
+    if (attribute == "delayed") {
+        AstVar*& delayedp = history.delayedps[fs];
+        if (!delayedp) {
+            delayedp = newHistoryVar(history, "delayed" + std::to_string(fs), signalp->dtypep(),
+                                     signalp->cloneTree(false), signalp->cloneTree(false),
+                                     makeDelay(flp, makeTimeConst(flp, fs)));
+        }
+        VL_DO_DANGLING(signalp->deleteTree(), signalp);
+        return read(delayedp);
+    }
+    AstNodeDType* const bitp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    AstNodeExpr* const eventp = makeChanged(flp, signalp, read(history.beforep));
+    if (attribute == "active") return eventp;
+    if (attribute == "last_value") {
+        if (!history.lastp) {
+            history.lastp
+                = newHistoryVar(history, "last", history.signalp->dtypep(),
+                                history.signalp->cloneTree(false), read(history.beforep));
+        }
+        AstCond* const valuep
+            = new AstCond{flp, eventp, read(history.beforep), read(history.lastp)};
+        valuep->dtypep(history.signalp->dtypep());
+        return valuep;
+    }
+    if (attribute == "last_event" || attribute == "last_active") {
+        if (!history.timep) {
+            history.timep
+                = newHistoryVar(history, "time", time.dtp, makeTimeConst(flp, -1), makeNow(flp));
+        }
+        const auto choose = [&](AstNodeExpr* condp, AstNodeExpr* thenp, AstNodeExpr* elsep) {
+            condp->dtypep(bitp);
+            AstCond* const chosenp = new AstCond{flp, condp, thenp, elsep};
+            chosenp->dtypep(time.dtp);
+            return chosenp;
+        };
+        AstNodeExpr* const sincep = new AstSub{flp, makeNow(flp), read(history.timep)};
+        sincep->dtypep(time.dtp);
+        // TIME'HIGH if there was none
+        return choose(eventp, makeTimeConst(flp, 0),
+                      choose(new AstLtS{flp, read(history.timep), makeTimeConst(flp, 0)},
+                             makeTimeConst(flp, time.rightBound()), sincep));
+    }
+    // 'stable or 'quiet
+    AstNodeExpr* stablep = new AstNot{flp, eventp};
+    stablep->dtypep(bitp);
+    if (!fs) return stablep;
+    // The number of the last event arrives when it is this long ago
+    AstNodeDType* const countDtp = findBasic(flp, VBasicDTypeKwd::UINT32);
+    const auto nextCount = [&]() {
+        AstNodeExpr* const nextp = new AstAdd{flp, read(history.countp), makeIntConst(flp, 1)};
+        nextp->dtypep(countDtp);
+        return nextp;
+    };
+    if (!history.countp) {
+        // Its event reads the variable itself
+        history.countp = newInternalVar(flp, history.prefix + "count", countDtp);
+        m_modp->addStmtsp(history.countp);
+        m_modp->addStmtsp(new AstInitialStatic{
+            flp, new AstAssign{flp, new AstVarRef{flp, history.countp, VAccess::WRITE},
+                               makeIntConst(flp, 0)}});
+        history.alwaysp->addStmtsp(new AstAssignDly{
+            flp, new AstVarRef{flp, history.countp, VAccess::WRITE}, nextCount()});
+    }
+    AstVar*& passedp = history.passedps[fs];
+    if (!passedp) {
+        passedp
+            = newHistoryVar(history, "passed" + std::to_string(fs), countDtp, makeIntConst(flp, 0),
+                            nextCount(), makeDelay(flp, makeTimeConst(flp, fs)));
+    }
+    AstNodeExpr* const quietp = new AstEq{flp, read(passedp), read(history.countp)};
+    quietp->dtypep(bitp);
+    stablep = new AstAnd{flp, stablep, quietp};
+    stablep->dtypep(bitp);
+    return stablep;
+}
+
+//! Toggle the 'transaction of a signal along with every assignment to it. One statement or
+//! several make one transaction in a delta, as each writes the inverse of the same old value.
+void Lowering::emitTransactions() {
+    for (const auto& entry : m_transactions) {
+        AstVar* const varp = entry.first;
+        FileLine* const flp = entry.second.flp;
+        std::vector<AstNodeStmt*> assignps;
+        bool refused = varp->isNonOutput();
+        for (AstNode* nodep = m_modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            const bool process = VN_IS(nodep, NodeProcedure);
+            // What gives the signal its initial value is no transaction
+            nodep->foreach([&](AstVarRef* refp) {
+                if (refp->varp() != varp || !refp->access().isWriteOrRW()) return;
+                AstNode* stmtp = refp;
+                while (stmtp != nodep && !VN_IS(stmtp, NodeStmt)) stmtp = stmtp->backp();
+                if (VN_IS(stmtp, AssignDly)) {
+                    assignps.push_back(VN_AS(stmtp, NodeStmt));
+                } else if (!process || !VN_IS(stmtp, Assign)) {
+                    refused = true;
+                }
+            });
+        }
+        if (refused) {
+            unsupportedError(flp, "'transaction, 'active, 'quiet or 'last_active of a signal"
+                                  " not driven by the processes of its unit alone");
+            continue;
+        }
+        for (AstNodeStmt* const assignp : assignps) {
+            AstNodeExpr* const inversep
+                = new AstNot{flp, new AstVarRef{flp, entry.second.togglep, VAccess::READ}};
+            inversep->dtypeFrom(entry.second.togglep);
+            assignp->addNextHere(new AstAssignDly{
+                flp, new AstVarRef{flp, entry.second.togglep, VAccess::WRITE}, inversep});
+        }
+    }
+    m_transactions.clear();
+    m_histories.clear();
+}
+
 AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     FileLine* const flp = expr.flp;
     const std::string& attribute = expr.text;
@@ -4973,15 +5194,7 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
         AstNodeExpr* eventp = nullptr;
         if (lowerIndexedEventAttr(flp, expr, eventp)) return eventp;
     }
-    // The process runs on an event of the signal, and the value it had at the previous run is
-    // the one before that event
-    if (attribute == "last_value" && m_prevTracked && expr.a && expr.a->kind == Expr::NAME) {
-        if (AstVar* const varp = lookupVar(*expr.a)) {
-            m_edges.push_back({varp, VEdgeType::ET_CHANGED});
-            AstVar* const readp = m_initial ? varp : edgePrevVar(flp, varp);
-            return new AstVarRef{flp, readp, VAccess::READ};
-        }
-    }
+    if (expr.a && isHistoryAttribute(attribute)) return lowerHistoryAttr(expr);
     AttrTypeInfo info;
     if (!expr.a) {
         unsupportedError(flp, "attribute of a non-name prefix");
@@ -4991,11 +5204,6 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     if (evalRealBound(expr, bound)) return makeRealConst(flp, bound);
     if (expr.a->kind != Expr::NAME && !resolveAttrDesignator(flp, *expr.a, info)) return nullptr;
     if (attribute == "event") return lowerEventAttr(flp, expr);
-    if (attribute == "stable" || attribute == "active" || attribute == "last_event"
-        || attribute == "last_active") {
-        unsupportedError(flp, "signal attribute '" + attribute + "'");
-        return nullptr;
-    }
     // Otherwise the prefix is either a declared name or a type mark
     resolveAttrNameType(flp, *expr.a, info);
     if (!info.typep && attribute == "image" && expr.a->text == "time") {

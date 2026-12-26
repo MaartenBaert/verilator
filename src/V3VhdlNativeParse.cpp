@@ -211,6 +211,7 @@ class Parser final {
     std::vector<ContextUnit> m_contexts;  // Parsed context declarations
     std::set<std::string> m_externalConstants;  // See DesignLibrary
     std::set<std::string> m_readAttributes;  // See DesignLibrary
+    bool m_timedUpdates = false;  // See DesignLibrary
     // Packages named by the context clauses seen so far
     std::vector<UseClause> m_uses;  // Use clauses seen since the last library unit
     // The context clause of the library unit a secondary unit belongs to: a design file
@@ -636,7 +637,8 @@ class Parser final {
     bool parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::string& label);
     static StmtP selectedAsCase(FileLine* flp, ExprP selector, const Expr& target, bool variable,
                                 bool matching,
-                                std::vector<std::pair<std::vector<ExprP>, ExprP>>& arms);
+                                std::vector<std::pair<std::vector<ExprP>, ExprP>>& arms,
+                                DelayClause& delays);
     ExprP parseTarget();
     void parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch);
     void parseConcurrentForGenerate(FileLine* flp, Architecture& arch, const std::string& label);
@@ -681,7 +683,10 @@ class Parser final {
         return true;
     }
     ExprP parseWaveformValue();
-    bool parseWaveformElement(Stmt& stmt);
+    ExprP parseDelay();
+    void parseDelayMechanism(DelayClause& delays);
+    ExprP parseWaveform(DelayClause& delays);
+    bool parseWaveformInto(Stmt& stmt);
     StmtP parseConditionalTail(Stmt& stmt);
     StmtP parseIf(FileLine* flp, const std::string& label);
     StmtP parseCase(FileLine* flp, const std::string& label);
@@ -707,6 +712,7 @@ public:
     std::vector<ScopeUnit>& scopes() { return m_scopes; }
     std::set<std::string>& externalConstants() { return m_externalConstants; }
     std::set<std::string>& readAttributes() { return m_readAttributes; }
+    bool timedUpdates() const { return m_timedUpdates; }
 };
 
 //######################################################################
@@ -1191,6 +1197,9 @@ ExprP Parser::parseDesignator() {
                     if (!acceptSym(",")) break;
                 }
                 expectSym(")");
+                if (attr->text == "delayed" || attr->text == "quiet" || attr->text == "stable") {
+                    m_timedUpdates = true;
+                }
             }
             node = std::move(attr);
             continue;
@@ -3113,15 +3122,18 @@ bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::str
 //! matching one an if chain of `?=` (IEEE 1076-2008 10.5.4, 10.6.4)
 StmtP Parser::selectedAsCase(FileLine* flp, ExprP selector, const Expr& target, bool variable,
                              bool matching,
-                             std::vector<std::pair<std::vector<ExprP>, ExprP>>& arms) {
+                             std::vector<std::pair<std::vector<ExprP>, ExprP>>& arms,
+                             DelayClause& delays) {
     auto stmt = std::make_unique<Stmt>(Stmt::CASE);
     stmt->flp = flp;
     stmt->selector = std::move(selector);
-    for (auto& arm : arms) {
+    for (std::size_t i = 0; i < arms.size(); ++i) {
+        auto& arm = arms[i];
         auto assign = std::make_unique<Stmt>(variable ? Stmt::VAR_ASSIGN : Stmt::ASSIGN);
         assign->flp = arm.second->flp;
         assign->target = cloneExpr(target);
         assign->value = std::move(arm.second);
+        if (!variable) { assign->delays = cloneDelays(delays, i, 1); }
         std::vector<StmtP> body;
         body.push_back(std::move(assign));
         stmt->caseItems.emplace_back(std::move(arm.first), std::move(body));
@@ -3147,13 +3159,16 @@ void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
         error("expected '<=' in a selected signal assignment");
         return;
     }
+    parseDelayMechanism(conc->delays);
+    bool delayed = false;
     while (true) {
-        // An arm may hold the target rather than assign it
-        ExprP value = parseWaveformValue();
+        ExprP value = parseWaveform(conc->delays);
         if (!value) return;
         if (!expectId("when")) return;
         std::vector<ExprP> choices;
         if (!parseChoices(choices)) return;
+        const Waveform& waveform = conc->delays.waveforms.back();
+        delayed = delayed || waveform.after || !waveform.more.empty();
         conc->choices.emplace_back(std::move(choices), std::move(value));
         if (!acceptSym(",")) break;
     }
@@ -3161,7 +3176,7 @@ void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
     expectSym(";");
     const bool aggregate
         = conc->target->kind == Expr::AGG_POSITIONAL || conc->target->kind == Expr::AGG_NAMED;
-    if (!matching && !aggregate) {
+    if (!matching && !aggregate && !delayed) {
         arch.stmts.push_back(std::move(conc));
         return;
     }
@@ -3171,7 +3186,7 @@ void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
     process->hasSensitivity = true;
     process->sensitivityAll = true;
     process->body.push_back(selectedAsCase(flp, std::move(conc->selector), *conc->target, false,
-                                           matching, conc->choices));
+                                           matching, conc->choices, conc->delays));
     auto proc = std::make_unique<Concurrent>(Concurrent::PROCESS);
     proc->flp = flp;
     proc->process = std::move(process);
@@ -3486,49 +3501,18 @@ void Parser::parseConcurrentAssignOrCall(FileLine* flp, Architecture& arch) {
         auto conc = std::make_unique<Concurrent>(Concurrent::ASSIGN);
         conc->flp = flp;
         conc->target = std::move(target);
-        if (isId("transport") || isId("inertial")) {
-            unsupported("delayed signal assignment ('" + m_cur.text + "')");
-            return;
-        }
-        conc->value = isId("unaffected") ? parseWaveformValue() : parseExpr();
+        parseDelayMechanism(conc->delays);
+        conc->value = parseWaveform(conc->delays);
         if (!conc->value) return;
-        if (acceptId("after")) {  // The first value's delay precedes its condition
-            conc->delay = parseExpr();
-            if (!conc->delay) return;
-        }
-        // A waveform list: further elements, each with its own delay (IEEE 1076-2008 10.5)
-        while (acceptSym(",")) {
-            ExprP value = parseExpr();
-            if (!value) return;
-            ExprP delay;
-            if (acceptId("after")) {
-                delay = parseExpr();
-                if (!delay) return;
-            }
-            conc->waveform.emplace_back(std::move(value), std::move(delay));
-        }
-        if (isId("when") && !conc->waveform.empty()) {
-            unsupported("conditional signal assignment with several waveform elements");
-            return;
-        }
         if (isId("when")) {
             conc->kind = Concurrent::COND_ASSIGN;
             conc->alternatives.emplace_back(std::move(conc->value), nullptr);
-            conc->alternativeDelays.push_back(std::move(conc->delay));
             while (acceptId("when")) {
-                ExprP cond = parseExpr();
-                if (!cond) return;
-                conc->alternatives.back().second = std::move(cond);
+                conc->alternatives.back().second = parseExpr();
+                if (!conc->alternatives.back().second) return;
                 if (!acceptId("else")) break;
-                ExprP value = isId("unaffected") ? parseWaveformValue() : parseExpr();
-                if (!value) return;
-                conc->alternatives.emplace_back(std::move(value), nullptr);
-                ExprP delay;
-                if (acceptId("after")) {
-                    delay = parseExpr();
-                    if (!delay) return;
-                }
-                conc->alternativeDelays.push_back(std::move(delay));
+                conc->alternatives.emplace_back(parseWaveform(conc->delays), nullptr);
+                if (!conc->alternatives.back().first) return;
             }
         }
         expectSym(";");
@@ -3843,9 +3827,10 @@ StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
         return nullptr;
     }
     std::vector<std::pair<std::vector<ExprP>, ExprP>> arms;
+    DelayClause delays;
+    if (!variable) parseDelayMechanism(delays);
     while (true) {
-        // A signal arm may hold its current value rather than assign one
-        ExprP value = (!variable && isId("unaffected")) ? parseWaveformValue() : parseExpr();
+        ExprP value = variable ? parseExpr() : parseWaveform(delays);
         if (!value) return nullptr;
         if (!expectId("when")) return nullptr;
         std::vector<ExprP> choices;
@@ -3855,7 +3840,7 @@ StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
     }
     if (!checkOthersLast(flp, arms, "10.9")) return nullptr;
     expectSym(";");
-    return selectedAsCase(flp, std::move(selector), *target, variable, matching, arms);
+    return selectedAsCase(flp, std::move(selector), *target, variable, matching, arms, delays);
 }
 
 StmtP Parser::parseSequentialLoopOrJump(FileLine* flp, const std::string& label) {
@@ -3914,36 +3899,24 @@ StmtP Parser::parseSequentialLoopOrJump(FileLine* flp, const std::string& label)
         advance();
         auto stmt = std::make_unique<Stmt>(Stmt::WAIT);
         stmt->flp = flp;
+        if (acceptId("on")) {
+            do {
+                ExprP itemp = parseDesignator();
+                if (!itemp) return nullptr;
+                stmt->waitItems.push_back(std::move(itemp));
+            } while (acceptSym(","));
+        }
         if (acceptId("until")) {
             stmt->value = parseExpr();
             if (!stmt->value) return nullptr;
-        } else if (acceptId("on")) {
-            while (true) {
-                Token nameTok;
-                if (!takeId(nameTok)) return nullptr;
-                if (isSym("(") || isSym("'") || isSym(".")) {
-                    unsupported("wait on a part of a signal or an attribute of it");
-                    return nullptr;
-                }
-                refer(nameTok);
-                stmt->waitNames.push_back(nameTok.text);
-                if (!acceptSym(",")) break;
-            }
-            if (acceptId("until")) {
-                stmt->value = parseExpr();
-                if (!stmt->value) return nullptr;
-            }
-        } else if (isId("for")) {
-            advance();
+        }
+        const bool event = stmt->value || !stmt->waitItems.empty();
+        if (acceptId("for")) {
             stmt->delay = parseExpr();
             if (!stmt->delay) return nullptr;
-        } else {
-            stmt->waitForever = true;
+            if (event) m_timedUpdates = true;
         }
-        if (!stmt->delay && !stmt->waitForever && isId("for")) {
-            unsupported("wait with a timeout");
-            return nullptr;
-        }
+        stmt->waitForever = !event && !stmt->delay;
         expectSym(";");
         return stmt;
     }
@@ -4055,23 +4028,19 @@ StmtP Parser::parseSequentialAssignOrCall(FileLine* flp) {
         expectSym(";");
         return stmt;
     }
-    if (!parseWaveformElement(*stmt)) return nullptr;
+    parseDelayMechanism(stmt->delays);
+    if (!parseWaveformInto(*stmt)) return nullptr;
     StmtP conditionalp = parseConditionalTail(*stmt);
     if (m_failed) return nullptr;
-    if (isSym(",")) {
-        unsupported("signal assignment with several waveform elements");
-        return nullptr;
-    }
     expectSym(";");
     return conditionalp ? std::move(conditionalp) : std::move(stmt);
 }
 
-//! The value of a signal assignment and its `after` delay
-bool Parser::parseWaveformElement(Stmt& stmt) {
-    stmt.value = parseWaveformValue();
-    if (!stmt.value) return false;
-    if (acceptId("after")) stmt.delay = parseExpr();
-    return !m_failed;
+//! The one waveform of a signal assignment, or of the current arm of a conditional one
+bool Parser::parseWaveformInto(Stmt& stmt) {
+    stmt.delays.waveforms.clear();
+    stmt.value = parseWaveform(stmt.delays);
+    return stmt.value != nullptr;
 }
 
 ExprP Parser::parseWaveformValue() {
@@ -4082,6 +4051,48 @@ ExprP Parser::parseWaveformValue() {
         return expr;
     }
     return parseExpr();
+}
+
+//! The time after an `after`
+ExprP Parser::parseDelay() {
+    ExprP delay = parseExpr();
+    if (delay && !(delay->kind == Expr::PHYS_LIT && delay->realValue == 0)) {
+        m_timedUpdates = true;
+    }
+    return delay;
+}
+
+void Parser::parseDelayMechanism(DelayClause& delays) {
+    if (acceptId("transport")) {
+        delays.transport = true;
+        return;
+    }
+    if (acceptId("reject")) {
+        delays.reject = parseExpr();
+        if (delays.reject) expectId("inertial");
+        return;
+    }
+    acceptId("inertial");
+}
+
+//! Parse a waveform: its first value is returned, and the rest added to `delays`
+ExprP Parser::parseWaveform(DelayClause& delays) {
+    ExprP value = parseWaveformValue();
+    if (!value) return nullptr;
+    delays.waveforms.emplace_back();
+    Waveform& waveform = delays.waveforms.back();
+    if (acceptId("after")) {
+        waveform.after = parseDelay();
+        if (!waveform.after) return nullptr;
+    }
+    while (acceptSym(",")) {
+        waveform.more.emplace_back(parseExpr(), nullptr);
+        if (!waveform.more.back().first) return nullptr;
+        if (!acceptId("after")) continue;
+        waveform.more.back().second = parseDelay();
+        if (!waveform.more.back().second) return nullptr;
+    }
+    return value;
 }
 
 //! The rest of a conditional assignment, whose first value `stmt` holds, as the if statement it
@@ -4095,7 +4106,7 @@ StmtP Parser::parseConditionalTail(Stmt& stmt) {
         assignp->flp = stmt.flp;
         assignp->target = cloneExpr(*stmt.target);
         assignp->value = std::move(stmt.value);
-        assignp->delay = std::move(stmt.delay);
+        assignp->delays = cloneDelays(stmt.delays);
         std::vector<StmtP> body;
         body.push_back(std::move(assignp));
         conditionalp->branches.emplace_back(std::move(condp), std::move(body));
@@ -4107,7 +4118,7 @@ StmtP Parser::parseConditionalTail(Stmt& stmt) {
         // With no trailing 'else', the target keeps its value
         if (!acceptId("else")) return conditionalp;
         if (stmt.kind == Stmt::ASSIGN) {
-            if (!parseWaveformElement(stmt)) return nullptr;
+            if (!parseWaveformInto(stmt)) return nullptr;
         } else {
             stmt.value = parseExpr();
             if (!stmt.value) return nullptr;
@@ -4815,9 +4826,11 @@ void parseFile(const V3VhdlNativeFile& file, DesignLibrary& library) {
         library.contexts.push_back(std::move(context));
     }
     for (ScopeUnit& unit : parser.scopes()) library.scopes.push_back(std::move(unit));
-    library.externalConstants.insert(parser.externalConstants().begin(),
-                                     parser.externalConstants().end());
-    library.readAttributes.insert(parser.readAttributes().begin(), parser.readAttributes().end());
+    for (const std::string& name : parser.externalConstants()) {
+        library.externalConstants.insert(name);
+    }
+    for (const std::string& name : parser.readAttributes()) library.readAttributes.insert(name);
+    library.timedUpdates |= parser.timedUpdates();
 }
 
 }  // namespace vhdlnative

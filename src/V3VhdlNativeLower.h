@@ -38,6 +38,7 @@ class AstModule;
 class AstNetlist;
 class AstNode;
 class AstNodeDType;
+class AstNodeModule;
 class AstVar;
 class FileLine;
 
@@ -116,8 +117,8 @@ struct Design final {
     // The data types of null arrays. A node cannot be 0 bits wide, so they have one bit, and
     // only the type tells such a value, a constant 0, from a one-element vector.
     std::unordered_set<const AstNodeDType*> nullDtypes;
-    // The declared type of every entity port, whose AST data type is a flat vector
-    std::unordered_map<const AstVar*, std::shared_ptr<VType>> portTypes;
+    // The declared type of every signal, whose AST data type is a flat vector
+    std::unordered_map<const AstVar*, std::shared_ptr<VType>> signalTypes;
     // A value without the length of its target. It is an error only in a module that is part
     // of the design: a module lowered with the defaults of its generics may not be.
     struct LengthError final {
@@ -154,6 +155,9 @@ struct Design final {
     // Signals whose 'driving_value is read, and where
     std::vector<std::pair<const AstVar*, FileLine*>> drivingValues;
     bool realElements = false;  // Some object has a real element
+    // Values on their way to the pending transactions of a driver, where a 'Z' would be lost
+    std::unordered_set<const AstVar*> delayedValueps;
+    bool timedUpdates = false;  // See DesignLibrary
     int specSeq = 0;  // Disambiguates the specialized module names
     // Specializations of one entity active on the lowering stack, by folded entity name
     std::unordered_map<std::string, int> specActive;
@@ -193,7 +197,7 @@ void checkDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 void checkDrivingValues(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Assign the bits of a double where the target is a real element of an array or record
-void packRealTargets(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
+void packRealTargets(AstNode* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Let a variable pass on a 'Z' to a signal
 void lowerHighZVariables(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;

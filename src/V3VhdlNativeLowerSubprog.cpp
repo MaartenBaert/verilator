@@ -431,6 +431,17 @@ bool Lowering::actualKind(const Expr& expr, VType::Kind& out) const {
             out = VType::INT;
             return true;
         }
+        if (expr.text == "last_event" || expr.text == "last_active") {
+            out = VType::INT;
+            return true;
+        }
+        if (expr.text == "transaction") {
+            out = VType::BIT;
+            return true;
+        }
+        if (expr.text == "delayed" || expr.text == "last_value") {
+            return expr.a && actualKind(*expr.a, out);
+        }
         // Signal attributes that yield a boolean
         if (expr.text == "ascending" || expr.text == "event" || expr.text == "active"
             || expr.text == "quiet" || expr.text == "stable" || expr.text == "rising_edge"
@@ -932,6 +943,19 @@ bool Lowering::actualTypeAttr(const Expr& expr, VType& out) const {
         return true;
     }
     if (expr.text == "driving_value") return typeOfDesignator(*expr.a, out);
+    if (expr.text == "last_event" || expr.text == "last_active") {
+        out = timeType(expr.flp);
+        return true;
+    }
+    if (expr.text == "transaction") {
+        out = VType{};
+        out.kind = VType::BIT;
+        out.typeName = "bit";
+        return true;
+    }
+    if (expr.text == "delayed" || expr.text == "last_value") {
+        return expr.a && actualType(*expr.a, out);
+    }
     // Signal attributes that yield a boolean
     if (expr.text == "ascending" || expr.text == "event" || expr.text == "active"
         || expr.text == "quiet" || expr.text == "stable" || expr.text == "rising_edge"
@@ -1189,7 +1213,7 @@ bool Lowering::formalType(const TypeSpec& spec, VType& out, const ScopeSave* sco
 
 //! Whether an actual may be associated with a formal of the given base type
 bool Lowering::typesMatch(const VType& formal, const VType& actual) {
-    if (formal.kind == actual.kind && !formal.isPhysical() && !actual.isPhysical()
+    if (formal.kind == actual.kind && formal.isPhysical() == actual.isPhysical()
         && (formal.universal || actual.universal)) {
         return true;
     }
@@ -1334,7 +1358,7 @@ bool Lowering::operatorConforms(const Expr& expr) const {
     if (!actualType(*expr.a, lhs)) return true;
     if (expr.kind == Expr::UNARY) {
         if (op != "?\?" || isBit(lhs)) return true;
-        expr.flp->v3error("VHDL: operator '?\?' is not defined for type '" + lhs.typeName
+        expr.flp->v3error("VHDL: operator '" + op + "' is not defined for type '" + lhs.typeName
                           + "' (IEEE 1076-2008 9.2.9).");
         return false;
     }

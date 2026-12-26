@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_wait_timeout_unsup.vhdl:15:15: Unsupported: VHDL wait with a timeout.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

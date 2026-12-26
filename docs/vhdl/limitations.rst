@@ -302,6 +302,14 @@ delta later. A nonzero delay that rounds to zero at the time precision, such as
 ``1 fs`` at the default 1 ps, is not a delta: the process resumes before the
 updates.
 
+In a design with a delayed assignment or a timeout, every ``wait for`` ends one delta later than
+the time slot starts, along with the updates that are due then, so a process sees the signals that
+change at the very time it waited for, such as a clock (14.7.5.3). SystemVerilog code around the
+design that waits for the same time runs a delta before.
+
+A concurrent assignment or assertion that reads ``now``, ``'last_event`` or ``'last_active`` is
+lowered as a process, which runs on the events of the signals it reads and not as time goes on.
+
 A shared variable of a type that is not protected, as VHDL-93 allows and memory
 inference uses, is accepted in an entity, architecture or block, although
 VHDL-2008 requires a protected type (IEEE 1076-2008 6.4.2.4).
@@ -364,16 +372,16 @@ prints nothing: its reports, its assertions and the lines it writes are dropped.
 Text output and files
 ~~~~~~~~~~~~~~~~~~~~~
 
-``std.textio`` works in a process, and in a procedure it calls. A ``line`` variable is a
-run-time string and a ``text`` file declared in the process or the architecture is the
-descriptor of an open file. ``write(f, "text")`` of a file or ``output`` writes the string
-without ending a line. ``write(l, v)`` appends the text ``std.textio`` prints for ``v``:
-an integer, a ``character``, a ``string``, a ``boolean`` (printed ``true`` or ``false``), a
-``bit`` or ``std_logic`` (its value) or a ``bit_vector`` or ``std_logic_vector``
-(its bits). The ``justified`` and ``field`` arguments are supported for everything
-but a bit or a vector. ``writeline`` prints a line to ``output`` or to a file and
-empties it, ``tee`` also prints it to ``output``, and ``deallocate`` of a line empties it.
-``justify`` is not supported. ``swrite`` is ``write`` of a string, and ``hwrite`` and ``owrite`` append what ``to_hstring`` and ``to_ostring`` give.
+``std.textio`` works in a process, and in a procedure it calls. A ``line`` variable is a run-time
+string and a ``text`` file declared in the process or the architecture is the descriptor of an open
+file. ``write(f, "text")`` of a file or ``output`` writes the string without ending a line.
+``write(l, v)`` appends the text ``std.textio`` prints for ``v``: an integer, a ``time``, a
+``character``, a ``string``, a ``boolean`` (printed ``true`` or ``false``), a ``bit`` or
+``std_logic`` (its value) or a ``bit_vector`` or ``std_logic_vector`` (its bits). The ``justified``
+and ``field`` arguments are supported for everything but a bit or a vector. ``writeline`` prints a
+line to ``output`` or to a file and empties it, ``tee`` also prints it to ``output``, and
+``deallocate`` of a line empties it. ``justify`` is not supported. ``swrite`` is ``write`` of a
+string, and ``hwrite`` and ``owrite`` append what ``to_hstring`` and ``to_ostring`` give.
 
 ``file f : text open read_mode is "name";``, ``file_open(f, "name", mode)`` with
 ``read_mode``, ``write_mode`` or ``append_mode``, ``file_close``, ``readline`` and
@@ -389,35 +397,54 @@ not supported. A file may be a subprogram parameter. A file declared in a packag
 Timing
 ~~~~~~
 
-``wait for`` is supported: a timed process lowers to an initial block that
-repeats after the wait. A nonzero ``after`` on a concurrent signal assignment
-is also supported: it lowers to a delayed continuous assignment, so the target
-takes each change of the value one delay later, and a pulse shorter than the
-delay never reaches it (the inertial delay of IEEE 1076-2008 10.5.2.1). A
-concurrent conditional assignment may give each alternative its own delay; a
-clocked condition or a run-time indexed target is refused, and a selected
-assignment takes no ``after``. ``now`` reads the current time. All delays keep
-their absolute VHDL time whatever :vlopt:`--timescale` says. A delay may be
-computed at run time, such as ``wait for n * 10 ns`` with ``n`` a signal.
+A process with ``wait`` statements lowers to one timed block that repeats its body, also when a
+``wait`` is inside an ``if``, ``case`` or loop, or inside a procedure the process calls.
+``wait for`` is a delay, or a delta when it is zero, ``wait on`` and ``wait until`` are an event control,
+and a bare ``wait;`` suspends the process for good. A ``wait until c for t`` or ``wait on s for t``
+also resumes when its timeout is over. A ``wait`` is sensitive to an element or a slice alone,
+``wait on v(0)``, and without ``on`` to the longest static prefix of each signal name in its
+condition (IEEE 1076-2008 10.2). A concurrent call of a procedure that waits is a process of its
+own (11.4). A ``while`` or bare ``loop`` in a process body runs at run time, with ``exit`` and
+``next``, and its condition is tested before each iteration.
 
-A zero ``after`` in a process body is a delta; a nonzero one there is refused,
-as is any ``after`` in a conditional assignment in a process, and as are
-``transport``, ``inertial`` and ``reject``. A process with more than one
-``wait``, or a ``wait`` inside an ``if``, ``case``, ``for``, ``while`` or bare
-``loop``, or inside a procedure the process calls, lowers to one timed block
-that repeats its body: ``wait for`` is a delay, or a delta when it is zero,
-``wait on`` and ``wait until`` are an event control, and a bare ``wait;``
-suspends the process for good. This needs a timing build such as ``--binary``.
-A ``wait until`` that names an edge resumes on that edge only. A ``while`` or
-bare ``loop`` in a process body runs at run time, with ``exit`` and ``next``,
-and its condition is tested before each iteration.
+A signal assignment may have delays anywhere: ``after`` with one or more waveform elements,
+``transport``, and ``reject t inertial``, in a process, a procedure, or a concurrent simple,
+conditional or selected assignment. Each driver keeps its pending transactions, and an assignment
+deletes the ones that IEEE 1076-2008 10.5.2.2 names, for each scalar element of an array or a
+record on its own. NVC keeps or deletes those of an array or a record together. A ``'Z'`` may be
+driven with a delay when the assigned expression itself has it; the delayed assignment of a
+variable that may be ``'Z'`` is refused, and so is one to an external name.
 
-In a process with ``wait`` statements, ``x'event`` is refused where a test of it
-can follow, with no other wait between, a wait that does not determine it: a
-nonzero ``wait for``, or a wait that is not sensitive to ``x``. It is also
-refused where only a subprogram reads it and other signals also resume the
-single wait, and on an element of a signal. ``rising_edge`` and ``falling_edge``
-there follow the same rules.
+These need a timing build such as ``--binary``. All delays keep their absolute VHDL time whatever
+:vlopt:`--timescale` says, and may be computed at run time, such as ``wait for n * 10 ns`` with
+``n`` a signal. A negative one ends the run with an error. Every assignment with a delay costs a
+request in a queue and a fork, some hundred nanoseconds: a design of nothing but 32 registers
+with ``after 1 ns`` ran 10 to 20 times slower than without the delays.
+
+A physical type such as ``time`` may be the type of any object, element, port, generic or
+parameter. A value is a 64-bit signed count of the primary unit, a femtosecond for ``time``, so a
+time is between -9223 and 9223 seconds; overflow is not detected. ``now`` has the time precision of
+the model, 1 ps by default, and a delay rounds to it. Beyond 9 seconds, ``now`` and the product or
+quotient of a time and a ``real`` are no longer exact to a femtosecond, as they are computed with
+doubles. ``time'image`` and ``to_string`` give femtoseconds, and ``write`` of a time takes any unit
+but ``min`` and ``hr``.
+
+The attributes ``'delayed``, ``'stable``, ``'last_event`` and ``'last_value`` apply to a signal or
+a static part of one. ``'transaction``, ``'active``, ``'quiet`` and ``'last_active`` need the
+transactions that leave the value alone. Only a nonblocking assignment can be seen making one: a
+continuous assignment, a port or an instance gives V3 nothing but the new value. They are therefore
+refused unless processes of the same architecture, or assignments with a delay, are all that drives
+the signal, and for a part of a signal. A signal that a concurrent assignment without a delay
+drives changes together with its inputs (see above), so a process that runs on the event of an
+input sees the event of such a signal at once: ``w'stable`` is false there, where VHDL gives true
+in this delta and false in the next one.
+
+In a process with ``wait`` statements, or with a delayed assignment, ``x'event`` is refused where a
+test of it can follow, with no other wait between, a wait that does not determine it: a nonzero
+``wait for``, unless something in the design has a delay or a timeout, or a wait that is not
+sensitive to ``x``. It is also refused where only a subprogram reads it and other signals also
+resume the single wait, and on an element of a signal. ``rising_edge`` and ``falling_edge`` there
+follow the same rules.
 
 Inout and tristate
 ~~~~~~~~~~~~~~~~~~
@@ -438,7 +465,7 @@ Not supported
 
 These constructs are refused with a diagnostic: access and protected types, the
 ``textio`` forms listed above as refused; runtime ``'value`` and string
-parsing; signals and variables of a physical type such as ``time``; the
+parsing; the
 floating-point package ``float_pkg``; user-defined resolution functions;
 allocators; ``linkage`` ports, ``disconnect`` and ``guarded`` signals; and
 embedded other-language source. VHDL-2019 is outside the baseline except for
@@ -458,10 +485,8 @@ names a part of an unconstrained element of a port, ``p.f(0) => x``, is refused,
 ``open`` part of such a port.
 
 These are parsed and then refused: a resolution function in a subtype
-indication (only ``resolved`` on ``std_ulogic`` is known), a ``wait`` with a
-timeout, a ``wait on`` part of a signal, several waveform elements in a
-sequential assignment, a delay in a conditional signal assignment in a process,
-a block generic that is not an integer, a block port that is not associated
+indication (only ``resolved`` on ``std_ulogic`` is known), ``open`` as the actual of a
+subprogram parameter, a block generic that is not an integer, a block port that is not associated
 with a whole signal, a generic subprogram, a generic package parameter, a
 package declared in a package, an incomplete type declaration and an allocator.
 A package declared in an architecture, other than an instantiation of a generic

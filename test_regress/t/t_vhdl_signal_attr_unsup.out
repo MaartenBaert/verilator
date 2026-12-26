@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_vhdl_signal_attr_unsup.vhdl:17:12: Unsupported: VHDL 'transaction, 'active, 'quiet or 'last_active of a signal not driven by the processes of its unit alone.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_signal_attr_unsup.vhdl:39:10: Unsupported: VHDL attribute 'active' of a part of a signal.
+%Error-UNSUPPORTED: t/t_vhdl_signal_attr_unsup.vhdl:38:10: Unsupported: VHDL 'transaction, 'active, 'quiet or 'last_active of a signal not driven by the processes of its unit alone.
+%Error-UNSUPPORTED: t/t_vhdl_signal_attr_unsup.vhdl:37:10: Unsupported: VHDL 'transaction, 'active, 'quiet or 'last_active of a signal not driven by the processes of its unit alone.
+%Error: Exiting due to

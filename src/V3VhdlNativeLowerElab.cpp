@@ -900,7 +900,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             varp->declTyped(true);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
-            m_designp->portTypes[varp] = std::make_shared<VType>(type);
+            m_designp->signalTypes[varp] = std::make_shared<VType>(type);
             if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
             if (port.dir == PortMode::OUT) {
                 AstNodeStmt* const initp
@@ -1406,6 +1406,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     // first process runs (IEEE 1076-2008 14.7.5.2)
     for (AstNode* const runp : m_firstRuns) m_modp->addStmtsp(runp);
     m_firstRuns.clear();
+    emitTransactions();
 
     m_modp = nullptr;
     m_scope.clear();
@@ -1463,9 +1464,9 @@ void Lowering::foldInitialReads() {
 //! Type marks whose subtype a generic's actual can be checked against directly
 bool isBuiltinGenericMark(const std::string& mark) {
     static const char* const marks[]
-        = {"integer",   "natural",    "positive",         "boolean",           "bit",
-           "std_logic", "std_ulogic", "std_logic_vector", "std_ulogic_vector", "bit_vector",
-           "unsigned",  "signed",     "u_unsigned",       "u_signed",          "time",
+        = {"integer",     "natural",    "positive",         "boolean",           "bit",
+           "std_logic",   "std_ulogic", "std_logic_vector", "std_ulogic_vector", "bit_vector",
+           "unsigned",    "signed",     "u_unsigned",       "u_signed",          "time",
            "delay_length"};
     for (const char* const candidate : marks) {
         if (mark == candidate) return true;
@@ -2411,7 +2412,7 @@ bool Lowering::bindConvertedPort(InstancePortBind& ctx, AstVar* portp, const Por
         return false;
     }
     if (!assoc.actual) return true;
-    const auto declaredIt = m_designp->portTypes.find(portp);
+    const auto declaredIt = m_designp->signalTypes.find(portp);
     const std::string name = "__Vconv_" + std::to_string(++m_loopSeq);
     AstVar* const tempp = new AstVar{assoc.flp, VVarType::VAR, name, portp->dtypep()};
     m_modp->addStmtsp(tempp);
@@ -2429,7 +2430,8 @@ bool Lowering::bindConvertedPort(InstancePortBind& ctx, AstVar* portp, const Por
     argp->text = name;
     argp->spelling = name;
     assignp->value->args.push_back(std::move(argp));
-    const VType& type = declaredIt != m_designp->portTypes.end() ? *declaredIt->second : portType;
+    const VType& type
+        = declaredIt != m_designp->signalTypes.end() ? *declaredIt->second : portType;
     ctx.conversions.emplace_back(std::move(assignp), VarInfo{tempp, type});
     actualp = new AstVarRef{assoc.flp, tempp, VAccess::WRITE};
     return true;
@@ -2642,9 +2644,9 @@ bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t por
     // the index ranges this instance fixed. The port of a view element only has a data type.
     VType portType;
     if (!enumTypeOfDType(portp->dtypep(), portType)) portType = typeOfDType(portp->dtypep());
-    const auto declaredIt = m_designp->portTypes.find(portp);
+    const auto declaredIt = m_designp->signalTypes.find(portp);
     const VType& declaredType
-        = declaredIt != m_designp->portTypes.end() ? *declaredIt->second : portType;
+        = declaredIt != m_designp->signalTypes.end() ? *declaredIt->second : portType;
     AstNodeExpr* actualp = nullptr;
     if (assocs.empty()) {
         actualp = instanceDeclaredDefault(conc, ctx.entityp, portp, declaredType, portType,
@@ -2979,6 +2981,10 @@ bool Lowering::bindBlockPorts(const Concurrent& conc) {
 
 void Lowering::emitConcurrent(const Concurrent& conc) {
     const Concurrent& stmt = conc;
+    if (stmt.kind == Concurrent::ASSERT && (hasEvent(stmt) || readsTime(stmt))) {
+        emitAsProcess(stmt);
+        return;
+    }
     if (stmt.kind == Concurrent::ASSERT) {
         // A concurrent assertion reports on every evaluation, and failure ends the run
         const bool savedMaterialize = m_materializeLocals;
@@ -2991,17 +2997,7 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         return;
     }
     if (stmt.kind == Concurrent::CALL) {
-        // A concurrent procedure call is one combinational process: its locals are
-        // intermediates and the signal actuals are driven continuously
-        ++m_concurrentProc;
-        AstNodeStmt* const callp = lowerProcedureCall(*stmt.value, true);
-        --m_concurrentProc;
-        if (callp) {
-            AstAlways* const alwaysp
-                = new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, callp};
-            m_modp->addStmtsp(alwaysp);
-            m_concurrentCalls.insert(alwaysp);
-        }
+        emitConcurrentCall(stmt);
         return;
     }
     if (stmt.kind == Concurrent::GEN_FOR) {
@@ -3149,6 +3145,103 @@ static std::string weakLevels(const Expr& value) {
     return levels.find_first_not_of("HL") == std::string::npos ? levels : "";
 }
 
+//! Whether a statement reads the time, which has no events: a combinational block would run
+//! whenever it changes
+bool Lowering::readsTime(const Concurrent& stmt) const {
+    const std::function<bool(const ExprP&)> reads = [&](const ExprP& exprp) {
+        if (!exprp) return false;
+        if (exprp->kind == Expr::ATTR
+            && (exprp->text == "last_event" || exprp->text == "last_active")) {
+            return true;
+        }
+        if (exprp->kind == Expr::NAME && exprp->text == "now" && !m_scope.count("now")
+            && !m_subprograms.count("now")) {
+            return true;
+        }
+        return reads(exprp->a) || reads(exprp->b) || reads(exprp->c)
+               || std::any_of(exprp->args.begin(), exprp->args.end(), reads);
+    };
+    return reads(stmt.target) || reads(stmt.value) || reads(stmt.selector)
+           || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(),
+                          [&](const std::pair<ExprP, ExprP>& alt) {
+                              return reads(alt.first) || reads(alt.second);
+                          })
+           || std::any_of(stmt.choices.begin(), stmt.choices.end(),
+                          [&](const std::pair<std::vector<ExprP>, ExprP>& choice) {
+                              return reads(choice.second);
+                          });
+}
+
+//! Whether the condition of an assertion or the selector of an assignment tests an event
+bool Lowering::hasEvent(const Concurrent& stmt) const {
+    return (stmt.kind == Concurrent::ASSERT && containsEdgeCall(*stmt.target, true))
+           || (stmt.selector && containsEdgeCall(*stmt.selector, true));
+}
+
+//! Lower a concurrent assignment or assertion as the process it stands for, which runs on each
+//! event of what it reads (IEEE 1076-2008 11.5, 11.6)
+void Lowering::emitAsProcess(const Concurrent& conc) {
+    const auto clone = [](const ExprP& exprp) { return exprp ? cloneExpr(*exprp) : ExprP{}; };
+    const auto newAssign = [&](const ExprP& value) {
+        StmtP assignp = std::make_unique<Stmt>(Stmt::ASSIGN);
+        assignp->flp = conc.flp;
+        assignp->target = clone(conc.target);
+        assignp->value = clone(value);
+        return assignp;
+    };
+    StmtP stmtp;
+    if (conc.kind == Concurrent::ASSERT) {
+        stmtp = std::make_unique<Stmt>(Stmt::ASSERT);
+        stmtp->flp = conc.flp;
+        stmtp->value = clone(conc.target);
+        stmtp->message = clone(conc.value);
+        stmtp->severity = conc.severity;
+        stmtp->severityExpr = clone(conc.severityExpr);
+    } else if (conc.kind == Concurrent::COND_ASSIGN) {
+        stmtp = std::make_unique<Stmt>(Stmt::IF);
+        stmtp->flp = conc.flp;
+        for (std::size_t i = 0; i < conc.alternatives.size(); ++i) {
+            std::vector<StmtP> body;
+            body.push_back(newAssign(conc.alternatives[i].first));
+            body[0]->delays = cloneDelays(conc.delays, i, 1);
+            stmtp->branches.emplace_back(clone(conc.alternatives[i].second), std::move(body));
+        }
+    } else if (conc.kind == Concurrent::SEL_ASSIGN) {
+        stmtp = std::make_unique<Stmt>(Stmt::CASE);
+        stmtp->flp = conc.flp;
+        stmtp->selector = clone(conc.selector);
+        for (const auto& choice : conc.choices) {
+            std::vector<ExprP> choices;
+            for (const ExprP& choicep : choice.first) choices.push_back(clone(choicep));
+            std::vector<StmtP> body;
+            body.push_back(newAssign(choice.second));
+            stmtp->caseItems.emplace_back(std::move(choices), std::move(body));
+        }
+    } else {
+        stmtp = newAssign(conc.value);
+        stmtp->delays = cloneDelays(conc.delays);
+    }
+    Process process;
+    process.flp = conc.flp;
+    process.hasSensitivity = true;
+    process.sensitivityAll = !hasEvent(conc);
+    if (!process.sensitivityAll) {
+        // Only a process with a sensitivity list can tell which of its signals has an event
+        std::set<std::string> names;
+        for (const Expr* const exprp :
+             {conc.target.get(), conc.value.get(), conc.selector.get()}) {
+            if (exprp) collectExprNames(*exprp, names);
+        }
+        for (const auto& choice : conc.choices) collectExprNames(*choice.second, names);
+        for (const std::string& name : names) {
+            const AstVar* const varp = visibleVar(name);
+            if (varp && !m_variables.count(varp)) process.sensitivity.push_back(name);
+        }
+    }
+    process.body.push_back(std::move(stmtp));
+    lowerProcess(process);
+}
+
 void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     // The assignment body is a statement list, so an inlined function's array local can
     // be a real variable here; a failure leaves statements behind, so they are dropped
@@ -3165,6 +3258,10 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
             selfp->discardPendingStmts();
         }
     } const scope{this};
+    if (isDelayed(stmt.delays) || (readsTime(stmt) && !concHasEdge(stmt))) {
+        emitAsProcess(stmt);
+        return;
+    }
     if (stmt.kind == Concurrent::SEL_ASSIGN) {
         AstNodeStmt* const casep = lowerSelected(stmt);
         if (!casep) return;
@@ -3192,8 +3289,7 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     if (!lhsp) return;
     // A bare `x <= unaffected;` never assigns x. The target is lowered first, so its name
     // is still checked.
-    if (stmt.kind == Concurrent::ASSIGN && stmt.waveform.empty()
-        && stmt.value->kind == Expr::UNAFFECTED) {
+    if (stmt.kind == Concurrent::ASSIGN && stmt.value->kind == Expr::UNAFFECTED) {
         lhsp->deleteTree();
         return;
     }
@@ -3201,11 +3297,6 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     // A whole null array is a no-op, and a zero-width assignment fails in V3Width
     if (ltype.isVector() && ltype.width == 0) {
         lhsp->deleteTree();
-        return;
-    }
-    if (std::any_of(stmt.alternativeDelays.begin(), stmt.alternativeDelays.end(),
-                    [&](const ExprP& delayp) { return delayp && !staticZeroDelay(delayp); })) {
-        emitDelayedConditional(stmt, ltype, lhsp);
         return;
     }
     if (stmt.kind == Concurrent::COND_ASSIGN && concHasEdge(stmt)) {
@@ -3235,28 +3326,6 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     }
     if (!rhsp) {
         lhsp->deleteTree();
-        return;
-    }
-    if (!stmt.waveform.empty()) {
-        emitConcurrentWaveform(stmt, ltype, lhsp, rhsp);
-        return;
-    }
-    if (stmt.delay && !staticZeroDelay(stmt.delay)) {
-        if (concurrentRunsOnce(stmt)) {
-            emitDelayedOnce(stmt, ltype, lhsp, rhsp);
-            return;
-        }
-        // A concurrent assignment delays each change of its value, which is the inertial
-        // delay a Verilog continuous assignment has (IEEE 1076-2008 10.5.2.1)
-        AstNodeStmt* const delayp = lowerDelay(*stmt.delay, stmt.flp);
-        if (!delayp) {
-            lhsp->deleteTree();
-            rhsp->deleteTree();
-            return;
-        }
-        m_modp->addStmtsp(
-            new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr,
-                          takePendingFor(new AstAssignW{stmt.flp, lhsp, rhsp, delayp})});
         return;
     }
     AstAssignW* const assignp = new AstAssignW{stmt.flp, lhsp, rhsp};
@@ -3313,280 +3382,6 @@ void Lowering::emitClockedConcurrentAssign(const Concurrent& stmt, const VType& 
     m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::ALWAYS, new AstSenTree{stmt.flp, itemsp},
                                     takePendingFor(bodyp)});
     lhsp->deleteTree();
-}
-
-//! A conditional assignment with `after` delays: a process keeps the pending transaction
-//! of the inertial delay model (IEEE 1076-2008 10.5.2.2)
-void Lowering::emitDelayedConditional(const Concurrent& stmt, const VType& ltype,
-                                      AstNodeExpr* lhsp) {
-    FileLine* const flp = stmt.flp;
-    const std::string prefix = "__Vafter_" + std::to_string(++m_loopSeq) + "__";
-    const VType time = timeType(flp);
-    AstNodeDType* const bitp = findBasic(flp, VBasicDTypeKwd::LOGIC);
-    AstNodeDType* const countp = findBasic(flp, VBasicDTypeKwd::UINT32);
-    AstNodeDType* const valueDtp
-        = ltype.dtp ? ltype.dtp : findVectorWidth(flp, ltype.kwd, ltype.signing, ltype.width);
-    const auto newVar = [&](const char* name, AstNodeDType* dtp) {
-        AstVar* const varp = new AstVar{flp, VVarType::VAR, prefix + name, dtp};
-        m_modp->addStmtsp(varp);
-        return varp;
-    };
-    AstVar* const nextp = newVar("next", valueDtp);
-    AstVar* const valuep = newVar("value", valueDtp);
-    AstVar* const duep = newVar("due", time.dtp);
-    AstVar* const pendingp = newVar("pending", bitp);
-    AstVar* const seqp = newVar("seq", countp);
-    AstVar* const wakep = newVar("wake", countp);
-    const auto read = [&](AstVar* varp) { return new AstVarRef{flp, varp, VAccess::READ}; };
-    const auto write = [&](AstVar* varp) { return new AstVarRef{flp, varp, VAccess::WRITE}; };
-    const auto bit = [&](AstNodeExpr* exprp) {
-        exprp->dtypep(bitp);
-        return exprp;
-    };
-    const auto add = [](AstNodeStmt*& listp, AstNodeStmt* nodep) {
-        listp = listp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(listp, nodep) : nodep;
-    };
-
-    m_edges.clear();
-    const std::vector<bool> dead = maybeDead(conditionsOf(stmt.alternatives));
-    AstNodeStmt* armsp = nullptr;
-    bool ok = true;
-    for (size_t i = stmt.alternatives.size(); ok && i-- > 0;) {
-        const auto& alt = stmt.alternatives[i];
-        const ExprP& delayp = stmt.alternativeDelays[i];
-        AstNodeStmt* thenp = nullptr;
-        if (alt.first->kind == Expr::UNAFFECTED) {
-            thenp = new AstComment{flp, "unaffected"};
-        } else {
-            AstNodeExpr* const exprp = lowerValue(*alt.first, ltype, "assignment value", dead[i]);
-            if (!exprp) {
-                ok = false;
-                break;
-            }
-            add(thenp, newVariableAssign(flp, write(nextp), exprp));
-            AstNodeStmt* waitp = nullptr;  // Null for no delay
-            AstNodeExpr* atp = makeNow(flp);
-            if (delayp && !staticZeroDelay(delayp)) {
-                waitp = lowerDelay(*delayp, flp);
-                AstNodeExpr* const delayFsp = lowerExpr(*delayp, &time);
-                if (!waitp || !delayFsp) {
-                    if (waitp) waitp->deleteTree();
-                    if (delayFsp) delayFsp->deleteTree();
-                    atp->deleteTree();
-                    thenp->deleteTree();
-                    ok = false;
-                    break;
-                }
-                atp = new AstAdd{flp, atp, resizeExpr(delayFsp, time, flp)};
-                atp->dtypep(time.dtp);
-            }
-            // A pending transaction with the same value, due no later, stays
-            AstNodeExpr* const samep
-                = ltype.kind == VType::REAL
-                      ? static_cast<AstNodeExpr*>(new AstEqD{flp, read(valuep), read(nextp)})
-                      : new AstEqCase{flp, read(valuep), read(nextp)};
-            AstNodeExpr* const soonerp = bit(new AstLte{flp, read(duep), atp->cloneTree(false)});
-            AstNodeExpr* const keepp
-                = bit(new AstAnd{flp, read(pendingp), bit(new AstAnd{flp, bit(samep), soonerp})});
-            AstNodeStmt* schedulep = newVariableAssign(flp, write(valuep), read(nextp));
-            add(schedulep, new AstAssign{flp, write(duep), atp});
-            add(schedulep, new AstAssign{flp, write(pendingp), bitConst(flp, '1')});
-            AstNodeExpr* const incp = new AstAdd{flp, read(seqp), makeIntConst(flp, 1)};
-            incp->dtypep(countp);
-            add(schedulep, new AstAssign{flp, write(seqp), incp});
-            if (waitp) {
-                // The same fork a delayed continuous assignment becomes: it drives when
-                // the delay expires, unless a newer transaction replaced this one
-                AstNodeStmt* drivep = new AstAssign{flp, write(wakep), read(seqp), waitp};
-                AstNodeStmt* maturep = new AstAssign{flp, lhsp->cloneTree(false), read(valuep)};
-                add(maturep, new AstAssign{flp, write(pendingp), bitConst(flp, '0')});
-                AstNodeExpr* const latestp = bit(new AstEq{flp, read(wakep), read(seqp)});
-                add(drivep,
-                    new AstIf{flp, bit(new AstAnd{flp, read(pendingp), latestp}), maturep});
-                AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
-                forkp->addForksp(new AstForkItem{flp, drivep});
-                add(schedulep, forkp);
-            } else {
-                // Without a delay it is a plain nonblocking assignment, one delta later
-                add(schedulep, new AstAssignDly{flp, lhsp->cloneTree(false), read(valuep)});
-                add(schedulep, new AstAssign{flp, write(pendingp), bitConst(flp, '0')});
-            }
-            add(thenp, new AstIf{flp, bit(new AstNot{flp, keepp}), schedulep});
-        }
-        if (!alt.second) {
-            if (armsp) armsp->deleteTree();
-            armsp = thenp;
-            continue;
-        }
-        AstNodeExpr* const condp = lowerCond(*alt.second);
-        if (!condp) {
-            thenp->deleteTree();
-            ok = false;
-            break;
-        }
-        armsp = new AstIf{flp, condp, thenp, armsp};
-    }
-    // The drive below reads a run-time index too late, and a clock edge is not a level
-    const bool refused = !m_edges.empty() || lhsp->exists([](const AstVarRef* refp) {
-        return refp->access().isReadOnly();
-    });
-    m_edges.clear();
-    if (ok && refused) {
-        unsupportedError(flp,
-                         "delay in a clocked or run-time indexed conditional signal assignment");
-    }
-    if (!ok || refused) {
-        if (armsp) armsp->deleteTree();
-        lhsp->deleteTree();
-        return;
-    }
-    armsp = takePendingFor(armsp);
-
-    // Evaluate at the start and on each event of what the statement reads, not of the
-    // temporaries it writes itself
-    std::set<const AstVar*> seen;
-    armsp->foreachAndNext([&](const AstAssign* assignp) {
-        assignp->lhsp()->foreach([&](const AstVarRef* refp) {
-            if (refp->access().isWriteOrRW()) seen.insert(refp->varp());
-        });
-    });
-    // The fork writes the target, which the statement may also read
-    lhsp->foreach([&](const AstVarRef* refp) { seen.erase(refp->varp()); });
-    AstSenItem* itemsp = nullptr;
-    armsp->foreachAndNext([&](const AstVarRef* refp) {
-        if (!refp->access().isReadOnly() || !seen.insert(refp->varp()).second) return;
-        AstSenItem* const itemp = new AstSenItem{flp, VEdgeType::ET_CHANGED, read(refp->varp())};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
-    });
-    AstNodeStmt* initp = new AstAssign{flp, write(pendingp), bitConst(flp, '0')};
-    add(initp, new AstAssign{flp, write(seqp), makeIntConst(flp, 0)});
-    m_modp->addStmtsp(new AstInitialStatic{flp, initp});
-    lhsp->deleteTree();
-    if (itemsp) {
-        add(armsp, new AstEventControl{flp, new AstSenTree{flp, itemsp}, nullptr});
-        m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, armsp});
-    } else {
-        m_modp->addStmtsp(new AstInitial{flp, armsp});
-    }
-}
-
-//! Whether a delayed concurrent assignment runs once: it reads no signal that could start it
-//! again, and its element times are static and do not decrease (IEEE 1076-2008 11.6)
-bool Lowering::concurrentRunsOnce(const Concurrent& stmt) {
-    std::set<std::string> names;
-    collectExprNames(*stmt.value, names);
-    for (const auto& element : stmt.waveform) collectExprNames(*element.first, names);
-    for (const std::string& name : names) {
-        if (m_scope.find(name) != m_scope.end()) return false;
-    }
-    int64_t previous = 0;
-    const auto timeOk = [&](const ExprP& delayp) {
-        int64_t fs = 0;
-        if (delayp && !staticIntFold(delayp, fs)) return false;
-        if (fs < previous) return false;
-        previous = fs;
-        return true;
-    };
-    return timeOk(stmt.delay)
-           && std::all_of(
-               stmt.waveform.begin(), stmt.waveform.end(),
-               [&](const std::pair<ExprP, ExprP>& element) { return timeOk(element.second); });
-}
-
-//! The target takes each element at its time after the start of simulation
-void Lowering::emitDelayedOnce(const Concurrent& stmt, const VType& ltype, AstNodeExpr* lhsp,
-                               AstNodeExpr* rhsp) {
-    AstNodeStmt* bodyp = nullptr;
-    int64_t now = 0;
-    const auto add = [&](const ExprP& delayp, AstNodeExpr* valuep) {
-        int64_t fs = 0;
-        if (delayp && !valueConforms(timeType(stmt.flp), *delayp, "delay")) {
-            valuep->deleteTree();
-            return false;
-        }
-        if (delayp) staticIntFold(delayp, fs);
-        if (fs > now) {
-            Expr step{Expr::PHYS_LIT};  // Without a unit it counts femtoseconds
-            step.flp = stmt.flp;
-            step.realValue = static_cast<double>(fs - now);
-            AstNodeStmt* const delaystmtp = lowerDelay(step, stmt.flp);
-            if (!delaystmtp) {
-                valuep->deleteTree();
-                return false;
-            }
-            bodyp = bodyp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, delaystmtp)
-                          : delaystmtp;
-            now = fs;
-        }
-        AstNodeStmt* const assignp = new AstAssign{stmt.flp, lhsp->cloneTree(false), valuep};
-        bodyp = bodyp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, assignp) : assignp;
-        return true;
-    };
-    bool ok = add(stmt.delay, rhsp);
-    for (const auto& element : stmt.waveform) {
-        if (!ok) break;
-        AstNodeExpr* const elementp = lowerValue(*element.first, ltype, "assignment value");
-        ok = elementp && add(element.second, elementp);
-    }
-    lhsp->deleteTree();
-    if (!ok) {
-        if (bodyp) bodyp->deleteTree();
-        return;
-    }
-    m_modp->addStmtsp(new AstInitial{stmt.flp, takePendingFor(bodyp)});
-}
-
-void Lowering::emitConcurrentWaveform(const Concurrent& stmt, const VType& ltype,
-                                      AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
-    int64_t previous = 0;
-    if (stmt.delay) evalInt(*stmt.delay, previous);
-    for (const auto& element : stmt.waveform) {
-        int64_t fs = 0;
-        if (element.second && !evalInt(*element.second, fs)) break;
-        if (fs <= previous) {
-            element.first->flp->v3error("VHDL: waveform element is not later than the one before "
-                                        "it (IEEE 1076-2008 10.5.2.2).");
-            lhsp->deleteTree();
-            rhsp->deleteTree();
-            return;
-        }
-        previous = fs;
-    }
-    if (concurrentRunsOnce(stmt)) {
-        emitDelayedOnce(stmt, ltype, lhsp, rhsp);
-        return;
-    }
-    // A waveform list repeats: each element after the first waits its own delay, and
-    // the last element's delay closes the period (IEEE 1076-2008 11.6)
-    AstNodeStmt* bodyp = new AstAssign{stmt.flp, lhsp, rhsp};
-    const Expr* lastDelayp = stmt.delay.get();
-    for (const auto& element : stmt.waveform) {
-        if (element.second) {
-            AstNodeStmt* const delayp = lowerDelay(*element.second, stmt.flp);
-            if (!delayp) {
-                bodyp->deleteTree();
-                return;
-            }
-            bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, delayp);
-            lastDelayp = element.second.get();
-        }
-        AstNodeExpr* const elementp = lowerValue(*element.first, ltype, "assignment value");
-        if (!elementp) {
-            bodyp->deleteTree();
-            return;
-        }
-        bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-            bodyp, new AstAssign{stmt.flp, lhsp->cloneTree(false), elementp});
-    }
-    if (lastDelayp) {
-        AstNodeStmt* const delayp = lowerDelay(*lastDelayp, stmt.flp);
-        if (!delayp) {
-            bodyp->deleteTree();
-            return;
-        }
-        bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, delayp);
-    }
-    m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::ALWAYS, nullptr, takePendingFor(bodyp)});
 }
 
 //######################################################################

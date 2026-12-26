@@ -63,24 +63,25 @@ void Lowering::lowerProcess(const Process& process) {
         }
         ~VarValsScope() { vals.clear(); }
     } varValsScope{m_varVals};
-    if (!process.hasSensitivity) {
-        lowerWaitProcess(process);
-        return;
-    }
     // The process declarative part declares variables that hide module-level names
     LocalPart part{*this};
     emitProcessDecls(part, process);
+    TimedStmts timed;
+    if (process.hasSensitivity) findTimedStmts(process.body, timed);
+    if (!process.hasSensitivity || process.equivalent || timed.delays) {
+        lowerWaitProcess(process);
+        return;
+    }
     std::vector<AstVar*> sensVars;
     if (!resolveProcessSensitivity(process, sensVars)) return;
     // A process runs on every event of its sensitivity list, so an edge call must not
     // become a constant. A whole-signal edge is the signal's level when it is the only
     // sensitivity; a signal-element event and multi-sensitivity edges compare with the
     // previous value, which needs the previous-value variables maintained below.
-    const bool hasEdges = stmtsContainEdge(process.body);
     std::size_t sensCount = sensVars.size() + process.sensitivityElems.size();
     for (const std::string& name : process.sensitivity) sensCount += isPartAlias(name);
-    m_edgeAsLevel = hasEdges && sensCount == 1;
-    m_edgeAsPrev = hasEdges && sensCount > 1;
+    m_edgeAsLevel = sensCount == 1;
+    m_edgeAsPrev = !m_edgeAsLevel;  // A process(all) may be sensitive to any number of signals
     if (lowerFlopIdiom(process)) { return; }
 
     m_edges.clear();
@@ -158,12 +159,6 @@ void Lowering::lowerProcess(const Process& process) {
 }
 
 bool Lowering::resolveProcessSensitivity(const Process& process, std::vector<AstVar*>& sensVars) {
-    // process(all) is sensitive to every signal it reads, including any clock, so
-    // a clock edge in the body cannot become an edge-triggered always block
-    if (process.sensitivityAll && stmtsContainEdge(process.body)) {
-        unsupportedError(process.flp, "clock edge in a process(all)");
-        return false;
-    }
     for (const std::string& name : process.sensitivity) {
         if (isPartAlias(name)) continue;  // Its item is the part, as of an element
         Expr nameExpr{Expr::NAME};
@@ -189,9 +184,16 @@ std::vector<AstVar*> Lowering::bodySignals(AstNodeStmt* bodyp) const {
             if (refp->access().isWriteOrRW()) seen.insert(refp->varp());
         });
     });
+    // The time of a delayed assignment starts nothing
+    std::unordered_set<const AstVarRef*> timeps;
+    bodyp->foreachAndNext([&](AstAssignDly* assignp) {
+        if (!assignp->timingControlp()) return;
+        assignp->timingControlp()->foreach([&](AstVarRef* refp) { timeps.insert(refp); });
+    });
     std::vector<AstVar*> signals;
     bodyp->foreachAndNext([&](AstVarRef* refp) {
         if (!refp->access().isReadOrRW() || m_variables.count(refp->varp())) return;
+        if (timeps.count(refp)) return;
         if (seen.insert(refp->varp()).second) signals.push_back(refp->varp());
     });
     return signals;
@@ -233,7 +235,8 @@ bool Lowering::buildProcessSensitivity(const Process& process,
             sensBad = true;
             break;
         }
-        AstNodeExpr* const exprp = lowerDesignator(*elemp, false);
+        AstNodeExpr* const exprp = elemp->kind == Expr::ATTR ? lowerExpr(*elemp, nullptr)
+                                                             : lowerDesignator(*elemp, false);
         if (!exprp) {
             sensBad = true;
             break;
@@ -258,6 +261,27 @@ bool Lowering::buildProcessSensitivity(const Process& process,
     return true;
 }
 
+//! The clock of `rising_edge(clk)` or `clk'event and clk = '1'`, null for anything else
+static const Expr* clockEdge(const Expr& expr, bool& rising) {
+    if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME && expr.args.size() == 1
+        && expr.args[0] && expr.args[0]->kind == Expr::NAME) {
+        rising = expr.a->text == "rising_edge";
+        return rising || expr.a->text == "falling_edge" ? expr.args[0].get() : nullptr;
+    }
+    if (expr.kind != Expr::BINARY || expr.text != "and") return nullptr;
+    const bool eventFirst = expr.a->kind == Expr::ATTR;
+    const Expr& event = eventFirst ? *expr.a : *expr.b;
+    const Expr& level = eventFirst ? *expr.b : *expr.a;
+    if (event.kind != Expr::ATTR || event.text != "event" || event.a->kind != Expr::NAME
+        || level.kind != Expr::BINARY || level.text != "=" || level.a->kind != Expr::NAME
+        || level.a->text != event.a->text || level.b->kind != Expr::CHAR_LIT
+        || (level.b->charValue != '0' && level.b->charValue != '1')) {
+        return nullptr;
+    }
+    rising = level.b->charValue == '1';
+    return event.a.get();
+}
+
 //! The asynchronous-reset flip-flop idiom a process writes:
 //! `if rst = <active> then <reset values> elsif rising_edge(clk) then <clocked> end if`.
 //! Emitting it as an edge-triggered always puts the clock in the block's sensitivity,
@@ -272,14 +296,11 @@ bool Lowering::lowerFlopIdiom(const Process& process) {
         return exprp;
     };
     const Expr* const testp = unwrap(ifStmt.branches[0].first.get());  // `rst = '0'`
-    const Expr* const edgep = unwrap(ifStmt.branches[1].first.get());  // `rising_edge(clk)`
+    const Expr* const edgep = unwrap(ifStmt.branches[1].first.get());  // See clockEdge
     if (!testp || !edgep) return false;
-    if (edgep->kind != Expr::INDEX || !edgep->a || edgep->a->kind != Expr::NAME
-        || edgep->args.size() != 1 || !edgep->args[0] || edgep->args[0]->kind != Expr::NAME) {
-        return false;
-    }
-    const bool rising = edgep->a->text == "rising_edge";
-    if (!rising && edgep->a->text != "falling_edge") return false;
+    bool rising = false;
+    const Expr* const clockp = clockEdge(*edgep, rising);
+    if (!clockp) return false;
     if (testp->kind != Expr::BINARY || (testp->text != "=" && testp->text != "/=") || !testp->a
         || !testp->b) {
         return false;
@@ -301,7 +322,7 @@ bool Lowering::lowerFlopIdiom(const Process& process) {
     // The process must be sensitive to exactly the reset and the clock, so that those two
     // edges are all it can be woken by
     const std::string& resetName = namep->text;
-    const std::string& clockName = edgep->args[0]->text;
+    const std::string& clockName = clockp->text;
     if (process.sensitivity.size() != 2 || resetName == clockName
         || std::find(process.sensitivity.begin(), process.sensitivity.end(), resetName)
                == process.sensitivity.end()
@@ -317,7 +338,7 @@ bool Lowering::lowerFlopIdiom(const Process& process) {
     Expr clockNameExpr{Expr::NAME};
     clockNameExpr.flp = process.flp;
     clockNameExpr.text = clockName;
-    clockNameExpr.spelling = edgep->args[0]->spelling;
+    clockNameExpr.spelling = clockp->spelling;
     AstVar* const clockVarp = lookupVar(clockNameExpr);
     if (!resetVarp || !clockVarp) return false;
     // `rst = '0'` and `rst /= '1'` test the active level, `rst = '1'` and `rst /= '0'` the
@@ -463,6 +484,605 @@ bool Lowering::reserveName(const std::string& folded, const std::string& spellin
         return false;
     }
     return true;
+}
+
+//######################################################################
+// Delayed signal assignments
+//
+// A driver keeps its pending transactions in a queue (IEEE 1076-2008 14.7.2), as only their
+// times and values tell which of them a later assignment deletes. Each transaction has a fork
+// that waits for its time and then drives the signal with what is due.
+
+//! Lower an assignment with a delay. Each AstAssignDly it becomes has the number of femtoseconds
+//! as its delay, for lowerDrivers.
+AstNodeStmt* Lowering::lowerDelayedAssign(const Stmt& stmt) {
+    if (!m_seqWait) stmt.flp->v3fatalSrc("findTimedStmts missed a delayed assignment");
+    const DelayClause& delays = stmt.delays;
+    const auto newAssign = [&](const Expr& value) {
+        StmtP assignp = std::make_unique<Stmt>(Stmt::ASSIGN);
+        assignp->flp = stmt.flp;
+        assignp->target = cloneExpr(*stmt.target);
+        assignp->value = cloneExpr(value);
+        return assignp;
+    };
+    const Waveform& waveform = delays.waveforms[0];
+    const VType time = timeType(stmt.flp);
+    int64_t reject = 0;
+    if (delays.reject && !valueConforms(time, *delays.reject, "pulse rejection limit")) {
+        return nullptr;
+    }
+    int64_t previous = 0;  // Time of the element before, while the times are static
+    bool timesStatic = !waveform.after || evalInt(*waveform.after, previous);
+    if (delays.reject && timesStatic && !m_maybeDead && evalInt(*delays.reject, reject)
+        && (reject < 0 || reject > previous)) {
+        delays.reject->flp->v3error("VHDL: pulse rejection limit is negative or longer than the "
+                                    "delay (IEEE 1076-2008 10.5.2.1).");
+        return nullptr;
+    }
+    AstNodeStmt* stmtsp = nullptr;
+    const auto add = [&](const Expr& value, const Expr* afterp, bool first) {
+        int64_t fs = 0;
+        const bool isStatic = !afterp || evalInt(*afterp, fs);
+        if (!first && timesStatic && isStatic && !m_maybeDead && fs <= previous) {
+            value.flp->v3error("VHDL: waveform element is not later than the one before it "
+                               "(IEEE 1076-2008 10.5.2.2).");
+            return false;
+        }
+        previous = fs;
+        timesStatic = isStatic;
+        AstNodeStmt* const assignsp = takePendingFor(lowerAssign(*newAssign(value), false));
+        if (!assignsp) return true;
+        stmtsp = AstNode::addNextNull(stmtsp, assignsp);
+        if (first && isStatic && fs == 0) return true;  // Due in the next delta
+        if (afterp && !valueConforms(time, *afterp, "delay")) return false;
+        AstNodeExpr* const countp
+            = isStatic ? makeTimeConst(stmt.flp, fs) : lowerExpr(*afterp, &time);
+        if (!countp) return false;
+        AstDelay* const delayp
+            = new AstDelay{stmt.flp, isStatic ? countp : resizeExpr(countp, time, stmt.flp),
+                           /*isCycleDelay:*/ !first};
+        checkDelay(delayp->lhsp(), "10.5.2.2");
+        if (first && (delays.transport || delays.reject)) {
+            // `transport` keeps every earlier transaction, as a limit of zero does
+            AstNodeExpr* const limitp
+                = delays.transport ? makeTimeConst(stmt.flp, 0) : lowerExpr(*delays.reject, &time);
+            if (!limitp) {
+                delayp->deleteTree();
+                return false;
+            }
+            delayp->rhsp(resizeExpr(limitp, time, stmt.flp));
+        }
+        if (AstNodeStmt* const pendingp = takePendingStmts()) {
+            // Temporaries of the times
+            stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, stmtsp);
+        }
+        assignsp->foreachAndNext(
+            [&](AstAssignDly* assignp) { assignp->timingControlp(delayp->cloneTree(false)); });
+        VL_DO_DANGLING(delayp->deleteTree(), delayp);
+        return true;
+    };
+    bool ok = add(*stmt.value, waveform.after.get(), true);
+    for (const auto& element : waveform.more) {
+        ok = ok && add(*element.first, element.second.get(), false);
+    }
+    if (!ok && stmtsp) VL_DO_CLEAR(stmtsp->deleteTree(), stmtsp = nullptr);
+    return stmtsp;
+}
+
+//! The assignments of a process to a signal that some of them assign with a delay
+struct Lowering::DelayedDriver final {
+    std::vector<AstAssignDly*> assignps;  // In source order
+    std::vector<std::pair<int, int>> parts;  // Least significant bit and width driven by each
+    bool delayed = false;  // One has a delay
+    bool highZ = false;  // One drives a 'Z'
+};
+
+//! Give each signal that a process assigns with a delay its pending transactions. Returns the
+//! statements that the process starts with.
+AstNodeStmt* Lowering::lowerDrivers(AstNode* processp) {
+    packRealTargets(processp, *m_designp);
+    std::map<AstVar*, DelayedDriver, AstVarLess> drivers;
+    processp->foreach([&](AstAssignDly* assignp) {
+        AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
+        if (!refp) {
+            if (assignp->timingControlp()) {
+                unsupportedError(assignp->fileline(), "delayed assignment to this target");
+            }
+            return;
+        }
+        if (m_variables.count(refp->varp())) return;
+        DelayedDriver& driver = drivers[refp->varp()];
+        driver.assignps.push_back(assignp);
+        int lsb = 0;
+        int width = 0;
+        selectedBits(refp, lsb, width);
+        driver.parts.emplace_back(lsb, width);
+        driver.delayed = driver.delayed || assignp->timingControlp();
+        driver.highZ = driver.highZ || astHasZ(assignp->rhsp());
+    });
+    AstNodeStmt* initsp = nullptr;
+    for (auto& entry : drivers) {
+        if (entry.second.delayed) {
+            initsp = AstNode::addNextNull(initsp, lowerDriver(entry.first, entry.second));
+        }
+    }
+    return initsp;
+}
+
+//! Whether a type has a scalar of several bits, such as an integer
+static bool hasWideScalar(const VType& type) {
+    if (type.kind == VType::RECORD) {
+        const std::vector<VField>& fields = type.fields.data();
+        return std::any_of(fields.begin(), fields.end(),
+                           [](const VField& field) { return hasWideScalar(*field.type); });
+    }
+    if (type.typeName == "character") return true;
+    if (type.isVector()) return type.elemp && hasWideScalar(*type.elemp);
+    return type.width > 1;
+}
+
+//! Narrow a type to its element or field that has all the given bits, as deep as there is one.
+//! Returns where they start in it.
+static int narrowType(VType& type, int lsb, int width) {
+    while (true) {
+        VType part;
+        if (type.kind == VType::RECORD) {
+            for (const VField& field : type.fields.data()) {
+                if (lsb < field.offset || lsb + width > field.offset + field.type->width) continue;
+                part = *field.type;
+                lsb -= field.offset;
+                break;
+            }
+        } else if (type.kind == VType::ARRAY && type.elemp
+                   && lsb / type.elemWidth == (lsb + width - 1) / type.elemWidth) {
+            part = *type.elemp;
+            lsb %= type.elemWidth;
+        }
+        if (!part.dtp || !hasWideScalar(part)) return lsb;
+        type = part;
+    }
+}
+
+//! Clear all bits of each scalar that has a clear bit in `varp`, which has the layout of the
+//! type from the bit `lsbp` up
+AstNodeStmt* Lowering::joinScalars(AstVar* varp, const VType& type, AstNodeExpr* lsbp) {
+    FileLine* const flp = lsbp->fileline();
+    if (!hasWideScalar(type)) {
+        lsbp->deleteTree();
+        return nullptr;
+    }
+    const VType index = intType(flp);
+    const auto offset = [&](AstNodeExpr* byp) {
+        AstNodeExpr* const sump = new AstAdd{flp, lsbp->cloneTree(false), byp};
+        sump->dtypep(index.dtp);
+        return sump;
+    };
+    AstNodeStmt* stmtsp = nullptr;
+    if (type.kind == VType::RECORD) {
+        for (const VField& field : type.fields.data()) {
+            stmtsp = AstNode::addNextNull(
+                stmtsp, joinScalars(varp, *field.type, offset(makeIntConst(flp, field.offset))));
+        }
+        lsbp->deleteTree();
+        return stmtsp;
+    }
+    if (type.isVector() && type.typeName != "character") {
+        AstVar* const stepp
+            = newProcessVar(flp, "__Vdrv_" + std::to_string(++m_loopSeq) + "__element", index.dtp);
+        const auto step = [&]() { return new AstVarRef{flp, stepp, VAccess::READ}; };
+        AstNodeExpr* const inRangep = new AstLtS{flp, step(), makeIntConst(flp, type.width)};
+        inRangep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(new AstLoopTest{flp, loopp, inRangep});
+        loopp->addStmtsp(joinScalars(varp, *type.elemp, offset(step())));
+        AstNodeExpr* const nextp = new AstAdd{flp, step(), makeIntConst(flp, type.elemWidth)};
+        nextp->dtypep(index.dtp);
+        loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, stepp, VAccess::WRITE}, nextp});
+        lsbp->deleteTree();
+        return AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+            new AstAssign{flp, new AstVarRef{flp, stepp, VAccess::WRITE}, makeIntConst(flp, 0)},
+            loopp);
+    }
+    AstNodeDType* const dtp
+        = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, type.width);
+    const auto scalar = [&](VAccess access) {
+        AstSel* const selp = new AstSel{flp, new AstVarRef{flp, varp, access},
+                                        lsbp->cloneTree(false), type.width};
+        selp->dtypep(dtp);
+        return selp;
+    };
+    AstNodeExpr* const allp = new AstRedAnd{flp, scalar(VAccess::READ)};
+    allp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    AstNodeExpr* const joinedp = new AstReplicate{flp, allp, static_cast<uint32_t>(type.width)};
+    joinedp->dtypep(dtp);
+    AstNodeStmt* const joinp = new AstAssign{flp, scalar(VAccess::WRITE), joinedp};
+    VL_DO_DANGLING(lsbp->deleteTree(), lsbp);
+    return joinp;
+}
+
+//! Lower the assignments of a process to one signal. Each puts a request into a queue, and a fork
+//! of the process, a delta later, applies the requests in order: this code is there once, and an
+//! assignment may be in the process many times, as a loop is unrolled.
+AstNodeStmt* Lowering::lowerDriver(AstVar* varp, DelayedDriver& driver) {
+    FileLine* const flp = driver.assignps.front()->fileline();
+    const bool real = varp->dtypep()->isDouble();
+    const VType time = timeType(flp);
+    // The parts of the signal that the process drives, without overlaps
+    std::sort(driver.parts.begin(), driver.parts.end());
+    std::vector<std::pair<int, int>> parts;
+    for (const auto& next : driver.parts) {
+        if (!parts.empty() && next.first <= parts.back().first + parts.back().second) {
+            parts.back().second
+                = std::max(parts.back().second, next.first + next.second - parts.back().first);
+        } else {
+            parts.push_back(next);
+        }
+    }
+    // The smallest part of the signal that has all of them and whole scalars. The variables of
+    // the driver hold this one.
+    const auto typeIt = m_designp->signalTypes.find(varp);
+    VType type
+        = typeIt != m_designp->signalTypes.end() ? *typeIt->second : typeOfDType(varp->dtypep());
+    int origin = parts.front().first;
+    int width = parts.back().first + parts.back().second - origin;
+    if (hasWideScalar(type)) {
+        origin -= narrowType(type, origin, width);
+        width = type.width;
+    }
+    const auto bitsOf = [&](int bits) {
+        return findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, bits);
+    };
+    AstNodeDType* const bitp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    AstNodeDType* const bitsp = bitsOf(width);
+    // A request, from the least significant bit up: the value, which of its bits are 'Z' if any
+    // ever is, the bits it assigns and its time, which make a transaction, and then the pulse
+    // rejection limit, whether it only follows the element before it in the waveform, and
+    // whether it has no delay
+    const int maskLsb = driver.highZ ? 2 * width : width;
+    const int timeLsb = maskLsb + width;
+    const int limitLsb = timeLsb + time.width;
+    const int appendBit = limitLsb + time.width;
+    const int directBit = appendBit + 1;
+    AstNodeDType* const entryDtp = bitsOf(limitLsb);
+    AstNodeDType* const requestDtp = bitsOf(directBit + 1);
+
+    const std::string prefix = "__Vdrv_" + std::to_string(++m_loopSeq) + "__";
+    const auto newVar = [&](const char* name, AstNodeDType* dtp) {
+        return newProcessVar(flp, prefix + name, dtp);
+    };
+    const auto newQueue = [&](const char* name, AstNodeDType* dtp) {
+        AstQueueDType* const queueDtp = new AstQueueDType{flp, dtp, nullptr};
+        m_rootp->typeTablep()->addTypesp(queueDtp);
+        return newVar(name, queueDtp);
+    };
+    // Of an assignment
+    AstVar* const requestsp = newQueue("requests", requestDtp);
+    AstVar* const requestp = newVar("request", requestDtp);
+    AstVar* const toggleVarp = newVar("toggle", findBasic(flp, VBasicDTypeKwd::BIT));
+    AstVar* const valuep = newVar("value", bitsp);
+    AstVar* const highZp = driver.highZ ? newVar("highz", bitsp) : nullptr;
+    AstVar* const maskp = newVar("mask", bitsp);
+    AstVar* const delayp = newVar("delay", time.dtp);
+    // Of the fork
+    AstVar* const pendingp = newQueue("pending", entryDtp);
+    AstVar* const takenp = newVar("taken", requestDtp);
+    AstVar* const entryp = newVar("entry", entryDtp);
+    AstVar* const indexp = newVar("index", intType(flp).dtp);
+    AstVar* const keepp = newVar("keep", bitsp);  // Bits of an old transaction that stay
+    AstVar* const runp = newVar("run", bitsp);  // Bits whose later transactions have the value
+    AstVar* const samep = newVar("same", bitsp);  // Bits of scalars that have the value
+    AstVar* const wakep = newVar("wake", time.dtp);  // The time a transaction waited for
+    AstVar* const drivenp = newVar("driven", bitsp);  // The current value of the driver
+    AstVar* const drivenZp = driver.highZ ? newVar("drivenz", bitsp) : nullptr;
+    m_designp->delayedValueps.insert(valuep);
+
+    const auto read = [&](AstVar* readp) { return new AstVarRef{flp, readp, VAccess::READ}; };
+    const auto write = [&](AstVar* writep) { return new AstVarRef{flp, writep, VAccess::WRITE}; };
+    const auto typed = [](AstNodeExpr* exprp, AstNodeDType* dtp) {
+        exprp->dtypep(dtp);
+        return exprp;
+    };
+    const auto bit = [&](AstNodeExpr* exprp) { return typed(exprp, bitp); };
+    const auto bits = [&](AstNodeExpr* exprp) { return typed(exprp, bitsp); };
+    const auto logicAnd
+        = [&](AstNodeExpr* lp, AstNodeExpr* rp) { return bits(new AstAnd{flp, lp, rp}); };
+    const auto logicOr
+        = [&](AstNodeExpr* lp, AstNodeExpr* rp) { return bits(new AstOr{flp, lp, rp}); };
+    const auto logicNot = [&](AstNodeExpr* exprp) { return bits(new AstNot{flp, exprp}); };
+    const auto fill = [&](int fillWidth, bool one) {
+        V3Number num{flp, fillWidth, 0};
+        if (one) num.setAllBits1();
+        return typed(new AstConst{flp, num}, bitsOf(fillWidth));
+    };
+    const auto assign = [&](AstVar* writep, AstNodeExpr* rhsp) {
+        return new AstAssign{flp, write(writep), rhsp};
+    };
+    const auto add = [](AstNodeStmt*& listp, AstNodeStmt* nodep) {
+        listp = AstNode::addNextNull(listp, nodep);
+    };
+    const auto method = [&](AstVar* queuep, VCMethod name, AstVar* argp) {
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, write(queuep), name, argp ? read(argp) : nullptr};
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    };
+    const auto size = [&](AstVar* queuep) {
+        return typed(new AstCMethodHard{flp, read(queuep), VCMethod::DYN_SIZE}, intType(flp).dtp);
+    };
+    const auto part = [&](AstVar* fromp, int lsb, AstNodeDType* dtp) {
+        return typed(new AstSel{flp, read(fromp), lsb, dtp->width()}, dtp);
+    };
+    const auto step = [&](int by) {
+        return assign(
+            indexp, typed(new AstAdd{flp, read(indexp), makeIntConst(flp, by)}, intType(flp).dtp));
+    };
+    const auto load
+        = [&]() { return assign(entryp, new AstQueueSel{flp, read(pendingp), read(indexp)}); };
+    const auto newLoop = [&](AstNodeExpr* condp) {
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(new AstLoopTest{flp, loopp, bit(condp)});
+        return loopp;
+    };
+    const auto select = [&](AstNodeExpr* fromp, int lsb, int selWidth) -> AstNodeExpr* {
+        if (fromp->width() == selWidth) return fromp;
+        return typed(new AstSel{flp, fromp, lsb, selWidth}, bitsOf(selWidth));
+    };
+    // Give the driver some bits of a transaction
+    const auto merge = [&](AstVar* fromp) {
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstVar* const intop : {drivenp, drivenZp}) {
+            if (!intop) continue;
+            add(stmtsp,
+                assign(intop, logicOr(logicAnd(read(intop), logicNot(part(fromp, maskLsb, bitsp))),
+                                      logicAnd(part(fromp, intop == drivenp ? 0 : width, bitsp),
+                                               part(fromp, maskLsb, bitsp)))));
+        }
+        return stmtsp;
+    };
+
+    AstNodeExpr* waitp = nullptr;  // The delay of every assignment, if it is static and the same
+    bool sameWait = true;
+    for (AstAssignDly* const assignp : driver.assignps) {
+        AstDelay* const clausep = VN_AS(assignp->timingControlp(), Delay);
+        if (!clausep) continue;
+        AstNodeExpr* const countp = clausep->lhsp();
+        if (!VN_IS(countp, Const) || (waitp && !waitp->sameTree(countp))) sameWait = false;
+        if (!waitp) waitp = countp->cloneTree(false);
+    }
+
+    for (AstAssignDly* const assignp : driver.assignps) {
+        AstDelay* const clausep = assignp->timingControlp()
+                                      ? VN_AS(assignp->timingControlp()->unlinkFrBack(), Delay)
+                                      : nullptr;
+        const bool whole = VN_IS(assignp->lhsp(), VarRef);
+        AstNodeStmt* stmtsp = nullptr;
+        // Assign the same part of a variable of the driver
+        const auto set = [&](AstVar* intop, AstNodeExpr* rhsp) {
+            if (!whole) add(stmtsp, assign(intop, fill(width, false)));
+            AstNodeExpr* const lhsp = assignp->lhsp()->cloneTree(false);
+            AstVarRef* const refp = VN_AS(lhsp->baseFromp(true), VarRef);
+            refp->varp(intop);
+            refp->dtypep(bitsp);
+            if (origin) {
+                AstNodeExpr* const lsbp = VN_AS(refp->backp(), Sel)->lsbp();
+                AstConst* const constp = foldStatic(lsbp);
+                lsbp->replaceWith(makeIntConst(flp, static_cast<int>(constp->toUInt()) - origin));
+                VL_DO_DANGLING(lsbp->deleteTree(), lsbp);
+                VL_DO_DANGLING(constp->deleteTree(), constp);
+            }
+            if (!whole) lhsp->dtypeFrom(rhsp);
+            add(stmtsp, newVariableAssign(flp, lhsp, rhsp));
+        };
+        AstNodeExpr* rhsp = assignp->rhsp()->cloneTree(false);
+        if (highZp) {
+            AstNodeExpr* const rhsZp = highZMask(rhsp, {});
+            rhsZp->dtypep(bitsOf(rhsp->width()));
+            set(highZp, rhsZp);
+            clearHighZ(rhsp);
+        }
+        set(maskp, fill(rhsp->width(), true));
+        if (real) rhsp = bits(new AstRealToBits{flp, rhsp});
+        set(valuep, rhsp);
+
+        AstNodeExpr* const countp = clausep ? clausep->lhsp()->unlinkFrBack() : nullptr;
+        AstNodeExpr* limitp
+            = clausep && clausep->rhsp() ? clausep->rhsp()->unlinkFrBack() : nullptr;
+        if (countp) add(stmtsp, assign(delayp, countp->cloneTree(false)));
+        // An inertial delay rejects every pulse shorter than itself
+        if (!limitp && countp) limitp = read(delayp);
+        if (!limitp) limitp = makeTimeConst(flp, 0);
+        AstNodeExpr* packedp = read(valuep);
+        const auto pack = [&](AstNodeExpr* highp) {
+            const int packedWidth = highp->width() + packedp->width();
+            packedp = typed(new AstConcat{flp, highp, packedp}, bitsOf(packedWidth));
+        };
+        if (highZp) pack(read(highZp));
+        pack(read(maskp));
+        AstNodeExpr* const nowp = makeNow(flp);
+        pack(countp ? typed(new AstAdd{flp, nowp, read(delayp)}, time.dtp) : nowp);
+        pack(limitp);
+        pack(fill(1, clausep && clausep->isCycleDelay()));
+        AstNodeExpr* zerop = nullptr;  // Whether a run-time delay is zero, so due in a delta
+        if (countp && !VN_IS(countp, Const)) {
+            zerop = bit(new AstEq{flp, read(delayp), makeTimeConst(flp, 0)});
+        }
+        pack(zerop ? zerop->cloneTree(false) : fill(1, !countp));
+        add(stmtsp, assign(requestp, packedp));
+        add(stmtsp, method(requestsp, VCMethod::ARRAY_PUSH_BACK, requestp));
+        AstNodeExpr* const inversep
+            = typed(new AstNot{flp, read(toggleVarp)}, toggleVarp->dtypep());
+        add(stmtsp, new AstAssignDly{flp, write(toggleVarp), inversep});
+        assignp->addHereThisAsNext(stmtsp);
+        if (countp) {
+            if (zerop) {
+                assignp->replaceWith(new AstIf{flp, zerop, assignp->cloneTree(false)});
+            } else {
+                assignp->unlinkFrBack();
+            }
+            assignp->deleteTree();
+            countp->deleteTree();
+            clausep->deleteTree();
+        }
+    }
+
+    // Delete the transactions that a new one replaces (IEEE 1076-2008 10.5.2.2), from the last to
+    // the first. Those of one bit are in the order of their times.
+    const auto before = [&](AstNodeExpr* laterp) {
+        AstNodeExpr* timep = part(entryp, timeLsb, time.dtp);
+        if (laterp) timep = typed(new AstAdd{flp, timep, laterp}, time.dtp);
+        return bit(new AstLtS{flp, timep, part(takenp, timeLsb, time.dtp)});
+    };
+    AstNodeStmt* windowsp = assign(
+        samep, logicNot(bits(new AstXor{flp, part(entryp, 0, bitsp), part(takenp, 0, bitsp)})));
+    if (highZp) {
+        AstNodeExpr* const sameZp = logicNot(
+            bits(new AstXor{flp, part(entryp, width, bitsp), part(takenp, width, bitsp)}));
+        add(windowsp, assign(samep, logicAnd(read(samep), sameZp)));
+    }
+    add(windowsp, joinScalars(samep, type, makeIntConst(flp, 0)));
+    add(windowsp, assign(keepp, logicAnd(read(runp), read(samep))));
+    add(windowsp,
+        assign(runp, logicAnd(read(runp),
+                              logicOr(read(keepp), logicNot(part(entryp, maskLsb, bitsp))))));
+    AstNodeStmt* const limitedp = new AstIf{flp, before(part(takenp, limitLsb, time.dtp)),
+                                            assign(keepp, fill(width, true)), windowsp};
+    AstLoop* const deletep = newLoop(new AstGtS{flp, read(indexp), makeIntConst(flp, 0)});
+    deletep->addStmtsp(step(-1));
+    deletep->addStmtsp(load());
+    deletep->addStmtsp(
+        new AstIf{flp, before(nullptr), limitedp, assign(keepp, fill(width, false))});
+    deletep->addStmtsp(
+        assign(keepp, logicAnd(part(entryp, maskLsb, bitsp),
+                               logicOr(read(keepp), logicNot(part(takenp, maskLsb, bitsp))))));
+    AstNodeStmt* storep = new AstAssign{
+        flp, typed(new AstSel{flp, write(entryp), maskLsb, width}, bitsp), read(keepp)};
+    add(storep,
+        new AstAssign{flp, new AstQueueSel{flp, write(pendingp), read(indexp)}, read(entryp)});
+    deletep->addStmtsp(new AstIf{flp, bit(new AstRedOr{flp, read(keepp)}), storep,
+                                 method(pendingp, VCMethod::DYN_ERASE, indexp)});
+    AstNodeStmt* replacesp = assign(runp, part(takenp, maskLsb, bitsp));
+    add(replacesp, assign(indexp, size(pendingp)));
+    add(replacesp, deletep);
+
+    // Drive the signal with the transactions that are due. A time that is not a multiple of the
+    // time precision is due when its wait ends.
+    AstNodeStmt* maturesp = nullptr;
+    add(maturesp, assign(keepp, fill(width, false)));  // Bits that are due
+    add(maturesp, assign(indexp, makeIntConst(flp, 0)));
+    AstLoop* const maturep = newLoop(new AstLtS{flp, read(indexp), size(pendingp)});
+    maturep->addStmtsp(load());
+    AstNodeStmt* const duep = merge(entryp);
+    duep->addNext(assign(keepp, logicOr(read(keepp), part(entryp, maskLsb, bitsp))));
+    duep->addNext(method(pendingp, VCMethod::DYN_ERASE, indexp));
+    maturep->addStmtsp(new AstIf{
+        flp, bit(new AstLteS{flp, part(entryp, timeLsb, time.dtp), read(wakep)}), duep, step(1)});
+    add(maturesp, maturep);
+    AstNodeStmt* drivesp = nullptr;
+    for (const auto& range : parts) {
+        const bool whole = range.second == varp->width();
+        const auto ofDriver = [&](AstVar* fromp) {
+            return select(read(fromp), range.first - origin, range.second);
+        };
+        AstNodeExpr* rhsp = ofDriver(drivenp);
+        if (real) {
+            rhsp = typed(new AstBitsToRealD{flp, rhsp}, varp->dtypep());
+        } else if (driver.highZ) {
+            AstNodeDType* const dtp = rhsp->dtypep();
+            rhsp = typed(new AstBufIf1{flp, typed(new AstNot{flp, ofDriver(drivenZp)}, dtp), rhsp},
+                         dtp);
+        } else if (whole && VN_IS(varp->dtypep()->skipRefToEnump(), EnumDType)) {
+            rhsp = new AstCast{flp, rhsp, varp->dtypep()};
+        }
+        add(drivesp, new AstAssignDly{flp, select(write(varp), range.first, range.second), rhsp});
+    }
+    add(maturesp, new AstIf{flp, bit(new AstRedOr{flp, read(keepp)}), drivesp});
+    AstNodeExpr* countp = waitp;
+    if (!sameWait) {
+        VL_DO_DANGLING(waitp->deleteTree(), waitp);
+        countp = typed(new AstSub{flp, part(takenp, timeLsb, time.dtp), makeNow(flp)}, time.dtp);
+    }
+    AstNodeStmt* forkedsp = new AstAssign{flp, write(wakep), part(takenp, timeLsb, time.dtp),
+                                          makeDelay(flp, countp)};
+    add(forkedsp, maturesp);
+    AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
+    forkp->immediateStart(true);  // It takes the time of this transaction
+    forkp->addForksp(new AstForkItem{flp, forkedsp});
+    AstNodeStmt* latersp = assign(entryp, part(takenp, 0, entryDtp));
+    add(latersp, method(pendingp, VCMethod::ARRAY_PUSH_BACK, entryp));
+    add(latersp, forkp);
+
+    AstCMethodHard* const popp
+        = new AstCMethodHard{flp, write(requestsp), VCMethod::DYN_POP_FRONT};
+    popp->dtypep(requestDtp);
+    AstLoop* const applyp = newLoop(new AstLtS{flp, makeIntConst(flp, 0), size(requestsp)});
+    applyp->addStmtsp(assign(takenp, popp));
+    applyp->addStmtsp(new AstIf{flp, part(takenp, appendBit, bitp), nullptr, replacesp});
+    applyp->addStmtsp(new AstIf{flp, part(takenp, directBit, bitp), merge(takenp), latersp});
+    AstLoop* const foreverp = newLoop(fill(1, true));
+    foreverp->addStmtsp(new AstEventControl{
+        flp, new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_CHANGED, read(toggleVarp)}},
+        nullptr});
+    foreverp->addStmtsp(applyp);
+    AstFork* const workerp = new AstFork{flp, VJoinType::JOIN_NONE};
+    workerp->immediateStart(true);
+    workerp->addForksp(new AstForkItem{flp, foreverp});
+
+    AstNodeExpr* initialp = read(varp);
+    initialp = real ? bits(new AstRealToBits{flp, initialp}) : select(initialp, origin, width);
+    AstNodeStmt* initsp = assign(drivenp, initialp);
+    if (drivenZp) add(initsp, assign(drivenZp, fill(width, false)));
+    add(initsp, workerp);
+    return initsp;
+}
+
+//! What a concurrent procedure call runs again on: the signals in the actuals of its formals
+//! that it can read (IEEE 1076-2008 11.4). Null if there are none.
+AstSenItem* Lowering::callSensitivity(const Expr& call) {
+    const SubprogramRef* refp = nullptr;
+    const SubprogramDecl* const subp = resolveCall(call, false, &refp);
+    if (!subp) return nullptr;
+    const auto slots = formalSlots(*subp);
+    std::vector<AstNodeExpr*> signalps;
+    for (std::size_t i = 0; i < call.args.size(); ++i) {
+        const bool named = i < call.formalNames.size() && !call.formalNames[i].empty();
+        for (std::size_t slot = 0; slot < slots.size(); ++slot) {
+            if (named ? slots[slot].second != call.formalNames[i] : slot != i) continue;
+            if (slots[slot].first->mode != PortMode::OUT) addWaitSignals(*call.args[i], signalps);
+        }
+    }
+    AstSenItem* itemsp = nullptr;
+    for (AstNodeExpr* const signalp : signalps) {
+        itemsp = AstNode::addNextNull(itemsp,
+                                      new AstSenItem{call.flp, VEdgeType::ET_CHANGED, signalp});
+    }
+    return itemsp;
+}
+
+//! A concurrent procedure call. One that takes time is the process it stands for (IEEE
+//! 1076-2008 11.4); any other is one combinational process, so its locals are intermediates
+//! and the signal actuals are driven continuously.
+void Lowering::emitConcurrentCall(const Concurrent& stmt) {
+    Process process;
+    process.flp = stmt.flp;
+    StmtP callStmt = std::make_unique<Stmt>(Stmt::CALL);
+    callStmt->flp = stmt.flp;
+    callStmt->value = cloneExpr(*stmt.value);
+    process.body.push_back(std::move(callStmt));
+    TimedStmts timed;
+    findTimedStmts(process.body, timed);
+    if (timed.waits || timed.bareWait || timed.delays) {
+        process.hasSensitivity = true;
+        process.equivalent = true;
+        lowerProcess(process);
+        return;
+    }
+    ++m_concurrentProc;
+    AstNodeStmt* const callp = lowerProcedureCall(*stmt.value, true);
+    --m_concurrentProc;
+    if (!callp) return;
+    AstAlways* const alwaysp = new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, callp};
+    m_modp->addStmtsp(alwaysp);
+    m_concurrentCalls.insert(alwaysp);
 }
 
 //######################################################################

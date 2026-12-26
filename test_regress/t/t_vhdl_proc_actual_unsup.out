@@ -1,0 +1,4 @@
+%Error-UNSUPPORTED: t/t_vhdl_proc_actual_unsup.vhdl:25:18: Unsupported: VHDL 'open' as the actual of a subprogram parameter.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_proc_actual_unsup.vhdl:26:29: Unsupported: VHDL 'write' of a time in this unit.
+%Error: Exiting due to

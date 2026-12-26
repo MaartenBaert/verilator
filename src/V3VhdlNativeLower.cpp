@@ -40,6 +40,7 @@
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -195,6 +196,13 @@ bool physicalValue(const Design& design, const Expr& expr, int64_t& out) {
             expr.flp->v3error("Unknown VHDL physical unit: '" + expr.spelling + "'.");
             return false;
         }
+    }
+    // An integer literal stays exact, which a double does not beyond 2**53
+    const int64_t count = expr.intValue;
+    if (count > 0 && expr.realValue == static_cast<double>(count)
+        && count <= std::numeric_limits<int64_t>::max() / factor) {
+        out = count * factor;
+        return true;
     }
     out = std::llround(expr.realValue * static_cast<double>(factor));
     return true;

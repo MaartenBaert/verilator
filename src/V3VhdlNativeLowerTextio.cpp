@@ -142,6 +142,87 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     return false;
 }
 
+//! The text that std.textio writes for a time: a decimal number of the unit, with as many
+//! digits after the point as it needs (IEEE 1076-2008 16.4)
+AstNodeExpr* Lowering::timeText(FileLine* flp, AstNodeExpr* valuep, int64_t unit,
+                                const std::string& unitName) {
+    AstNodeDType* const timeDtp = timeType(flp).dtp;
+    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    const auto rest = [&](int64_t divisor) {
+        AstNodeExpr* const restp
+            = new AstModDivS{flp, valuep->cloneTree(false), makeTimeConst(flp, divisor)};
+        restp->dtypep(timeDtp);
+        return restp;
+    };
+    const auto isNegative = [&](AstNodeExpr* exprp) {
+        AstNodeExpr* const testp = new AstLtS{flp, exprp, makeTimeConst(flp, 0)};
+        testp->dtypep(bitDtp);
+        return testp;
+    };
+    const auto magnitude = [&](AstNodeExpr* exprp) {
+        AstNodeExpr* const negatedp = new AstNegate{flp, exprp->cloneTree(false)};
+        negatedp->dtypep(timeDtp);
+        AstNodeExpr* const absp
+            = new AstCond{flp, isNegative(exprp->cloneTree(false)), negatedp, exprp};
+        absp->dtypep(timeDtp);
+        return absp;
+    };
+    const auto divide = [&](AstNodeExpr* exprp, int64_t divisor) {
+        AstNodeExpr* const quotientp = new AstDivS{flp, exprp, makeTimeConst(flp, divisor)};
+        quotientp->dtypep(timeDtp);
+        return quotientp;
+    };
+    const auto choose = [&](AstNodeExpr* condp, AstNodeExpr* thenp, AstNodeExpr* elsep) {
+        AstCond* const chosenp = new AstCond{flp, condp, thenp, elsep};
+        chosenp->dtypeFrom(thenp);
+        return chosenp;
+    };
+    AstNodeExpr* textp = nullptr;
+    int digits = 0;
+    for (int64_t divisor = unit; divisor > 1; divisor /= 10) ++digits;
+    for (int64_t step = 1; step <= unit; step *= 10, --digits) {
+        const std::string fmt = digits ? "%s%0d.%0" + std::to_string(digits) + "d " : "%s%0d ";
+        AstNodeExpr* argsp = choose(isNegative(valuep->cloneTree(false)),
+                                    new AstConst{flp, AstConst::String{}, "-"},
+                                    new AstConst{flp, AstConst::String{}, ""});
+        argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(
+            argsp, magnitude(divide(valuep->cloneTree(false), unit)));
+        if (digits) {
+            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(
+                argsp, magnitude(divide(rest(unit), step)));
+        }
+        AstNodeExpr* const formatp = new AstSFormatF{flp, fmt + unitName, false, argsp};
+        if (!textp) {
+            textp = formatp;
+            continue;
+        }
+        AstNodeExpr* const exactp = new AstEq{flp, rest(step), makeTimeConst(flp, 0)};
+        exactp->dtypep(bitDtp);
+        textp = choose(exactp, formatp, textp);
+    }
+    VL_DO_DANGLING(valuep->deleteTree(), valuep);
+    return textp;
+}
+
+//! `write (line, time [, justified [, field [, unit]]])`; the unit is a nanosecond by default
+AstNodeExpr* Lowering::lowerTimeWrite(const Expr& call) {
+    FileLine* const flp = call.flp;
+    const VType type = timeType(flp);
+    std::string unitName = "ns";
+    int64_t unit = 1000000;
+    if (call.args.size() > 4) {
+        const Expr& unitExpr = *call.args[4];
+        // Minutes and hours have no decimal places
+        if (unitExpr.kind != Expr::NAME || !unitValue(unitExpr, unit) || unit % 60 == 0) {
+            unsupportedError(unitExpr.flp, "'write' of a time in this unit");
+            return nullptr;
+        }
+        unitName = unitExpr.text;
+    }
+    AstNodeExpr* const valuep = lowerExpr(*call.args[1], &type);
+    return valuep ? timeText(flp, valuep, unit, unitName) : nullptr;
+}
+
 bool Lowering::isTextioProcedure(const std::string& name) {
     static const std::set<std::string> names{"deallocate", "file_close", "file_open", "hread",
                                              "hwrite",     "owrite",     "read",      "readline",
@@ -209,7 +290,11 @@ AstNodeStmt* Lowering::lowerFileWrite(const Stmt& stmt, const Expr& call) {
 AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
                                       const std::string& conversion) {
     FileLine* const flp = stmt.flp;
-    if (call.args.size() < 2 || call.args.size() > 4) {
+    VType valueType;
+    const bool isTime = conversion.empty() && call.args.size() > 1
+                        && actualType(*call.args[1], valueType) && valueType.isPhysical()
+                        && valueType.literals.empty();
+    if (call.args.size() < 2 || call.args.size() > (isTime ? 5U : 4U)) {
         unsupportedError(flp, "'write' with this argument list");
         return nullptr;
     }
@@ -240,6 +325,18 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
         unsupportedError(flp, "'write' with a field width that is not a constant");
         argsp->deleteTree();
         return nullptr;
+    }
+    if (isTime) {
+        AstNodeExpr* const textp = lowerTimeWrite(call);
+        if (!textp) {
+            argsp->deleteTree();
+            return nullptr;
+        }
+        const std::string width = field ? std::to_string(field) : "";
+        argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
+        return takePendingFor(new AstSFormat{
+            flp, new AstSFormatF{flp, (left ? "%s%-" : "%s%") + width + "s", false, argsp},
+            new AstVarRef{flp, linep, VAccess::WRITE}});
     }
     const Expr* valuep = call.args[1].get();
     Expr converted{Expr::INDEX};

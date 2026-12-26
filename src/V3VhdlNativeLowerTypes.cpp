@@ -1417,6 +1417,9 @@ AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const 
 
 void Lowering::emitInitialValue(AstNodeModule* modp, AstVar* varp, const VType& type,
                                 const Expr* initp) {
+    if (!m_variables.count(varp)) {
+        m_designp->signalTypes.emplace(varp, std::make_shared<VType>(type));
+    }
     if (!initp) {
         m_defaultObjects.push_back({varp, type, nullptr});
     } else if (AstNodeStmt* const assignp = makeInitialAssign(varp, type, *initp)) {

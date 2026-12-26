@@ -293,8 +293,31 @@ has no timescale. A ``wait for`` of zero is instead a toggle of a one-bit
 helper variable of the process with an ``AstAssignDly``, and an
 ``AstEventControl`` on its change, so the process resumes once the pending
 signal updates are applied; a delay only known at run time selects between the
-two with an ``AstIf``. A zero ``after`` in a process body is a delta, and a
-longer one there is refused.
+two with an ``AstIf``.
+
+**Delayed assignments.** ``findTimedStmts`` finds the processes that assign a signal with a delay,
+in the procedures they call too. Such a process always takes the form of a process with waits, so
+its body is there once, with a wait on the sensitivity list at the end. ``lowerDelayedAssign``
+lowers each waveform element like any other assignment and marks the ``AstAssignDly`` it becomes
+with its delay. Once the body is complete, ``lowerDrivers`` gives each signal with such a mark its
+queue of pending transactions. An assignment of the process to that signal, delayed or not, becomes
+a request: the value, a mask of the bits it assigns, and its time. A fork of the process applies
+the requests a delta later: it deletes what a request replaces, bit by bit, where ``joinScalars``
+makes the bits of an integer or an enumeration agree, and forks a wait for the new transaction,
+which then drives the signal.
+
+That update is nonblocking, so it is visible one delta after the time slot starts. For a process
+that waited for the same time to see it, ``lowerDelay`` lets each ``wait for`` end with a delta
+wait when ``Design::timedUpdates`` says that some file has a delay, a timeout or an attribute with
+a time. The timeout of a wait is an ``AstAssignDly`` with a delay too: it delivers the number of
+the wait that started it, so one that an event ended earlier is told apart.
+
+**Signal attributes.** ``historyOf`` makes one process for each signal whose attributes are read.
+It copies the signal with a nonblocking assignment on each event, so in the delta of an event, and
+only then, the signal differs from its copy. ``lowerHistoryAttr`` builds the attributes from that
+difference and from what the same process records; whether it runs before or after a reader does
+not matter. ``emitTransactions`` adds a toggle for ``'transaction`` beside every assignment, at the
+end of the module, when all of them are known.
 
 **Choice lists.** Only the alternative that a constant selector picks is lowered, as an ``if``
 lowers only the branch that can run. Every case and selected-assignment choice list is validated
@@ -309,19 +332,17 @@ needs ``others`` unless all nine values are written or its subtype is ``'0'`` to
 select. A ``'Z'`` choice of a statement in a process is tested apart from the case,
 with the comparison that ``s = 'Z'`` lowers to.
 
-**Concurrent statements.** ``emitConcurrent`` lowers each statement into the
-module. An instantiation either drives the entity's base module or, when it
-binds generics or fixes unconstrained ports, a specialization cloned per
-binding. A concurrent assignment is a continuous assignment, delayed if it has
-an ``after`` clause; a list of waveform elements becomes a timed block that
-waits and drives each in turn. A conditional assignment with delays is a process that keeps the pending
-transaction of the inertial model and forks its drive. A conversion on the formal side of a port map drives a temporary
+**Concurrent statements.** ``emitConcurrent`` lowers each statement into the module. An
+instantiation either drives the entity's base module or, when it binds generics or fixes
+unconstrained ports, a specialization cloned per binding. A concurrent assignment is a continuous
+assignment. One with a delay, or one that reads the time, is lowered by ``emitAsProcess`` as the
+process it stands for, and so is an assertion that tests an edge, and a call of a procedure that
+waits by ``emitConcurrentCall``. A conversion on the formal side of a port map drives a temporary
 that a concurrent assignment converts onto the actual. ``resolveFormalPart`` finds the bits that a
 formal such as ``p(1).f(3 downto 0)`` names; the actuals of the parts of an input are concatenated.
 An instance of a component first gets the order and the defaults of the component
 (``mapComponentAssocs``). A whole-port association compares the actual's type with the formal's
-before connecting it, and an unassociated or ``open`` input takes the port's
-declared default.
+before connecting it, and an unassociated or ``open`` input takes the port's declared default.
 
 **Combinational processes.** A change-sensitive always makes the scheduler keep the
 previous value of every signal in the list and compare it in each evaluation, which
@@ -425,13 +446,12 @@ check runs in every debug build and is compiled out of release builds.
 What it may not do
 ---------------------
 
-The frontend may not add a V3 AST node, a V3 pass or a runtime primitive. Every
-construct is expressed with nodes the middle end already has: ``AstAlways``,
-``AstAssign``, ``AstAssignDly``, ``AstIf``, ``AstCase``, ``AstLoop`` with
-``AstLoopTest``, ``AstDelay``, ``AstEventControl``, ``AstInitial``, ``AstInitialStatic``,
-``AstDisplay``, ``AstStop`` and ``AstFinish``. Where a construct has no such expression, the
-frontend refuses it with a diagnostic rather than extending the middle end, and
-the finding is recorded instead.
+The frontend may not add a V3 AST node, a V3 pass or a runtime primitive. Every construct is
+expressed with nodes the middle end already has: ``AstAlways``, ``AstAssign``, ``AstAssignDly``,
+``AstIf``, ``AstCase``, ``AstLoop`` with ``AstLoopTest``, ``AstDelay``, ``AstEventControl``,
+``AstFork``, ``AstInitial``, ``AstInitialStatic``, ``AstDisplay``, ``AstStop`` and ``AstFinish``.
+Where a construct has no such expression, the frontend refuses it with a diagnostic rather than
+extending the middle end, and the finding is recorded instead.
 
 Two consequences follow, and both have caused bugs worth knowing about:
 

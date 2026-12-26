@@ -836,8 +836,8 @@ class Lowering final {
         type.kwd = VBasicDTypeKwd::LONGINT;
         type.dtp = findBasic(flp, VBasicDTypeKwd::LONGINT);
         type.typeName = "time";
-        type.leftValue = mark == "time" ? static_cast<double>(std::numeric_limits<int64_t>::min())
-                                        : 0;
+        type.leftValue
+            = mark == "time" ? static_cast<double>(std::numeric_limits<int64_t>::min()) : 0;
         type.rightValue = static_cast<double>(std::numeric_limits<int64_t>::max());
         type.ascending = true;
         return type;
@@ -1788,6 +1788,44 @@ class Lowering final {
     AstNodeExpr* edgeLevel(FileLine* flp, AstVar* varp, bool rising);
     //! Whether the signal differs from its value at the previous process run
     AstVar* edgePrevVar(FileLine* flp, AstVar* varp);
+    //! What happened to a signal, for its attributes. Each part exists once something reads it.
+    struct SignalHistory final {
+        std::string prefix;  // Of the names of its variables
+        AstNodeExpr* signalp = nullptr;  // The signal, owned by the sensitivity of alwaysp
+        AstAlways* alwaysp = nullptr;  // Updates the history on each event
+        AstVar* beforep = nullptr;  // Value of the delta before, so 'delayed
+        AstVar* lastp = nullptr;  // Value before the last event
+        AstVar* timep = nullptr;  // Time of the last event, negative if there was none
+        AstVar* countp = nullptr;  // Number of events
+        std::map<int64_t, AstVar*> passedps;  // Number of the last event at least this long ago
+        std::map<int64_t, AstVar*> delayedps;  // The signal, delayed by this time
+    };
+    std::map<std::tuple<AstVar*, int, int>, SignalHistory> m_histories;  // By variable and bits
+    //! The 'transaction of a signal
+    struct Transactions final {
+        AstVar* togglep = nullptr;  // Its value
+        FileLine* flp = nullptr;  // First use
+    };
+    std::map<AstVar*, Transactions, AstVarLess> m_transactions;  // By signal
+    SignalHistory& historyOf(AstNodeExpr* signalp, AstVar* varp, int lsb);
+    AstVar* newHistoryVar(SignalHistory& history, const std::string& name, AstNodeDType* dtp,
+                          AstNodeExpr* initialp, AstNodeExpr* eventp, AstNode* delayp = nullptr);
+    //! Whether an attribute of a signal is a signal itself
+    static bool isSignalAttribute(const std::string& name) {
+        return name == "delayed" || name == "quiet" || name == "stable" || name == "transaction";
+    }
+    static bool isHistoryAttribute(const std::string& name);
+    AstNodeExpr* lowerHistoryAttr(const Expr& expr);
+    void emitTransactions();
+    //! Whether a signal differs from its earlier value
+    AstNodeExpr* makeChanged(FileLine* flp, AstNodeExpr* nowp, AstNodeExpr* beforep) const {
+        AstNodeExpr* const changedp
+            = nowp->dtypep()->isDouble()
+                  ? static_cast<AstNodeExpr*>(new AstNeqD{flp, nowp, beforep})
+                  : new AstNeq{flp, nowp, beforep};
+        changedp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        return changedp;
+    }
     AstNodeExpr* edgeChanged(FileLine* flp, AstVar* varp);
     //! The signal's edge, from its level and whether it changed
     AstNodeExpr* edgeFromChanged(FileLine* flp, AstVar* varp, bool rising);
@@ -1928,6 +1966,8 @@ class Lowering final {
     void lowerTimedWaitProcess(const WaitProcessLowering& ctx);
     AstSenItem* makeWaitSensitivity(const Expr& waitValue, const std::vector<Edge>& edges,
                                     FileLine* flp, bool edgesOnly = false);
+    void addWaitSignals(const Expr& expr, std::vector<AstNodeExpr*>& signalps);
+    AstSenItem* makeSensitivityItem(const Expr& name);
     //! The variable a name denotes: a formal of an inlined subprogram bound to one, or a
     //! name in scope
     AstVar* visibleVar(const std::string& name) const;
@@ -1936,8 +1976,27 @@ class Lowering final {
     //! A read of the signal, or of the part of one, that a name in a sensitivity list denotes
     AstNodeExpr* lowerSignalName(FileLine* flp, const std::string& name);
     bool needsSequentialWaits(const Process& process);
-    void countTimedWaits(const std::vector<StmtP>& stmts, std::set<const SubprogramDecl*>& seen,
-                         std::size_t& count) const;
+    //! What a statement list does over time, in the procedures it calls too
+    struct TimedStmts final {
+        std::set<const SubprogramDecl*> seen;  // Stops at a recursive procedure
+        int calls = 0;  // Nesting of the calls being followed
+        std::set<std::string> loopVars;  // Parameters of the loops, whose values are not known
+        std::size_t waits = 0;  // Waits that are not a bare `wait;`
+        bool bareWait = false;  // A bare `wait;`
+        bool delays = false;  // A signal assignment with a delay
+    };
+    void findTimedStmts(const std::vector<StmtP>& stmts, TimedStmts& found) const;
+    bool isDelayed(const DelayClause& delays, const TimedStmts* foundp = nullptr) const;
+    AstNodeStmt* lowerDelayedAssign(const Stmt& stmt);
+    AstNodeStmt* lowerDrivers(AstNode* processp);
+    struct DelayedDriver;
+    AstNodeStmt* lowerDriver(AstVar* varp, DelayedDriver& driver);
+    AstNodeStmt* joinScalars(AstVar* varp, const VType& type, AstNodeExpr* lsbp);
+    void emitConcurrentCall(const Concurrent& stmt);
+    AstSenItem* callSensitivity(const Expr& call);
+    AstDelay* makeDelay(FileLine* flp, AstNodeExpr* countp);
+    void checkDelay(const AstNodeExpr* countp, const char* clause);
+    AstVar* newProcessVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
     void lowerSequentialWaitProcess(const Process& process);
     AstNodeStmt* lowerSequentialWait(const Stmt& stmt);
     AstNodeStmt* makeWaitActivationBody(const WaitProcessLowering& ctx, AstNodeExpr* condp);
@@ -2005,6 +2064,9 @@ class Lowering final {
     bool isBooleanValue(const Expr& expr);
     bool appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                           bool left);
+    AstNodeExpr* timeText(FileLine* flp, AstNodeExpr* valuep, int64_t unit,
+                          const std::string& unitName);
+    AstNodeExpr* lowerTimeWrite(const Expr& call);
     AstNodeStmt* lowerTextioCall(const Stmt& stmt, const std::string& name);
     AstNodeStmt* lowerFileWrite(const Stmt& stmt, const Expr& call);
     AstNodeStmt* lowerTextWrite(const Stmt& stmt, const Expr& call, const std::string& conversion);
@@ -2026,7 +2088,6 @@ class Lowering final {
     //! Hierarchical reads of the process being lowered, which sensitize a process(all)
     std::vector<AstNodeExpr*> m_externalReads;
     bool m_recordExternals = false;  // A process body is being lowered
-    bool stmtsContainEdge(const std::vector<StmtP>& stmts) const;
     static void collectExprNames(const Expr& expr, std::set<std::string>& names);
     //! Whether an expression has the value of a signal or variable, so constants do not fix it
     bool namesObject(const Expr& expr) const;
@@ -2265,14 +2326,11 @@ class Lowering final {
     AstNodeStmt* lowerStmt(const Stmt& stmt);
     //! One concurrent assignment, with the statements an inlined call's locals produced
     void emitConcurrentAssign(const Concurrent& stmt);
+    bool readsTime(const Concurrent& stmt) const;
+    bool hasEvent(const Concurrent& stmt) const;
+    void emitAsProcess(const Concurrent& conc);
     void emitClockedConcurrentAssign(const Concurrent& stmt, const VType& ltype,
                                      AstNodeExpr* lhsp);
-    void emitDelayedConditional(const Concurrent& stmt, const VType& ltype, AstNodeExpr* lhsp);
-    bool concurrentRunsOnce(const Concurrent& stmt);
-    void emitDelayedOnce(const Concurrent& stmt, const VType& ltype, AstNodeExpr* lhsp,
-                         AstNodeExpr* rhsp);
-    void emitConcurrentWaveform(const Concurrent& stmt, const VType& ltype, AstNodeExpr* lhsp,
-                                AstNodeExpr* rhsp);
     AstNodeStmt* lowerStmtList(const std::vector<StmtP>& stmts);
     AstNodeStmt* lowerStmtRange(const std::vector<StmtP>& stmts, std::size_t begin,
                                 std::size_t end);
@@ -2644,6 +2702,8 @@ bool isVectorKind(const VType::Kind kind);
 bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);
 bool unconstrainedVectorSpec(const TypeSpec& spec);
 void clearHighZ(AstNodeExpr* exprp);
+AstNodeExpr* highZMask(AstNodeExpr* nodep,
+                       const std::unordered_map<const AstVar*, AstVar*>& maskps);
 bool isBuiltinGenericMark(const std::string& mark);
 bool memberTypeUnconstrained(const TypeSpec& type);
 

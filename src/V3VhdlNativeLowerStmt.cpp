@@ -831,7 +831,7 @@ void checkDrivingValues(AstNetlist* rootp, const Design& design) {
     }
 }
 
-void packRealTargets(AstNetlist* rootp, const Design& design) {
+void packRealTargets(AstNode* rootp, const Design& design) {
     if (!design.realElements) return;
     std::vector<AstNodeAssign*> assps;
     rootp->foreach([&](AstNodeAssign* assp) {
@@ -965,6 +965,52 @@ void foldHighZCompares(AstNetlist* rootp) {
 //######################################################################
 // Tristate drivers of processes
 
+static AstConst* newBits(AstNodeExpr* nodep, bool highZ) {
+    const AstConst* const constp = VN_CAST(nodep, Const);
+    V3Number num{nodep, nodep->width(), 0};
+    for (int bit = 0; highZ && constp && bit < nodep->width(); ++bit) {
+        if (constp->num().bitIsZ(bit)) num.setBit(bit, 1);
+    }
+    return new AstConst{nodep->fileline(), num};
+}
+
+//! Which bits of a value are 'Z', given the mask of each variable that has one. Only an
+//! operation that selects, joins or moves bits passes them on.
+AstNodeExpr* highZMask(AstNodeExpr* nodep,
+                       const std::unordered_map<const AstVar*, AstVar*>& maskps) {
+    FileLine* const flp = nodep->fileline();
+    const auto newMask = [&](AstNodeExpr* operandp) { return highZMask(operandp, maskps); };
+    AstNodeExpr* maskp = nullptr;
+    if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+        const auto it = maskps.find(refp->varp());
+        if (it != maskps.end()) maskp = new AstVarRef{flp, it->second, VAccess::READ};
+    } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+        maskp = new AstSel{flp, newMask(selp->fromp()), selp->lsbp()->cloneTree(false),
+                           selp->widthConst()};
+    } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+        maskp = new AstCond{flp, condp->condp()->cloneTree(false), newMask(condp->thenp()),
+                            newMask(condp->elsep())};
+    } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+        maskp = new AstConcat{flp, newMask(concatp->lhsp()), newMask(concatp->rhsp())};
+    } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+        maskp = new AstReplicate{flp, newMask(repp->srcp()), repp->countp()->cloneTree(false)};
+    } else if (VN_IS(nodep, Extend) || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed)
+               || VN_IS(nodep, Unsigned)) {
+        maskp = nodep->cloneTree(false);
+        AstNodeUniop* const unaryp = VN_AS(maskp, NodeUniop);
+        unaryp->lhsp()->unlinkFrBack()->deleteTree();
+        unaryp->lhsp(newMask(VN_AS(nodep, NodeUniop)->lhsp()));
+    } else if (VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)) {
+        maskp = nodep->cloneTree(false);
+        AstNodeBiop* const shiftp = VN_AS(maskp, NodeBiop);
+        shiftp->lhsp()->unlinkFrBack()->deleteTree();
+        shiftp->lhsp(newMask(VN_AS(nodep, NodeBiop)->lhsp()));
+    }
+    if (!maskp) maskp = newBits(nodep, true);
+    maskp->dtypeFrom(nodep);
+    return maskp;
+}
+
 namespace {
 
 //! V3Tristate gives an output enable to each statement that assigns a 'Z' to a signal. A
@@ -986,48 +1032,6 @@ class HighZVariables final {
         while (const AstSel* const selp = VN_CAST(nodep, Sel)) nodep = selp->fromp();
         const AstVarRef* const refp = VN_CAST(nodep, VarRef);
         return refp ? refp->varp() : nullptr;
-    }
-    static AstConst* newBits(AstNodeExpr* nodep, bool highZ) {
-        const AstConst* const constp = VN_CAST(nodep, Const);
-        V3Number num{nodep, nodep->width(), 0};
-        for (int bit = 0; highZ && constp && bit < nodep->width(); ++bit) {
-            if (constp->num().bitIsZ(bit)) num.setBit(bit, 1);
-        }
-        return new AstConst{nodep->fileline(), num};
-    }
-    //! Which bits of a value are 'Z'. Only an operation that selects, joins or moves bits
-    //! passes them on.
-    AstNodeExpr* newMask(AstNodeExpr* nodep) const {
-        FileLine* const flp = nodep->fileline();
-        AstNodeExpr* maskp = nullptr;
-        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-            const auto it = m_maskps.find(refp->varp());
-            if (it != m_maskps.end()) maskp = new AstVarRef{flp, it->second, VAccess::READ};
-        } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
-            maskp = new AstSel{flp, newMask(selp->fromp()), selp->lsbp()->cloneTree(false),
-                               selp->widthConst()};
-        } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
-            maskp = new AstCond{flp, condp->condp()->cloneTree(false), newMask(condp->thenp()),
-                                newMask(condp->elsep())};
-        } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
-            maskp = new AstConcat{flp, newMask(concatp->lhsp()), newMask(concatp->rhsp())};
-        } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
-            maskp = new AstReplicate{flp, newMask(repp->srcp()), repp->countp()->cloneTree(false)};
-        } else if (VN_IS(nodep, Extend) || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed)
-                   || VN_IS(nodep, Unsigned)) {
-            maskp = nodep->cloneTree(false);
-            AstNodeUniop* const unaryp = VN_AS(maskp, NodeUniop);
-            unaryp->lhsp()->unlinkFrBack()->deleteTree();
-            unaryp->lhsp(newMask(VN_AS(nodep, NodeUniop)->lhsp()));
-        } else if (VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)) {
-            maskp = nodep->cloneTree(false);
-            AstNodeBiop* const shiftp = VN_AS(maskp, NodeBiop);
-            shiftp->lhsp()->unlinkFrBack()->deleteTree();
-            shiftp->lhsp(newMask(VN_AS(nodep, NodeBiop)->lhsp()));
-        }
-        if (!maskp) maskp = newBits(nodep, true);
-        maskp->dtypeFrom(nodep);
-        return maskp;
     }
     //! Give a mask to the variables whose 'Z' this value may pass on
     void addMasks(const AstNodeExpr* exprp) {
@@ -1064,6 +1068,13 @@ class HighZVariables final {
             before = m_highZps.size();
             for (const AstAssign* const assignp : m_variableAssigns) {
                 if (mayBeHighZ(assignp->rhsp(), m_highZps)) m_highZps.insert(targetp(assignp));
+            }
+        }
+        for (const AstAssign* const assignp : m_variableAssigns) {
+            const AstVar* const varp = targetp(assignp);
+            if (m_design.delayedValueps.count(varp) && m_highZps.count(varp)) {
+                unsupportedError(assignp->fileline(),
+                                 "delayed assignment of a variable that may be 'Z'");
             }
         }
     }
@@ -1116,7 +1127,7 @@ class HighZVariables final {
         for (auto it = compareps.rbegin(); it != compareps.rend(); ++it) {
             if (!readsMask(*it)) continue;
             for (AstNodeExpr* const sidep : {(*it)->lhsp(), (*it)->rhsp()}) {
-                AstNodeExpr* const maskp = newMask(sidep);
+                AstNodeExpr* const maskp = highZMask(sidep, m_maskps);
                 clearHighZ(sidep);
                 VNRelinker relinker;
                 sidep->unlinkFrBack(&relinker);
@@ -1135,13 +1146,13 @@ class HighZVariables final {
             });
             // Before the variable changes, as the mask may depend on its value
             assignp->addHereThisAsNext(
-                new AstAssign{assignp->fileline(), lhsp, newMask(assignp->rhsp())});
+                new AstAssign{assignp->fileline(), lhsp, highZMask(assignp->rhsp(), m_maskps)});
         }
         for (AstNodeAssign* const assignp : driverps) {
             AstNodeExpr* const valuep = assignp->rhsp();
             if (!mayBeHighZ(valuep, m_highZps) || !readsMask(valuep)) continue;
             FileLine* const flp = valuep->fileline();
-            AstNodeExpr* const enablep = new AstNot{flp, newMask(valuep)};
+            AstNodeExpr* const enablep = new AstNot{flp, highZMask(valuep, m_maskps)};
             enablep->dtypeFrom(valuep);
             clearHighZ(valuep);
             valuep->unlinkFrBack();
@@ -1700,16 +1711,12 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
     // The indexes of the target are read before the value's calls change them
     VL_RESTORER(m_order);
     if (m_inProcess && callsImpure(*stmt.value)) m_order = Order::FIXED;
-    if (m_passive) {
+    if (m_passive && !variable) {
         stmt.flp->v3error("VHDL: assignment in the entity statement part.");
         return nullptr;
     }
-    // A delay of zero is a delta, which a cycle model already has; a longer one needs a
-    // scheduled update, which a process body has no notion of
-    if (stmt.delay && !staticZeroDelay(stmt.delay)) {
-        unsupportedError(stmt.flp, "signal assignment with a delay");
-        return nullptr;
-    }
+    // A delay of zero is a delta, which every signal assignment has
+    if (isDelayed(stmt.delays)) return lowerDelayedAssign(stmt);
     if (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED) {
         return lowerAggregateAssign(stmt.flp, *stmt.target, *stmt.value, variable,
                                     m_concurrentProc);
@@ -2354,26 +2361,6 @@ AstNodeStmt* Lowering::clearLoopFlag(FileLine* flp, AstVar* flagp) {
     return new AstAssign{flp, lhsp, rhsp};
 }
 
-//! Whether any expression in a statement list calls rising_edge or falling_edge
-bool Lowering::stmtsContainEdge(const std::vector<StmtP>& stmts) const {
-    for (const StmtP& stmtp : stmts) {
-        if (!stmtp) continue;
-        for (const ExprP* const exprp :
-             {&stmtp->target, &stmtp->value, &stmtp->selector, &stmtp->b, &stmtp->c}) {
-            if (*exprp && containsEdgeCall(**exprp)) return true;
-        }
-        for (const auto& branch : stmtp->branches) {
-            if (branch.first && containsEdgeCall(*branch.first)) return true;
-            if (stmtsContainEdge(branch.second)) return true;
-        }
-        for (const auto& item : stmtp->caseItems) {
-            if (stmtsContainEdge(item.second)) return true;
-        }
-        if (stmtsContainEdge(stmtp->body)) return true;
-    }
-    return false;
-}
-
 //! Collect the names an expression mentions
 void Lowering::collectExprNames(const Expr& expr, std::set<std::string>& names) {
     if (expr.kind == Expr::NAME) {
@@ -2471,18 +2458,16 @@ AstNodeExpr* Lowering::loopGuard(FileLine* flp) const {
 //! Lower a process that suspends on a wait statement instead of a sensitivity list
 void Lowering::lowerWaitProcess(const Process& process) {
     FileLine* const flp = process.flp;
-    LocalPart part{*this};
     WaitEvents events;
     VL_RESTORER(m_waitEvents);
     m_waitEvents = &events;
-    emitProcessDecls(part, process);
     WaitProcessLowering ctx;
     ctx.processp = &process;
     ctx.flp = flp;
     m_deltaTogglep = nullptr;
     ctx.waitIndex = process.body.size();
     ctx.stopIndex = process.body.size();
-    if (needsSequentialWaits(process)) {
+    if (process.hasSensitivity || needsSequentialWaits(process)) {
         lowerSequentialWaitProcess(process);
         return;
     }
@@ -2536,7 +2521,8 @@ void Lowering::lowerWaitProcess(const Process& process) {
     checkConditionEvent(flp, itemsp);
     // 'event is true only of the one signal that can have resumed the process
     for (const auto& entry : events.flags) {
-        if (itemsp->nextp() || VN_AS(itemsp->sensp(), VarRef)->varp() != entry.first) {
+        const AstVarRef* const refp = VN_CAST(itemsp->sensp(), VarRef);
+        if (itemsp->nextp() || !refp || refp->varp() != entry.first) {
             unsupportedError(flp, "'event of a signal the wait is not solely sensitive to");
             break;
         }
@@ -2601,41 +2587,70 @@ bool Lowering::findTrailingWait(const Process& process, WaitProcessLowering& ctx
     return true;
 }
 
-//! Count the waits of a statement list that are not a bare `wait;`, in nested statements and
-//! in the bodies of the procedures it calls. `seen` stops a recursive procedure
-void Lowering::countTimedWaits(const std::vector<StmtP>& stmts,
-                               std::set<const SubprogramDecl*>& seen, std::size_t& count) const {
+//! Whether an assignment drives its target later than after a delta. `foundp` is set while its
+//! names may mean something else than here: then a time that is not known counts as a delay.
+bool Lowering::isDelayed(const DelayClause& delays, const TimedStmts* foundp) const {
+    return std::any_of(
+        delays.waveforms.begin(), delays.waveforms.end(), [&](const Waveform& waveform) {
+            if (!waveform.more.empty()) return true;
+            if (!waveform.after) return false;
+            if (foundp && waveform.after->kind != Expr::PHYS_LIT) {
+                std::set<std::string> names;
+                collectExprNames(*waveform.after, names);
+                if (foundp->calls
+                    || std::any_of(names.begin(), names.end(), [&](const std::string& name) {
+                           return foundp->loopVars.count(name) != 0;
+                       })) {
+                    return true;
+                }
+            }
+            int64_t fs = 0;
+            return !evalInt(*waveform.after, fs) || fs != 0;
+        });
+}
+
+void Lowering::findTimedStmts(const std::vector<StmtP>& stmts, TimedStmts& found) const {
     for (const StmtP& stmtp : stmts) {
         if (!stmtp) continue;
-        if (stmtp->kind == Stmt::WAIT && !stmtp->waitForever) ++count;
+        if (stmtp->kind == Stmt::WAIT) {
+            if (stmtp->waitForever) {
+                found.bareWait = true;
+            } else {
+                ++found.waits;
+            }
+        }
+        if (stmtp->kind == Stmt::FOR) found.loopVars.insert(stmtp->loopVar);
+        if (isDelayed(stmtp->delays, &found)) found.delays = true;
         if (stmtp->kind == Stmt::CALL) {
             const Expr& callExpr = *stmtp->value;
             const std::string name
                 = callExpr.kind == Expr::INDEX && callExpr.a ? callExpr.a->text : callExpr.text;
             const auto it = m_subprograms.find(name);
             if (it == m_subprograms.end()) continue;
+            ++found.calls;
             for (const SubprogramRef& ref : it->second) {
-                if (ref.declp && ref.declp->hasBody && seen.insert(ref.declp).second)
-                    countTimedWaits(ref.declp->body, seen, count);
+                if (ref.declp && ref.declp->hasBody && found.seen.insert(ref.declp).second)
+                    findTimedStmts(ref.declp->body, found);
             }
+            --found.calls;
         }
-        for (const auto& branch : stmtp->branches) countTimedWaits(branch.second, seen, count);
-        for (const auto& item : stmtp->caseItems) countTimedWaits(item.second, seen, count);
-        countTimedWaits(stmtp->body, seen, count);
+        for (const auto& branch : stmtp->branches) findTimedStmts(branch.second, found);
+        for (const auto& item : stmtp->caseItems) findTimedStmts(item.second, found);
+        findTimedStmts(stmtp->body, found);
     }
 }
 
 //! Whether a process has waits that need to suspend it in the middle of its body
 bool Lowering::needsSequentialWaits(const Process& process) {
-    std::set<const SubprogramDecl*> seen;
-    std::size_t count = 0;
-    countTimedWaits(process.body, seen, count);
-    if (count > 1) return true;
-    if (count == 0) return false;
-    // A wait on a signal list takes the sequential path, as the activation scheme
-    // derives its sensitivity from a condition
+    TimedStmts timed;
+    findTimedStmts(process.body, timed);
+    if (timed.waits > 1 || timed.delays) return true;
+    if (timed.waits == 0) return false;
+    // A wait on a signal list, or with a timeout, takes the sequential path, as the
+    // activation scheme derives its sensitivity from a condition alone
     if (std::any_of(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
-            return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitNames.empty();
+            return stmtp && stmtp->kind == Stmt::WAIT
+                   && (!stmtp->waitItems.empty() || (stmtp->value && stmtp->delay));
         }))
         return true;
     // One wait is handled by the activation scheme only at the top level of the body
@@ -2659,11 +2674,43 @@ void Lowering::lowerSequentialWaitProcess(const Process& process) {
     AstLoop* const loopp = new AstLoop{flp};
     loopp->addStmtsp(new AstLoopTest{flp, loopp, bitConst(flp, '1')});
     loopp->addStmtsp(bodyp);
+    if (process.hasSensitivity) {
+        // A process with a sensitivity list ends in a wait on it (IEEE 1076-2008 11.3)
+        std::vector<AstVar*> sensVars;
+        AstSenItem* itemsp = nullptr;
+        if (process.sensitivityAll) {
+            sensVars = bodySignals(bodyp);
+            for (const auto& entry : m_waitEvents->flags) {
+                if (std::find(sensVars.begin(), sensVars.end(), entry.first) == sensVars.end()) {
+                    sensVars.push_back(entry.first);
+                }
+            }
+        } else if (process.equivalent) {
+            itemsp = callSensitivity(*process.body[0]->value);
+        } else if (!resolveProcessSensitivity(process, sensVars)) {
+            loopp->deleteTree();
+            return;
+        }
+        if (!buildProcessSensitivity(process, sensVars, {}, itemsp)) {
+            loopp->deleteTree();
+            return;
+        }
+        if (itemsp) {
+            AstNodeStmt* const eventp
+                = new AstEventControl{flp, new AstSenTree{flp, itemsp}, nullptr};
+            m_waitEvents->waits.emplace_back(eventp, false);
+            loopp->addStmtsp(eventp);
+        } else {
+            loopp->addStmtsp(new AstWait{flp, bitConst(flp, '0'), nullptr});
+        }
+    }
     if (!emitEventFlags(flp, *m_waitEvents, loopp)) {
         loopp->deleteTree();
         return;
     }
-    m_modp->addStmtsp(new AstInitial{flp, loopp});
+    AstNodeStmt* const driversp = lowerDrivers(loopp);
+    m_modp->addStmtsp(
+        new AstInitial{flp, AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(driversp, loopp)});
 }
 
 //! An 'event a condition reads from a function it calls is lowered to true, which holds
@@ -2827,7 +2874,8 @@ bool Lowering::emitEventFlags(FileLine* flp, const WaitEvents& events, const Ast
                 only = true;
                 for (const AstSenItem* itemp = eventp->sentreep()->sensesp(); itemp;
                      itemp = VN_AS(itemp->nextp(), SenItem)) {
-                    const bool own = VN_AS(itemp->sensp(), VarRef)->varp() == varp;
+                    const AstVarRef* const refp = VN_CAST(itemp->sensp(), VarRef);
+                    const bool own = refp && refp->varp() == varp;
                     if (own && itemp->edgeType() == VEdgeType::ET_CHANGED) changed = true;
                     if (!own) only = false;
                 }
@@ -2864,16 +2912,27 @@ bool Lowering::emitEventFlags(FileLine* flp, const WaitEvents& events, const Ast
     return true;
 }
 
+//! A variable that a process uses besides its own ones
+AstVar* Lowering::newProcessVar(FileLine* flp, const std::string& name, AstNodeDType* dtp) {
+    AstVar* const varp = new AstVar{flp, VVarType::VAR, name, dtp};
+    m_modp->addStmtsp(varp);
+    m_variables.insert(varp);
+    return varp;
+}
+
 //! Lower one wait of a process with several waits to the timing control it stands for
 AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
-    FileLine* const flp = stmt.flp;
+    FileLine* flp = stmt.flp;
     if (stmt.waitForever) return new AstWait{flp, bitConst(flp, '0'), nullptr};
-    if (stmt.delay) {
+    const bool event = stmt.value || !stmt.waitItems.empty();
+    // An event of zero time is a delta later, like the timeout
+    if (!event || (stmt.delay && staticZeroDelay(stmt.delay))) {
         AstNodeStmt* const delayp = lowerDelay(*stmt.delay, flp, true);
         if (!delayp) return nullptr;
-        // A zero wait is the toggle of its helper and then the wait on that
-        const bool delta = staticZeroDelay(stmt.delay);
-        m_waitEvents->waits.emplace_back(delta ? delayp->nextp() : delayp, delta);
+        // A wait that ends in a delta is the wait on its helper
+        AstNode* controlp = delayp;
+        while (controlp->nextp()) controlp = controlp->nextp();
+        m_waitEvents->waits.emplace_back(controlp, VN_IS(controlp, EventControl));
         return delayp;
     }
     AstSenItem* itemsp = nullptr;
@@ -2881,8 +2940,8 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     AstNodeStmt* condPendingp = nullptr;  // Temporaries of the condition
     // Events the condition tests itself, which only this wait has to set
     WaitEvents condEvents;
-    const bool mixed = stmt.value && mixedEventCondition(*stmt.value);
-    const bool tested = stmt.value && (mixed || !stmt.waitNames.empty());
+    const bool mixed = stmt.value && (stmt.delay || mixedEventCondition(*stmt.value));
+    const bool tested = stmt.value && (mixed || !stmt.waitItems.empty());
     if (stmt.value) {
         VL_RESTORER(m_waitEvents);
         if (tested) m_waitEvents = &condEvents;
@@ -2897,35 +2956,85 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
         m_edges.clear();
         if (!condp) return nullptr;
         // `wait on` names the sensitivity; a bare `wait until` takes it from the condition
-        if (stmt.waitNames.empty()) itemsp = makeWaitSensitivity(*stmt.value, edges, flp, true);
-        if (stmt.waitNames.empty() && !itemsp) {
+        if (stmt.waitItems.empty()) itemsp = makeWaitSensitivity(*stmt.value, edges, flp, true);
+        if (stmt.waitItems.empty() && !itemsp) {
             unsupportedError(flp, "wait statement without a sensitivity item");
             condp->deleteTree();
             return nullptr;
         }
     }
-    if (!stmt.waitNames.empty()) {
-        for (const std::string& name : stmt.waitNames) {
-            AstNodeExpr* const refp = lowerSignalName(flp, name);
-            if (!refp) {
-                unsupportedError(flp, "wait on '" + name + "', which is not a signal");
-                if (itemsp) itemsp->deleteTree();
-                return nullptr;
-            }
-            AstSenItem* const itemp = new AstSenItem{flp, VEdgeType::ET_CHANGED, refp};
-            itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
+    for (const ExprP& namep : stmt.waitItems) {
+        AstSenItem* const itemp = makeSensitivityItem(*namep);
+        if (!itemp) {
+            if (itemsp) itemsp->deleteTree();
+            if (condp) condp->deleteTree();
+            return nullptr;
         }
+        itemsp = AstNode::addNextNull(itemsp, itemp);
     }
     if (condp && !tested && !checkConditionEvent(flp, itemsp)) {
         condp->deleteTree();
         itemsp->deleteTree();
         return nullptr;
     }
+    AstNodeStmt* startp = nullptr;  // Starts the timeout
+    AstNodeStmt* snapsp = nullptr;  // Records the signals before each event
+    AstNodeExpr* timeoutp = nullptr;  // Whether the timeout is over
+    if (stmt.delay) {
+        // The number of this timeout arrives in a signal when it is over. That of an earlier
+        // wait, which an event ended, may still arrive but says nothing.
+        const std::string prefix = "__Vwait_" + std::to_string(++m_loopSeq) + "__";
+        AstNodeDType* const countp = findBasic(flp, VBasicDTypeKwd::UINT32);
+        AstVar* const seqp = newProcessVar(flp, prefix + "seq", countp);
+        AstVar* const overp = newProcessVar(flp, prefix + "over", countp);
+        const auto read = [&](AstVar* varp) { return new AstVarRef{flp, varp, VAccess::READ}; };
+        const auto write = [&](AstVar* varp) { return new AstVarRef{flp, varp, VAccess::WRITE}; };
+        for (AstVar* const varp : {seqp, overp}) {
+            m_modp->addStmtsp(
+                new AstInitialStatic{flp, new AstAssign{flp, write(varp), makeIntConst(flp, 0)}});
+        }
+        AstNodeStmt* const delayp = lowerDelay(*stmt.delay, flp);
+        if (!delayp) {
+            if (condp) condp->deleteTree();
+            itemsp->deleteTree();
+            return nullptr;
+        }
+        AstNodeExpr* const nextp = new AstAdd{flp, read(seqp), makeIntConst(flp, 1)};
+        nextp->dtypep(countp);
+        startp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+            new AstAssign{flp, write(seqp), nextp},
+            new AstAssignDly{flp, write(overp), read(seqp), delayp});
+        startp = takePendingFor(startp);
+        timeoutp = new AstEq{flp, read(overp), read(seqp)};
+        timeoutp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        AstNodeExpr* eventp = nullptr;  // Whether one of the signals has an event
+        for (AstSenItem* itemp = itemsp; itemp; itemp = VN_AS(itemp->nextp(), SenItem)) {
+            AstVar* const snapp = newProcessVar(flp, prefix + "snap" + std::to_string(++m_edgeSeq),
+                                                itemp->sensp()->dtypep());
+            snapsp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
+                snapsp, new AstAssign{flp, write(snapp), itemp->sensp()->cloneTree(false)});
+            AstNodeExpr* const changedp
+                = makeChanged(flp, itemp->sensp()->cloneTree(false), read(snapp));
+            eventp = eventp ? new AstOr{flp, eventp, changedp} : changedp;
+            eventp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        }
+        if (condp) {
+            condp = new AstAnd{flp, eventp, condp};
+            condp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        } else {
+            condp = eventp;
+        }
+        condp = new AstOr{flp, timeoutp, condp};
+        condp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        itemsp = AstNode::addNext<AstSenItem, AstSenItem>(
+            itemsp, new AstSenItem{flp, VEdgeType::ET_CHANGED, read(overp)});
+    }
     AstNodeStmt* const eventp = new AstEventControl{flp, new AstSenTree{flp, itemsp}, nullptr};
     m_waitEvents->waits.emplace_back(eventp, false);
     if (!condp) return eventp;
     // `wait until` resumes at the first event after which the condition holds
     AstLoop* const loopp = new AstLoop{flp};
+    if (snapsp) loopp->addStmtsp(snapsp);
     loopp->addStmtsp(eventp);
     // The condition is evaluated again after every event
     if (condPendingp) loopp->addStmtsp(condPendingp);
@@ -2935,9 +3044,10 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     condEvents.waits.emplace_back(eventp, false);
     if (!emitEventFlags(flp, condEvents, loopp)) {
         loopp->deleteTree();
+        if (startp) startp->deleteTree();
         return nullptr;
     }
-    return loopp;
+    return AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(startp, loopp);
 }
 
 //! Create the flag a reached bare wait sets to gate later activations
@@ -2991,20 +3101,23 @@ AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue, const std::vect
     }
     // A condition that names an edge only changes with that edge
     if (edgesOnly && itemsp) return itemsp;
-    std::set<std::string> levelNames;
-    collectExprNames(waitValue, levelNames);
-    for (const std::string& name : levelNames) {
-        AstNodeExpr* const refp = lowerSignalName(flp, name);
-        if (!refp) continue;
-        const AstVarRef* const varRefp = VN_CAST(refp, VarRef);
-        if (varRefp && std::any_of(edges.begin(), edges.end(), [&](const Edge& edge) {
-                return edge.varp == varRefp->varp();
-            })) {
-            refp->deleteTree();  // Already an edge item
+    std::vector<AstNodeExpr*> signalps;
+    addWaitSignals(waitValue, signalps);
+    for (AstNodeExpr* const signalp : signalps) {
+        const bool edge = std::any_of(edges.begin(), edges.end(), [&](const Edge& item) {
+            const AstVarRef* const refp = VN_CAST(signalp, VarRef);
+            return refp && refp->varp() == item.varp;
+        });
+        bool listed = edge;  // Already an item
+        for (AstSenItem* itemp = itemsp; itemp && !listed;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            listed = itemp->sensp()->sameTree(signalp);
+        }
+        if (listed) {
+            signalp->deleteTree();
             continue;
         }
-        AstSenItem* const itemp = new AstSenItem{flp, VEdgeType::ET_CHANGED, refp};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
+        itemsp = AstNode::addNextNull(itemsp, new AstSenItem{flp, VEdgeType::ET_CHANGED, signalp});
     }
     return itemsp;
 }
@@ -3033,6 +3146,103 @@ AstNodeExpr* Lowering::lowerSignalName(FileLine* flp, const std::string& name) {
     nameExpr.text = name;
     nameExpr.spelling = name;
     return lowerDesignator(nameExpr, false);
+}
+
+//! The signals a wait statement without a sensitivity clause is sensitive to: the longest
+//! static prefix of every signal name in its condition (IEEE 1076-2008 10.2)
+void Lowering::addWaitSignals(const Expr& expr, std::vector<AstNodeExpr*>& signalps) {
+    const auto isObject = [this](const Expr& name) {
+        std::string pkgName;
+        if (name.kind == Expr::SELECTED && packageNameOf(*name.a, pkgName)) {
+            return m_packagesp->packages.at(pkgName).signals.count(name.text) != 0;
+        }
+        return name.kind == Expr::NAME
+               && (activeEnv().count(name.text) || m_scope.count(name.text)
+                   || m_aliases.count(name.text));
+    };
+    const auto isExternal = [](const Expr* exprp) {
+        while (exprp->a && exprp->kind != Expr::EXTERNAL) exprp = exprp->a.get();
+        return exprp->kind == Expr::EXTERNAL;
+    };
+    const auto addName = [&](const Expr& name) {
+        // One of a constant or a literal has no events, and need not have a designator
+        const bool alias = name.kind == Expr::NAME && !activeEnv().count(name.text)
+                           && !m_scope.count(name.text);
+        if (alias && isExternal(m_aliases.find(name.text)->second.designatorp)) {
+            if (AstNodeExpr* const signalp = lowerDesignator(name, false)) {
+                signalps.push_back(signalp);
+            }
+            return;
+        }
+        AstNodeExpr* const signalp
+            = alias ? lowerSignalName(name.flp, name.text) : lowerDesignator(name, false);
+        if (!signalp) return;
+        // The value of a constant or a variable has no events
+        const bool signal = signalp->exists([](const AstVarRef*) { return true; })
+                            && signalp->forall([&](const AstVarRef* refp) {
+                                   return !m_variables.count(refp->varp());
+                               });
+        if (signal) {
+            signalps.push_back(signalp);
+        } else {
+            signalp->deleteTree();
+        }
+    };
+    if (expr.kind == Expr::EXTERNAL) {
+        if (AstNodeExpr* const signalp = lowerDesignator(expr, false)) signalps.push_back(signalp);
+        return;
+    }
+    if (isObject(expr)) return addName(expr);
+    const Expr* basep = &expr;
+    while (!isObject(*basep)
+           && (basep->kind == Expr::INDEX || basep->kind == Expr::SLICE
+               || basep->kind == Expr::SELECTED)
+           && basep->a) {
+        basep = basep->a.get();
+    }
+    if (basep != &expr && isObject(*basep)) {
+        const Expr* prefixp = &expr;  // The longest static prefix
+        for (const Expr* partp = &expr; partp != basep; partp = partp->a.get()) {
+            int64_t index = 0;
+            bool isStatic = true;
+            for (const ExprP& argp : partp->args) {
+                if (evalInt(*argp, index)) continue;
+                isStatic = false;
+                addWaitSignals(*argp, signalps);
+            }
+            for (const Expr* const boundp : {partp->b.get(), partp->c.get()}) {
+                if (!boundp || evalInt(*boundp, index)) continue;
+                isStatic = false;
+                addWaitSignals(*boundp, signalps);
+            }
+            if (!isStatic) prefixp = partp->a.get();
+        }
+        return addName(*prefixp);
+    }
+    if (expr.kind == Expr::ATTR && isIndexRangeAttribute(expr.text)) return;
+    if (expr.kind == Expr::ATTR && isSignalAttribute(expr.text)) {
+        if (AstNodeExpr* const signalp = lowerExpr(expr, nullptr)) signalps.push_back(signalp);
+        return;
+    }
+    for (const Expr* const childp : {expr.a.get(), expr.b.get(), expr.c.get()}) {
+        if (childp) addWaitSignals(*childp, signalps);
+    }
+    for (const ExprP& argp : expr.args) {
+        if (argp) addWaitSignals(*argp, signalps);
+    }
+}
+
+//! One name of the sensitivity clause of a wait, or null with a diagnostic
+AstSenItem* Lowering::makeSensitivityItem(const Expr& name) {
+    std::vector<AstNodeExpr*> signalps;
+    addWaitSignals(name, signalps);
+    if (signalps.size() == 1) {
+        return new AstSenItem{name.flp, VEdgeType::ET_CHANGED, signalps[0]};
+    }
+    for (AstNodeExpr* const signalp : signalps) signalp->deleteTree();
+    name.flp->v3error("VHDL: a wait on a name that is not a static signal name"
+                      " (IEEE 1076-2008 10.2).");
+    return nullptr;
 }
 
 AstVar* Lowering::visibleVar(const std::string& name) const {
@@ -3456,7 +3666,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         int64_t value = 0;
         if (!evalInt(*expr.args[0], value)) break;
         if (type.kind == VType::INT) {
-            appendFormatText(fmt, std::to_string(value));
+            appendFormatText(fmt, std::to_string(value) + unitSuffix(type));
             return true;
         }
         if (type.kind == VType::ENUM && value >= 0
@@ -3588,6 +3798,12 @@ bool Lowering::appendRealText(const Expr& expr, std::string& fmt, AstNodeExpr*& 
     actualType(*expr.args[0], type);
     AstNodeExpr* valuep = lowerExpr(*expr.args[0], &type);
     if (!valuep) return true;
+    if (unit % 60) {  // Exact, for a unit that is a power of ten
+        fmt += "%s";
+        valuep = timeText(flp, valuep, unit, format.substr(format.find(' ') + 1));
+        argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
+        return true;
+    }
     if (unit) {
         valuep = new AstDivD{flp, new AstIToRD{flp, valuep},
                              new AstConst{flp, AstConst::RealDouble{}, static_cast<double>(unit)}};
@@ -3692,8 +3908,9 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             break;
         }
         // The literals of an enumeration without character literals are their own text
+        const std::vector<std::string>& literals = type.literals.data();
         if (type.kind == VType::ENUM
-            && std::none_of(type.literals.data().begin(), type.literals.data().end(),
+            && std::none_of(literals.begin(), literals.end(),
                             [](const std::string& literal) { return literal[0] == '\''; })) {
             AstNodeExpr* const textp = lowerEnumImage(expr, type);
             if (!textp) break;
@@ -3868,38 +4085,72 @@ AstNodeStmt* Lowering::makeDeltaWait(FileLine* flp) {
         togglep, new AstEventControl{flp, new AstSenTree{flp, itemp}, nullptr});
 }
 
-//! Lower a delay; `zeroIsDelta` makes a zero time a delta cycle, as a `wait for` needs
-AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDelta) {
+//! End the run, ahead of the statement being lowered, if it takes a negative time
+void Lowering::checkDelay(const AstNodeExpr* countp, const char* clause) {
+    const AstConst* const constp = VN_CAST(countp, Const);
+    if (constp && constp->num().toSQuad() >= 0) return;
+    FileLine* const flp = countp->fileline();
+    AstNodeExpr* const negativep = new AstLtS{
+        flp, const_cast<AstNodeExpr*>(countp)->cloneTree(false), makeTimeConst(flp, 0)};
+    negativep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    m_pendingStmtp = AstNode::addNextNull(
+        m_pendingStmtp,
+        makeRuntimeErrorStmt(flp, negativep,
+                             std::string{"VHDL: negative delay (IEEE 1076-2008 "} + clause + ")"));
+}
+
+//! A delay of a run-time number of femtoseconds
+AstDelay* Lowering::makeDelay(FileLine* flp, AstNodeExpr* countp) {
     // Like an SV time literal: V3Width scales the seconds to the module's timeunit, which
     // is only known after the frontend has run
-    int64_t fs = 0;
     AstNodeExpr* secondsp = nullptr;
-    AstNodeExpr* zerop = nullptr;  // Whether a run-time delay is zero
-    if (!valueConforms(timeType(flp), expr, "delay")) return nullptr;
-    if (evalInt(expr, fs)) {
-        if (zeroIsDelta && fs == 0) return makeDeltaWait(flp);
-        secondsp = new AstConst{flp, AstConst::RealDouble{}, static_cast<double>(fs) * 1e-15};
+    if (const AstConst* const constp = VN_CAST(countp, Const)) {
+        const double fs = static_cast<double>(constp->num().toSQuad());
+        VL_DO_DANGLING(countp->deleteTree(), countp);
+        secondsp = new AstConst{flp, AstConst::RealDouble{}, fs * 1e-15};
     } else {
-        // A run-time delay is a 64-bit count of femtoseconds
-        const VType type = timeType(flp);
-        AstNodeExpr* countp = lowerExpr(expr, &type);
-        if (!countp) return nullptr;
-        countp = resizeExpr(countp, type, flp);
-        if (zeroIsDelta) {
-            // The delay below only runs with a nonzero time
-            flp = new FileLine{flp};
-            flp->modifyWarnOff(V3ErrorCode::ZERODLY, true);
-            zerop = new AstEq{flp, countp->cloneTree(false), makeTimeConst(flp, 0)};
-            zerop->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-        }
+        // Whether it can be zero is known here, not to V3Timing
+        flp = new FileLine{flp};
+        flp->modifyWarnOff(V3ErrorCode::ZERODLY, true);
         secondsp = new AstMulD{flp, new AstIToRD{flp, countp},
                                new AstConst{flp, AstConst::RealDouble{}, 1e-15}};
     }
     AstTimeImport* const timep = new AstTimeImport{flp, secondsp};
     timep->dtypeSetDouble();
-    AstNodeStmt* const delayp = new AstDelay{flp, timep, false};
-    if (!zerop) return delayp;
-    return takePendingFor(new AstIf{flp, zerop, makeDeltaWait(flp), delayp});
+    return new AstDelay{flp, timep, false};
+}
+
+//! Lower a delay; `zeroIsDelta` makes a zero time a delta cycle, as a `wait for` needs
+AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDelta) {
+    const VType type = timeType(flp);
+    if (!valueConforms(type, expr, "delay")) return nullptr;
+    int64_t fs = 0;
+    AstNodeExpr* countp = nullptr;
+    if (evalInt(expr, fs)) {
+        if (zeroIsDelta && fs == 0) return makeDeltaWait(flp);
+        countp = makeTimeConst(flp, fs);
+    } else {
+        countp = lowerExpr(expr, &type);
+        if (!countp) return nullptr;
+        countp = resizeExpr(countp, type, flp);
+    }
+    checkDelay(countp, "10.2");
+    if (!zeroIsDelta) return makeDelay(flp, countp);
+    // A signal that changes at the same time has its new value when the process resumes. Such
+    // an update is nonblocking, so the process waits for a delta more.
+    const bool timed = m_designp->timedUpdates;
+    if (VN_IS(countp, Const)) {
+        AstNodeStmt* const delayp = makeDelay(flp, countp);
+        return takePendingFor(
+            timed ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(delayp, makeDeltaWait(flp))
+                  : delayp);
+    }
+    AstNodeExpr* const zerop = new AstEq{flp, countp->cloneTree(false), makeTimeConst(flp, 0)};
+    zerop->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    AstNodeStmt* waitp
+        = new AstIf{flp, zerop, timed ? nullptr : makeDeltaWait(flp), makeDelay(flp, countp)};
+    if (timed) waitp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(waitp, makeDeltaWait(flp));
+    return takePendingFor(waitp);
 }
 
 AstNodeStmt* Lowering::lowerWhile(const Stmt& stmt) {

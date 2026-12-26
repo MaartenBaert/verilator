@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_clock_bad.vhdl:107:3: Unsupported: VHDL clock edge in a process(all).
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

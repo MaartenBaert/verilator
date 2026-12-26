@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_signal_attr_bad.vhdl:21:10: VHDL: attribute 'stable' of a signal parameter (IEEE 1076-2008 6.5.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_signal_attr_bad.vhdl:22:10: VHDL: attribute 'quiet' of a signal parameter (IEEE 1076-2008 6.5.2).
+%Error: t/t_vhdl_signal_attr_bad.vhdl:23:8: VHDL: attribute 'delayed' of a signal parameter (IEEE 1076-2008 6.5.2).
+%Error: t/t_vhdl_signal_attr_bad.vhdl:23:28: VHDL: attribute 'transaction' of a signal parameter (IEEE 1076-2008 6.5.2).
+%Error: t/t_vhdl_signal_attr_bad.vhdl:24:12: VHDL: parameter of attribute 'stable' is not static (IEEE 1076-2008 16.2.4).
+%Error: t/t_vhdl_signal_attr_bad.vhdl:32:10: VHDL: parameter of attribute 'stable' is not static (IEEE 1076-2008 16.2.4).
+%Error: Exiting due to

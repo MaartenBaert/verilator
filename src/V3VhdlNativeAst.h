@@ -249,6 +249,37 @@ inline ExprP cloneExpr(const Expr& expr) {
     return out;
 }
 
+//! The delays of a waveform and its values after the first one, which the statement holds
+struct Waveform final {
+    ExprP after;  // Delay of the first value, null when it has none
+    std::vector<std::pair<ExprP, ExprP>> more;  // (value, delay), in source order
+};
+
+//! How a signal assignment delays its values (IEEE 1076-2008 10.5.2.1)
+struct DelayClause final {
+    ExprP reject;  // Pulse rejection limit of `reject ... inertial`
+    bool transport = false;  // `transport` instead of the inertial delay
+    std::vector<Waveform> waveforms;  // One for each value of the assignment, in order
+};
+
+//! Copy the delays of an assignment, of all its values or of one
+inline DelayClause cloneDelays(const DelayClause& delays, std::size_t first = 0,
+                               std::size_t count = SIZE_MAX) {
+    DelayClause out;
+    out.transport = delays.transport;
+    if (delays.reject) out.reject = cloneExpr(*delays.reject);
+    for (std::size_t i = first; i < delays.waveforms.size() && i - first < count; ++i) {
+        const Waveform& waveform = delays.waveforms[i];
+        out.waveforms.emplace_back();
+        if (waveform.after) out.waveforms.back().after = cloneExpr(*waveform.after);
+        for (const auto& element : waveform.more) {
+            out.waveforms.back().more.emplace_back(
+                cloneExpr(*element.first), element.second ? cloneExpr(*element.second) : ExprP{});
+        }
+    }
+    return out;
+}
+
 struct Stmt final {
     enum Kind : uint8_t {
         ASSIGN,
@@ -271,16 +302,16 @@ struct Stmt final {
     //! ASSIGN: `force` writes value over the drivers, `release` (value is `unaffected`) ends it
     enum Force : uint8_t { FORCE_NONE, FORCE_SET, FORCE_RELEASE } force = FORCE_NONE;
     ExprP value;  // ASSIGN/VAR_ASSIGN/RETURN; CALL: the call expression
+    DelayClause delays;  // ASSIGN
     // IF: (condition, body); a null condition marks the final else
     std::vector<std::pair<ExprP, std::vector<StmtP>>> branches;
     ExprP selector;  // CASE: the case expression
     // CASE: (choices, body); an empty choice list marks "others"
     std::vector<std::pair<std::vector<ExprP>, std::vector<StmtP>>> caseItems;
     // WAIT: value holds the `until` condition; an empty one suspends forever
-    std::vector<std::string> waitNames;  // WAIT: `on` sensitivity names
-    bool waitForever = false;  // WAIT without `until` or `on`
-    // WAIT: `for <delay>`
-    ExprP delay;  // WAIT: `for <delay>`; ASSIGN: `after <time>`, only zero is a delta
+    std::vector<ExprP> waitItems;  // WAIT: the signals of `on`
+    bool waitForever = false;  // WAIT without `until`, `on` or `for`
+    ExprP delay;  // WAIT: `for <delay>`, a timeout beside `until` or `on`
     ExprP message;  // ASSERT: the `report` text, null for the default
     ExprP severityExpr;  // REPORT/ASSERT: a severity that is not a level written by name
     //! Severity of a report or an assert, which decides whether the run continues
@@ -461,6 +492,8 @@ struct Process final {
     FileLine* flp = nullptr;  // Source location
     bool hasSensitivity = false;  // Sensitivity list is present, including process(all)
     bool sensitivityAll = false;  // process(all): every signal the body reads
+    // Stands for the concurrent statement that is its body, and waits at its end
+    bool equivalent = false;
     std::vector<std::string> sensitivity;  // Folded names
     // Element designators (`rec.field`, `v(i)`, `v(hi downto lo)`): each denotes a
     // subelement signal of the process's sensitivity list (IEEE 1076-2008 10.2)
@@ -502,7 +535,7 @@ struct ComponentDecl final {
 };
 
 //! The declarative part of a block or a generate body
-struct LocalDecls {
+struct LocalDecls VL_NOT_FINAL {
     std::vector<Decl> decls;  // Object declarations
     std::vector<TypeDecl> types;  // Type declarations
     std::vector<AliasDecl> aliases;  // Alias declarations
@@ -557,11 +590,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     // True for `label : configuration work.X`: instanceName holds X until the configuration
     // names the entity and its architecture
     bool configurationInstantiation = false;
-    ExprP delay;  // ASSIGN: `after <delay>`
-    // COND_ASSIGN: the `after` delay of each alternative, null when it has none
-    std::vector<ExprP> alternativeDelays;
-    // ASSIGN: further waveform elements of a list, each with its own `after` delay
-    std::vector<std::pair<ExprP, ExprP>> waveform;
+    DelayClause delays;  // ASSIGN/COND_ASSIGN
     std::vector<PortAssoc> associations;  // INSTANCE and BLOCK: port map associations
     // INSTANCE and BLOCK: the `generic map` associations, formal names the generic constant
     std::vector<PortAssoc> genericAssociations;
@@ -750,6 +779,9 @@ struct DesignLibrary final {
     std::vector<ScopeUnit> scopes;  // Names of all design units, for the name check
     std::set<std::string> externalConstants;  // Names of `<< constant >>` external names
     std::set<std::string> readAttributes;  // User-defined attributes that an expression reads
+    // Something other than a process that waits changes a signal after a time: a delayed
+    // assignment, a timeout, or an attribute like 'delayed(5 ns)
+    bool timedUpdates = false;
 };
 
 //! Parse one design file and append its design units to the library

@@ -1,0 +1,3 @@
+[1000] -Info: t_vhdl_delay_negative.vhdl:21: t: one
+[2000] -Info: t_vhdl_delay_negative.vhdl:24: t: two
+[2000] %Error: t_vhdl_delay_negative.vhdl:25: Assertion failed in t: VHDL: negative delay (IEEE 1076-2008 10.5.2.2)

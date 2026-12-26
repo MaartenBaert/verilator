@@ -460,6 +460,7 @@ void prepareModules(EmitContext& ctx) {
     vhdlnative::collectPhysicalUnits(ctx.library, ctx.design);
     ctx.design.externalConstants = ctx.library.externalConstants;
     ctx.design.readAttributes = ctx.library.readAttributes;
+    ctx.design.timedUpdates = ctx.library.timedUpdates;
     vhdlnative::lowerPackages(ctx.library, ctx.m_rootp, ctx.packages, ctx.design);
     vhdlnative::createModules(ctx.library.entities, ctx.m_rootp, ctx.modules);
     for (const vhdlnative::EntityUnit& entity : ctx.library.entities) {
@@ -1146,6 +1147,28 @@ class RuleChecker final {
         }
         readIndexes(*expr.a);
     }
+    //! Check an attribute that is a signal itself
+    void signalAttribute(const Expr& expr) {
+        const Expr* const basep = baseName(expr.a.get());
+        const NamedObject* const objectp = basep ? lookup(basep->text) : nullptr;
+        if (objectp && objectp->formal && objectp->cls == NamedObject::SIGNAL) {
+            expr.flp->v3error("VHDL: attribute '" + expr.text
+                              + "' of a signal parameter (IEEE 1076-2008 6.5.2).");
+        }
+        const std::function<bool(const Expr&)> isStatic = [&](const Expr& part) {
+            if (part.kind == Expr::NAME) {
+                const NamedObject* const namep = lookup(part.text);
+                return !namep
+                       || (!namep->formal && namep->cls != NamedObject::SIGNAL
+                           && namep->cls != NamedObject::VARIABLE);
+            }
+            return (!part.a || isStatic(*part.a)) && (!part.b || isStatic(*part.b));
+        };
+        if (!expr.args.empty() && !isStatic(*expr.args[0])) {
+            expr.flp->v3error("VHDL: parameter of attribute '" + expr.text
+                              + "' is not static (IEEE 1076-2008 16.2.4).");
+        }
+    }
     void read(const Expr& expr) {
         switch (expr.kind) {
         case Expr::EXTERNAL: return;
@@ -1167,6 +1190,10 @@ class RuleChecker final {
                                                       "driving_value", "event",      "last_active",
                                                       "last_event",    "last_value", "quiet",
                                                       "stable",        "transaction"};
+            if (expr.text == "delayed" || expr.text == "quiet" || expr.text == "stable"
+                || expr.text == "transaction") {
+                signalAttribute(expr);
+            }
             if (values.count(expr.text)) {
                 // An `out` signal parameter has a driver to ask about (IEEE 1076-2008 6.5.2)
                 const Expr* const basep = baseName(expr.a.get());
@@ -1481,6 +1508,15 @@ class RuleChecker final {
               stmt.severityExpr.get(), stmt.b.get(), stmt.c.get()}) {
             if (exprp) read(*exprp);
         }
+        if (stmt.delays.reject) read(*stmt.delays.reject);
+        for (const vhdlnative::Waveform& waveform : stmt.delays.waveforms) {
+            if (waveform.after) read(*waveform.after);
+            for (const auto& element : waveform.more) {
+                read(*element.first);
+                if (element.second) read(*element.second);
+            }
+        }
+        for (const vhdlnative::ExprP& itemp : stmt.waitItems) read(*itemp);
         for (const auto& branch : stmt.branches) {
             if (branch.first) read(*branch.first);
             statements(branch.second);
@@ -1796,8 +1832,9 @@ class NameCheck final {
                 package.declared.push_back(&regionIt->second->names);
                 package.known = true;
             }
-            const auto it = predefinedNames().find(base);
-            if (it == predefinedNames().end()) continue;
+            const auto& predefined = predefinedNames();
+            const auto it = predefined.find(base);
+            if (it == predefined.end()) continue;
             std::istringstream words{it->second};
             std::string word;
             while (words >> word) package.predefined.insert(word);
