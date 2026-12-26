@@ -182,7 +182,9 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
 
 void Lowering::importPackage(const std::string& name, const std::string& only, bool direct) {
     m_actualTypes.clear();
-    m_stdUses.insert(only.empty() ? name : name + "." + only);
+    // One operator of a package, `use ieee.std_logic_unsigned."-"`, gives its arithmetic
+    const bool op = !only.empty() && !std::isalpha(only[0]) && only[0] != '\'';
+    m_stdUses.insert(only.empty() || op ? name : name + "." + only);
     if (!m_packagesp) return;
     const auto pkgIt = m_packagesp->packages.find(name);
     if (pkgIt == m_packagesp->packages.end()) return;  // Standard package: intrinsics
@@ -2690,7 +2692,8 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
             const bool known = std::any_of(ports.begin(), ports.end(), [&](const AstVar* portp) {
                 return portp->name() == assoc.formal;
             });
-            if (!known) {
+            // An entity without an architecture, itself reported, got no ports
+            if (!known && m_designp->archs.count(conc.instanceName)) {
                 flp->v3error("VHDL: entity '" + conc.instanceName + "' has no port '"
                              + assoc.formalSpelling + "'.");
             }
@@ -2701,8 +2704,11 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
         m_scope[conversion.first->value->args.front()->text] = conversion.second;
         emitConcurrentAssign(*conversion.first);
     }
-    AstCell* const cellp = new AstCell{
-        flp, flp, conc.instanceLabel + m_genSuffix, modp->name(), pinsp, nullptr, nullptr};
+    // Blocks are flattened into the module, so two of them may repeat a label
+    std::string cellName = conc.instanceLabel + m_genSuffix;
+    if (!m_cellNames.insert(cellName).second) cellName += "__blk" + std::to_string(++m_genSeq);
+    AstCell* const cellp
+        = new AstCell{flp, flp, cellName, modp->name(), pinsp, nullptr, nullptr};
     freeInstanceBindings();
     return cellp;
 }

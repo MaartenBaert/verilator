@@ -775,6 +775,41 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
     }
 }
 
+void removeSelfAssigns(AstNetlist* rootp, const std::vector<AstNodeModule*>& modules) {
+    std::unordered_map<const AstVar*, int> writes;
+    std::vector<AstAssignW*> selfps;
+    rootp->foreach([&](AstVarRef* refp) {
+        if (refp->access().isWriteOrRW()) ++writes[refp->varp()];
+    });
+    // An initial value is no driver, and an instance output is one
+    rootp->foreach([&](AstInitialStatic* initialp) {
+        initialp->foreach([&](AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) --writes[refp->varp()];
+        });
+    });
+    rootp->foreach([&](AstPin* pinp) {
+        if (!pinp->exprp() || !pinp->modVarp() || !pinp->modVarp()->direction().isWritable()) return;
+        pinp->exprp()->foreach([&](AstVarRef* refp) { ++writes[refp->varp()]; });
+    });
+    for (AstNodeModule* const modp : modules) {
+        modp->foreach([&](AstAssignW* assignp) {
+            const AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
+            const AstVarRef* const rhsp = VN_CAST(assignp->rhsp(), VarRef);
+            if (lhsp && rhsp && lhsp->varp() == rhsp->varp() && !assignp->timingControlp()) {
+                selfps.push_back(assignp);
+            }
+        });
+    }
+    for (AstAssignW* assignp : selfps) {
+        // Beside another driver it takes part in the resolution, so it stays
+        if (writes[VN_AS(assignp->lhsp(), VarRef)->varp()] != 1) continue;
+        AstNode* nodep = assignp;
+        AstAlways* const alwaysp = VN_CAST(assignp->backp(), Always);
+        if (alwaysp && alwaysp->stmtsp() == assignp && !assignp->nextp()) nodep = alwaysp;
+        VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+    }
+}
+
 //! Make each 'Z' of a value '0', except one that the value compares with
 void clearHighZ(AstNodeExpr* exprp) {
     if (VN_IS(exprp, EqCase) || VN_IS(exprp, NeqCase)) return;
@@ -1652,6 +1687,8 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
             return nullptr;
         }
     }
+    VL_RESTORER(m_forcing);
+    m_forcing = stmt.force != Stmt::FORCE_NONE;
     if (stmt.force == Stmt::FORCE_RELEASE) {
         AstNodeExpr* const releasep = lowerDesignator(*stmt.target, true);
         if (!releasep) return nullptr;
@@ -2183,7 +2220,12 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
             if (!framep) stmtp->flp->v3fatalSrc("exit/next outside a loop passed the parser");
             AstVar* const flagp = isExit ? framep->exitp : framep->nextp;
             AstNodeExpr* condp = nullptr;
-            if (stmtp->value) {
+            // A condition fixed here ends the iteration or does nothing; the rest may then
+            // be illegal, such as a division by the loop parameter after `next when j = 0`
+            bool fixedValue = false;
+            const bool fixed = stmtp->value && evalCond(*stmtp->value, fixedValue);
+            if (fixed && !fixedValue) continue;
+            if (stmtp->value && !fixed) {
                 condp = lowerCond(*stmtp->value);
                 if (!condp) continue;
                 // The condition's temporaries are assigned where it is evaluated
@@ -2849,14 +2891,13 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     }
     if (!stmt.waitNames.empty()) {
         for (const std::string& name : stmt.waitNames) {
-            AstVar* const varp = visibleVar(name);
-            if (!varp) {
+            AstNodeExpr* const refp = lowerSignalName(flp, name);
+            if (!refp) {
                 unsupportedError(flp, "wait on '" + name + "', which is not a signal");
                 if (itemsp) itemsp->deleteTree();
                 return nullptr;
             }
-            AstSenItem* const itemp = new AstSenItem{flp, VEdgeType::ET_CHANGED,
-                                                     new AstVarRef{flp, varp, VAccess::READ}};
+            AstSenItem* const itemp = new AstSenItem{flp, VEdgeType::ET_CHANGED, refp};
             itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
         }
     }
@@ -2925,7 +2966,7 @@ void Lowering::lowerTimedWaitProcess(const WaitProcessLowering& ctx) {
 
 //! Sensitivity of a wait condition: its named edges and the levels it reads
 AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue, const std::vector<Edge>& edges,
-                                          FileLine* flp, bool edgesOnly) const {
+                                          FileLine* flp, bool edgesOnly) {
     // Sensitivity: the clock edges the condition names, plus the levels it tests
     AstSenItem* itemsp = nullptr;
     for (const Edge& edge : edges) {
@@ -2938,17 +2979,35 @@ AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue, const std::vect
     std::set<std::string> levelNames;
     collectExprNames(waitValue, levelNames);
     for (const std::string& name : levelNames) {
-        AstVar* const varp = visibleVar(name);
-        if (!varp) continue;
-        if (std::any_of(edges.begin(), edges.end(),
-                        [&](const Edge& edge) { return edge.varp == varp; })) {
-            continue;  // Already an edge item
+        AstNodeExpr* const refp = lowerSignalName(flp, name);
+        if (!refp) continue;
+        const AstVarRef* const varRefp = VN_CAST(refp, VarRef);
+        if (varRefp && std::any_of(edges.begin(), edges.end(), [&](const Edge& edge) {
+                return edge.varp == varRefp->varp();
+            })) {
+            refp->deleteTree();  // Already an edge item
+            continue;
         }
-        AstSenItem* const itemp
-            = new AstSenItem{flp, VEdgeType::ET_CHANGED, new AstVarRef{flp, varp, VAccess::READ}};
+        AstSenItem* const itemp = new AstSenItem{flp, VEdgeType::ET_CHANGED, refp};
         itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
     }
     return itemsp;
+}
+
+bool Lowering::isPartAlias(const std::string& name) {
+    Expr nameExpr{Expr::NAME};
+    nameExpr.text = name;
+    return m_aliases.count(name) && !lookupVar(nameExpr);
+}
+
+AstNodeExpr* Lowering::lowerSignalName(FileLine* flp, const std::string& name) {
+    if (AstVar* const varp = visibleVar(name)) return new AstVarRef{flp, varp, VAccess::READ};
+    if (!m_aliases.count(name)) return nullptr;
+    Expr nameExpr{Expr::NAME};
+    nameExpr.flp = flp;
+    nameExpr.text = name;
+    nameExpr.spelling = name;
+    return lowerDesignator(nameExpr, false);
 }
 
 AstVar* Lowering::visibleVar(const std::string& name) const {

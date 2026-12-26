@@ -191,6 +191,11 @@ void resolveHighZDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED
 //! Make each process that drives a signal that may be 'Z' a single driver
 void replaceTimeZeroRuns(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
+//! Leave out `x <= x` where nothing else drives x: it keeps its value, and V3Const refuses a
+//! wire that drives itself
+void removeSelfAssigns(AstNetlist* rootp,
+                       const std::vector<AstNodeModule*>& modules) VL_MT_DISABLED;
+
 //! Decide each comparison with 'Z' of a value that is never 'Z'
 void foldHighZCompares(AstNetlist* rootp) VL_MT_DISABLED;
 

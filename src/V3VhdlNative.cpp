@@ -1968,6 +1968,13 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     elaborateEntities(ctx);
     finishElaboration(ctx);
     vhdlnative::checkDrivers(rootp, ctx.design);
+    std::vector<AstNodeModule*> vhdlModules;
+    for (const auto& entry : ctx.modules) {
+        if (entry.second && !ctx.deletedModules.count(entry.first)) {
+            vhdlModules.push_back(entry.second);
+        }
+    }
+    vhdlnative::removeSelfAssigns(rootp, vhdlModules);
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
     vhdlnative::foldHighZCompares(rootp);
     vhdlnative::resolveHighZDrivers(rootp, ctx.design);

@@ -2507,7 +2507,8 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
 //! rising_edge/falling_edge register a clock edge and are true only when it fires
 AstNodeExpr* Lowering::lowerEdgeCall(const Expr& expr) {
     FileLine* const flp = expr.flp;
-    if (expr.args.size() != 1 || expr.args[0]->kind != Expr::NAME) {
+    if (expr.args.size() != 1 || expr.args[0]->kind != Expr::NAME
+        || isPartAlias(expr.args[0]->text)) {
         unsupportedError(flp, "edge function argument");
         return nullptr;
     }

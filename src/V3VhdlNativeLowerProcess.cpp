@@ -75,7 +75,8 @@ void Lowering::lowerProcess(const Process& process) {
     // sensitivity; a signal-element event and multi-sensitivity edges compare with the
     // previous value, which needs the previous-value variables maintained below.
     const bool hasEdges = stmtsContainEdge(process.body);
-    const std::size_t sensCount = sensVars.size() + process.sensitivityElems.size();
+    std::size_t sensCount = sensVars.size() + process.sensitivityElems.size();
+    for (const std::string& name : process.sensitivity) sensCount += isPartAlias(name);
     m_edgeAsLevel = hasEdges && sensCount == 1;
     m_edgeAsPrev = hasEdges && sensCount > 1;
     if (lowerFlopIdiom(process)) { return; }
@@ -162,6 +163,7 @@ bool Lowering::resolveProcessSensitivity(const Process& process, std::vector<Ast
         return false;
     }
     for (const std::string& name : process.sensitivity) {
+        if (isPartAlias(name)) continue;  // Its item is the part, as of an element
         Expr nameExpr{Expr::NAME};
         nameExpr.flp = process.flp;
         nameExpr.text = name;
@@ -210,6 +212,16 @@ bool Lowering::buildProcessSensitivity(const Process& process,
     // An element designator denotes a subelement signal: the process runs when that
     // element changes, so the element expression is its sensitivity item
     bool sensBad = false;
+    for (const std::string& name : process.sensitivity) {
+        if (!isPartAlias(name)) continue;
+        AstNodeExpr* const exprp = lowerSignalName(process.flp, name);
+        if (!exprp) {
+            sensBad = true;
+            break;
+        }
+        AstSenItem* const itemp = new AstSenItem{process.flp, VEdgeType::ET_CHANGED, exprp};
+        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
+    }
     for (const ExprP& elemp : process.sensitivityElems) {
         const Expr* namep = elemp.get();
         while (namep && namep->kind != Expr::NAME) namep = namep->a.get();

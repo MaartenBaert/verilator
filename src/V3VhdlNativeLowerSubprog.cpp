@@ -1942,7 +1942,8 @@ AstNodeExpr* Lowering::inlineBinding(FileLine* flp, const std::string& name, boo
     const auto it = bindings.find(name);
     if (it == bindings.end()) return nullptr;
     const InlineBinding& binding = it->second;
-    if (write && !binding.lvalue) {
+    // A force or a release may target a signal parameter of mode in (IEEE 1076-2008 10.5.2.1)
+    if (write && !binding.lvalue && !m_forcing) {
         flp->v3error("VHDL: cannot assign to formal argument '" + name + "'.");
         return nullptr;
     }
@@ -1952,7 +1953,7 @@ AstNodeExpr* Lowering::inlineBinding(FileLine* flp, const std::string& name, boo
         return nullptr;
     }
     AstNodeExpr* const clonep = binding.exprp->cloneTree(false);
-    if (binding.lvalue) {
+    if (binding.lvalue || m_forcing) {
         // Only the designated object is read or written; an index or slice expression
         // inside the designator is read whichever way the designator goes
         if (AstVarRef* const refp = VN_CAST(clonep->baseFromp(true), VarRef)) {

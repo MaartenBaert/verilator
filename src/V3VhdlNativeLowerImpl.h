@@ -646,6 +646,7 @@ class Lowering final {
     //! Nesting of branches that elaboration constants may keep from running, so a length
     //! mismatch in one is a run-time matter
     int m_maybeDead = 0;
+    bool m_forcing = false;  // Lowering a force or a release, and its target
     // Whether a port or generic of the unit takes its index range from the actual
     bool m_actualDirection = false;
     int m_varSeq = 0;  // Disambiguates a process's own variables module-wide
@@ -671,6 +672,7 @@ class Lowering final {
     int m_loopSeq = 0;  // Disambiguates the loop flag variables
     int m_genSeq = 0;  // Disambiguates sibling generate bodies
     std::string m_genSuffix;  // Suffix for names created inside a generate
+    std::set<std::string> m_cellNames;  // Names of the instances of the module
     const ModuleMap* m_modulesp = nullptr;  // Modules of the instantiated entities
     const PackageTable::Impl* m_packagesp = nullptr;  // Packages visible to this unit
     AstPackage* m_pkgp = nullptr;  // Package whose signals are being emitted
@@ -1867,10 +1869,14 @@ class Lowering final {
     void makeWaitSuspendFlag(FileLine* flp);
     void lowerTimedWaitProcess(const WaitProcessLowering& ctx);
     AstSenItem* makeWaitSensitivity(const Expr& waitValue, const std::vector<Edge>& edges,
-                                    FileLine* flp, bool edgesOnly = false) const;
+                                    FileLine* flp, bool edgesOnly = false);
     //! The variable a name denotes: a formal of an inlined subprogram bound to one, or a
     //! name in scope
     AstVar* visibleVar(const std::string& name) const;
+    //! Whether a name is an alias of a part of an object, not of a whole one
+    bool isPartAlias(const std::string& name);
+    //! A read of the signal, or of the part of one, that a name in a sensitivity list denotes
+    AstNodeExpr* lowerSignalName(FileLine* flp, const std::string& name);
     bool needsSequentialWaits(const Process& process);
     void countTimedWaits(const std::vector<StmtP>& stmts, std::set<const SubprogramDecl*>& seen,
                          std::size_t& count) const;
@@ -1940,7 +1946,9 @@ class Lowering final {
     AstNodeStmt* lowerTextioCall(const Stmt& stmt, const std::string& name);
     AstNodeStmt* lowerFileWrite(const Stmt& stmt, const Expr& call);
     AstNodeStmt* lowerTextWrite(const Stmt& stmt, const Expr& call, const std::string& conversion);
-    AstNodeStmt* lowerWriteline(const Stmt& stmt, const Expr& call);
+    AstNodeStmt* lowerWriteline(const Stmt& stmt, const Expr& call, bool tee);
+    AstNodeStmt* lowerDeallocate(const Stmt& stmt, const Expr& call);
+    AstNodeStmt* makeClearLine(FileLine* flp, AstVar* linep);
     AstNodeStmt* lowerReadline(const Stmt& stmt, const Expr& call);
     AstNodeStmt* lowerTextRead(const Stmt& stmt, const Expr& call, bool hex);
     AstNodeStmt* lowerFileOpenClose(const Stmt& stmt, const Expr& call, bool open);

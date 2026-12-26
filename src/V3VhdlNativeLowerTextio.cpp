@@ -138,9 +138,9 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
 }
 
 bool Lowering::isTextioProcedure(const std::string& name) {
-    static const std::set<std::string> names{"file_close", "file_open", "hread",    "hwrite",
-                                             "owrite",     "read",      "readline", "swrite",
-                                             "write",      "writeline"};
+    static const std::set<std::string> names{
+        "deallocate", "file_close", "file_open", "hread", "hwrite",    "owrite",
+        "read",       "readline",   "swrite",    "tee",   "write",     "writeline"};
     return names.count(name) != 0;
 }
 
@@ -170,7 +170,8 @@ AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const std::string& name
     if (name == "write" || name == "swrite") return lowerTextWrite(stmt, call, "");
     if (name == "hwrite") return lowerTextWrite(stmt, call, "to_hstring");
     if (name == "owrite") return lowerTextWrite(stmt, call, "to_ostring");
-    if (name == "writeline") return lowerWriteline(stmt, call);
+    if (name == "writeline" || name == "tee") return lowerWriteline(stmt, call, name == "tee");
+    if (name == "deallocate") return lowerDeallocate(stmt, call);
     if (name == "readline") return lowerReadline(stmt, call);
     if (name == "read" || name == "hread") return lowerTextRead(stmt, call, name == "hread");
     return lowerFileOpenClose(stmt, call, name == "file_open");
@@ -255,10 +256,27 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
     return pendingp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, writep) : writep;
 }
 
-AstNodeStmt* Lowering::lowerWriteline(const Stmt& stmt, const Expr& call) {
+AstNodeStmt* Lowering::makeClearLine(FileLine* flp, AstVar* linep) {
+    return new AstSFormat{flp, new AstSFormatF{flp, "", false, nullptr},
+                          new AstVarRef{flp, linep, VAccess::WRITE}};
+}
+
+//! `deallocate (l)` of a line leaves it empty
+AstNodeStmt* Lowering::lowerDeallocate(const Stmt& stmt, const Expr& call) {
+    if (call.args.size() != 1) {
+        unsupportedError(stmt.flp, "'deallocate' with this argument list");
+        return nullptr;
+    }
+    AstVar* const linep = textioObject(*call.args[0], VType::LINE, stmt.flp);
+    return linep ? makeClearLine(stmt.flp, linep) : nullptr;
+}
+
+//! `writeline (f, l)`, and `tee (f, l)`, which also prints to the standard output
+AstNodeStmt* Lowering::lowerWriteline(const Stmt& stmt, const Expr& call, bool tee) {
     FileLine* const flp = stmt.flp;
     if (call.args.size() != 2) {
-        unsupportedError(flp, "'writeline' with this argument list");
+        unsupportedError(flp, std::string{"'"} + (tee ? "tee" : "writeline")
+                                  + "' with this argument list");
         return nullptr;
     }
     // Printing the line empties it
@@ -270,11 +288,14 @@ AstNodeStmt* Lowering::lowerWriteline(const Stmt& stmt, const Expr& call) {
         if (!filevarp) return nullptr;
         filep = new AstVarRef{flp, filevarp, VAccess::READ};
     }
-    AstNodeStmt* const displayp = new AstDisplay{flp, VDisplayType::DT_DISPLAY, "%s", filep,
-                                                 new AstVarRef{flp, linep, VAccess::READ}};
-    AstNodeStmt* const clearp = new AstSFormat{flp, new AstSFormatF{flp, "", false, nullptr},
-                                               new AstVarRef{flp, linep, VAccess::WRITE}};
-    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(displayp, clearp);
+    AstNodeStmt* stmtsp = new AstDisplay{flp, VDisplayType::DT_DISPLAY, "%s", filep,
+                                         new AstVarRef{flp, linep, VAccess::READ}};
+    if (tee && filep) {
+        AstNodeStmt* const echop = new AstDisplay{flp, VDisplayType::DT_DISPLAY, "%s", nullptr,
+                                                  new AstVarRef{flp, linep, VAccess::READ}};
+        stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp, echop);
+    }
+    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp, makeClearLine(flp, linep));
 }
 
 //! `file_open (f, name, mode)` and `file_close (f)`
