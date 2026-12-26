@@ -193,7 +193,7 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
 
 //! Index range an aggregate covers, for a vector mark with no constraint: the
 //! lowest index becomes the left bound and the range is ascending
-bool Lowering::aggregateBounds(const Expr& agg, int64_t& low, int64_t& high) const {
+bool Lowering::aggregateBounds(const Expr& agg, const VType* indexp, int64_t& low, int64_t& high) {
     bool any = false;
     bool null = false;
     const auto include = [&](int64_t first, int64_t last) {
@@ -216,7 +216,7 @@ bool Lowering::aggregateBounds(const Expr& agg, int64_t& low, int64_t& high) con
             if (choicep->kind == Expr::SLICE) {
                 int64_t left = 0;
                 int64_t right = 0;
-                if (!staticIndexes(choicep->b, choicep->c, left, right)) return false;
+                if (!indexBounds(choicep->b, choicep->c, indexp, left, right)) return false;
                 if (choicep->text == "downto") std::swap(left, right);
                 if (left <= right) {
                     include(left, right);
@@ -228,20 +228,20 @@ bool Lowering::aggregateBounds(const Expr& agg, int64_t& low, int64_t& high) con
                 continue;
             }
             int64_t index = 0;
-            if (!evalInt(*choicep, index)) return false;
+            if (!indexPosition(*choicep, indexp, index) || originOf(index) >= 0) return false;
             include(index, index);
         }
     }
     return any || null;
 }
 
-void Lowering::constrainAggregateType(const Expr& agg, VType& type) const {
+void Lowering::constrainAggregateType(const Expr& agg, VType& type) {
     if (agg.kind != Expr::AGG_POSITIONAL && agg.kind != Expr::AGG_NAMED) return;
     if (type.kind != VType::ARRAY || type.width > 0 || !type.elemp) return;
     int64_t low = 0;
     int64_t high = 0;
     // An `others` association or a non-static choice leaves the length to the context
-    if (!aggregateBounds(agg, low, high)) return;
+    if (!aggregateBounds(agg, type.indexp.get(), low, high)) return;
     const bool up = type.indexAscending;
     if (agg.kind == Expr::AGG_POSITIONAL) {
         // Positional associations start at the left bound of the index subtype
@@ -808,6 +808,44 @@ void removeSelfAssigns(AstNetlist* rootp, const std::vector<AstNodeModule*>& mod
         AstAlways* const alwaysp = VN_CAST(assignp->backp(), Always);
         if (alwaysp && alwaysp->stmtsp() == assignp && !assignp->nextp()) nodep = alwaysp;
         VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+    }
+}
+
+void checkDrivingValues(AstNetlist* rootp, const Design& design) {
+    if (design.drivingValues.empty()) return;
+    std::map<const AstVar*, int> drivers;
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (VN_IS(stmtp, InitialStatic)) continue;  // Also the first run of a process
+            std::set<const AstVar*> written;
+            stmtp->foreach([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW()) written.insert(refp->varp());
+            });
+            for (const AstVar* const varp : written) ++drivers[varp];
+        }
+    }
+    for (const auto& entry : design.drivingValues) {
+        if (drivers[entry.first] < 2) continue;
+        unsupportedError(entry.second,
+                         "attribute 'driving_value' of a signal with several drivers");
+    }
+}
+
+void packRealTargets(AstNetlist* rootp, const Design& design) {
+    if (!design.realElements) return;
+    std::vector<AstNodeAssign*> assps;
+    rootp->foreach([&](AstNodeAssign* assp) {
+        if (VN_IS(assp->lhsp(), BitsToRealD)) assps.push_back(assp);
+    });
+    for (AstNodeAssign* const assp : assps) {
+        AstBitsToRealD* const elemp = VN_AS(assp->lhsp(), BitsToRealD);
+        AstNodeExpr* const bitsp = elemp->lhsp()->unlinkFrBack();
+        AstNodeExpr* valuep = assp->rhsp()->unlinkFrBack();
+        if (valuep->isDouble()) valuep = new AstRealToBits{valuep->fileline(), valuep};
+        assp->rhsp(valuep);
+        elemp->replaceWith(bitsp);
+        elemp->deleteTree();
+        assp->dtypeFrom(bitsp);
     }
 }
 
@@ -1626,6 +1664,10 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
         return nullptr;
     }
     valuep = resizeExpr(valuep, totalType, flp);
+    // The value is read before a variable target changes, as in `(a, b) := vec'(b, a)`
+    if (variable && lhsv.size() > 1 && !VN_IS(valuep, Const)) {
+        valuep = holdInTemp(flp, "value", valuep);
+    }
     AstNodeStmt* headp = nullptr;
     int offset = totalWidth;
     for (AstNodeExpr* const lhsp : lhsv) {
@@ -1636,9 +1678,10 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
             partp = valuep->cloneTree(false);
         } else {
             AstSel* const selp = new AstSel{flp, valuep->cloneTree(false), offset, width};
-            selp->dtypep(lhsp->dtypep());
+            if (!lhsp->isDouble()) selp->dtypep(lhsp->dtypep());
             partp = selp;
         }
+        if (lhsp->isDouble()) partp = new AstBitsToRealD{flp, partp};
         AstNodeStmt* assignp = nullptr;
         if (variable) {
             assignp = newVariableAssign(flp, lhsp, partp);
@@ -1654,6 +1697,9 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
 }
 
 AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool variable) {
+    // The indexes of the target are read before the value's calls change them
+    VL_RESTORER(m_order);
+    if (m_inProcess && callsImpure(*stmt.value)) m_order = Order::FIXED;
     if (m_passive) {
         stmt.flp->v3error("VHDL: assignment in the entity statement part.");
         return nullptr;
@@ -1697,9 +1743,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
         return new AstRelease{stmt.flp, releasep};
     }
     // A bare `x <= unaffected;` leaves the target unchanged, so emit nothing
-    if (stmt.value->kind == Expr::UNAFFECTED) {
-        return nullptr;
-    }
+    if (stmt.value->kind == Expr::UNAFFECTED) return nullptr;
     // A slice whose width is only known at run time cannot be one selection node
     if (stmt.target->kind == Expr::SLICE && stmt.target->a && stmt.target->b && stmt.target->c) {
         int64_t count = 0;
@@ -1710,7 +1754,14 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
     AstNodeExpr* lhsp = lowerDesignator(*stmt.target, true);
     if (!lhsp) return nullptr;
     const VType ltype = typeOfTarget(*stmt.target, lhsp);
-    AstNodeExpr* const rhsp = lowerValue(*stmt.value, ltype, "assignment value");
+    AstNodeExpr* rhsp = nullptr;
+    if (ltype.isVector() && isRunWidthSlice(*stmt.value)) {
+        // It has the target's length whenever the statement runs
+        rhsp = lowerWideValue(*stmt.value, ltype);
+        if (rhsp) rhsp = resizeExpr(rhsp, ltype, stmt.flp);
+    } else {
+        rhsp = lowerValue(*stmt.value, ltype, "assignment value");
+    }
     if (!rhsp) {
         lhsp->deleteTree();
         return nullptr;
@@ -1793,9 +1844,12 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
     AstNodeStmt* elsesp = nullptr;
     // A value tracked before the statement still holds inside each branch, which are
     // lowered in reverse, so each one starts from the same values
-    const auto entryVals = saveVarVals();
     std::vector<const Expr*> conditions;
-    for (const auto& branch : stmt.branches) conditions.push_back(branch.first.get());
+    for (const auto& branch : stmt.branches) {
+        conditions.push_back(branch.first.get());
+        if (branch.first && callsImpure(*branch.first)) m_varVals.clear();
+    }
+    const auto entryVals = saveVarVals();
     const std::vector<bool> dead = maybeDead(conditions);
     for (std::size_t i = stmt.branches.size(); i-- > 0;) {
         const auto& branch = stmt.branches[i];
@@ -2015,6 +2069,7 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
 AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     // As in an if, an alternative starts from the values that held before the statement
+    if (callsImpure(*stmt.selector)) m_varVals.clear();
     const auto entryVals = saveVarVals();
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     if (!selectorp) return nullptr;
@@ -3067,7 +3122,7 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
         }
     } else if (!rangeConforms(*stmt.b, *stmt.c)) {
         return nullptr;
-    } else if (!staticIndexes(stmt.b, stmt.c, left, right)) {
+    } else if (!loopBounds(stmt.b, stmt.c, left, right)) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
         // signal: run the loop at run time instead of unrolling it
         return lowerForRuntime(stmt);
@@ -3410,7 +3465,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         const VType anyLength = openStringType(expr.flp);
         VType type;
         if (!aggregate && (!actualType(expr, type) || type.elemWidth != 8)) return false;
-        if (readsObject(expr)) return false;
+        if (readsObject(expr) || callsImpure(expr)) return false;
         AstNodeExpr* const valuep = lowerExpr(expr, aggregate ? &anyLength : nullptr);
         if (!valuep) {
             discardPendingStmts();
@@ -3437,6 +3492,100 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
 
 //! Append the format text of one part of a report message; false when the part has no
 //! modelled text, with `failp` set to where the refusal points
+//! Whether a format is one that to_string of a real takes (IEEE 1076-2008 5.2.6)
+static bool isRealFormat(const std::string& text) {
+    std::size_t pos = 1;
+    const auto digits = [&]() {
+        while (pos < text.size() && std::isdigit(static_cast<unsigned char>(text[pos]))) ++pos;
+    };
+    if (text.empty() || text[0] != '%') return false;
+    if (pos < text.size() && text[pos] == '-') ++pos;
+    digits();
+    if (pos < text.size() && text[pos] == '.') {
+        ++pos;
+        digits();
+    }
+    return pos + 1 == text.size() && std::string{"efg"}.find(text[pos]) != std::string::npos;
+}
+
+//! Whether an expression calls the predefined to_string, maybe through an alias
+bool Lowering::isToStringCall(const Expr& expr) const {
+    if (expr.kind != Expr::INDEX || !expr.a || expr.a->kind != Expr::NAME || expr.args.empty()) {
+        return false;
+    }
+    const auto it = m_subprograms.find(expr.a->text);
+    if (it && it->second.size() == 1 && !it->second.front().declp->predefined.empty()) {
+        return it->second.front().declp->predefined == "to_string";
+    }
+    return expr.a->text == "to_string" && !userDeclarationShadows(expr);
+}
+
+//! The printf format that gives `real'image(x)`, `to_string(x)`, `to_string(x, digits)`,
+//! `to_string(x, format)` or `to_string(t, unit)` for a real, which is x or t / unit. False if
+//! the expression is something else
+bool Lowering::realTextFormat(const Expr& expr, std::string& format, int64_t& unit) {
+    VType type;
+    unit = 0;
+    if (expr.kind == Expr::ATTR ? expr.args.size() != 1 : !isToStringCall(expr)) return false;
+    if (!expr.args[0] || !actualType(*expr.args[0], type)) return false;
+    if (type.kind == VType::REAL) {
+        int64_t digits = 0;
+        std::string text;
+        if (expr.args.size() == 1 || (evalInt(*expr.args[1], digits) && digits == 0)) {
+            format = "%.15g";
+        } else if (digits > 0) {
+            format = "%." + std::to_string(digits) + "f";
+        } else if (stringOperandText(*expr.args[1], text) && isRealFormat(text)) {
+            format = text;
+        } else {
+            return false;
+        }
+        return true;
+    }
+    if (!type.isPhysical() || expr.args.size() != 2 || !evalInt(*expr.args[1], unit)) return false;
+    for (const char* const name : {"fs", "ps", "ns", "us", "ms", "sec", "min", "hr"}) {
+        int64_t value = 0;
+        if (!predefinedUnit(name, value) || value != unit) continue;
+        format = std::string{"%.15g "} + name;
+        return true;
+    }
+    return false;
+}
+
+//! Text of a real or a time in a unit that is fixed at elaboration
+bool Lowering::staticRealText(const Expr& expr, std::string& text) {
+    std::string format;
+    int64_t unit = 0;
+    if (!realTextFormat(expr, format, unit)) return false;
+    double value = 0;
+    int64_t count = 0;
+    if (unit ? !evalInt(*expr.args[0], count) : !evalReal(*expr.args[0], value)) return false;
+    if (unit) value = static_cast<double>(count) / static_cast<double>(unit);
+    std::array<char, 400> buffer;
+    VL_SNPRINTF(buffer.data(), buffer.size(), format.c_str(), value);
+    text = buffer.data();
+    return true;
+}
+
+//! Append the text of a real or a time in a unit; false if it is neither
+bool Lowering::appendRealText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp) {
+    FileLine* const flp = expr.flp;
+    std::string format;
+    int64_t unit = 0;
+    if (!realTextFormat(expr, format, unit)) return false;
+    VType type;
+    actualType(*expr.args[0], type);
+    AstNodeExpr* valuep = lowerExpr(*expr.args[0], &type);
+    if (!valuep) return true;
+    if (unit) {
+        valuep = new AstDivD{flp, new AstIToRD{flp, valuep},
+                             new AstConst{flp, AstConst::RealDouble{}, static_cast<double>(unit)}};
+    }
+    fmt += format;
+    argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
+    return true;
+}
+
 bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
                                 FileLine*& failp) {
     // A part whose characters are fixed at elaboration, such as a string constant,
@@ -3520,19 +3669,30 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, imagep);
             return true;
         }
+        if (type.kind == VType::REAL && appendRealText(expr, fmt, argsp)) return true;
         // Refuse rather than print a placeholder
         unsupportedError(expr.flp, "attribute 'image' of this type in a report message");
         return true;
     } break;
     case Expr::INDEX: {
-        // The decimal digits of an integer, as integer'image gives them, unless a user
-        // subprogram of that name is called
-        if (!expr.a || expr.a->kind != Expr::NAME || expr.a->text != "to_string"
-            || expr.args.size() != 1 || !expr.args[0] || userDeclarationShadows(expr)) {
+        if (appendRealText(expr, fmt, argsp)) return true;
+        // The decimal digits of an integer, as integer'image gives them
+        if (!isToStringCall(expr) || expr.args.size() != 1) break;
+        VType type;
+        if (!actualType(*expr.args[0], type) && !typeOfOperand(*expr.args[0], nullptr, type)) {
             break;
         }
-        VType type;
-        if (!actualType(*expr.args[0], type) || !type.isInt()) break;
+        // The literals of an enumeration without character literals are their own text
+        if (type.kind == VType::ENUM
+            && std::none_of(type.literals.data().begin(), type.literals.data().end(),
+                            [](const std::string& literal) { return literal[0] == '\''; })) {
+            AstNodeExpr* const textp = lowerEnumImage(expr, type);
+            if (!textp) break;
+            fmt += "%s";
+            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
+            return true;
+        }
+        if (!type.isInt() || type.isPhysical()) break;
         VType intT = intType(expr.flp);
         AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &intT);
         if (!valuep) break;

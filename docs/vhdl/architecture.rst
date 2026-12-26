@@ -125,7 +125,7 @@ run if it reports an error.
 
 The parser also records the declarations, the uses of names and the bounds of the declarative
 regions as a list of ``ScopeEvent`` for each design unit, since the syntax tree keeps neither
-their order nor the names of what is skipped, such as an attribute specification. Every
+their order nor the names of what is skipped. Every
 declaration it parses has to be recorded with ``declare``, or its uses are reported as unknown.
 ``NameCheck`` replays the lists after elaboration, if nothing else was reported: a name has to
 be declared in an enclosing region before its use, in the primary unit, or in a package of a use
@@ -237,18 +237,35 @@ instances of a generic package share their declarations. ``PackageInfo`` keeps
 what only the body declares apart, so no ``use`` clause imports it.
 The interface of an instantiated entity is read in its ``entityScope`` likewise.
 
-**Subprograms.** ``registerSubprograms`` records each declaration with the frame or
-the nested part it belongs to; ``visibleSubprograms`` leaves out a declaration that
-a homograph in an inner region hides. A pure function with a
-body is inlined by ``pushPureCall``: its formals are bound to the actuals and
-the body is folded by the statement evaluator, which is how a function call ends
-up in a constant, a range or a generate condition. A body holding a ``report``
-or ``assert``, or writing a line, is not folded, since its statement has to run once per call: a
-call from a process or a concurrent statement expands it as statements instead.
-Selection among several declarations of the same name is by the types of the
-actuals and then by the type the context expects, and only to choose: a
-candidate is excluded only when more than one is visible, so a single candidate
-is never validated by the filter.
+**Attributes.** The parser turns ``attribute k : t`` into a subtype ``'k`` and ``attribute k of s :
+signal is v`` into a constant ``s'k`` of it, and reads ``s'k`` as a name, so evaluation, use
+clauses and packages treat an attribute like any constant. ``Design::readAttributes`` holds the
+attributes that some expression reads. The others, such as those for a synthesis tool, only have
+the type of their value checked.
+
+**Subprograms.** ``registerSubprograms`` records each declaration with the frame or the nested
+part it belongs to; ``visibleSubprograms`` leaves out a declaration that a homograph in an inner
+region hides. A pure function with a body is inlined by ``pushPureCall``: its formals are bound to
+the actuals and the body is folded by the statement evaluator, which is how a function call ends
+up in a constant, a range or a generate condition. A body holding a ``report`` or ``assert``, or
+writing a line, is not folded, since its statement has to run once per call: a call from a process
+or a concurrent statement expands it as statements instead. An impure function called in a process
+runs as statements too, as it may change the variables it sees. The statements of a call are
+pending until the statement around it is complete. ``m_order`` marks an expression with such a
+call: every variable it reads is then copied to a temporary where it is read, so that the pending
+statements have the order of the source, and ``lowerShortCircuit`` puts those of a right operand
+under an ``if``. Selection among several declarations of the same name is by the types of the
+actuals and then by the type the context expects, and only to choose: a candidate is excluded only
+when more than one is visible, so a single candidate is never validated by the filter.
+
+**Real elements.** An array or record is a packed vector, so it holds a real element as the 64
+bits of its double. ``packedElementValue`` reads one through ``AstBitsToRealD``, also as a target,
+and ``packRealTargets`` moves the conversion to the value of each such assignment once every unit
+is lowered.
+
+**Index types.** ``VType::indexp`` is the index type of an array where it is not an integer. The
+bounds are then positions in it, which ``indexPosition`` gives for a bound, a choice or a static
+index.
 
 **Run-time bounds.** The body of a subprogram folds the bounds of its formals, unrolls loops
 over them and sizes its locals by them, but those of the actual ``v(i to i + 3)`` are not

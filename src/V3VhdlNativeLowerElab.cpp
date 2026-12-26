@@ -214,7 +214,9 @@ void Lowering::importInfo(const PackageInfo& info, const std::string& name,
                && (!std::isalpha(static_cast<unsigned char>(key[0])) || isReservedWord(key));
     };
     const auto wants = [&](const std::string& key, bool overloadable = false) {
-        if (!only.empty() && key != only && !comesWithType(key)) return false;
+        // A name brings along its attributes, `only'name`, and an attribute its type, `'only`
+        const bool attribute = key == "'" + only || !key.compare(0, only.size() + 1, only + "'");
+        if (!only.empty() && key != only && !attribute && !comesWithType(key)) return false;
         for (const PackageInfo* infop = ownp; infop; infop = infop->privatep.get()) {
             if (!infop->declared.count(key)) continue;
             return overloadable && (infop->enumConsts.count(key) || m_subprograms.count(key));
@@ -1361,6 +1363,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
                     const GenericBindings* bindingsp, const PortBoundsMap* portBoundsp) {
     m_modp = modp;
     m_entityName = entity.name;
+    m_archName = arch.name;
     if (!emitPrelude(entity, arch, bindingsp)) return false;
     emitEntityDecls(entity, arch);
     emitPorts(entity, portBoundsp);
@@ -1621,16 +1624,8 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
             } else {
                 AstNodeExpr* const valuep = lowerExpr(*assoc.actual, nullptr);
                 if (valuep) {
-                    const VType actualType = typeOfDType(valuep->dtypep());
+                    constrainType(flp, declared, typeOfLowered(*assoc.actual, valuep));
                     valuep->deleteTree();
-                    if (actualType.isVector()) {
-                        declared.left = actualType.left;
-                        declared.right = actualType.right;
-                        declared.ascending = actualType.ascending;
-                        declared.width = actualType.width;
-                        declared.dtp
-                            = findVectorWidth(flp, declared.kwd, declared.signing, declared.width);
-                    }
                 }
             }
             haveType = declared.dtp;
@@ -2378,6 +2373,16 @@ bool Lowering::bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAss
             valuep->deleteTree();  // No bits to drive, so no net to connect
             return true;
         }
+        if (driven && VN_IS(valuep, BitsToRealD)) {
+            // The bits of an element are no real net, so another one is between
+            AstVar* const tempp
+                = newInternalVar(flp, "__Vconv_" + std::to_string(++m_loopSeq), portp->dtypep());
+            m_modp->addStmtsp(tempp);
+            AstNodeStmt* const assignp
+                = new AstAssignW{flp, valuep, new AstVarRef{flp, tempp, VAccess::READ}};
+            m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, assignp});
+            valuep = new AstVarRef{flp, tempp, VAccess::WRITE};
+        }
         actualp = resizeExpr(valuep, portType, flp);
     } else {
         actualp = instanceDeclaredDefault(ctx.conc, ctx.entityp, portp, aggType, portType,
@@ -2585,12 +2590,15 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
                 flp, vectorType(flp, portType.kwd, VSigning::NOSIGN, type.width), 'x');
         }
         if (tempVarp) {
-            AstSel* const partp = new AstSel{flp, new AstVarRef{flp, tempVarp, VAccess::READ},
-                                             connection.lsb, type.width};
-            partp->dtypep(type.dtp);
+            AstNodeExpr* const partp
+                = packedElementValue(flp,
+                                     new AstSel{flp, new AstVarRef{flp, tempVarp, VAccess::READ},
+                                                connection.lsb, type.width},
+                                     type);
             headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp,
                                                                new AstAssign{flp, valuep, partp});
         } else {
+            if (valuep->isDouble()) valuep = new AstRealToBits{flp, valuep};
             actualp = actualp ? new AstConcat{flp, actualp, valuep} : valuep;
         }
     }
@@ -2759,14 +2767,18 @@ void Lowering::emitLocalTypes(LocalPart& part, const std::vector<Decl>& decls,
     registerTypes(types, decls);
 }
 
-//! Declare the own signals, variables, constants and types of a block or generate
-void Lowering::emitLocalDecls(LocalPart& part, const std::vector<Decl>& decls,
-                              const std::vector<TypeDecl>& types,
-                              const std::vector<SubprogramDecl>& subprograms, const char* prefix,
+//! Declare what a block or generate declares
+void Lowering::emitLocalDecls(LocalPart& part, const LocalDecls& items, const char* prefix,
                               std::set<std::string> declared) {
-    emitLocalTypes(part, decls, types, subprograms, declared);
+    importUses(items.uses);
+    emitLocalTypes(part, items.decls, items.types, items.subprograms, declared);
+    for (const AliasDecl& alias : items.aliases) {
+        if (!alias.hasSignature && declared.insert(alias.name).second) hideOuterName(alias.name);
+        registerAlias(alias);
+    }
+    registerComponents(items.components);
     part.declared();
-    for (const Decl& decl : decls) {
+    for (const Decl& decl : items.decls) {
         hideOuterNames(decl, declared);
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, prefix);
@@ -3022,8 +3034,7 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         LocalPart part{*this};
         const std::string savedSuffix = m_genSuffix;
         m_genSuffix = savedSuffix + "__gen" + std::to_string(++m_genSeq);
-        emitLocalDecls(part, takenp->decls, takenp->types, takenp->subprograms, "__Vgen_");
-        registerComponents(takenp->components);
+        emitLocalDecls(part, *takenp, "__Vgen_");
         for (const auto& bodyConcp : takenp->stmts) {
             if (bodyConcp) emitConcurrent(*bodyConcp);
         }
@@ -3039,19 +3050,13 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         LocalPart part{*this};
         if (!declareBlockGenerics(stmt, genericValues) || !bindBlockPorts(stmt)) return;
         std::set<std::string> declared;
-        for (const AliasDecl& alias : stmt.aliases) {
-            if (alias.hasSignature) continue;
-            if (declared.insert(alias.name).second) hideOuterName(alias.name);
-            registerAlias(alias);
-        }
         for (const GenericDecl& gen : stmt.generics) {
             for (const auto& name : gen.names) declared.insert(name.first);
         }
         for (const PortDecl& port : stmt.ports) {
             for (const auto& name : port.names) declared.insert(name.first);
         }
-        emitLocalDecls(part, stmt.decls, stmt.types, stmt.subprograms, "__Vblk_", declared);
-        registerComponents(stmt.components);
+        emitLocalDecls(part, stmt, "__Vblk_", declared);
         ++m_blockDepth;
         for (const auto& bodyConcp : stmt.body) {
             if (bodyConcp) emitConcurrent(*bodyConcp);
@@ -3103,11 +3108,13 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
         return;
     } else if (stmt.lo && stmt.hi && !rangeConforms(*stmt.lo, *stmt.hi)) {
         return;
-    } else if (!staticInt(stmt.lo, left) || !staticInt(stmt.hi, right)) {
+    } else if (!loopBounds(stmt.lo, stmt.hi, left, right) || originOf(left) >= 0) {
         unsupportedError(stmt.flp, "generate range that is not static");
         return;
     }
     if (up ? right < left : right > left) return;  // Empty range
+    VType paramType;
+    const bool enumLoop = loopEnumType(stmt.lo.get(), !stmt.hi, paramType);
     if (std::llabs(right - left) > MAX_FOLD_ITERATIONS) {
         unsupportedError(stmt.flp, "generate range with more than "
                                        + std::to_string(MAX_FOLD_ITERATIONS) + " iterations");
@@ -3120,8 +3127,8 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
         m_actualTypes.clear();
         hideOuterName(stmt.loopVar);
         m_consts[stmt.loopVar] = value;
-        emitLocalDecls(part, stmt.decls, stmt.types, stmt.subprograms, "__Vgen_", {stmt.loopVar});
-        registerComponents(stmt.components);
+        if (enumLoop) m_constTypes[stmt.loopVar] = paramType;
+        emitLocalDecls(part, stmt, "__Vgen_", {stmt.loopVar});
         for (const auto& bodyConcp : stmt.body) {
             if (bodyConcp) emitConcurrent(*bodyConcp);
         }

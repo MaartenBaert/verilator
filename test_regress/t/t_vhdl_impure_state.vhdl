@@ -16,6 +16,7 @@ architecture rtl of t is
   signal clk : std_logic := '0';
   signal q, sel : integer := 0;
   signal en : boolean := false;
+  signal level, runs : integer := 0;
 begin
   clocked : process (clk)
     variable s : integer := 0;
@@ -29,11 +30,24 @@ begin
       q <= nx;
     end if;
   end process;
+  -- What the function changes is no signal, so it does not run the process again
+  every : process (all)
+    variable s : integer := 0;
+    impure function nx return integer is
+    begin
+      s := s + 1;
+      return s;
+    end function;
+  begin
+    runs <= level * 100 + nx + s * 10;
+  end process;
   process
     variable s, a, b, n : integer := 0;
     variable arr : arr_t := (10, 20, 30, 40);
     variable v : bit_vector(1 to 3);
     variable l : boolean;
+    variable bits : bit_vector(7 downto 0);
+    constant ones : bit_vector(7 downto 0) := x"FF";
     -- Returns the new count
     impure function nx return integer is
     begin
@@ -45,6 +59,10 @@ begin
     begin
       s := s + 10;
       return x + s;
+    end function;
+    function pick(first, low, high : integer) return integer is
+    begin
+      return first * 100 + low * 10 + high;
     end function;
     impure function twice return integer is
       variable first : integer := nx;
@@ -79,6 +97,12 @@ begin
         when others => s := s + 1000;
       end case;
     end procedure;
+    procedure later(x : integer; y : out integer) is
+      variable unused : integer;
+    begin
+      unused := nx;
+      y := x;
+    end procedure;
     procedure swap(x : integer; y : inout integer) is
     begin
       y := 1;
@@ -91,6 +115,10 @@ begin
     end procedure;
   begin
     wait for 1 ns;
+    assert runs = 11 severity failure;
+    level <= 1;
+    wait for 1 ns;
+    assert runs = 122 severity failure;
     a := nx;
     a := a + nx;
     check(2, "plain");
@@ -110,6 +138,10 @@ begin
     b := add(nx);
     check(22, "actuals");
     assert a = 12 and b = 34 report integer'image(b) severity failure;
+    a := pick(s, high => nx, low => nx);
+    l := maximum(nx, nx) > nx;
+    check(5, "named actuals");
+    assert a = 12 and not l severity failure;
     a := twice;
     check(3, "nested");
     assert a = 123 severity failure;
@@ -118,17 +150,6 @@ begin
     arr := (nx, nx, s, nx);
     check(5, "index and aggregate");
     assert a = 50 and arr = (3, 4, 4, 5) severity failure;
-    -- An expression of the element type is evaluated for each element (IEEE 1076-2008
-    -- 9.3.3.3), as GHDL does; NVC evaluates it once
-    arr := (nx, others => nx);
-    check(4, "others");
-    assert arr = (1, 2, 3, 4) severity failure;
-    arr := (others => nx);
-    check(4, "only others");
-    assert arr = (1, 2, 3, 4) severity failure;
-    arr := (0 to 2 => nx, 3 => 9);
-    check(3, "range");
-    assert arr = (1, 2, 3, 9) severity failure;
     arr := (3, 4, 4, 5);
     arr(1) := arr(0) + nx;
     check(1, "element");
@@ -187,9 +208,37 @@ begin
     step(s, a);
     check(1108, "procedure");
     assert a = 4 severity failure;
+    -- A condition or a selector changes the bound of a slice after it
+    s := 1;
+    bits := x"00";
+    if nx = 2 then
+      bits(s downto 0) := ones(s downto 0);
+    end if;
+    assert bits = x"07" severity failure;
+    case nx is
+      when 3 => bits(s + 1 downto 0) := ones(s + 1 downto 0);
+      when others => null;
+    end case;
+    assert bits = x"1F" severity failure;
+    check(3, "slice bounds");
+    s := 3;
+    later(s, a);
+    check(4, "read later");
+    assert a = 3 severity failure;
     s := 7;
     swap(s, s);
     check(8, "same actual");
+    -- An expression of the element type is evaluated for each element (IEEE 1076-2008
+    -- 9.3.3.3), as GHDL does; NVC evaluates it once
+    arr := (nx, others => nx);
+    check(4, "others");
+    assert arr = (1, 2, 3, 4) severity failure;
+    arr := (others => nx);
+    check(4, "only others");
+    assert arr = (1, 2, 3, 4) severity failure;
+    arr := (0 to 2 => nx, 3 => 9);
+    check(3, "range");
+    assert arr = (1, 2, 3, 9) severity failure;
     std.env.finish;
     wait;
   end process;

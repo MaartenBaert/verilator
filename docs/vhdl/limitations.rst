@@ -38,8 +38,9 @@ whether it is a constant or a run-time value.
 A ``real`` variable, signal or port is a double: ``+``, ``-``, ``*``, ``/``, unary ``-``, the six
 comparisons, and ``real`` of an integer. ``integer`` of a real rounds to the nearest integer,
 halfway cases away from zero. A real subtype's range is not checked. ``uniform`` of
-``ieee.math_real`` follows the IEEE 1076.2 generator, the same sequence as GHDL. A constant
-array or record with real elements or fields is folded to its bit patterns.
+``ieee.math_real`` follows the IEEE 1076.2 generator, the same sequence as GHDL. An array or
+record with real elements holds the 64 bits of each double, as its waveform and the C++ interface
+show.
 
 The constants of ``ieee.math_real`` are doubles, read in constant and run-time expressions.
 The functions ``sqrt``, ``exp``, ``log`` (also with a base), ``log2``, ``log10``, ``sin``,
@@ -61,8 +62,15 @@ whose condition depends on a signal is unrolled, up to 4096 iterations.
 An enumeration subtype may carry a range, ``subtype mid is st range s1 to s3;``. Its
 ``'left``, ``'right``, ``'low``, ``'high``, ``'val``, ``'succ`` and ``'pred`` follow that range,
 but a value outside it is not detected at run time. A ``for`` loop, a function loop or a
-``for generate`` may run over an enumeration type or subtype, or over its ``'range``; the
+``for generate`` may run over an enumeration type or subtype, ``bit``, ``boolean``,
+``character`` or ``std_ulogic``, or over its ``'range``; the
 loop parameter has that type, and the loop is unrolled like an integer one.
+
+An array may be indexed by any discrete type, such as ``array (std_ulogic, std_ulogic) of
+integer``. The literals of ``std_ulogic`` select the element that belongs to them; a run-time
+value is ``'0'`` or ``'1'`` in the model and selects one of these two elements, also where VHDL
+has ``'U'`` or ``'Z'``. A loop over ``std_ulogic`` in a function that is folded sees the
+parameter as ``'0'`` or ``'1'`` too.
 
 The attributes of a function call, ``f(x)'range``, ``'length``, ``'left`` and ``'right``, take the bounds of the
 returned value. This is an extension that GHDL accepts only with ``-frelaxed``, as an attribute prefix
@@ -70,11 +78,32 @@ should be an object or a type.
 
 The attributes ``'pos``, ``'val``, ``'succ``, ``'pred``, ``'leftof`` and ``'rightof`` apply to
 integer and enumeration types. The bound check of one of them on a run-time value is part of the
-value, so it only runs where the value is read. ``'value`` of a run-time value is
-refused. ``'image`` of a run-time value is printed in a ``report`` message for an integer, an
-enumeration, a character, a Boolean, ``bit``, ``std_logic`` and ``std_ulogic``, and written to a
-line for an enumeration and a character. Elsewhere, only a constant argument folds, and a
-run-time one is refused. ``to_string`` of a run-time character is the character itself.
+value, so it only runs where the value is read. ``'value`` takes a string literal or a string
+constant without a based literal, and is refused for a run-time string. ``'image`` of a run-time
+value is printed in a ``report`` message for an integer, a real, an enumeration, a character, a
+Boolean, ``bit``, ``std_logic`` and ``std_ulogic``, and written to a line for an enumeration and a
+character. Elsewhere, only a constant argument folds, and a run-time one is refused. ``to_string``
+of a run-time character is the character itself.
+
+``real'image(x)`` and ``to_string(x)`` give up to 15 significant digits without trailing zeros, as
+NVC does: ``2`` and ``1e-10``, where GHDL gives ``2.0`` and ``1.0e-10`` and the standard asks for
+a mantissa and an exponent. ``to_string(x, digits)``, ``to_string(x, "%8.3f")`` and
+``to_string(t, ns)`` are supported for a constant, and for a run-time value in a ``report``
+message.
+
+A user-defined attribute, ``attribute width of s : signal is 4;``, is read as ``s'width``. An
+attribute of an overloaded subprogram, an operator, a character literal or another entity cannot be
+read, nor one that is read through an alias of its object. An attribute that nothing reads is only
+checked for the type of its value.
+
+``'simple_name`` gives the name in lower case. ``'path_name`` and ``'instance_name`` are supported
+for an entity that no other one instantiates, its architecture, and the signals and shared
+variables they declare. All instances of another entity share one module, but have different
+paths, so the attributes are refused there, and for objects of a process, block, generate, package
+or subprogram.
+
+``s'driving_value`` is the value of the signal, so it is refused for one with several drivers and
+for an ``inout`` port.
 
 An external name, ``<< signal dut.accum : std_logic_vector(7 downto 0) >>``, reads an
 object of an instance, and can be forced and released. A ``constant`` external name reads a
@@ -89,10 +118,16 @@ Named association with a predefined operator, the expanded name of a predefined 
 a type of a user package, and an index of an operator's result, ``"not"(v)(7)``, are refused;
 the index range of such a result is not modelled.
 
-An alias of a predefined unconstrained type, ``alias slv is std_logic_vector;``, may name the
-type of a signal, variable, constant or subtype; as the type of a formal, in a qualified
-expression or as a conversion it is refused. An alias of a predefined function, such as
-``alias s is to_string [bit return string];``, is not resolved.
+An alias of a predefined function, ``alias s is to_string [bit return string];``, may rename a
+type conversion function, a ``to_string`` function, a function of ``ieee.math_real`` or one of
+``numeric_std``. An alias of ``rising_edge``, ``falling_edge`` or a predefined procedure is
+refused where it is called.
+
+An impure function that is called in a process may change the variables of the process. It runs
+once per call, and the operands and actuals of an expression are evaluated from left to right, as
+in GHDL and NVC. The right operand of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and
+``boolean`` is only evaluated if it decides the result. Such a function that changes a variable
+is refused in a concurrent statement, an initial value, a ``wait`` statement and a recursive call.
 
 An entity may instantiate itself, or two entities may instantiate each other, under a generate
 condition that stops the recursion. Each distinct set of generics is one specialized module, and
@@ -218,6 +253,10 @@ formal cannot be selected when the slice has more than 16384 of them.
 In a design unit with such a call, a named integer constant from 1713467232 up to 65536 times
 the number of different slice positions above that is misread, without a diagnostic.
 
+The length of a slice may depend on a signal or variable only in an assignment, as its target or
+as its whole value, ``v(n downto 0) := w(n downto 0)``, in a process or in a subprogram that runs as
+statements. That both sides have the same length is not checked there.
+
 A signal that a concurrent assignment or an instance drives gets its first value when the model
 settles. A process that reads it at time zero, before any ``wait``, may read 0 instead of
 ``T'left``.
@@ -297,31 +336,27 @@ split it into fields. An array is one vector in the same way.
 Assertions and reports
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``assert`` and ``report`` are accepted. Static assertions may be evaluated
-during elaboration. A report always lowers to a display. A message built from
-``&`` prints each part's text: literals, ``'image`` of an integer, an
-enumeration value, a character, a control character such as ``HT``, or a
-Boolean, and any part whose characters are fixed at elaboration, such as a
-string constant or generic, a character constant, a slice of a string constant
-and a call of a function of constants returning a string. A part whose text is
-only known at run time, such as a string variable or signal, a character or a
-call of a function returning a string, prints its text too, and the decimal
-digits of an integer's ``to_string`` do as well, and ``true`` or ``false`` for
-a Boolean's. An enumeration's ``to_string`` of a run-time value is refused.
-A ``std_logic`` or a vector of it that is constant at elaboration prints its ``'Z'``
-elements as ``Z``, and ``'X'``, ``'U'``, ``'W'`` and ``'-'`` all as ``X``; ``'L'`` and
-``'H'`` print as ``0`` and ``1``. A signal or variable has only 0 and 1 to print, so one
-that VHDL holds at ``'Z'`` or ``'L'`` prints ``0``, with no diagnostic: whether it can be
-``'Z'`` there is not known at elaboration. This holds for ``to_string``, ``to_hstring``,
-``to_ostring``, ``'image`` and ``write`` alike. The
-severity may be any expression, evaluated only when the statement prints. It picks the printed prefix: a note is ``-Info``, a warning ``%Warning``
-and an error ``%Error``, each with the time, file and line, as for a
-SystemVerilog ``$info``, ``$warning`` and ``$error``. An error does not stop
-the run, as a VHDL implementation continues after it. A report or failing
-assertion of ``severity failure`` stops the run there like ``$fatal``, so the
-simulation exits with a non-zero status. ``std.env.finish`` and
-``std.env.stop`` both end the run with status zero; a status argument is
-ignored.
+``assert`` and ``report`` are accepted. Static assertions may be evaluated during elaboration. A
+report always lowers to a display. A message built from ``&`` prints each part's text: literals,
+``'image`` of an integer, an enumeration value, a character, a control character such as ``HT``,
+or a Boolean, and any part whose characters are fixed at elaboration, such as a string constant or
+generic, a character constant, a slice of a string constant and a call of a function of constants
+returning a string. A part whose text is only known at run time, such as a string variable or
+signal, a character or a call of a function returning a string, prints its text too, and the
+decimal digits of an integer's ``to_string`` do as well, and ``true`` or ``false`` for a
+Boolean's. The literal of an enumeration's ``to_string`` is printed unless the type has character
+literals. A ``std_logic`` or a vector of it that is constant at elaboration prints its ``'Z'``
+elements as ``Z``, and ``'X'``, ``'U'``, ``'W'`` and ``'-'`` all as ``X``; ``'L'`` and ``'H'``
+print as ``0`` and ``1``. A signal or variable has only 0 and 1 to print, so one that VHDL holds
+at ``'Z'`` or ``'L'`` prints ``0``, with no diagnostic: whether it can be ``'Z'`` there is not
+known at elaboration. This holds for ``to_string``, ``to_hstring``, ``to_ostring``, ``'image`` and
+``write`` alike. The severity may be any expression, evaluated only when the statement prints. It
+picks the printed prefix: a note is ``-Info``, a warning ``%Warning`` and an error ``%Error``,
+each with the time, file and line, as for a SystemVerilog ``$info``, ``$warning`` and ``$error``.
+An error does not stop the run, as a VHDL implementation continues after it. A report or failing
+assertion of ``severity failure`` stops the run there like ``$fatal``, so the simulation exits
+with a non-zero status. ``std.env.finish`` and ``std.env.stop`` both end the run with status zero;
+a status argument is ignored.
 
 A function whose call is folded, such as one that gives a constant its value,
 prints nothing: its reports, its assertions and the lines it writes are dropped.
@@ -403,8 +438,7 @@ Not supported
 
 These constructs are refused with a diagnostic: access and protected types, the
 ``textio`` forms listed above as refused; runtime ``'value`` and string
-parsing; signals and variables of a physical type such as ``time``; arrays and
-records with real elements that are variables or signals; and the
+parsing; signals and variables of a physical type such as ``time``; the
 floating-point package ``float_pkg``; user-defined resolution functions;
 allocators; ``linkage`` ports, ``disconnect`` and ``guarded`` signals; and
 embedded other-language source. VHDL-2019 is outside the baseline except for
@@ -480,7 +514,7 @@ Known limitations
 - The length of a value is checked against its target when the module is elaborated, for every
   assignment that may run: one under a condition over signals that never holds is refused too,
   where a simulator fails only when it runs.
-- The index type of an array is not recorded, so an index, a loop parameter and ``a'low`` fit
+- The integer type of an array index is not recorded, so an index, a loop parameter and ``a'low`` fit
   every integer type, and the argument of a function of the IEEE packages may be of any.
 - Not every rule of the language is checked, so some illegal VHDL is accepted: a ``case?``
   statement on ``std_logic`` that leaves out metavalues, a ``case?`` statement

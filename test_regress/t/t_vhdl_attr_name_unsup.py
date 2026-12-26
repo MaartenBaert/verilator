@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL 'simple_name of a signal is unsupported
+# DESCRIPTION: Verilator: attributes whose value depends on the instance, and aliases of predefined functions
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,7 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_obj_attr_simple_name_unsup.vhdl'
+test.top_filename = 't/t_vhdl_attr_name_unsup.vhdl'
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

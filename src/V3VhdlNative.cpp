@@ -459,6 +459,7 @@ void prepareModules(EmitContext& ctx) {
     // before the declarations around it, so the unit names are read from the library first
     vhdlnative::collectPhysicalUnits(ctx.library, ctx.design);
     ctx.design.externalConstants = ctx.library.externalConstants;
+    ctx.design.readAttributes = ctx.library.readAttributes;
     vhdlnative::lowerPackages(ctx.library, ctx.m_rootp, ctx.packages, ctx.design);
     vhdlnative::createModules(ctx.library.entities, ctx.m_rootp, ctx.modules);
     for (const vhdlnative::EntityUnit& entity : ctx.library.entities) {
@@ -518,6 +519,7 @@ void orderEntities(EmitContext& ctx) {
     // An instance of an entity that reaches back to its parent is a recursion, which does not
     // make the child a non-top: its only users are its own cycle
     for (const auto& edge : instantiatedBy) {
+        ctx.design.subEntities.insert(edge.second.begin(), edge.second.end());
         for (const std::string& child : edge.second) {
             std::set<std::string> seen;
             std::vector<std::string> work{child};
@@ -1575,6 +1577,7 @@ class RuleChecker final {
                 push();
                 declareTypes(branch.types);
                 declareDecls(branch.decls);
+                declareAliases(branch.aliases);
                 checkBodies(branch.subprograms, nullptr);
                 subprograms(branch.subprograms);
                 concurrents(branch.stmts);
@@ -2035,7 +2038,9 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     orderEntities(ctx);
     elaborateEntities(ctx);
     finishElaboration(ctx);
+    vhdlnative::packRealTargets(rootp, ctx.design);
     vhdlnative::checkDrivers(rootp, ctx.design);
+    vhdlnative::checkDrivingValues(rootp, ctx.design);
     std::vector<AstNodeModule*> vhdlModules;
     for (const auto& entry : ctx.modules) {
         if (entry.second && !ctx.deletedModules.count(entry.first)) {

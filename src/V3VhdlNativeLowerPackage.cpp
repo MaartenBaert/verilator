@@ -79,6 +79,13 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");
         return;
     }
+    if (isUnreadAttribute(names.front().first)) {
+        VType attribute;
+        if (formalType(type, attribute)) {
+            valueConforms(attribute, *initp, "attribute value", false);
+        }
+        return;
+    }
     if (deferredOk && deferUnresolvedConstant(names, type, *initp, flp)) return;
     // Such a literal cannot size the constant either
     if (isUnconstrainedVectorMark(type) && initp->kind == Expr::STRING_LIT) {

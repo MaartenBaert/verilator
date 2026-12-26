@@ -67,9 +67,10 @@ begin
     assert o2 = 9 severity failure;
     a := pick(c, n, 8) when c else 4;
     assert a = 3 severity failure;
+    b := 5;
     (a, b) := arr_t'(b, a) when n = 3;
     a := a + 1 when not c;
-    assert a = 3 and b = 3 severity failure;
+    assert a = 5 and b = 3 severity failure;
     proc(c, s, y);
     wait for 1 ns;
     assert s = 3 and y = 4 severity failure;

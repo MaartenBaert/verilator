@@ -136,6 +136,8 @@ struct Design final {
     std::unordered_set<std::string> ambiguousUnits;
     // Names some external name reads as a constant, which then needs a variable to be found
     std::set<std::string> externalConstants;
+    std::set<std::string> readAttributes;  // See DesignLibrary
+    std::set<std::string> subEntities;  // Entities that some architecture instantiates
     // The always of each process with a sensitivity list that tests no edge or event -> its
     // time-zero run
     std::unordered_map<const AstNode*, AstInitialStatic*> levelProcesses;
@@ -144,6 +146,13 @@ struct Design final {
     std::unordered_map<const AstNode*, std::string> weakDrivers;
     // Targets of variable assignments, which are no drivers as those of a signal are
     std::unordered_set<const AstVar*> variableps;
+    // Functions that call the predefined function an alias renames, by alias declaration
+    std::map<const AliasDecl*, SubprogramDecl> aliasFunctions;
+    // Aliases of a predefined subprogram that has no such function
+    std::unordered_set<std::string> unmodelledAliases;
+    // Signals whose 'driving_value is read, and where
+    std::vector<std::pair<const AstVar*, FileLine*>> drivingValues;
+    bool realElements = false;  // Some object has a real element
     int specSeq = 0;  // Disambiguates the specialized module names
     // Specializations of one entity active on the lowering stack, by folded entity name
     std::unordered_map<std::string, int> specActive;
@@ -178,6 +187,12 @@ void normalizeBitSelects(AstNetlist* rootp) VL_MT_DISABLED;
 
 //! Report every unresolved signal that more than one emitted statement drives
 void checkDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
+
+//! Report a 'driving_value of a signal that has several drivers
+void checkDrivingValues(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
+
+//! Assign the bits of a double where the target is a real element of an array or record
+void packRealTargets(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Let a variable pass on a 'Z' to a signal
 void lowerHighZVariables(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;

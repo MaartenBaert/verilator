@@ -134,7 +134,8 @@ bool Lowering::evalIndex(const Expr& expr, int64_t& value) const {
         return false;
     case Expr::NAME: return evalIntName(expr, value);
     case Expr::ATTR: return evalIntAttribute(expr, value);
-    case Expr::PAREN: return evalIndex(*expr.a, value);
+    case Expr::PAREN:
+    case Expr::QUAL: return evalIndex(*expr.a, value);
     case Expr::UNARY: {
         int64_t operand = 0;
         if (!evalIndex(*expr.a, operand)) return false;
@@ -261,6 +262,10 @@ bool Lowering::evalAttrArgument(const Expr& expr, const VType& type, int64_t& va
 
 //! Integer value of an attribute of a type mark, including its position attributes
 bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
+    if (expr.text == "value") {
+        const ExprP literalp = valueLiteral(expr);
+        return literalp && evalIndex(*literalp, value);
+    }
     // The bounds of a slice with static bounds are the ones it names, and its length follows
     if (expr.a && expr.a->kind == Expr::SLICE && expr.a->b && expr.a->c && expr.args.empty()
         && (expr.text == "length" || expr.text == "left" || expr.text == "right"
@@ -478,6 +483,7 @@ bool Lowering::evalIntIndex(const Expr& expr, int64_t& value) const {
 bool Lowering::staticIntFold(const ExprP& exprp, int64_t& value) {
     if (!exprp) return false;
     if (evalInt(*exprp, value)) return true;
+    if (m_inProcess && callsImpure(*exprp)) return false;
     // A pure function call is static too; inline and fold it
     AstNodeExpr* valuep = lowerIntExpr(*exprp);
     if (!valuep) return false;
@@ -653,11 +659,13 @@ bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& ret
     frame.callerInlinep = m_inlinep;
     self.restoreScope(calleeScope);
     self.hideFormals(*candidatep);
+    self.importUses(candidatep->uses);
     self.m_inlinep = &self.m_ownEnv;
     m_pureCalls.push_back(std::move(frame));
     // Constants of the body's declarative part are folded on top of the formals, which a
     // helper such as `constant log2_value : natural := floor_log2(value);` needs
     for (const Decl& decl : candidatep->decls) {
+        if (isUnreadAttribute(decl.names.front().first)) continue;
         auto valuep = std::make_unique<Expr>(Expr::INT_LIT);
         valuep->flp = decl.flp;
         int64_t intValue = 0;
@@ -811,13 +819,15 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
     }
     case Expr::ATTR: {
         if (evalRealBound(expr, value)) return true;
+        if (const ExprP literalp = valueLiteral(expr)) return evalReal(*literalp, value);
         // An attribute of a discrete type or name is an integer
         int64_t intValue = 0;
         if (!evalInt(expr, intValue)) return false;
         value = static_cast<double>(intValue);
         return true;
     }
-    case Expr::PAREN: return evalReal(*expr.a, value);
+    case Expr::PAREN:
+    case Expr::QUAL: return evalReal(*expr.a, value);
     case Expr::UNARY: {
         double operand = 0.0;
         if (!evalReal(*expr.a, operand)) return false;
@@ -894,9 +904,9 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
                 value = std::min(lhs, rhs);
             } else if (fn == "max") {
                 value = std::max(lhs, rhs);
-            } else if (fn == "realmax") {
+            } else if (fn == "realmax" || (fn == "maximum" && !m_subprograms.count(fn))) {
                 value = lhs >= rhs ? lhs : rhs;
-            } else if (fn == "realmin") {
+            } else if (fn == "realmin" || (fn == "minimum" && !m_subprograms.count(fn))) {
                 value = lhs <= rhs ? lhs : rhs;
             } else if (fn == "arctan") {
                 value = std::atan2(lhs, rhs);
@@ -980,6 +990,88 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
 }
 
 //! Text of a string literal or of a string generic visible here
+//! The literal that `T'value("text")` names, qualified with T, where the text is fixed at
+//! elaboration; null for anything else
+ExprP Lowering::valueLiteral(const Expr& attr) const {
+    std::string text;
+    VType type;
+    TypeSpec spec;
+    if (attr.text != "value" || attr.args.size() != 1 || !stringOperandText(*attr.args[0], text)
+        || attr.a->kind != Expr::NAME) {
+        return nullptr;
+    }
+    spec.flp = attr.flp;
+    spec.mark = attr.a->text;
+    if (!formalType(spec, type)) return nullptr;
+    const auto make = [&](Expr::Kind kind) {
+        ExprP nodep = std::make_unique<Expr>(kind);
+        nodep->flp = attr.flp;
+        return nodep;
+    };
+    // Whitespace around the literal is allowed (IEEE 1076-2008 16.2.2)
+    const std::string blanks{" \t\xA0"};
+    const std::size_t begin = text.find_first_not_of(blanks);
+    if (begin == std::string::npos) return nullptr;
+    text = text.substr(begin, text.find_last_not_of(blanks) - begin + 1);
+    // The lexer would report a malformed based literal, which is an error only when evaluated
+    if (text.find('#') != std::string::npos) return nullptr;
+    ExprP literalp;
+    if (text.size() == 3 && text.front() == '\'' && text.back() == '\'') {
+        literalp = make(Expr::CHAR_LIT);
+        literalp->charValue = text[1];
+    } else {
+        const bool sign = text[0] == '-' || text[0] == '+';
+        Lexer lexer{attr.flp->filename(), text.substr(sign)};
+        const Token first = lexer.next();
+        const Token second = lexer.next();
+        const bool number = first.kind == Token::INT || first.kind == Token::REAL;
+        const Token& unit = number ? second : first;
+        if (type.isPhysical()) {
+            if (unit.kind != Token::ID || (number && lexer.next().kind != Token::END))
+                return nullptr;
+            literalp = make(Expr::PHYS_LIT);
+            literalp->text = unit.text;
+            literalp->spelling = unit.spelling;
+            literalp->realValue = !number ? 1.0
+                                  : first.kind == Token::REAL
+                                      ? first.realValue
+                                      : static_cast<double>(first.intValue);
+        } else if (second.kind != Token::END) {
+            return nullptr;
+        } else if (type.isInt() && first.kind == Token::INT) {
+            literalp = make(Expr::INT_LIT);
+            literalp->intValue = first.intValue;
+        } else if (type.kind == VType::REAL && number) {
+            literalp = make(Expr::REAL_LIT);
+            literalp->realValue = first.kind == Token::REAL ? first.realValue
+                                                            : static_cast<double>(first.intValue);
+        } else if (!sign && first.kind == Token::ID
+                   && (type.kind == VType::ENUM
+                           ? type.declares(first.text)
+                           : type.typeName == "boolean"
+                                 && (first.text == "true" || first.text == "false"))) {
+            literalp = make(type.kind == VType::ENUM ? Expr::NAME
+                            : first.text == "true"   ? Expr::TRUE_LIT
+                                                     : Expr::FALSE_LIT);
+            literalp->text = first.text;
+            literalp->spelling = first.spelling;
+        } else {
+            return nullptr;
+        }
+        if (text[0] == '-') {
+            ExprP negatedp = make(Expr::UNARY);
+            negatedp->text = "-";
+            negatedp->a = std::move(literalp);
+            literalp = std::move(negatedp);
+        }
+    }
+    ExprP qualifiedp = make(Expr::QUAL);
+    qualifiedp->text = attr.a->text;
+    qualifiedp->spelling = attr.a->spelling;
+    qualifiedp->a = std::move(literalp);
+    return qualifiedp;
+}
+
 bool Lowering::stringOperandText(const Expr& expr, std::string& out) const {
     switch (expr.kind) {
     case Expr::STRING_LIT:
@@ -1148,17 +1240,14 @@ bool Lowering::rejectUnmodelledObject(const VType& type, FileLine* flp, bool all
         unsupportedError(flp, "object of an unconstrained array type");
         return true;
     }
-    // An array or record whose element or member is real or physical has the same
-    // missing run-time model, but the checks above see only the object's own type.
+    // An array or record whose element or member is physical has the same missing
+    // run-time model, but the checks above see only the object's own type.
     // Walk the element and member types so a later conversion or comparison cannot
     // dereference the element's null dtype.
     static constexpr int MAX_NESTING = 32;
     const auto rejectNested = [&](const VType& nested, const auto& self, int depth) -> bool {
         if (depth > MAX_NESTING) v3fatalSrc("VHDL type nesting exceeds the supported depth");
-        if (nested.kind == VType::REAL && depth > 0) {
-            unsupportedError(flp, "real object element");
-            return true;
-        }
+        if (nested.kind == VType::REAL && depth > 0) m_designp->realElements = true;
         if (nested.kind == VType::INT && nested.kwd == VBasicDTypeKwd::LONGINT) {
             unsupportedError(flp, "physical object at run time");
             return true;
@@ -1193,6 +1282,16 @@ static NonzeroDefaults nonzeroDefaults(const VType& type) {
     return !any ? NonzeroDefaults::NONE : all ? NonzeroDefaults::ALL : NonzeroDefaults::SOME;
 }
 
+//! The bits of a double, as an array or record holds a real element
+V3Number realBits(FileLine* flp, double value) {
+    uint64_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value), "double is 64 bits");
+    std::memcpy(&bits, &value, sizeof(bits));
+    V3Number num{flp, 64, 0u};
+    num.setQuad(bits);
+    return num;
+}
+
 //! Set the bits of `num` from `lsb` up to the default value of `type`; they are 0 before
 static void fillDefault(V3Number& num, int lsb, const VType& type) {
     if (nonzeroDefaults(type) == NonzeroDefaults::NONE) return;
@@ -1206,6 +1305,8 @@ static void fillDefault(V3Number& num, int lsb, const VType& type) {
         for (int offset = 0; offset < type.width; offset += type.elemWidth) {
             num.opSelInto(elem, lsb + offset, type.elemWidth);
         }
+    } else if (type.kind == VType::REAL) {
+        num.opSelInto(realBits(num.fileline(), type.leftValue), lsb, type.width);
     } else {
         const V3Number value{num.fileline(), type.width,
                              static_cast<uint32_t>(static_cast<int32_t>(type.leftValue))};
@@ -1259,8 +1360,7 @@ void Lowering::addDefaults(AstNodeModule* modp, AstVar* varp, const VType& type,
         && (type.kind != VType::ARRAY || type.width <= MAX_CONST_WIDTH || noLoop)) {
         AstNodeExpr* lhsp = new AstVarRef{flp, varp, VAccess::WRITE};
         if (type.width != varp->width()) {
-            lhsp = new AstSel{flp, lhsp, lsbAt(offset), type.width};
-            lhsp->dtypep(type.dtp);
+            lhsp = packedElementValue(flp, new AstSel{flp, lhsp, lsbAt(offset), type.width}, type);
         }
         add(new AstAssign{flp, lhsp, makeDefaultValue(flp, type)});
         return;
@@ -1464,6 +1564,10 @@ void Lowering::registerType(const TypeDecl& decl) {
     m_actualTypes.clear();
     FileLine* const flp = decl.flp;
     VType type;
+    if (isUnreadAttribute(decl.name)) {
+        if (formalType(decl.base, type)) m_types[decl.name] = type;
+        return;
+    }
     switch (decl.kind) {
     case TypeDecl::SUBTYPE: {
         TypeSpec base = copySpec(decl.base);
@@ -1472,7 +1576,10 @@ void Lowering::registerType(const TypeDecl& decl) {
             && bound.kind == VType::REAL) {
             base.mark = "real";
         }
-        if (!resolveType(base, type)) return;
+        // An unconstrained vector type has no index range to resolve
+        if (unconstrainedVectorSpec(base) ? !formalType(base, type) : !resolveType(base, type)) {
+            return;
+        }
         break;
     }
     case TypeDecl::PHYSICAL:
@@ -1626,23 +1733,57 @@ bool Lowering::resolveArrayElement(const TypeDecl& decl, VType& elem) {
     return true;
 }
 
+static bool isDiscrete(const VType& type) {
+    return (type.kind == VType::INT && !type.isPhysical()) || type.kind == VType::ENUM
+           || type.kind == VType::LOGIC || type.kind == VType::BIT || type.typeName == "character";
+}
+
+//! Set the bounds of a discrete type to the positions of its values
+void Lowering::indexTypeBounds(VType& type) {
+    if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
+        const bool logic = type.kind == VType::LOGIC && type.typeName != "boolean";
+        const bool constrained = type.scalarLeft >= 0;
+        type.left = constrained ? type.scalarLeft : 0;
+        type.right = constrained ? type.scalarRight : logic ? 8 : 1;
+        type.ascending = type.left <= type.right;
+    } else if (type.typeName == "character") {
+        type.left = 0;
+        type.right = 255;
+        type.ascending = true;
+    }
+}
+
+//! The position of an index value, or of a bound or choice of an index range, in the index type
+//! of the array
+bool Lowering::indexPosition(const Expr& expr, const VType* indexp, int64_t& position) {
+    if (!indexp || indexp->kind == VType::ENUM) return evalIndex(expr, position);
+    const auto constIt = m_consts.find(expr.text);
+    if (expr.kind == Expr::NAME && constIt != m_consts.end() && !activeEnv().count(expr.text)) {
+        position = constIt->second;  // A loop parameter
+        return true;
+    }
+    int found = 0;
+    if (!scalarPosition(expr, *indexp, found)) return false;
+    position = found;
+    return true;
+}
+
+//! Positions of the static bounds of a range of index values
+bool Lowering::indexBounds(const ExprP& leftp, const ExprP& rightp, const VType* indexp,
+                           int64_t& left, int64_t& right) {
+    if (!indexp || indexp->kind == VType::ENUM)
+        return staticIndexesFold(leftp, rightp, left, right);
+    return indexPosition(*leftp, indexp, left) && indexPosition(*rightp, indexp, right);
+}
+
 //! Register an array as a nested array of arrays, one level per index constraint
 bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
     FileLine* const flp = decl.flp;
     VType elem;
     if (!resolveArrayElement(decl, elem)) return false;
-    if (!decl.index.hasRange) {
-        // An index that is a type mark takes the mark's range: an enumeration's
-        // positions (IEEE 1076-2008 5.2.2.1), or a discrete subtype's own bounds
-        const auto indexIt = m_types.find(decl.index.mark);
-        const bool enumIndex = indexIt != m_types.end() && indexIt->second.kind == VType::ENUM
-                               && !indexIt->second.literals.empty();
-        const bool intIndex = indexIt != m_types.end() && indexIt->second.kind == VType::INT;
-        if (!enumIndex && !intIndex) {
-            unsupportedError(flp, "array type without an index constraint");
-            return false;
-        }
-    }
+    // The array holds the bits of a real element
+    const VBasicDTypeKwd kwd
+        = elem.kind == VType::REAL ? VBasicDTypeKwd{VBasicDTypeKwd::LOGIC} : elem.kwd;
     type.kind = VType::ARRAY;
     type.signing = VSigning::NOSIGN;
     // Fold the index constraints (outermost first) into a nested array of arrays, so a
@@ -1655,39 +1796,41 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
     std::vector<char> ascends(specs.size());
     std::vector<int64_t> indexLefts(specs.size(), 0);
     std::vector<char> indexAscends(specs.size(), true);
+    std::vector<VTypeP> indexTypes(specs.size());
     for (size_t k = 0; k < specs.size(); ++k) {
         VType indexType;
-        const auto markIt = m_types.find(specs[k]->mark);
-        if (markIt != m_types.end() && markIt->second.kind == VType::INT) {
-            indexLefts[k] = markIt->second.left;
-            indexAscends[k] = markIt->second.ascending;
-        } else if (markIt != m_types.end() && markIt->second.kind == VType::ENUM
-                   && !markIt->second.literals.empty()) {
-            indexLefts[k] = 0;
-        } else if (predefinedIntegerType(flp, specs[k]->mark, indexType)) {
-            indexLefts[k] = indexType.left;
+        TypeSpec markSpec;
+        markSpec.mark = specs[k]->mark;
+        markSpec.pkg = specs[k]->pkg;
+        markSpec.flp = flp;
+        const bool known = predefinedIntegerType(flp, markSpec.mark, indexType)
+                           || (!markSpec.mark.empty() && formalType(markSpec, indexType));
+        if (known) {
+            if (!isDiscrete(indexType)) {
+                flp->v3error("VHDL: array index type '" + markSpec.mark
+                             + "' is not discrete (IEEE 1076-2008 5.3.2.1).");
+                return false;
+            }
+            indexTypeBounds(indexType);
+            if (!indexType.isInt()) indexTypes[k] = std::make_shared<VType>(indexType);
         }
+        indexLefts[k] = indexType.left;
+        indexAscends[k] = !known || indexType.ascending;
+        if (specs[k]->hasRange) continue;
+        // An index that is a type mark takes the mark's range (IEEE 1076-2008 5.3.2.1)
+        if (!known) {
+            unsupportedError(flp, "array type without an index constraint");
+            return false;
+        }
+        lefts[k] = indexType.left;
+        rights[k] = indexType.right;
+        ascends[k] = indexType.ascending;
     }
     bool constrained = true;
     for (size_t k = 0; k < specs.size(); ++k) {
-        if (!specs[k]->hasRange) {
-            const auto markIt = m_types.find(specs[k]->mark);
-            if (markIt != m_types.end() && markIt->second.kind == VType::INT) {
-                // A discrete subtype as the index constraint: its own bounds
-                lefts[k] = markIt->second.intLow;
-                rights[k] = markIt->second.intHigh;
-                ascends[k] = lefts[k] <= rights[k];
-                continue;
-            }
-            // An enumeration index runs over the positions of its literals
-            lefts[k] = 0;
-            rights[k]
-                = static_cast<int64_t>(m_types.find(specs[k]->mark)->second.literals.size()) - 1;
-            ascends[k] = true;
-            continue;
-        }
+        if (!specs[k]->hasRange) continue;
         bool asc = false;
-        if (!constraintBounds(*specs[k], lefts[k], rights[k], asc)) {
+        if (!constraintBounds(*specs[k], lefts[k], rights[k], asc, indexTypes[k].get())) {
             constrained = false;  // Unconstrained: every use supplies the index constraint
             break;
         }
@@ -1701,11 +1844,12 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
             arr.kind = VType::ARRAY;
             arr.elemp = std::make_shared<VType>(inner);
             arr.elemWidth = inner.width;
-            arr.kwd = inner.kwd;
+            arr.kwd = kwd;
             arr.signing = VSigning::NOSIGN;
             arr.width = 0;
             arr.indexLeft = static_cast<int>(indexLefts[k]);
             arr.indexAscending = indexAscends[k];
+            arr.indexp = indexTypes[k];
             inner = arr;
         }
         inner.unconstrainedBase = true;
@@ -1718,13 +1862,14 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
         arr.kind = VType::ARRAY;
         arr.elemp = std::make_shared<VType>(cur);
         arr.elemWidth = cur.width;
-        arr.kwd = cur.kwd;
+        arr.kwd = kwd;
         arr.signing = VSigning::NOSIGN;
         arr.left = static_cast<int>(lefts[k]);
         arr.right = static_cast<int>(rights[k]);
         arr.ascending = ascends[k];
         arr.indexLeft = arr.left;
         arr.indexAscending = arr.ascending;
+        arr.indexp = indexTypes[k];
         arr.width = cur.width * arr.length();
         arr.dtp = findVectorWidth(flp, arr.kwd, VSigning::NOSIGN, arr.width);
         cur = arr;
@@ -1990,20 +2135,11 @@ bool Lowering::discreteTypeRange(const Expr& range, int64_t& left, int64_t& righ
         || m_constTypes.count(namep->text)) {
         return false;
     }
-    const auto typeIt = m_types.find(namep->text);
-    if (typeIt == m_types.end()) return false;
-    const VType& type = typeIt->second;
-    if (type.kind == VType::INT) {
-        left = type.intLow;
-        right = type.intHigh;
-        up = left <= right;
-    } else if (type.kind == VType::ENUM) {
-        left = type.left;
-        right = type.right;
-        up = true;
-    } else {
-        return false;
-    }
+    VType type;
+    if (!discreteMark(*namep, type)) return false;
+    left = type.left;
+    right = type.right;
+    up = type.ascending;
     if (attr && range.text == "reverse_range") {
         std::swap(left, right);
         up = !up;
@@ -2011,37 +2147,71 @@ bool Lowering::discreteTypeRange(const Expr& range, int64_t& left, int64_t& righ
     return true;
 }
 
-//! Fill `out` with the enumeration type a for loop's parameter takes, false for an integer
-//! parameter. The range is a type mark or its 'range, or its first bound is a literal.
-bool Lowering::loopEnumType(const Stmt& loop, VType& out) const {
-    const Expr* const bound = loop.b.get();
-    if (!bound) return false;
-    const Expr* const namep = !loop.c && bound->kind == Expr::ATTR ? bound->a.get() : bound;
-    if (!namep || namep->kind != Expr::NAME) return false;
-    if (!loop.c) {
-        const auto typep = m_types.find(namep->text);
-        if (!typep || typep->second.kind != VType::ENUM) return false;
-        out = typep->second;
-        return true;
+//! The discrete type a mark names, its bounds as positions; false for anything else
+bool Lowering::discreteMark(const Expr& name, VType& out) const {
+    TypeSpec spec;
+    spec.flp = name.flp;
+    spec.mark = name.text;
+    if (!formalType(spec, out)) return false;
+    predefinedIntegerType(name.flp, name.text, out);
+    indexTypeBounds(out);
+    return isDiscrete(out);
+}
+
+//! Fill `out` with the type a loop parameter takes, false for an integer. `boundp` is the
+//! first bound of the range, or a range that is a type mark or a range attribute (`whole`)
+bool Lowering::loopEnumType(const Expr* boundp, bool whole, VType& out) const {
+    if (!boundp) return false;
+    if (whole) {
+        const Expr& name = boundp->kind == Expr::ATTR && boundp->a ? *boundp->a : *boundp;
+        VType array;  // `a'range` runs over the index type of the array
+        if (typeOfDesignator(name, array) && array.isVector()) {
+            const VType* const levelp = indexRangeLevel(*boundp, array);
+            if (!levelp || !levelp->indexp) return false;
+            out = *levelp->indexp;
+            return true;
+        }
+        return name.kind == Expr::NAME && discreteMark(name, out) && !out.isInt();
     }
-    if (m_ambiguousLiterals.count(namep->text)) return false;
-    VType enumType;
+    while (boundp->kind == Expr::PAREN) boundp = boundp->a.get();
+    if (boundp->kind == Expr::QUAL) return actualType(*boundp, out) && !out.isInt();
+    const std::string literal = boundp->kind == Expr::CHAR_LIT
+                                    ? std::string{"'"} + boundp->charValue + "'"
+                                    : boundp->text;
+    if (m_ambiguousLiterals.count(literal)) return false;
     bool found = false;
     m_types.forEach([&](const auto& entry) {
         if (found || entry.second.kind != VType::ENUM) return;
-        if (!entry.second.declares(namep->text)) return;
-        enumType = entry.second;
+        if (!entry.second.declares(literal)) return;
+        out = entry.second;
         found = true;
     });
-    if (found) out = enumType;
-    return found;
+    if (found) return true;
+    // A character literal may be one of a logic or bit type too
+    const bool character = boundp->kind == Expr::CHAR_LIT && !vhdlLogicBit(boundp->charValue);
+    if (!character && boundp->kind != Expr::TRUE_LIT && boundp->kind != Expr::FALSE_LIT) {
+        return false;
+    }
+    TypeSpec spec;
+    spec.flp = boundp->flp;
+    spec.mark = character ? "character" : "boolean";
+    return formalType(spec, out);
+}
+
+//! Static bounds of a loop or generate range, as positions in the type of its parameter
+bool Lowering::loopBounds(const ExprP& leftp, const ExprP& rightp, int64_t& left, int64_t& right) {
+    VType type;
+    if (loopEnumType(leftp.get(), false, type) && type.kind != VType::ENUM) {
+        return indexBounds(leftp, rightp, &type, left, right);
+    }
+    return staticIndexes(leftp, rightp, left, right);
 }
 
 bool Lowering::constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right,
-                                bool& ascending) {
+                                bool& ascending, const VType* indexp) {
     if (spec.right) {
         rangeConforms(*spec.left, *spec.right, false);
-        if (!staticIndexesFold(spec.left, spec.right, left, right)) return false;
+        if (!indexBounds(spec.left, spec.right, indexp, left, right)) return false;
         ascending = spec.ascending;
         return true;
     }
@@ -2144,7 +2314,11 @@ bool Lowering::scalarPosition(const Expr& bound, const VType& type, int& positio
     AstConst* const constp = foldStatic(valuep);
     valuep->deleteTree();
     if (!constp) return false;
-    position = static_cast<int>(constp->num().toUInt()) + (logic ? 2 : 0);
+    if (constp->num().isFourState()) {
+        position = constp->num().hasZ() ? 4 : 1;
+    } else {
+        position = static_cast<int>(constp->num().toUInt()) + (logic ? 2 : 0);
+    }
     VL_DO_DANGLING(constp->deleteTree(), constp);
     return true;
 }
@@ -2185,7 +2359,7 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         int64_t left = 0;
         int64_t right = 0;
         bool ascending = false;
-        if (!constraintBounds(spec, left, right, ascending)) {
+        if (!constraintBounds(spec, left, right, ascending, type.indexp.get())) {
             unsupportedError(flp, "non-static range constraint");
             return false;
         }

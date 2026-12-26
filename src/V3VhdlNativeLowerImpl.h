@@ -554,6 +554,7 @@ class Lowering final {
     size_t m_packageSerial = 1;
     int m_blockDepth = 0;  // Block statements around the construct being emitted
     std::string m_entityName;  // Folded name of the entity whose architecture is emitted
+    std::string m_archName;  // Folded name of the architecture that is emitted
     //! A pure function call the elaboration-time folders are evaluating: its formals
     //! bound to the values of the actuals, plus the declaration to stop a body folding
     //! into itself. Only the innermost frame is in scope and every actual is already
@@ -948,16 +949,25 @@ class Lowering final {
     AstConst* makeNamedConst(FileLine* flp, const std::string& name, int64_t value) const {
         const auto typeIt = m_constTypes.find(name);
         if (typeIt == m_constTypes.end()) return makeIntConst(flp, value);
-        if (typeIt->second.kind == VType::ENUM) return makeEnumConst(flp, typeIt->second, value);
+        if (!typeIt->second.isInt()) return makeEnumConst(flp, typeIt->second, value);
         // A 64-bit integer, such as a time constant, is not narrowed to 32 bits
         if (typeIt->second.width == 64) return makeTimeConst(flp, value);
         return makeIntConst(flp, value);
     }
+    //! The value at a position of an enumeration type, one of the predefined ones included
     AstConst* makeEnumConst(FileLine* flp, const VType& type, int64_t value) const {
+        if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
+            value = scalarValue(type, static_cast<int>(value));
+        }
         AstConst* const constp
             = new AstConst{flp, V3Number{flp, type.width, static_cast<uint32_t>(value)}};
         constp->dtypep(type.dtp);
         return signedConst(constp);
+    }
+    AstConst* makeRealConst(FileLine* flp, double value) const {
+        AstConst* const constp = new AstConst{flp, AstConst::RealDouble{}, value};
+        constp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
+        return constp;
     }
     AstConst* loopConst(FileLine* flp, int64_t value, const VType* enump) const {
         return enump ? makeEnumConst(flp, *enump, value) : makeIntConst(flp, value);
@@ -1112,6 +1122,13 @@ class Lowering final {
     bool checkStdTypeVisible(const TypeSpec& spec, const std::string& mark);
     bool checkStdTypeVisible(const TypeSpec& spec);
     void registerType(const TypeDecl& decl);
+    //! Whether nothing reads what an attribute declaration or specification declares, a name
+    //! that ends in `'attribute`. It is only checked then, as its type may have no model.
+    bool isUnreadAttribute(const std::string& name) const {
+        const std::size_t tick = name.rfind('\'');
+        return tick != std::string::npos && tick + 1 < name.size()
+               && !m_designp->readAttributes.count(name.substr(tick + 1));
+    }
     bool registerViewType(const TypeDecl& decl, VType& type);
     static bool notATypeView(FileLine* flp, const std::string& mark);
     static bool viewUnconstrained(const VType& obj, const ViewInfo& leaves);
@@ -1252,9 +1269,19 @@ class Lowering final {
     void finalizeRecordFields(FileLine* flp, VType& rec) const;
     static std::vector<TypeSpec::MemberConstraint>
     copyMemberConstraints(const std::vector<TypeSpec::MemberConstraint>& members);
-    bool constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right, bool& ascending);
+    bool constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right, bool& ascending,
+                          const VType* indexp = nullptr);
+    static void indexTypeBounds(VType& type);
+    bool indexPosition(const Expr& expr, const VType* indexp, int64_t& position);
+    bool indexBounds(const ExprP& leftp, const ExprP& rightp, const VType* indexp, int64_t& left,
+                     int64_t& right);
     bool discreteTypeRange(const Expr& range, int64_t& left, int64_t& right, bool& up);
-    bool loopEnumType(const Stmt& loop, VType& out) const;
+    bool discreteMark(const Expr& name, VType& out) const;
+    bool loopEnumType(const Expr* boundp, bool whole, VType& out) const;
+    bool loopEnumType(const Stmt& loop, VType& out) const {
+        return loopEnumType(loop.b.get(), !loop.c, out);
+    }
+    bool loopBounds(const ExprP& leftp, const ExprP& rightp, int64_t& left, int64_t& right);
     //! The index range an array attribute names: `A'HIGH(2)` is the second one, and an
     //! attribute written without an index is the first, IEEE 1076-2008 16.2.3
     const VType* indexRangeLevel(const Expr& expr, const VType& type) const;
@@ -1295,6 +1322,7 @@ class Lowering final {
     bool evalIntIndex(const Expr& expr, int64_t& value) const;
     //! Text of a string operand whose characters are fixed at elaboration
     bool stringOperandText(const Expr& expr, std::string& out) const;
+    ExprP valueLiteral(const Expr& attr) const;
     //! Text of a string constant or string generic visible here
     bool stringConstText(const std::string& name, std::string& out) const;
     //! Evaluate a locally static real-valued expression
@@ -1523,6 +1551,7 @@ class Lowering final {
         const ExprP rightCopy = substVars(right);
         int64_t first = 0;
         int64_t last = 0;
+        if (m_inProcess && (callsImpure(left) || callsImpure(right))) return false;
         if (staticIndexes(leftCopy, rightCopy, first, last)) {
             width = std::max<int64_t>((ascending ? last - first : first - last) + 1, 0);
             return true;
@@ -1569,8 +1598,9 @@ class Lowering final {
 
     //! The predefined functions that return the text of a value
     static bool isToStringFunction(const std::string& name) {
-        return name == "to_string" || name == "to_bstring" || name == "to_ostring"
-               || name == "to_hstring";
+        return name == "to_string" || name == "to_binary_string" || name == "to_bstring"
+               || name == "to_hex_string" || name == "to_hstring" || name == "to_octal_string"
+               || name == "to_ostring";
     }
     //! Whether values of a type are strings, whose literals are characters
     static bool isCharacterArray(const VType& type) {
@@ -1735,6 +1765,8 @@ class Lowering final {
     bool isRealOperand(const Expr& expr) const;
     AstNodeExpr* lowerIntrinsicFind(FileLine* flp, const std::string& fn,
                                     const std::vector<ExprP>& argsp);
+    AstNodeExpr* makeMinMax(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp, bool maximum);
+    AstNodeExpr* lowerArrayMinMax(const Expr& array, bool maximum);
     AstNodeExpr* lowerIntrinsicMinMax(FileLine* flp, const std::string& fn,
                                       const std::vector<ExprP>& argsp);
     //! Unary reduction `and`/`or`/`xor` and their negations
@@ -1781,7 +1813,9 @@ class Lowering final {
     AstNodeExpr* lowerIndexedCall(FileLine* flp, const Expr& expr, const VType* contextp);
     ExprP indexOfNoFormalCall(const Expr& expr) const;
     AstNodeExpr* lowerToString(FileLine* flp, const Expr& expr, const std::string& name);
-    AstNodeExpr* lowerRealElement(const Expr& expr);
+    AstNodeExpr* lowerRealElement(const Expr& expr, const VType& type);
+    AstNodeExpr* lowerRealPartsEqual(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp,
+                                     const VType& type);
     AstNodeExpr* lowerOthersAssociation(FileLine* flp, const Expr& expr, const VType* contextp);
     //! Lowered operands of a binary expression with their resolved VHDL types
     struct BinaryOperands final {
@@ -1820,6 +1854,7 @@ class Lowering final {
                                        BinaryOperands& ops);
     AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);
     bool callsImpure(const Expr& expr) const;
+    bool changesVariables(const SubprogramDecl& sub) const;
     //! Whether evaluating a part of the expression being lowered may change a variable
     bool hasEffects(const Expr& part) const {
         return m_order == Order::FIXED && callsImpure(part);
@@ -1932,6 +1967,10 @@ class Lowering final {
     bool appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
                           FileLine*& failp);
     bool isPredefinedConcat(const Expr& expr) const;
+    bool isToStringCall(const Expr& expr) const;
+    bool realTextFormat(const Expr& expr, std::string& format, int64_t& unit);
+    bool staticRealText(const Expr& expr, std::string& text);
+    bool appendRealText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp);
     //! Append the text of a message part fixed at elaboration; false when the part is
     //! not a string, and reported when it is one the frontend cannot print
     bool appendStaticReportText(const Expr& expr, std::string& fmt);
@@ -2020,6 +2059,11 @@ class Lowering final {
                                    const VType& type);
     AstNodeExpr* lowerRangeAttr(FileLine* flp, const std::string& attribute, const VType& type);
     AstNodeExpr* lowerAttr(const Expr& expr);
+    static bool isDrivingValue(const Expr& expr) {
+        return expr.kind == Expr::ATTR && expr.text == "driving_value";
+    }
+    AstNodeExpr* lowerDrivingValue(const Expr& expr);
+    AstNodeExpr* lowerPathName(const Expr& expr);
     //! One run of elements covered by one associated value
     struct AggregateSegment final {
         int offset = 0;  // Bit offset of the segment
@@ -2063,6 +2107,7 @@ class Lowering final {
     AstNodeExpr* lowerAlias(const Expr& nameExpr, bool write);
     void registerAlias(const AliasDecl& alias);
     void registerSubprogramAlias(const AliasDecl& alias);
+    const SubprogramDecl* aliasOfPredefined(const AliasDecl& alias);
     AstNodeExpr* lowerPackageMember(const Expr& expr, const std::string& pkgName);
     VType typeOfTarget(const Expr& target, AstNodeExpr* lhsp) const;
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
@@ -2099,10 +2144,12 @@ class Lowering final {
     AstNodeStmt* lowerSelectedCase(SelectedLowering& ctx);
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);
-    void emitLocalDecls(LocalPart& part, const std::vector<Decl>& decls,
-                        const std::vector<TypeDecl>& types,
-                        const std::vector<SubprogramDecl>& subprograms, const char* prefix,
+    void emitLocalDecls(LocalPart& part, const LocalDecls& items, const char* prefix,
                         std::set<std::string> declared = {});
+    //! Make visible what the use clauses of a nested declarative part name
+    void importUses(const std::vector<UseClause>& uses) {
+        for (const UseClause& use : uses) importPackage(use.pkg, use.decl, true);
+    }
     //! Values of a block's generic actuals, evaluated in the enclosing scope
     bool bindBlockGenericActuals(const Concurrent& conc, std::map<std::string, int64_t>& values);
     //! A name declared in a block hides the outer name it shares, in every table
@@ -2200,9 +2247,9 @@ class Lowering final {
     AstNodeStmt* makeRuntimeErrorStmt(FileLine* flp, AstNodeExpr* condp,
                                       const std::string& message);
     void addRuntimeError(FileLine* flp, AstNodeExpr* condp, const std::string& message);
-    bool aggregateBounds(const Expr& agg, int64_t& low, int64_t& high) const;
+    bool aggregateBounds(const Expr& agg, const VType* indexp, int64_t& low, int64_t& high);
     //! Bounds an unconstrained array target takes from an aggregate's own choices
-    void constrainAggregateType(const Expr& agg, VType& type) const;
+    void constrainAggregateType(const Expr& agg, VType& type);
     AstNodeStmt* lowerStmt(const Stmt& stmt);
     //! One concurrent assignment, with the statements an inlined call's locals produced
     void emitConcurrentAssign(const Concurrent& stmt);
@@ -2222,6 +2269,8 @@ class Lowering final {
     //! An assignment to a slice whose width is a run-time value: one guarded write per
     //! possible width, since a selection node needs a static width
     AstNodeStmt* lowerDynamicSliceAssign(const Stmt& stmt, bool variable);
+    bool isRunWidthSlice(const Expr& value);
+    AstNodeExpr* lowerWideValue(const Expr& value, const VType& type);
     //! Split `(a, b) <= value` into one assignment per target, leftmost most significant
     bool aggregateTargetElements(const Expr& target, const Expr& value,
                                  std::vector<const Expr*>& elements);
@@ -2418,7 +2467,8 @@ class Lowering final {
     AstNodeStmt* lowerReturn(const Stmt& stmt);
     static bool containsReturn(const Stmt& stmt);
     //! What a function body needs the statement form for: a report, an assert or what an impure
-    //! function changes only happens when the call does, and a loop or conditional element write only stays small that way
+    //! function changes only happens when the call does, and a loop or conditional element write
+    //! only stays small that way
     struct StatementBody final {
         bool effects = false;  // What a fold has nowhere to place
         bool bulky = false;  // A loop or conditional write, which a fold enlarges or cannot do
@@ -2568,11 +2618,11 @@ bool isMathRealFunction(const std::string& name);
 bool isIndexRangeAttribute(const std::string& attribute);
 bool aggregateHasOthers(const Expr& expr);
 VType cloneArrayChain(const VType& type);
+V3Number realBits(FileLine* flp, double value);
 std::string stringTextOfConst(AstConst* constp);
 std::string logicTextOfConst(const AstConst* constp);
 bool astHasZ(AstNode* nodep);
 bool hasMetavalues(const VType& type);
-bool scalarValue(const VType& type, int position);
 void errorCaseCoverage(FileLine* flp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);

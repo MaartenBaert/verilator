@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL real element of an aggregate that is not a static value
+# DESCRIPTION: Verilator: user-defined attributes read as values
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -9,11 +9,11 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_agg_real_nonstatic_unsup.vhdl'
+test.scenarios('simulator')
+test.top_filename = 't/t_vhdl_attr_user.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--top-module', 't'])
+
+test.execute()
 
 test.passes()

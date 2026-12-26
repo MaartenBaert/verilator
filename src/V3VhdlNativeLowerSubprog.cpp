@@ -37,6 +37,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <string>
 #include <utility>
@@ -926,10 +927,11 @@ bool Lowering::actualTypeAttr(const Expr& expr, VType& out) const {
         out.universal = true;
         return true;
     }
-    if (expr.text == "image") {
+    if (expr.text == "image" || expr.text == "instance_name" || expr.text == "path_name") {
         out = stringType(expr.flp, 1);  // Its length is the lowered value's
         return true;
     }
+    if (expr.text == "driving_value") return typeOfDesignator(*expr.a, out);
     // Signal attributes that yield a boolean
     if (expr.text == "ascending" || expr.text == "event" || expr.text == "active"
         || expr.text == "quiet" || expr.text == "stable" || expr.text == "rising_edge"
@@ -958,10 +960,14 @@ bool Lowering::actualTypeAttr(const Expr& expr, VType& out) const {
         }
         if (!known && expr.a) known = typeOfDesignator(*expr.a, prefix);
         if (!known) return false;
-        out = prefix;
-        if (prefix.isVector() && prefix.typeName != "character") {
+        const VType* const levelp = indexRangeLevel(expr, prefix);
+        if (!levelp) return false;
+        out = *levelp;
+        if (levelp->indexp) {
+            out = *levelp->indexp;
+        } else if (prefix.isVector() && prefix.typeName != "character") {
             out = intType(expr.flp);
-            out.universal = true;  // The index type is not recorded
+            out.universal = true;  // An integer index type is not recorded
         }
         return true;
     }
@@ -1966,7 +1972,9 @@ AstNodeExpr* Lowering::inlineBinding(FileLine* flp, const std::string& name, boo
     if (binding.lvalue || m_forcing) {
         // Only the designated object is read or written; an index or slice expression
         // inside the designator is read whichever way the designator goes
-        if (AstVarRef* const refp = VN_CAST(clonep->baseFromp(true), VarRef)) {
+        const AstBitsToRealD* const realp = VN_CAST(clonep, BitsToRealD);
+        AstNodeExpr* const objectp = realp ? realp->lhsp() : clonep;
+        if (AstVarRef* const refp = VN_CAST(objectp->baseFromp(true), VarRef)) {
             refp->access(write ? VAccess::WRITE : VAccess::READ);
         }
     }
@@ -2037,27 +2045,34 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
 }
 
 //! Whether a procedure may assign a variable of its caller
-static bool changesVariables(const SubprogramDecl& sub) {
+bool Lowering::changesVariables(const SubprogramDecl& sub) const {
+    if (!sub.subprograms.empty()) return true;  // Which its body may call
     std::set<std::string> own;
     for (const Decl& decl : sub.decls) {
         for (const auto& name : decl.names) own.insert(name.first);
     }
-    const std::function<bool(const std::vector<StmtP>&)> changes
-        = [&](const std::vector<StmtP>& stmts) {
-              return std::any_of(stmts.begin(), stmts.end(), [&](const StmtP& stmtp) {
-                  if (stmtp->kind == Stmt::CALL) return true;
-                  const Expr* targetp = stmtp->kind == Stmt::VAR_ASSIGN ? stmtp->target.get()
-                                                                        : nullptr;
-                  while (targetp && targetp->a) targetp = targetp->a.get();
-                  if (targetp && !own.count(targetp->text)) return true;
-                  return changes(stmtp->body)
-                         || std::any_of(stmtp->branches.begin(), stmtp->branches.end(),
-                                        [&](const auto& item) { return changes(item.second); })
-                         || std::any_of(stmtp->caseItems.begin(), stmtp->caseItems.end(),
-                                        [&](const auto& item) { return changes(item.second); });
-              });
-          };
-    return changes(sub.body);
+    const auto impure = [&](const ExprP& exprp) { return exprp && callsImpure(*exprp); };
+    const std::function<bool(const std::vector<StmtP>&)> changes =
+        [&](const std::vector<StmtP>& stmts) {
+            return std::any_of(stmts.begin(), stmts.end(), [&](const StmtP& stmtp) {
+                const Stmt& stmt = *stmtp;
+                if (stmt.kind == Stmt::CALL) return true;
+                const Expr* targetp = stmt.kind == Stmt::VAR_ASSIGN ? stmt.target.get() : nullptr;
+                while (targetp && targetp->a) targetp = targetp->a.get();
+                if (targetp && !own.count(targetp->text)) return true;
+                const auto inBranch
+                    = [&](const auto& item) { return impure(item.first) || changes(item.second); };
+                const auto inCase = [&](const auto& item) { return changes(item.second); };
+                return impure(stmt.target) || impure(stmt.value) || impure(stmt.selector)
+                       || impure(stmt.message) || impure(stmt.b) || impure(stmt.c)
+                       || changes(stmt.body)
+                       || std::any_of(stmt.branches.begin(), stmt.branches.end(), inBranch)
+                       || std::any_of(stmt.caseItems.begin(), stmt.caseItems.end(), inCase);
+            });
+        };
+    return std::any_of(sub.decls.begin(), sub.decls.end(),
+                       [&](const Decl& decl) { return impure(decl.init); })
+           || changes(sub.body);
 }
 
 //! Bind the actuals of a call, or the defaults of the formals without one, over the bindings
@@ -2087,7 +2102,19 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         return false;
     }
     for (auto& entry : defaults) bindName(env, entry.first, std::move(entry.second));
-    for (std::size_t i = 0; i < call.args.size(); ++i) {
+    // The actuals are evaluated in the order of the formals, as GHDL and NVC do
+    std::vector<std::size_t> order(call.args.size());
+    std::iota(order.begin(), order.end(), 0);
+    const auto slotOf = [&](std::size_t i) {
+        if (i >= call.formalNames.size() || call.formalNames[i].empty()) return i;
+        const auto it = std::find_if(slots.begin(), slots.end(), [&](const auto& slot) {
+            return slot.second == call.formalNames[i];
+        });
+        return static_cast<std::size_t>(it - slots.begin());
+    };
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b) { return slotOf(a) < slotOf(b); });
+    for (const std::size_t i : order) {
         const bool named = i < call.formalNames.size() && !call.formalNames[i].empty();
         if (named && i < positional) {
             unsupportedError(call.flp, "positional actual after a named one");
@@ -2248,8 +2275,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             m_modp->addStmtsp(copyp);
             prologsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
                 prologsp,
-                newVariableAssign(actual.flp,
-                                  new AstVarRef{actual.flp, copyp, VAccess::WRITE}, actualp));
+                newVariableAssign(actual.flp, new AstVarRef{actual.flp, copyp, VAccess::WRITE},
+                                  actualp));
             binding.exprp = new AstVarRef{actual.flp, copyp, VAccess::READ};
         }
         bindName(env, formalName, std::move(binding));
@@ -2664,6 +2691,7 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
     };
     // Locals are bound to values; assignments rebuild the whole bound expression
     for (const Decl& decl : subp.decls) {
+        if (isUnreadAttribute(decl.names.front().first)) continue;
         if (!bindAliasesBefore(decl.flp->lineno())) return false;
         registerTypesBefore(decl.flp->lineno());
         VType declType;
@@ -3013,6 +3041,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     m_inlineFrames.push_back(InlineFrame{subp, ScopeSave{}, &env});
     restoreScope(base);
     hideFormals(*subp);
+    importUses(subp->uses);
     m_inlinep = &env;
     const auto finish = [&](AstNodeExpr* nullp) -> AstNodeExpr* {
         deleteInlineEnv(env);
@@ -3188,7 +3217,8 @@ bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
         readp->deleteTree();
         return true;
     }
-    AstSel* const selp = VN_CAST(readp, Sel);
+    const AstBitsToRealD* const realp = VN_CAST(readp, BitsToRealD);
+    AstSel* const selp = VN_CAST(realp ? realp->lhsp() : readp, Sel);
     if (!selp) {
         if (readp) readp->deleteTree();
         unsupportedError(flp, "assignment to an element of a non-vector value");
@@ -3216,6 +3246,7 @@ bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
     }
     AstNodeExpr* valuep
         = lowerValue(*stmt.value, elemType, "assignment value", m_runtimeBranchDepth);
+    if (valuep && realp) valuep = new AstRealToBits{flp, valuep};
     if (!valuep) {
         readp->deleteTree();
         offsetp->deleteTree();
@@ -3527,6 +3558,7 @@ bool Lowering::evalProcedureCall(const Stmt& stmt, int depth) {
     const ScopeSave outer = saveScope();
     InlineEnv* const savedInlinep = m_inlinep;
     hideFormals(*subp);
+    importUses(subp->uses);
     m_inlineFrames.push_back(InlineFrame{subp, ScopeSave{}, &env});
     m_inlinep = &env;
     ok = ok && bindFunctionLocals(*subp, env);
@@ -3969,7 +4001,8 @@ bool Lowering::funcForBounds(const Stmt& stmt, int64_t& left, int64_t& right, bo
         }
     } else if (!rangeConforms(*stmt.b, *stmt.c)) {
         return false;
-    } else if (!staticIndexesFold(stmt.b, stmt.c, left, right)) {
+    } else if (!loopBounds(stmt.b, stmt.c, left, right)
+               && !staticIndexesFold(stmt.b, stmt.c, left, right)) {
         // A bound may be a local constant whose initializer folds only through a call
         unsupportedError(flp, "function loop range that is not static");
         return false;
@@ -4486,6 +4519,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     InlineFrame& frameRef = m_inlineFrames.back();
     restoreScope(base);
     hideFormals(*subp);
+    importUses(subp->uses);
     frameRef.liveScope = saveScope();
     m_inlinep = &env;
     const auto fail = [&](AstNodeStmt* nullp) -> AstNodeStmt* {
@@ -4647,12 +4681,16 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     if (bodysp)
         resultp = resultp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(resultp, bodysp) : bodysp;
     resultp = fail(resultp);
+    if (V3Error::errorCount()) discardPendingStmts();  // Of a statement that was dropped
     UASSERT_OBJ(!m_pendingStmtp, subp->flp, "Pending statements left behind by a subprogram body");
     m_pendingStmtp = outerPendingp;
     if (!fnp) return resultp;
     if (!resultp) return nullptr;
     if (!retVarp) {
-        unsupportedError(subp->flp, "function '" + subp->spelling + "' without a return value");
+        if (!V3Error::errorCount()) {
+            unsupportedError(subp->flp,
+                             "function '" + subp->spelling + "' without a return value");
+        }
         resultp->deleteTree();
         return nullptr;
     }

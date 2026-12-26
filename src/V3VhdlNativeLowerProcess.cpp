@@ -406,7 +406,7 @@ void Lowering::restoreScope(const ScopeSave& saved) {
 //! Declare the types, constants and variables of a process declarative part
 void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
     std::set<std::string> declared;
-    for (const UseClause& use : process.uses) importPackage(use.pkg, use.decl, true);
+    importUses(process.uses);
     emitLocalTypes(part, process.decls, process.types, process.subprograms, declared);
     // An alias names a designator, which may be a signal the loop below declares
     for (const AliasDecl& alias : process.aliases) {

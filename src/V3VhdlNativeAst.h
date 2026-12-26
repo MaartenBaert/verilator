@@ -424,12 +424,22 @@ struct FormalDecl final {
     ExprP init;  // Default actual
 };
 
+//! One use clause: `use [lib.]pkg.all` or `use [lib.]pkg.decl`, which makes one
+//! declaration visible rather than the whole package (IEEE 1076-2008 12.4)
+struct UseClause final {
+    std::string lib;  // Not modelled beyond the record
+    std::string pkg;  // Folded package name
+    std::string decl;  // The one declaration named; empty for `.all`
+};
+
 //! A function or procedure declaration; `hasBody` is false for a package prototype, whose
 //! body arrives with the package body
 struct SubprogramDecl final {
     enum Kind : uint8_t { FUNCTION, PROCEDURE } kind;
     bool impure = false;  // `impure` prefix; no subprogram may read a signal yet
     bool hasBody = false;  // False for a package prototype with no body yet
+    // The predefined function that this one, made for an alias of it, calls
+    std::string predefined;
     FileLine* flp = nullptr;  // Source location
     std::string unitName;  // The package that declares it, if any: a body sees that package
     std::string name;  // Folded
@@ -440,16 +450,11 @@ struct SubprogramDecl final {
     std::vector<Decl> decls;  // Object declarations of the body
     std::vector<AliasDecl> aliases;  // Alias declarations of the body
     std::vector<SubprogramDecl> subprograms;  // Nested declarations, visible in the body
+    std::vector<UseClause> uses;  // Use clauses of the body
     std::vector<StmtP> body;  // Statements of the body
 
     explicit SubprogramDecl(Kind kind_)
         : kind{kind_} {}
-};
-
-struct UseClause final {
-    std::string lib;  // Not modelled beyond the record
-    std::string pkg;  // Folded package name
-    std::string decl;  // The one declaration named; empty for `.all`
 };
 
 struct Process final {
@@ -496,18 +501,24 @@ struct ComponentDecl final {
     std::vector<PortDecl> ports;  // Port interface
 };
 
+//! The declarative part of a block or a generate body
+struct LocalDecls {
+    std::vector<Decl> decls;  // Object declarations
+    std::vector<TypeDecl> types;  // Type declarations
+    std::vector<AliasDecl> aliases;  // Alias declarations
+    std::vector<SubprogramDecl> subprograms;  // Subprogram declarations
+    std::vector<ComponentDecl> components;  // Component declarations
+    std::vector<UseClause> uses;  // Use clauses
+};
+
 //! One branch of a conditional generate. A null condition marks the final else
 //! part, which is taken only when no preceding condition is true.
-struct GenBranch final {
+struct GenBranch final : LocalDecls {
     ExprP cond;  // Condition of this branch; null for the final else
-    std::vector<Decl> decls;  // The branch's own declarative items
-    std::vector<TypeDecl> types;  // Type declarations of the branch
-    std::vector<SubprogramDecl> subprograms;  // Subprogram declarations of the branch
-    std::vector<ComponentDecl> components;  // Component declarations of the branch
     std::vector<std::unique_ptr<Concurrent>> stmts;  // Concurrent statements of the branch
 };
 
-struct Concurrent final {
+struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     enum Kind : uint8_t {
         ASSIGN,
         COND_ASSIGN,
@@ -556,11 +567,6 @@ struct Concurrent final {
     std::vector<PortAssoc> genericAssociations;
     std::vector<GenericDecl> generics;  // BLOCK: the header's generic clause
     std::vector<PortDecl> ports;  // BLOCK: the header's port clause
-    std::vector<Decl> decls;  // BLOCK: declarative items
-    std::vector<AliasDecl> aliases;  // BLOCK: object aliases
-    std::vector<TypeDecl> types;  // BLOCK/GEN_FOR
-    std::vector<SubprogramDecl> subprograms;  // BLOCK/GEN_FOR
-    std::vector<ComponentDecl> components;  // BLOCK/GEN_FOR
     std::vector<std::unique_ptr<Concurrent>> body;  // GEN_FOR/BLOCK: statements
     std::vector<GenBranch> branches;  // GEN_IF: in source order
     explicit Concurrent(Kind kind_)
@@ -568,9 +574,6 @@ struct Concurrent final {
     Concurrent(const Concurrent&) = delete;
     Concurrent& operator=(const Concurrent&) = delete;
 };
-
-//! One use clause: `use [lib.]pkg.all` or `use [lib.]pkg.decl`, which makes one
-//! declaration visible rather than the whole package (IEEE 1076-2008 12.4)
 
 struct EntityUnit final {
     std::string name;  // Folded
@@ -746,6 +749,7 @@ struct DesignLibrary final {
     std::vector<ContextUnit> contexts;  // Context declarations, in source order
     std::vector<ScopeUnit> scopes;  // Names of all design units, for the name check
     std::set<std::string> externalConstants;  // Names of `<< constant >>` external names
+    std::set<std::string> readAttributes;  // User-defined attributes that an expression reads
 };
 
 //! Parse one design file and append its design units to the library

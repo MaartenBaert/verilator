@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL nested real and physical objects are refused
+# DESCRIPTION: Verilator: wrong uses of user-defined attributes
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,9 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_nested_real_unsup.vhdl'
-
-# Subset 5.14: no run-time physical object, and a real has no packed element
+test.top_filename = 't/t_vhdl_attr_user_bad.vhdl'
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

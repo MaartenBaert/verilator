@@ -142,6 +142,7 @@ struct VType final {
     double leftValue = 0;
     double rightValue = 0;  // REAL: T'right
     VTypeP elemp;  // ARRAY: element type
+    VTypeP indexp;  // ARRAY: index type, null for an integer; the bounds are positions in it
     int elemWidth = 1;  // ARRAY: width of one element
     VSharedList<VField> fields;  // RECORD: most significant element first
     VSharedList<std::string> literals;  // ENUM: literal names in declaration order
@@ -247,6 +248,7 @@ bool arrayBaseTypesRelated(const std::string& a, const std::string& b);
 bool literalIntegerExpr(const Expr& expr);
 bool discreteSelectorType(const VType& type);
 bool charLiteralFits(const VType& target, char ch);
+bool scalarValue(const VType& type, int position);
 
 }  // namespace vhdlnative
 #endif  // Guard
