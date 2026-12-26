@@ -38,8 +38,10 @@ architecture rtl of t is
   signal wram : std_logic_vector(31 downto 0);
 
   function swap (x : std_logic_vector(15 downto 0)) return std_logic_vector is
+    -- The result of "&" itself would ascend from 0
+    constant r : std_logic_vector(15 downto 0) := x(7 downto 0) & x(15 downto 8);
   begin
-    return x(7 downto 0) & x(15 downto 8);
+    return r;
   end function;
 begin
   mem <= a & a;

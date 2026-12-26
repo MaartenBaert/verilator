@@ -129,9 +129,9 @@ AstNodeExpr* Lowering::lowerEnumArrayLiteral(FileLine* flp, const Expr& expr, VT
     }
     if (type.width != num.width()) {
         type.width = num.width();
-        type.left = 0;
-        type.right = length - 1;
-        type.ascending = true;
+        type.left = type.indexLeft;
+        type.right = type.left + (type.indexAscending ? length - 1 : 1 - length);
+        type.ascending = type.indexAscending;
         type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, type.width);
     }
     AstConst* const constp = new AstConst{flp, num};
@@ -149,13 +149,14 @@ AstNodeExpr* Lowering::lowerBitStringLiteral(FileLine* flp, const Expr& expr,
         return makeStringConst(flp, expr.spelling);
     }
     if (expr.bits.empty()) {
-        return contextp ? makeNullArray(flp, contextp->kwd, contextp->signing)
-                        : makeNullArray(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN);
+        return makeNullArray(
+            flp, contextp ? nullArrayDType(flp, contextp->kwd, contextp->signing)
+                          : nullArrayDType(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN));
     }
     if (!checkLiteralElements(flp, expr, contextp)) return nullptr;
     const int width = static_cast<int>(expr.bits.size());
     AstNodeDType* dtp = nullptr;
-    if (contextp && contextp->isVector() && contextp->width == width) {
+    if (contextp && contextp->isVector() && contextp->width == width && contextp->dtp) {
         dtp = contextp->dtp;
     } else {
         // The literal runs from the left bound of its array type's index subtype, which is
@@ -287,8 +288,7 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
     markSpec.flp = flp;
     markSpec.mark = expr.text;
     // A null string literal has no elements, so its bounds are the index subtype's left
-    // and the value before it (IEEE 1076-2008 9.3.2, 5.2.1). A packed value cannot be zero
-    // bits wide, so the empty value is one bit and the bounds live in the recorded VHDL type
+    // and the value before it (IEEE 1076-2008 9.3.2, 5.2.1)
     const Expr* nullOperandp = expr.a.get();
     while (nullOperandp->kind == Expr::PAREN && nullOperandp->a) {
         nullOperandp = nullOperandp->a.get();
@@ -306,7 +306,7 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
             nullType.right = -1;
             nullType.ascending = true;
         }
-        AstConst* const valuep = makeNullArray(flp, nullType.kwd, nullType.signing);
+        AstConst* const valuep = makeNullArray(flp, nullType.dtp);
         m_exprTypes[&expr] = LoweredType{valuep, nullType};
         return valuep;
     }
@@ -317,29 +317,13 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
     }
     const bool aggregateOperand
         = expr.a->kind == Expr::AGG_POSITIONAL || expr.a->kind == Expr::AGG_NAMED;
-    const auto unconstrainedRecord = [](const VType& type) {
-        const std::vector<VField>& fields = type.fields.data();
-        return type.kind == VType::RECORD
-               && std::any_of(fields.begin(), fields.end(),
-                              [](const VField& field) { return field.width == 0; });
-    };
     AstNodeExpr* valuep = nullptr;
     if (aggregateOperand && declared != m_types.end()) {
-        if (unconstrainedRecord(declared->second)) {
-            // An unconstrained record mark takes each element's bounds from the value its
-            // association gives (IEEE 1076-2008 9.3.6, 9.3.3)
-            TypeSpec spec;
-            spec.flp = flp;
-            spec.mark = expr.text;
-            completeRecordType(spec, *expr.a);
-            if (!spec.memberConstraints.empty()) {
-                VType marked;
-                if (!resolveType(spec, marked)) return nullptr;
-                AstNodeExpr* const valuep = lowerExpr(*expr.a, &marked);
-                // typeOfLowered sees only the packed dtype, so keep the record type
-                if (valuep) m_exprTypes[&expr] = LoweredType{valuep, marked};
-                return valuep;
-            }
+        if (!declared->second.isConstrained()) {
+            // An unconstrained mark takes the bounds of its operand (IEEE 1076-2008 9.3.6)
+            valuep = lowerExpr(*expr.a, &declared->second);
+            if (valuep) m_exprTypes[&expr] = LoweredType{valuep, typeOfLowered(*expr.a, valuep)};
+            return valuep;
         }
         valuep = lowerExpr(*expr.a, &declared->second);
     } else if (aggregateOperand && builtinVector) {
@@ -486,6 +470,7 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
             operandp->deleteTree();
             return nullptr;
         }
+        clearHighZ(operandp);
         AstNot* const notp = new AstNot{flp, operandp};
         notp->dtypep(type.dtp);
         return notp;
@@ -598,8 +583,7 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
     }
     if (type.isVector() && type.length() <= 0) {
         argp->deleteTree();
-        unsupportedError(flp, "'" + name + "' of a null array");  // Its text is the empty string
-        return nullptr;
+        return makeStringConst(flp, "");
     }
     // Bits per character: a hex digit is four, an octal digit three, anything else one
     const int group = name == "to_hstring" ? 4 : name == "to_ostring" ? 3 : 1;
@@ -875,6 +859,14 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
         resultp = makeIndex(expr.flp, constp->num().toSInt());
         constp->deleteTree();
     }
+    // Whatever gave a null array, such as a node over its placeholder bit, its value is one
+    if (resultp && isNullDType(resultp->dtypep()) && !VN_IS(resultp, Const)) {
+        const VType type = typeOfLowered(expr, resultp);
+        AstNodeExpr* const nullp = makeNullArray(expr.flp, resultp->dtypep());
+        resultp->deleteTree();
+        resultp = nullp;
+        m_exprTypes[&expr] = LoweredType{resultp, type};
+    }
     // Without a value the caller drops its statement, which must not go unnoticed
     if (!resultp && !V3Error::errorCount()) {
         unsupportedError(expr.flp, "expression that the frontend cannot lower");
@@ -913,10 +905,6 @@ AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
     case Expr::NAME: return lowerName(flp, expr, contextp);
     case Expr::AGG_POSITIONAL:
     case Expr::AGG_NAMED: {
-        if ((!contextp || contextp->isVector()) && isNullAggregate(expr)) {
-            return contextp ? makeNullArray(flp, contextp->kwd, contextp->signing)
-                            : makeNullArray(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN);
-        }
         if (!contextp) {
             // The aggregate's own choices say how wide it is, which is all an operand of `&`
             // needs; only an `others` association leaves the length open
@@ -925,7 +913,7 @@ AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
             return lowerAggregate(expr, derived);
         }
         VType aggType = *contextp;
-        constrainAggregateType(expr, aggType);
+        sizeAggregateType(expr, aggType);
         return lowerAggregate(expr, aggType);
     }
     case Expr::QUAL: return lowerQualification(flp, expr, contextp);
@@ -1226,8 +1214,9 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
         // Literals in a string concatenation are characters, whatever they spell
         const VType oneChar = enumConcat ? *contextp->elemp : stringType(expr.flp, 1);
         // An aggregate operand has its own bounds, not the whole result's
-        VType anyLength = enumConcat ? *contextp : stringType(expr.flp, 0);
+        VType anyLength = enumConcat ? *contextp : openStringType(expr.flp);
         anyLength.width = 0;
+        anyLength.dtp = nullptr;
         const auto operandType = [&](const Expr& operand, bool isChar) {
             if (isChar) return &oneChar;
             const bool aggregate
@@ -1324,6 +1313,7 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
             if ((known.unconstrainedBase || stringOperand) && aggregateOperand
                 && !aggregateHasOthers(untyped)) {
                 ctxType.width = 0;
+                ctxType.dtp = nullptr;
             }
             const VType* const ctxp
                 = !selfTypedAggregate
@@ -1727,29 +1717,6 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
     return cmpp;
 }
 
-//! Whether an aggregate has no elements, as `(-1 downto 0 => '0')`
-bool Lowering::isNullAggregate(const Expr& expr) {
-    if (expr.kind != Expr::AGG_NAMED || expr.choices.size() != 1 || expr.choices[0].size() != 1) {
-        return false;
-    }
-    const Expr& choice = *expr.choices[0][0];
-    int64_t left = 0;
-    int64_t right = 0;
-    return choice.kind == Expr::SLICE && staticIndexesFold(choice.b, choice.c, left, right)
-           && (choice.text == "downto" ? left < right : left > right);
-}
-
-//! Whether a name denotes an object that is an array without elements
-bool Lowering::isNullObject(const Expr& expr) const {
-    if (expr.kind != Expr::NAME) return false;
-    const InlineEnv& env = activeEnv();
-    const auto bindIt = env.find(expr.text);
-    const VType* const typep = bindIt != env.end()        ? &bindIt->second.type
-                               : m_scope.count(expr.text) ? typeOfName(expr)
-                                                          : nullptr;
-    return typep && typep->isVector() && typep->length() == 0;
-}
-
 AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops) {
     AstNodeExpr*& lp = ops.lp;
     AstNodeExpr*& rp = ops.rp;
@@ -1776,22 +1743,11 @@ AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperan
             return nullptr;
         }
     }
-    // A null array has no elements, so the concatenation is the other operand (IEEE
-    // 1076-2008 9.2.5). Only an object is known to be constrained: an array type with an
-    // open range has no elements either.
-    // Any other null string has a value narrower than one character.
-    const auto isNull = [this](const Expr& operand, const AstNodeExpr* valuep) {
-        if (isNullArray(valuep)) return true;
-        VType type;
-        return valuep->width() < 8 && actualType(operand, type) && type.elemWidth == 8;
-    };
-    if (isNull(*expr.a, lp)) {
+    if (lt.isNull() && rt.isNull()) {
+        // The result is the right operand (IEEE 1076-2008 9.2.5)
         lp->deleteTree();
+        m_exprTypes[&expr] = LoweredType{rp, rt};
         return rp;
-    }
-    if (isNull(*expr.b, rp)) {
-        rp->deleteTree();
-        return lp;
     }
     // A concatenation of bit-string and character literals takes the element type of the
     // other operand (IEEE 1076-2008 9.2.5), so `"000" & bit_vector_signal` is a bit_vector
@@ -1857,7 +1813,7 @@ AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperan
         rp->deleteTree();
         return nullptr;
     }
-    if (lt.isInt() || rt.isInt()) {
+    if ((lt.isInt() && !rt.elemp) || (rt.isInt() && !lt.elemp)) {
         unsupportedError(flp, "concatenation with an integer operand");
         lp->deleteTree();
         rp->deleteTree();
@@ -1874,24 +1830,31 @@ AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperan
                                          ? VBasicDTypeKwd{VBasicDTypeKwd::BIT}
                                          : named.kwd;
     const VType resultType = vectorType(flp, resultKwd, named.signing, lt.width + rt.width);
-    AstConcat* const concatp = new AstConcat{flp, lp, rp};
-    concatp->dtypep(resultType.dtp);
-    // An array with an element, or with another array of its element type, is an array of
-    // that element type (IEEE 1076-2008 9.2.5), which ordering needs to see
-    const VType& arrayType = lt.kind == VType::ARRAY ? lt : rt;
+    AstNodeExpr* resultp = nullptr;
+    if (lt.isNull() || rt.isNull()) {
+        (lt.isNull() ? lp : rp)->deleteTree();
+        resultp = resizeExpr(lt.isNull() ? rp : lp, resultType, flp);
+    } else {
+        resultp = new AstConcat{flp, lp, rp};
+        resultp->dtypep(resultType.dtp);
+    }
+    // The result is an array of its operands' elements, whose range starts at the left bound of
+    // the index subtype (IEEE 1076-2008 9.2.5)
+    const VType& arrayType = lt.kind == VType::ARRAY && !isElementOfArray(lt, rt) ? lt : rt;
+    VType structType = resultType;
     if (arrayType.kind == VType::ARRAY) {
-        VType structType = resultType;
         structType.kind = VType::ARRAY;
         structType.elemp = arrayType.elemp;
         structType.elemWidth = arrayType.elemWidth;
-        structType.ascending = arrayType.ascending;
-        structType.left = arrayType.left;
-        const int elements = structType.width / structType.elemWidth;
-        structType.right = arrayType.ascending ? structType.left + elements - 1
-                                               : structType.left - elements + 1;
-        m_exprTypes[&expr] = LoweredType{concatp, structType};
+        structType.indexLeft = arrayType.indexLeft;
+        structType.indexAscending = arrayType.indexAscending;
     }
-    return concatp;
+    const int last = structType.width / structType.elemWidth - 1;
+    structType.ascending = structType.indexAscending;
+    structType.left = structType.indexLeft;
+    structType.right = structType.left + (structType.ascending ? last : -last);
+    m_exprTypes[&expr] = LoweredType{resultp, structType};
+    return resultp;
 }
 
 AstNodeExpr* Lowering::lowerLogicalBinary(FileLine* flp, const std::string& op,
@@ -1910,10 +1873,12 @@ AstNodeExpr* Lowering::lowerLogicalBinary(FileLine* flp, const std::string& op,
         const bool scalarBit = scalarType.kind == VType::BIT;
         const bool vectorBit = vecT.kwd == VBasicDTypeKwd::BIT;
         if (scalarType.width == 1 && scalarBit == vectorBit) {
-            AstNodeExpr* const replp
-                = new AstReplicate{flp, scalarp, static_cast<uint32_t>(vecT.width)};
-            replp->dtypep(vecT.dtp);
-            scalarp = replp;
+            if (vecT.isNull()) {
+                scalarp = resizeExpr(scalarp, vecT, flp);
+            } else {
+                scalarp = new AstReplicate{flp, scalarp, static_cast<uint32_t>(vecT.width)};
+                scalarp->dtypep(vecT.dtp);
+            }
             scalarType = vecT;
         }
     }
@@ -1923,6 +1888,9 @@ AstNodeExpr* Lowering::lowerLogicalBinary(FileLine* flp, const std::string& op,
         rp->deleteTree();
         return nullptr;
     }
+    // A logical operator never gives a 'Z' (IEEE 1164), so its operands need not keep one
+    clearHighZ(lp);
+    clearHighZ(rp);
     AstNodeExpr* resultp = nullptr;
     if (op == "and" || op == "nand") {
         resultp = new AstAnd{flp, lp, rp};
@@ -1956,6 +1924,10 @@ AstNodeExpr* Lowering::lowerShiftBinary(FileLine* flp, const Expr& expr, const s
         lp->deleteTree();
         rp->deleteTree();
         return nullptr;
+    }
+    if (lt.isNull()) {
+        rp->deleteTree();
+        return lp;
     }
     if (op == "rol" || op == "ror") return makeRotate(flp, lp, rp, op == "rol");
     // IEEE 1076-2008 9.2.4 gives the predefined shift operators bit and boolean
@@ -2326,6 +2298,12 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
         resultWidth = rt.width;
     } else {
         resultWidth = std::max(lt.width, rt.width);
+    }
+    // numeric_std returns a null array when either operand is one (IEEE 1076-2008 16.8.5)
+    if (lt.isNull() || rt.isNull()) {
+        lp->deleteTree();
+        rp->deleteTree();
+        return makeNullArray(flp, nullArrayDType(flp, lt.kwd, signing));
     }
     const int opWidth = std::max(resultWidth, std::max(lt.width, rt.width));
     if (intResultWidth) resultWidth = intResultWidth;
@@ -2747,7 +2725,12 @@ AstNodeExpr* Lowering::makeShift(FileLine* flp, AstNodeExpr* valuep, AstNodeExpr
 AstNodeExpr* Lowering::makeReduction(FileLine* flp, AstNodeExpr* operandp, const std::string& op) {
     const VType type = typeOfDType(operandp->dtypep());
     AstNodeExpr* resultp = nullptr;
-    if (op == "and" || op == "nand") {
+    clearHighZ(operandp);
+    if (type.isNull()) {
+        // The identity of the operator (IEEE 1076-2008 9.2.2)
+        operandp->deleteTree();
+        resultp = bitConst(flp, op == "and" || op == "nand" ? '1' : '0');
+    } else if (op == "and" || op == "nand") {
         resultp = new AstRedAnd{flp, operandp};
     } else if (op == "or" || op == "nor") {
         resultp = new AstRedOr{flp, operandp};
@@ -2977,7 +2960,7 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(FileLine* flp, const std::string& fn
     }
     // A static result width is static whatever its size; MAX_TYPE_WIDTH is the largest
     // vector the model holds
-    if (width <= 0 || width > MAX_TYPE_WIDTH) {
+    if (width < 0 || width > MAX_TYPE_WIDTH) {
         unsupportedError(flp, "non-static width in '" + fn + "'");
         valuep->deleteTree();
         return nullptr;
@@ -3001,7 +2984,7 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(FileLine* flp, const std::string& fn
         extendedp->dtypep(target.dtp);
         return extendedp;
     }
-    if (fn == "resize" && signing == VSigning::SIGNED && width < valueType.width) {
+    if (fn == "resize" && signing == VSigning::SIGNED && width && width < valueType.width) {
         return signedNarrow(flp, valuep, target);
     }
     return resizeExpr(valuep, target, flp);
@@ -3246,7 +3229,7 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
         if (name == "to_unsigned" || name == "to_signed") {
             int64_t width = 0;
             const bool staticWidth
-                = staticIntFold(expr.args[1], width) && width > 0 && width <= MAX_TYPE_WIDTH;
+                = staticIntFold(expr.args[1], width) && width >= 0 && width <= MAX_TYPE_WIDTH;
             // A width only the consumer knows takes that width: to_unsigned pads with
             // zeros, and the elements beyond the run-time width are never selected
             if (!staticWidth && name == "to_unsigned" && contextp && contextp->isVector()
@@ -3287,9 +3270,6 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
                                   + " arguments");
         return nullptr;
     }
-    // numeric_std returns 0 for a null argument (IEEE 1076.3 TO_INTEGER), and the model has
-    // no zero-width value to pass on, so a null slice converted to integer folds to 0 here
-    if (name == "to_integer" && isNullSliceArg(*expr.args[0])) return makeIntConst(flp, 0);
     // A constant operand folds first: a real expression inside it never reaches the
     // model, which has no real type, and the conversion of a constant is a constant.
     // A vector-valued designator must not fold to an integer, or the conversion would
@@ -3371,8 +3351,8 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
     } else if (name == "bit_vector") {
         kwd = VBasicDTypeKwd::BIT;
     }
-    if (isNullArray(valuep)) {
-        valuep->dtypep(nullDType(flp, kwd, signing));
+    if (isNullDType(valuep->dtypep())) {
+        valuep->dtypep(nullArrayDType(flp, kwd, signing));
         return valuep;
     }
     const VType target = vectorType(flp, kwd, signing, valueType.width);
@@ -3509,9 +3489,17 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             return nullptr;
         }
         const VField& field = prefixType.fields[static_cast<std::size_t>(position)];
+        if (!field.type->isConstrained()) {
+            unsupportedError(flp, "record element of an unconstrained array type");
+            return nullptr;
+        }
         AstNodeExpr* const basep = isCallPrefix(*expr.a) ? lowerExpr(*expr.a, nullptr)
                                                          : lowerDesignator(*expr.a, write);
         if (!basep) return nullptr;
+        if (!field.width) {
+            basep->deleteTree();
+            return makeNullArray(flp, field.type->dtp);
+        }
         AstSel* const selp = new AstSel{flp, basep, field.offset, field.width};
         selp->dtypep(field.type->dtp);
         return selp;
@@ -3540,7 +3528,7 @@ bool Lowering::sliceBound(const ExprP& exprp, const std::string& prefix, const V
             return true;
         }
         if (boundp->text == "length") {
-            out = std::abs(baseType.left - baseType.right) + 1;
+            out = baseType.length();
             return true;
         }
         return false;
@@ -3579,9 +3567,8 @@ AstNodeExpr* Lowering::lowerRangeAttrSlice(FileLine* flp, const Expr& rangeExpr,
         basep->deleteTree();
         return nullptr;
     }
-    int hi = levelp->ascending ? levelp->right : levelp->left;
-    int lo = levelp->ascending ? levelp->left : levelp->right;
-    if (hi < lo) std::swap(hi, lo);
+    const int hi = levelp->ascending ? levelp->right : levelp->left;
+    const int lo = levelp->ascending ? levelp->left : levelp->right;
     return sliceOf(flp, basep, baseType, baseType.elemWidth, hi, lo, levelp->ascending);
 }
 
@@ -3693,6 +3680,13 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
         basep->deleteTree();
         return nullptr;
     }
+    if (sliceType.isNull()) {
+        rightp->deleteTree();
+        basep->deleteTree();
+        AstNodeExpr* const nullp = makeNullArray(flp, sliceType.dtp);
+        m_exprTypes[&expr] = LoweredType{nullp, sliceType};
+        return nullp;
+    }
     // The right operand is the selection's least significant element
     AstSel* const selp
         = new AstSel{flp, basep, elementOffset(flp, rightp, baseType), sliceType.width};
@@ -3772,7 +3766,7 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
         return nullptr;
     }
     const int elemWidth = baseType.elemWidth;
-    if (elemWidth <= 0) {
+    if (elemWidth <= 0 && !baseType.isNull()) {
         // An array of unconstrained elements has no element width to select
         unsupportedError(flp, "index of an array with an unconstrained element");
         basep->deleteTree();
@@ -3807,8 +3801,8 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
                     basep->deleteTree();
                     return nullptr;
                 }
-                const int hi = std::max(markp->left, markp->right);
-                const int lo = std::min(markp->left, markp->right);
+                const int hi = markp->ascending ? markp->right : markp->left;
+                const int lo = markp->ascending ? markp->left : markp->right;
                 return sliceOf(flp, basep, baseType, elemWidth, hi, lo, markp->ascending);
             }
         }
@@ -3826,11 +3820,6 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
     int64_t hi = 0;
     int64_t lo = 0;
     if (staticSliceRange(expr, baseType, hi, lo)) {
-        if (hi < lo) {
-            flp->v3error("VHDL: empty or reversed slice.");
-            basep->deleteTree();
-            return nullptr;
-        }
         const bool ascending = expr.text != "downto";
         AstNodeExpr* const slicep = sliceOf(flp, basep, baseType, elemWidth, static_cast<int>(hi),
                                             static_cast<int>(lo), ascending);
@@ -3840,7 +3829,7 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
             type.left = static_cast<int>(ascending ? lo : hi);
             type.right = static_cast<int>(ascending ? hi : lo);
             type.ascending = ascending;
-            type.width = slicep->width();
+            type.width = elemWidth * type.length();
             type.dtp = slicep->dtypep();
             m_exprTypes[&expr] = LoweredType{slicep, type};
         }
@@ -3867,22 +3856,6 @@ bool Lowering::staticSliceRange(const Expr& expr, const VType& baseType, int64_t
     hi = downto ? leftValue : rightValue;
     lo = downto ? rightValue : leftValue;
     return true;
-}
-
-//! Whether an argument is a slice with a static null range, possibly under the unsigned or
-//! signed conversion that numeric_std applies first
-bool Lowering::isNullSliceArg(const Expr& arg) {
-    const Expr* slicep = &arg;
-    if (arg.kind == Expr::INDEX && arg.args.size() == 1 && arg.a && arg.a->kind == Expr::NAME
-        && (arg.a->text == "unsigned" || arg.a->text == "signed")) {
-        slicep = arg.args[0].get();
-    }
-    if (slicep->kind != Expr::SLICE || !slicep->a) return false;
-    VType baseType;
-    if (!typeOfDesignator(*slicep->a, baseType) || !baseType.isVector()) return false;
-    int64_t hi = 0;
-    int64_t lo = 0;
-    return staticSliceRange(*slicep, baseType, hi, lo) && hi < lo;
 }
 
 //! Slice assignment with a run-time width: VHDL bounds the result by the source, so every
@@ -4157,7 +4130,7 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
         out.left = static_cast<int>(left);
         out.right = static_cast<int>(right);
         out.ascending = ascending;
-        out.width = out.elemWidth * (std::abs(out.left - out.right) + 1);
+        out.width = out.elemWidth * out.length();
         out.dtp = findVectorWidth(expr.flp, out.kwd, out.signing, out.width);
         return true;
     }
@@ -4710,9 +4683,14 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     return lowerRangeAttr(flp, attribute, *info.typep);
 }
 
-//! Slice elements hi..lo (inclusive, hi >= lo) out of an array-typed value
+//! Slice elements hi..lo (inclusive) out of an array-typed value; none if hi < lo
 AstNodeExpr* Lowering::sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& baseType,
                                int elemWidth, int hi, int lo, bool ascending) {
+    // The bounds of a null slice need not be in the array (IEEE 1076-2008 8.5)
+    if (hi < lo || !elemWidth) {
+        basep->deleteTree();
+        return makeNullArray(flp, nullArrayDType(flp, baseType.kwd, baseType.signing));
+    }
     if (originOf(hi) != originOf(baseType.right)) {
         // Where the slice is in the array is only known at run time
         if (ascending != baseType.ascending) {
@@ -5105,6 +5083,9 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
         elemKwd = elem.kwd;
     } else {
         bool haveDirection = false;
+        bool nullChoice = false;
+        int64_t nullLeft = 0;
+        int64_t nullRight = 0;
         for (size_t i = 0; i < expr.args.size(); ++i) {
             AstNodeExpr* const sidep = lowerExpr(*expr.args[i], nullptr);
             if (!sidep) return false;  // The value reported its own error
@@ -5130,8 +5111,9 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
                     if (!typeOfDesignator(*choicep->a, rangeType) || !rangeType.isVector()) {
                         return refuse();
                     }
-                    low = std::min(rangeType.left, rangeType.right);
-                    high = std::max(rangeType.left, rangeType.right);
+                    low = rangeType.left;
+                    high = rangeType.right;
+                    if (choicep->text == "reverse_range") std::swap(low, high);
                     range = true;
                     rangeAscending = rangeType.ascending == (choicep->text == "range");
                 } else if (choicep->kind == Expr::NAME && choicep->text == "others") {
@@ -5140,6 +5122,16 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
                     return refuse();
                 } else {
                     low = high;
+                }
+                if (range && (rangeAscending ? low > high : low < high)) {
+                    // A null range covers no elements
+                    if (!haveElem) elemKwd = elementType(valueType, flp).kwd;
+                    haveElem = true;
+                    nullChoice = true;
+                    ascending = rangeAscending;
+                    nullLeft = low;
+                    nullRight = high;
+                    continue;
                 }
                 // A choice names its bounds in its own direction: `7 downto 4` covers
                 // the same elements as `4 to 7`, so only the span fixes the width
@@ -5174,6 +5166,13 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
                     hi = std::max(hi, high);
                 }
             }
+        }
+        if (nullChoice && hi < 0) {
+            out = vectorType(flp, elemKwd, VSigning::UNSIGNED, 0);
+            out.left = static_cast<int>(nullLeft);
+            out.right = static_cast<int>(nullRight);
+            out.ascending = ascending;
+            return true;
         }
         if (!haveElem || hi < 0) return refuse();
     }
@@ -5328,7 +5327,8 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
             segment.exprp = valuep;
             segments.push_back(segment);
         };
-        auto addRange = [&](int64_t left, int64_t right, const Expr* valuep) {
+        auto addRange = [&](int64_t left, int64_t right, const Expr* valuep, bool ascending) {
+            if (ascending ? left > right : left < right) return;  // A null range
             const int offsetLeft = type.indexOffset(static_cast<int>(left));
             const int offsetRight = type.indexOffset(static_cast<int>(right));
             AggregateSegment segment;
@@ -5363,7 +5363,7 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
             }
             const int64_t step = type.ascending ? 1 : -1;
             addRange(type.left + step * position, type.left + step * (position + count - 1),
-                     expr.args[i].get());
+                     expr.args[i].get(), type.ascending);
             position += count;
             continue;
         }
@@ -5377,7 +5377,7 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                     unsupportedError(flp, "non-static aggregate choice range");
                     return false;
                 }
-                addRange(left, right, expr.args[i].get());
+                addRange(left, right, expr.args[i].get(), choicep->text == "to");
                 continue;
             }
             if (choicep->kind == Expr::ATTR
@@ -5389,7 +5389,7 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                     unsupportedError(flp, "non-static aggregate choice range");
                     return false;
                 }
-                addRange(rangeType.left, rangeType.right, expr.args[i].get());
+                addRange(rangeType.left, rangeType.right, expr.args[i].get(), rangeType.ascending);
                 continue;
             }
             int64_t index = 0;
@@ -5485,7 +5485,7 @@ AstNodeExpr* Lowering::lowerAggregateSegment(FileLine* flp, const VType& type,
     } else if (type.kind == VType::RECORD) {
         const std::vector<VField>& fields = type.fields.data();
         const auto fieldIt = std::find_if(fields.begin(), fields.end(), [&](const VField& field) {
-            return field.offset == segment.offset;
+            return field.offset == segment.offset && field.width == segment.width;
         });
         if (fieldIt != fields.end()) segType = *fieldIt->type;
     }
@@ -5609,7 +5609,13 @@ AstNodeExpr* Lowering::lowerAggregateValue(const Expr& expr, const VType& type) 
             return nullptr;
     }
     fillAggregateOthers(type, segments, othersValuep);
+    // A null element has no bits to give a value
+    segments.erase(
+        std::remove_if(segments.begin(), segments.end(),
+                       [](const AggregateSegment& segment) { return segment.width == 0; }),
+        segments.end());
     if (!verifyAggregateCoverage(flp, type, segments)) return nullptr;
+    if (segments.empty()) return makeNullArray(flp, type.dtp);
     return assembleAggregate(flp, type, segments);
 }
 

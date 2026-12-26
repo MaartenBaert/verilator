@@ -166,7 +166,11 @@ Value model
 ``'-'`` become X in constants but 0 or 1 at run time. A ``'Z'`` constant is
 preserved for a tristate driver and resolves to 0 elsewhere. There is no
 nine-state resolution: two enabled drivers with different values resolve to 1,
-where VHDL produces ``'X'``.
+where VHDL produces ``'X'``. A concurrent assignment of only ``'H'`` and ``'L'`` to a signal
+that another driver sets to ``'Z'`` is a pull, which any other value overrides. Beside drivers
+that are never ``'Z'``, or where a process or a conditional or selected assignment gives it, it
+counts as ``'1'`` or ``'0'``. A conditional one beside a process that waits is refused as
+``CONTASSINIT``.
 
 A ``case`` choice of ``'U'``, ``'X'``, ``'W'`` or ``'-'`` is never selected, and neither is
 ``'L'`` or ``'H'`` where the statement also names the ``'0'`` or ``'1'`` it reads as, so a
@@ -385,6 +389,10 @@ resolved value and reads inside the design see that value. There is no
 IEEE 1164-1993 resolution and no guaranteed OR of an external and an internal
 driver. ``V3Tristate`` combines output enables only.
 
+An ``inout`` port of type ``real`` is refused, as ``V3Width`` takes no real net. The signal
+connected to an ``inout`` port of an integer or enumeration type keeps its own initial value until
+the port is first driven, where VHDL gives it the default of the port, such as ``integer'left``.
+
 Not supported
 -------------
 
@@ -395,16 +403,20 @@ records with real elements that are variables or signals; and the
 floating-point package ``float_pkg``; user-defined resolution functions;
 allocators; ``linkage`` ports, ``disconnect`` and ``guarded`` signals; and
 embedded other-language source. VHDL-2019 is outside the baseline except for
-mode views of a record (see below). A zero-width array is modeled as an empty
-value: whole-array assignments to one are a no-op, it takes no bits as an
-aggregate assignment target, a null string literal has a zero length and the
-bounds its index subtype gives it, and two null arrays compare by their
-lengths, so two of the same type are equal. A null ``unsigned`` or ``signed``
-compares like its numeric_std body, which reports false for ``=``. A slice with
-a static null range converted by ``to_integer`` gives 0 as numeric_std does.
-``to_integer`` of a value outside the range of ``integer`` gives its low 32
-bits, where a VHDL simulator stops with an error. Using a zero-width value as a
-bit vector, such as indexing or slicing it, is not modeled.
+mode views of a record (see below). ``to_integer`` of a value outside the range of
+``integer`` gives its low 32 bits, where a VHDL simulator stops with an error.
+
+A null array, such as a ``std_logic_vector(n - 1 downto 0)`` with ``n = 0`` or a slice
+``v(1 downto 2)``, has no elements and may be used wherever another array may: as an object, a
+port, an element of an array or record, an operand and an actual. In a waveform and
+in the C++ interface it has one bit, whose value means nothing. A null ``unsigned`` or ``signed`` compares like in
+numeric_std, which gives false for ``=``, but without its warning. A slice whose range is null for
+some values of a signal or variable only is refused where its length is not static.
+
+The index ranges that the type of a port, a constant or a subprogram parameter leaves open, also
+those of the elements of an array or record, are those of its actual or value. A formal that
+names a part of an unconstrained element of a port, ``p.f(0) => x``, is refused, as is an
+``open`` part of such a port.
 
 These are parsed and then refused: a resolution function in a subtype
 indication (only ``resolved`` on ``std_ulogic`` is known), a ``wait`` with a

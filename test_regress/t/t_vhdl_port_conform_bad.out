@@ -1,4 +1,5 @@
-%Error: t/t_vhdl_port_conform_bad.vhdl:42:36: VHDL: actual of port 'p' does not conform to the port's type (IEEE 1076-2008 6.5.7.1).
+%Error: t/t_vhdl_port_conform_bad.vhdl:42:41: VHDL: port actual of type 'std_logic_vector' does not have the target's length.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_port_conform_bad.vhdl:44:36: VHDL: actual of port 'p' does not conform to the port's type (IEEE 1076-2008 6.5.7.1).
+%Error: t/t_vhdl_port_conform_bad.vhdl:44:41: VHDL: port actual of type 'bit_vector' does not have the target's base type 'std_logic_vector'.
+%Error: t/t_vhdl_port_conform_bad.vhdl:46:36: VHDL: actual of port 'p' does not have the port's length (IEEE 1076-2008 14.3.5).
 %Error: Exiting due to

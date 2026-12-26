@@ -2580,11 +2580,12 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
             const auto savedState = m_lexer.state();
             if (m_cur.kind == Token::ID) {
                 advance();
-                while (isSym(".")) {  // A record-member formal `rec.field`
-                    advance();
-                    if (m_cur.kind == Token::ID) advance();
-                }
-                if (isSym("(")) {
+                while (!m_failed && (isSym(".") || isSym("("))) {  // Part of a port
+                    if (acceptSym(".")) {
+                        if (m_cur.kind != Token::ID) break;
+                        advance();
+                        continue;
+                    }
                     int depth = 0;
                     do {
                         if (isSym("(")) ++depth;
@@ -2600,52 +2601,32 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
         if (named) {
             // IEEE 1076-2008 6.5.7.1: positional associations come first, then named ones
             mixMode = 2;
-            Token formalTok;
-            if (!takeId(formalTok)) return;
-            assoc.formal = formalTok.text;
-            assoc.formalSpelling = formalTok.spelling;
-            if (isSym(".")) {  // A formal naming one element of a record port
-                advance();
-                Token memberTok;
-                if (!takeId(memberTok)) return;
-                assoc.formalMember = memberTok.text;
-                assoc.formalMemberSpelling = memberTok.spelling;
-                if (isSym(".")) {  // A nested record element is not modelled
-                    unsupported("nested record-member port association");
-                    return;
-                }
+            const std::size_t events = m_events.size();
+            ExprP formal = parseDesignator();
+            if (!formal) return;
+            dropNames(events);  // Its names may be formals
+            // `signed(port) => actual` converts the port, or a part of it, between array types
+            // of one element type, which keeps its bits, so it can associate the port itself
+            const std::string mark = formal->kind == Expr::INDEX ? formal->a->text : "";
+            const bool vectorMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
+                                    || mark == "bit_vector" || mark == "unsigned"
+                                    || mark == "signed" || mark == "u_unsigned"
+                                    || mark == "u_signed";
+            const Expr::Kind operandKind
+                = vectorMark && formal->args.size() == 1 ? formal->args[0]->kind : Expr::INT_LIT;
+            if (operandKind == Expr::NAME || operandKind == Expr::SELECTED
+                || operandKind == Expr::INDEX || operandKind == Expr::SLICE) {
+                assoc.formalConversion = mark;
+                assoc.formalConversionSpelling = formal->a->spelling;
+                assoc.conversionKeepsBits = true;
+                ExprP portName = std::move(formal->args[0]);
+                formal = std::move(portName);
             }
-            if (isSym("(")) {  // The association targets part of the port
-                advance();
-                const std::size_t events = m_events.size();
-                assoc.formalLeft = parseExpr();
-                if (!assoc.formalLeft) return;
-                if (isId("to") || isId("downto")) {
-                    assoc.formalAscending = isId("to");
-                    advance();
-                    assoc.formalRight = parseExpr();
-                    if (!assoc.formalRight) return;
-                }
-                dropNames(events);  // May be formals
-                expectSym(")");
-                assoc.hasFormalRange = true;
-                // `signed(port) => actual` converts the port between array types of one
-                // element type, which keeps its bits, so it can associate the port itself
-                const std::string& mark = assoc.formal;
-                const bool vectorMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
-                                        || mark == "bit_vector" || mark == "unsigned"
-                                        || mark == "signed" || mark == "u_unsigned"
-                                        || mark == "u_signed";
-                if (vectorMark && !assoc.formalRight && assoc.formalLeft->kind == Expr::NAME) {
-                    assoc.formalConversion = mark;
-                    assoc.formalConversionSpelling = assoc.formalSpelling;
-                    assoc.conversionKeepsBits = true;
-                    assoc.formal = assoc.formalLeft->text;
-                    assoc.formalSpelling = assoc.formalLeft->spelling;
-                    assoc.formalLeft.reset();
-                    assoc.hasFormalRange = false;
-                }
-            }
+            const Expr* rootp = formal.get();
+            while (rootp->a) rootp = rootp->a.get();
+            assoc.formal = rootp->text;
+            assoc.formalSpelling = rootp->spelling;
+            if (formal->kind != Expr::NAME) assoc.formalPart = std::move(formal);
             if (!acceptSym("=>")) {
                 error(std::string{"expected '=>' in a "} + what + " association");
                 return;
@@ -2678,11 +2659,9 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
             if (!assoc.actual) return;
         }
         // Elements of a composite generic may be associated one by one
-        if (std::string{what} == "generic" && !assoc.formal.empty() && !assoc.hasFormalRange
-            && assoc.formalMember.empty()
+        if (std::string{what} == "generic" && !assoc.formal.empty() && !assoc.formalPart
             && std::any_of(out.begin(), out.end(), [&](const PortAssoc& other) {
-                   return other.formal == assoc.formal && !other.hasFormalRange
-                          && other.formalMember.empty();
+                   return other.formal == assoc.formal && !other.formalPart;
                })) {
             assoc.flp->v3error("VHDL: generic '" + assoc.formalSpelling
                                + "' is associated more than once (IEEE 1076-2008 6.5.7.1).");

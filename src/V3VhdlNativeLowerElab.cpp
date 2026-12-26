@@ -854,56 +854,21 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             continue;
         }
         VType type;
-        const PortBounds* boundsp = nullptr;
+        const VType* boundsp = nullptr;
         if (portBoundsp) {
-            const auto it = portBoundsp->find(port.names.empty() ? "" : port.names.front().first);
-            if (it != portBoundsp->end()) boundsp = &it->second;
+            const auto it = portBoundsp->find(port.names.front().first);
+            if (it != portBoundsp->end()) boundsp = it->second.get();
         }
-        if (boundsp && boundsp->isRecord) {
-            // An unconstrained record port: each element's range comes from the actual
-            if (!resolveType(port.type, type) || type.kind != VType::RECORD) continue;
-            std::vector<VField>& fields = type.fields.mutate();
-            for (size_t i = 0; i < boundsp->memberNames.size(); ++i) {
-                for (VField& field : fields) {
-                    if (field.name != boundsp->memberNames[i]) continue;
-                    setRecordField(entity.flp, field, boundsp->memberLeft[i],
-                                   boundsp->memberRight[i], boundsp->memberAscending[i]);
-                }
-            }
-            finalizeRecordFields(entity.flp, type);
-        } else if (boundsp) {
-            // An unconstrained port specialized from the actual at this instance
-            VBasicDTypeKwd kwd = VBasicDTypeKwd::LOGIC;
-            VSigning signing = VSigning::NOSIGN;
-            if (port.type.mark == "bit_vector") kwd = VBasicDTypeKwd::BIT;
-            signing = vectorSigning(port.type.mark);
-            type = vectorType(entity.flp, kwd, signing,
-                              std::abs(boundsp->left - boundsp->right) + 1);
-            type.left = boundsp->left;
-            type.right = boundsp->right;
-            type.ascending = boundsp->ascending;
-            type.dtp = findVector(entity.flp, kwd, signing, type.left, type.right, type.ascending);
+        if (boundsp && unconstrainedVectorSpec(port.type)) {
+            type = unconstrainedVectorType(port.type.mark);
         } else if (!resolveType(port.type, type)) {
             continue;
         }
+        if (boundsp) constrainType(port.flp, type, *boundsp);
         if (rejectUnmodelledObject(type, port.flp, /*allowUnconstrained:*/ true)) continue;
-        if (port.dir == PortMode::INOUT) {
-            // V3Tristate needs a four-state net; a VHDL `bit` (or bit_vector) inout
-            // cannot be expressed and must be refused here, not in the net-type check
-            const auto hasTwoState = [](const VType& type, const auto& self) -> bool {
-                if (type.kind == VType::BIT || type.kwd == VBasicDTypeKwd::BIT) return true;
-                if (type.isVector() && type.elemp) return self(*type.elemp, self);
-                if (type.kind == VType::RECORD) {
-                    for (const VField& field : type.fields.data()) {
-                        if (self(*field.type, self)) return true;
-                    }
-                }
-                return false;
-            };
-            if (hasTwoState(type, hasTwoState)) {
-                unsupportedError(port.flp, "inout port of a two-state type");
-                continue;
-            }
+        if (port.dir == PortMode::INOUT && type.kind == VType::REAL) {
+            unsupportedError(port.flp, "inout port of type real");
+            continue;
         }
         if (!type.dtp) {
             unsupportedError(port.flp, "port of type '" + port.type.mark
@@ -1113,16 +1078,13 @@ static PortAssoc copyPortAssoc(const PortAssoc& in) {
     out.flp = in.flp;
     out.formal = in.formal;
     out.formalSpelling = in.formalSpelling;
-    out.formalMember = in.formalMember;
-    out.formalMemberSpelling = in.formalMemberSpelling;
     out.formalConversion = in.formalConversion;
     out.formalConversionSpelling = in.formalConversionSpelling;
     out.conversionKeepsBits = in.conversionKeepsBits;
-    out.hasFormalRange = in.hasFormalRange;
-    out.formalAscending = in.formalAscending;
-    if (in.formalLeft) out.formalLeft = cloneExpr(*in.formalLeft);
-    if (in.formalRight) out.formalRight = cloneExpr(*in.formalRight);
+    out.actualUnit = in.actualUnit;
+    if (in.formalPart) out.formalPart = cloneExpr(*in.formalPart);
     if (in.actual) out.actual = cloneExpr(*in.actual);
+    if (in.partDefault) out.partDefault = cloneExpr(*in.partDefault);
     return out;
 }
 
@@ -1148,11 +1110,62 @@ static ExprP selectLeaf(const Expr& actual, const ViewInfo::Leaf& leaf, size_t s
     return out;
 }
 
+//! Name the positional associations after the component's declarations, and give what is left open
+//! the default written there, which comes before the entity's
+void Lowering::mapComponentAssocs(const Concurrent& conc) {
+    m_genericAssocs.erase(&conc);
+    m_portAssocs.erase(&conc);
+    const auto it = m_components.find(conc.instanceName);
+    if (conc.entityInstantiation || it == m_components.end()) return;
+    const auto fromIt = m_objectFrom.find(conc.instanceName);
+    const std::string unit = fromIt == m_objectFrom.end() ? std::string{} : fromIt->second;
+    const auto map = [&](const std::vector<PortAssoc>& assocs, const auto& decls) {
+        std::vector<PortAssoc> out;
+        for (const PortAssoc& assoc : assocs) out.push_back(copyPortAssoc(assoc));
+        size_t position = 0;
+        for (const auto& decl : decls) {
+            for (const auto& name : decl.names) {
+                if (position < out.size() && out[position].formal.empty()) {
+                    out[position].formal = name.first;
+                    out[position].formalSpelling = name.second;
+                }
+                ++position;
+                for (PortAssoc& assoc : out) {
+                    if (decl.init && assoc.formal == name.first && assoc.formalPart
+                        && !assoc.actual) {
+                        assoc.partDefault = cloneExpr(*decl.init);
+                        assoc.actualUnit = unit;
+                    }
+                }
+                auto assocIt = std::find_if(out.begin(), out.end(), [&](const PortAssoc& assoc) {
+                    return assoc.formal == name.first;
+                });
+                if (!decl.init
+                    || (assocIt != out.end() && (assocIt->actual || assocIt->formalPart))) {
+                    continue;
+                }
+                if (assocIt == out.end()) assocIt = out.emplace(out.end());
+                assocIt->flp = conc.flp;
+                assocIt->formal = name.first;
+                assocIt->formalSpelling = name.second;
+                assocIt->actual = cloneExpr(*decl.init);
+                assocIt->actualUnit = unit;
+            }
+        }
+        return out;
+    };
+    m_genericAssocs[&conc] = map(conc.genericAssociations, it->second->generics);
+    m_portAssocs[&conc] = map(conc.associations, it->second->ports);
+}
+
+void Lowering::enterActualScope(const PortAssoc& assoc) {
+    if (!assoc.actualUnit.empty()) restoreScope(packageScope(assoc.actualUnit));
+}
+
 //! The leaf ports of a view port are named `port__step__step`; an association of the whole
 //! port, or of one of its elements, becomes one association per leaf port. `f(port) => x`
 //! parses as part of a port `f`, and becomes a conversion on `port`
 bool Lowering::expandViewAssocs(const Concurrent& conc, const EntityUnit* entityp) {
-    m_viewAssocs.erase(&conc);
     if (!entityp) return true;
     std::vector<std::pair<std::string, const PortDecl*>> flat;
     std::map<std::string, std::string> spellings;
@@ -1163,27 +1176,27 @@ bool Lowering::expandViewAssocs(const Concurrent& conc, const EntityUnit* entity
         }
     }
     const auto isConversion = [&](const PortAssoc& assoc) {
-        return assoc.hasFormalRange && !assoc.formalRight && assoc.formalMember.empty()
-               && assoc.formalLeft->kind == Expr::NAME && !spellings.count(assoc.formal)
-               && spellings.count(assoc.formalLeft->text);
+        const Expr* const partp = assoc.formalPart.get();
+        return partp && partp->kind == Expr::INDEX && partp->a->kind == Expr::NAME
+               && partp->args.size() == 1 && partp->args[0]->kind == Expr::NAME
+               && !spellings.count(assoc.formal) && spellings.count(partp->args[0]->text);
     };
     if (std::none_of(entityp->ports.begin(), entityp->ports.end(),
                      [](const PortDecl& port) { return port.isView; })
-        && std::none_of(conc.associations.begin(), conc.associations.end(), isConversion)) {
+        && std::none_of(instanceAssocs(conc).begin(), instanceAssocs(conc).end(), isConversion)) {
         return true;
     }
     std::vector<PortAssoc> out;
-    for (size_t i = 0; i < conc.associations.size(); ++i) {
-        const PortAssoc& assoc = conc.associations[i];
+    for (size_t i = 0; i < instanceAssocs(conc).size(); ++i) {
+        const PortAssoc& assoc = instanceAssocs(conc)[i];
         const bool positional = assoc.formal.empty();
         if (isConversion(assoc)) {
             PortAssoc conv = copyPortAssoc(assoc);
             conv.formalConversion = assoc.formal;
             conv.formalConversionSpelling = assoc.formalSpelling;
-            conv.formal = assoc.formalLeft->text;
-            conv.formalSpelling = assoc.formalLeft->spelling;
-            conv.hasFormalRange = false;
-            conv.formalLeft.reset();
+            conv.formal = assoc.formalPart->args[0]->text;
+            conv.formalSpelling = assoc.formalPart->args[0]->spelling;
+            conv.formalPart.reset();
             out.push_back(std::move(conv));
             continue;
         }
@@ -1209,37 +1222,36 @@ bool Lowering::expandViewAssocs(const Concurrent& conc, const EntityUnit* entity
         if (!findPortView(*entityp, *declp, objType, view)) return false;
         // The entity reports it where it declares the port
         if (viewUnconstrained(objType, view)) return false;
-        if (assoc.hasFormalRange) {
+        const Expr* const memberp = assoc.formalPart.get();
+        if (memberp && (memberp->kind != Expr::SELECTED || memberp->a->kind != Expr::NAME)) {
             unsupportedError(assoc.flp, "part of an interface view port");
             return false;
         }
-        const bool member = !assoc.formalMember.empty();
-        bool found = !member;
+        bool found = !memberp;
         for (const ViewInfo::Leaf& leaf : view.leaves) {
-            if (member
-                && (leaf.path.front().isIndex || leaf.path.front().name != assoc.formalMember))
+            if (memberp && (leaf.path.front().isIndex || leaf.path.front().name != memberp->text))
                 continue;
             found = true;
             PortAssoc part;
             part.flp = assoc.flp;
             part.formal = viewLeafName(formal, leaf);
             part.formalSpelling = viewLeafName(spellings[formal], leaf);
-            if (assoc.actual) part.actual = selectLeaf(*assoc.actual, leaf, member ? 1 : 0);
+            if (assoc.actual) part.actual = selectLeaf(*assoc.actual, leaf, memberp ? 1 : 0);
             out.push_back(std::move(part));
         }
         if (!found) {
             assoc.flp->v3error("VHDL: view port '" + spellings[formal] + "' has no element '"
-                               + assoc.formalMemberSpelling + "'.");
+                               + memberp->spelling + "'.");
             return false;
         }
     }
-    m_viewAssocs[&conc] = std::move(out);
+    m_portAssocs[&conc] = std::move(out);
     return true;
 }
 
 const std::vector<PortAssoc>& Lowering::instanceAssocs(const Concurrent& conc) const {
-    const auto it = m_viewAssocs.find(&conc);
-    return it != m_viewAssocs.end() ? it->second : conc.associations;
+    const auto it = m_portAssocs.find(&conc);
+    return it != m_portAssocs.end() ? it->second : conc.associations;
 }
 
 void Lowering::emitArchitectureDecls(const Architecture& arch) {
@@ -1595,7 +1607,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
         if (valuep) {
             declared = typeOfDType(valuep->dtypep());
             valuep->deleteTree();
-            haveType = declared.isVector() && declared.width > 0;
+            haveType = declared.isVector();
         }
     } else {
         if (haveType && declared.isVector() && declared.width <= 0) {
@@ -1611,7 +1623,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
                 if (valuep) {
                     const VType actualType = typeOfDType(valuep->dtypep());
                     valuep->deleteTree();
-                    if (actualType.isVector() && actualType.width > 0) {
+                    if (actualType.isVector()) {
                         declared.left = actualType.left;
                         declared.right = actualType.right;
                         declared.ascending = actualType.ascending;
@@ -1621,7 +1633,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
                     }
                 }
             }
-            haveType = declared.width > 0;
+            haveType = declared.dtp;
         }
     }
     if (!haveType && isBuiltinGenericMark(gen.type.mark)) {
@@ -1647,7 +1659,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
         AstNodeExpr* const valuep = lowerExpr(*assoc.actual, &declared);
         AstConst* const foldedp = valuep ? foldStatic(valuep) : nullptr;
         if (foldedp) {
-            if (declared.width > 0 && foldedp->width() != declared.width) {
+            if (declared.width > 0 && valueWidth(foldedp) != declared.width) {
                 assoc.flp->v3error("VHDL: generic actual does not have the generic's length.");
                 foldedp->deleteTree();
                 valuep->deleteTree();
@@ -1672,7 +1684,7 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
                               const InstanceGeneric& item, const PortAssoc* assocp,
                               GenericBindings& bindings) {
     const GenericDecl& gen = *item.declp;
-    if (!assocp) {
+    if (!assocp || (gen.init && !assocp->actual)) {
         if (!gen.init) {
             conc.flp->v3error("VHDL: generic '" + item.spelling + "' of entity '" + entity.spelling
                               + "' has no default value and no association.");
@@ -1684,6 +1696,8 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
         assocp->flp->v3error("VHDL: 'open' is not allowed on a generic association.");
         return false;
     }
+    const ScopeGuard guard{*this};
+    enterActualScope(*assocp);
     if (gen.isType) return bindTypeGeneric(*assocp, item.folded, bindings);
     if (gen.isSubprogram) return bindSubprogramGeneric(*assocp, item.folded, bindings);
     if (gen.type.mark == "real") return bindRealGeneric(*assocp, item.folded, bindings);
@@ -1699,7 +1713,9 @@ bool Lowering::bindInstanceGenerics(const Concurrent& conc, const EntityUnit& en
     for (const GenericDecl& gen : entity.generics) {
         for (const auto& name : gen.names) items.push_back({&gen, name.first, name.second});
     }
-    const std::vector<PortAssoc>& assocs = conc.genericAssociations;
+    const auto mappedIt = m_genericAssocs.find(&conc);
+    const std::vector<PortAssoc>& assocs
+        = mappedIt == m_genericAssocs.end() ? conc.genericAssociations : mappedIt->second;
     // Positional associations come first and fill the generics in order; named ones follow
     const size_t positionalCount = static_cast<size_t>(
         std::count_if(assocs.begin(), assocs.end(),
@@ -1709,6 +1725,7 @@ bool Lowering::bindInstanceGenerics(const Concurrent& conc, const EntityUnit& en
                      + "' binds more generics than the entity has.");
         return false;
     }
+    std::set<std::string> whole;  // Generics associated as a whole
     for (const PortAssoc& assoc : assocs) {
         if (assoc.formal.empty()) continue;
         const auto itemIt
@@ -1720,7 +1737,8 @@ bool Lowering::bindInstanceGenerics(const Concurrent& conc, const EntityUnit& en
                                + assoc.formalSpelling + "'.");
             return false;
         }
-        if (static_cast<size_t>(itemIt - items.begin()) < positionalCount) {
+        if (static_cast<size_t>(itemIt - items.begin()) < positionalCount
+            || (!assoc.formalPart && !whole.insert(assoc.formal).second)) {
             assoc.flp->v3error("VHDL: generic '" + assoc.formalSpelling
                                + "' is associated more than once (IEEE 1076-2008 6.5.7.1).");
             return false;
@@ -1763,19 +1781,7 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
     if (!portBounds.empty()) {
         key.portPart += "|ports";
         for (const auto& entry : portBounds) {
-            const PortBounds& bounds = entry.second;
-            key.portPart += "|" + entry.first + "=";
-            if (bounds.isRecord) {
-                for (size_t i = 0; i < bounds.memberNames.size(); ++i) {
-                    key.portPart += bounds.memberNames[i] + "("
-                                    + std::to_string(bounds.memberLeft[i]) + ":"
-                                    + std::to_string(bounds.memberRight[i])
-                                    + (bounds.memberAscending[i] ? "to" : "downto") + ")";
-                }
-            } else {
-                key.portPart += std::to_string(bounds.left) + ":" + std::to_string(bounds.right)
-                                + ":" + (bounds.ascending ? "to" : "downto");
-            }
+            key.portPart += "|" + entry.first + "=" + entry.second->shapeText();
         }
     }
     key.arch = archp->name;
@@ -1870,8 +1876,89 @@ bool Lowering::resolveTypeActual(const Expr& actual, VType& out) {
     return false;
 }
 
-bool Lowering::derivePortBounds(const EntityUnit& entity, const Concurrent& conc,
-                                const PortDecl& port, PortBounds& out) {
+static bool constrainsType(const VType& type, const std::vector<const TypeSpec*>& levels,
+                           size_t level = 0);
+
+//! Whether a record constraint gives every index range that the elements leave open
+static bool constrainsMembers(const VType& type,
+                              const std::vector<TypeSpec::MemberConstraint>& members) {
+    const std::vector<VField>& fields = type.fields.data();
+    return std::all_of(fields.begin(), fields.end(), [&](const VField& field) {
+        if (field.type->isConstrained()) return true;
+        const auto it = std::find_if(
+            members.begin(), members.end(),
+            [&](const TypeSpec::MemberConstraint& member) { return member.name == field.name; });
+        if (it == members.end()) return false;
+        if (field.type->kind == VType::RECORD) return constrainsMembers(*field.type, it->nested);
+        if (it->open && !field.type->dtp) return false;
+        std::vector<const TypeSpec*> levels;
+        for (const TypeSpec& element : it->elementConstraints) levels.push_back(&element);
+        return !field.type->elemp || constrainsType(*field.type->elemp, levels);
+    });
+}
+
+//! Whether the constraints of an array and its elements, outermost first, give every index
+//! range that the type leaves open
+static bool constrainsType(const VType& type, const std::vector<const TypeSpec*>& levels,
+                           size_t level) {
+    if (type.isConstrained()) return true;
+    const TypeSpec* const specp = level < levels.size() ? levels[level] : nullptr;
+    if (type.kind == VType::RECORD) {
+        return specp && constrainsMembers(type, specp->memberConstraints);
+    }
+    if (!type.dtp && (!specp || (!specp->hasRange && specp->constraintMark.empty()))) {
+        return false;
+    }
+    return !type.elemp || constrainsType(*type.elemp, levels, level + 1);
+}
+
+bool Lowering::unconstrainedPort(const EntityUnit& entity, const PortDecl& port) const {
+    VType base;
+    if (!port.type.objectName.empty() || !formalType(port.type, base, &entityScope(entity))) {
+        return false;
+    }
+    std::vector<const TypeSpec*> levels{&port.type};
+    for (const TypeSpec& element : port.type.indexConstraints) levels.push_back(&element);
+    return !constrainsType(base, levels);
+}
+
+void Lowering::constrainType(FileLine* flp, VType& type, const VType& from) const {
+    if (type.isConstrained()) return;
+    if (type.kind == VType::RECORD) {
+        for (VField& field : type.fields.mutate()) {
+            const int position = from.indexOf(field.name);
+            if (position < 0) continue;
+            field.type = std::make_shared<VType>(*field.type);
+            constrainType(flp, *field.type, *from.fields[position].type);
+            field.width = field.type->width;
+        }
+        finalizeRecordFields(flp, type);
+        return;
+    }
+    if (type.elemp && from.elemp) {
+        type.elemp = std::make_shared<VType>(*type.elemp);
+        constrainType(flp, *type.elemp, *from.elemp);
+        type.elemWidth = type.elemp->width;
+    }
+    if (!type.dtp && type.elemWidth > 1 && from.kind != VType::ARRAY) {
+        // Of a packed value only the length is known, so the index subtype gives its bounds
+        const int last = from.width / type.elemWidth - 1;
+        type.ascending = type.indexAscending;
+        type.left = type.indexLeft;
+        type.right = type.left + (type.ascending ? last : -last);
+    } else if (!type.dtp) {
+        type.left = from.left;
+        type.right = from.right;
+        type.ascending = from.ascending;
+    }
+    type.width = type.elemWidth * type.length();
+    type.dtp = type.kind == VType::ARRAY ? findVectorWidth(flp, type.kwd, type.signing, type.width)
+                                         : findVector(flp, type.kwd, type.signing, type.left,
+                                                      type.right, type.ascending);
+}
+
+bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
+                              const PortDecl& port, VType& out) {
     const std::string& portName = port.names.front().first;
     int targetIndex = -1;
     int index = 0;
@@ -1884,245 +1971,117 @@ bool Lowering::derivePortBounds(const EntityUnit& entity, const Concurrent& conc
     std::vector<const PortAssoc*> assocs;
     for (size_t i = 0; i < instanceAssocs(conc).size(); ++i) {
         const PortAssoc& assoc = instanceAssocs(conc)[i];
-        if (assoc.formal.empty() ? static_cast<int>(i) == targetIndex
-                                 : assoc.formal == port.names.front().first) {
+        if (assoc.formal.empty() ? static_cast<int>(i) == targetIndex : assoc.formal == portName) {
             assocs.push_back(&assoc);
         }
     }
-    bool have = false;
-    bool ascending = false;
-    int left = 0;
-    int right = 0;
-    bool ranges = false;
-    bool wholes = false;
-    const auto addBounds = [&](int64_t l, int64_t r, bool asc) -> bool {
-        if (asc != ascending && have) return false;
-        ascending = asc;
-        const int lo = static_cast<int>(std::min(l, r));
-        const int hi = static_cast<int>(std::max(l, r));
-        if (!have) {
-            left = asc ? lo : hi;
-            right = asc ? hi : lo;
-            have = true;
-            return true;
-        }
-        left = asc ? std::min(left, lo) : std::max(left, hi);
-        right = asc ? std::max(right, hi) : std::min(right, lo);
-        return true;
+    VType base;
+    formalType(port.type, base, &entityScope(entity));
+    const auto valueType = [&](const Expr& value, const VType& openType, VType& type) {
+        type = openType;
+        sizeAggregateType(value, type);
+        return type.isConstrained() || typeOfOperand(value, nullptr, type);
     };
+    const auto fits = [&](const VType& type) {
+        return base.kind == VType::RECORD ? type.kind == VType::RECORD : type.isVector();
+    };
+    if (assocs.empty() || (assocs.size() == 1 && !assocs[0]->actual && !assocs[0]->formalPart)) {
+        // An input port without an actual takes its declared default, whose type fixes the range
+        if (!port.init) {
+            if (assocs.empty()) {
+                unsupportedError(port.flp, "unconstrained port '" + port.names.front().second
+                                               + "' with no association");
+            } else {
+                unsupportedError(assocs[0]->flp, "open unconstrained port with no default value");
+            }
+            return false;
+        }
+        if (!valueType(*port.init, base, out)) return false;
+        if (fits(out)) return true;
+        unsupportedError(assocs.empty() ? port.flp : assocs[0]->flp,
+                         "default value of an unconstrained port");
+        return false;
+    }
+    if (!assocs[0]->formalPart) {
+        // Another association of the port is reported when it is bound
+        const ScopeGuard guard{*this};
+        enterActualScope(*assocs[0]);
+        if (!valueType(*assocs[0]->actual, base, out)) return false;
+        if (fits(out)) return true;
+        unsupportedError(assocs[0]->flp, "actual associated with an unconstrained port");
+        return false;
+    }
+    // The parts of the port give each range they index (IEEE 1076-2008 5.3.2.2, 6.5.6.3)
+    out = cloneArrayChain(base);
+    size_t dimensions = 0;  // Whose ranges an earlier association began
     for (const PortAssoc* const assocp : assocs) {
-        if (assocp->hasFormalRange) {
-            int64_t l = 0;
-            int64_t r = 0;
-            if (!staticInt(assocp->formalLeft, l)
-                || (assocp->formalRight && !staticInt(assocp->formalRight, r))) {
+        if (!assocp->formalPart) continue;
+        const Expr* stepp = assocp->formalPart.get();  // The selection from the port itself
+        while (stepp->a->kind != Expr::NAME) stepp = stepp->a.get();
+        const bool last = stepp == assocp->formalPart.get();
+        const auto takeType = [&](VType& part) {
+            if (part.isConstrained()) return true;
+            VType actual;
+            if (!last || !assocp->actual) {
+                unsupportedError(assocp->flp, last ? "open part of an unconstrained port"
+                                                   : "part of an unconstrained element of a port");
+                return false;
+            }
+            if (!valueType(*assocp->actual, part, actual)) return false;
+            if (part.kind == VType::RECORD ? actual.kind != VType::RECORD : !actual.isVector()) {
+                unsupportedError(assocp->flp, "actual associated with an unconstrained port");
+                return false;
+            }
+            constrainType(assocp->flp, part, actual);
+            return true;
+        };
+        if (out.kind == VType::RECORD) {
+            // A name that is no element is reported when the port is bound
+            const int position = stepp->kind == Expr::SELECTED ? out.indexOf(stepp->text) : -1;
+            if (position < 0) continue;
+            VField& field = out.fields.mutate()[position];
+            field.type = std::make_shared<VType>(*field.type);
+            if (!takeType(*field.type)) return false;
+            continue;
+        }
+        const bool slice = stepp->kind == Expr::SLICE;
+        VType* levelp = &out;
+        for (size_t k = 0; k < (slice ? 1 : stepp->args.size()); ++k) {
+            if (stepp->kind == Expr::SELECTED || !levelp->isVector()) break;  // As above
+            int64_t left = 0;
+            int64_t right = 0;
+            if (slice ? !staticIndexesFold(stepp->b, stepp->c, left, right)
+                      : !staticIntFold(stepp->args[k], left)) {
                 unsupportedError(assocp->flp, "non-static port association range");
                 return false;
             }
-            if (!assocp->formalRight) r = l;
-            if (!addBounds(l, r, assocp->formalAscending)) {
+            if (!slice) right = left;
+            const bool ascending = !slice || stepp->text == "to";
+            if (k == dimensions) {
+                ++dimensions;
+                levelp->left = static_cast<int>(left);
+                levelp->right = static_cast<int>(right);
+                levelp->ascending = ascending;
+            } else if (levelp->ascending != ascending) {
                 unsupportedError(assocp->flp, "mixed directions on an unconstrained port");
                 return false;
+            } else {
+                const auto outer = [&](int64_t lhs, int64_t rhs, bool least) {
+                    return static_cast<int>(least ? std::min(lhs, rhs) : std::max(lhs, rhs));
+                };
+                levelp->left = outer(levelp->left, left, ascending);
+                levelp->right = outer(levelp->right, right, !ascending);
             }
-            ranges = true;
-            continue;
-        }
-        if (!assocp->actual) {
-            if (!port.init) {
-                unsupportedError(assocp->flp, "open unconstrained port with no default value");
+            if (!levelp->elemp) break;
+            levelp = levelp->elemp.get();
+            if (slice && !levelp->isConstrained()) {
+                VType actual;
+                if (!assocp->actual || !valueType(*assocp->actual, base, actual)) return false;
+                if (actual.elemp) constrainType(assocp->flp, *levelp, *actual.elemp);
+            } else if (k + 1 == stepp->args.size() && !takeType(*levelp)) {
                 return false;
             }
-            AstNodeExpr* const valuep = lowerExpr(*port.init, nullptr);
-            if (!valuep) return false;
-            const VType type = typeOfDType(valuep->dtypep());
-            valuep->deleteTree();
-            if (!type.isVector() || !addBounds(type.left, type.right, type.ascending)) {
-                unsupportedError(assocp->flp, "default value of an unconstrained port");
-                return false;
-            }
-            wholes = true;
-            continue;
         }
-        VType type;
-        if (!typeOfDesignator(*assocp->actual, type)) {
-            AstNodeExpr* const valuep = lowerExpr(*assocp->actual, nullptr);
-            if (!valuep) return false;
-            type = typeOfDType(valuep->dtypep());
-            valuep->deleteTree();
-        }
-        if (!type.isVector() || !addBounds(type.left, type.right, type.ascending)) {
-            unsupportedError(assocp->flp, "actual associated with an unconstrained port");
-            return false;
-        }
-        wholes = true;
-    }
-    if (!have && port.init) {
-        // An omitted input port takes its declared default, whose type fixes the range
-        AstNodeExpr* const valuep = lowerExpr(*port.init, nullptr);
-        if (!valuep) return false;
-        const VType type = typeOfDType(valuep->dtypep());
-        valuep->deleteTree();
-        if (!type.isVector() || !addBounds(type.left, type.right, type.ascending)) {
-            unsupportedError(port.flp, "default value of an unconstrained port");
-            return false;
-        }
-    }
-    if (!have) {
-        unsupportedError(port.flp, "unconstrained port '" + port.names.front().second
-                                       + "' with no association");
-        return false;
-    }
-    if (ranges && wholes) {
-        unsupportedError(port.flp, "mixed whole and part associations of an unconstrained port");
-        return false;
-    }
-    out.left = left;
-    out.right = right;
-    out.ascending = ascending;
-    return true;
-}
-
-bool Lowering::resolvePortRecordType(const EntityUnit& entity, const PortDecl& port,
-                                     VType& out) const {
-    if (port.type.hasRange || !port.type.constraintMark.empty()) return false;
-    // The mark is written in the entity, whose packages the parent need not import
-    return formalType(port.type, out, &entityScope(entity)) && out.kind == VType::RECORD;
-}
-
-bool Lowering::deriveRecordBounds(const EntityUnit& entity, const Concurrent& conc,
-                                  const PortDecl& port, PortBounds& out) {
-    const std::string& portName = port.names.front().first;
-    int targetIndex = -1;
-    int index = 0;
-    for (const PortDecl& candidate : entity.ports) {
-        for (const auto& name : candidate.names) {
-            if (name.first == portName) targetIndex = index;
-            ++index;
-        }
-    }
-    std::vector<const PortAssoc*> assocs;
-    for (size_t i = 0; i < instanceAssocs(conc).size(); ++i) {
-        const PortAssoc& assoc = instanceAssocs(conc)[i];
-        if (assoc.formal.empty() ? static_cast<int>(i) == targetIndex
-                                 : assoc.formal == port.names.front().first) {
-            assocs.push_back(&assoc);
-        }
-    }
-    const bool anyWhole = std::any_of(assocs.begin(), assocs.end(), [](const PortAssoc* assocp) {
-        return assocp->formalMember.empty();
-    });
-    const bool anyMember = std::any_of(assocs.begin(), assocs.end(), [](const PortAssoc* assocp) {
-        return !assocp->formalMember.empty();
-    });
-    if (anyWhole && anyMember) {
-        unsupportedError(conc.flp, "mixing whole-port and record-member associations");
-        return false;
-    }
-    if (anyWhole && assocs.size() > 1) {
-        conc.flp->v3error("VHDL: port '" + port.names.front().second
-                          + "' is associated more than once.");
-        return false;
-    }
-    // The port's declared record fixes the element order and its constrained elements.
-    // Each unconstrained element takes its range from the association that names it.
-    VType baseType;
-    if (!resolvePortRecordType(entity, port, baseType)) {
-        unsupportedError(port.flp, "unconstrained record port");
-        return false;
-    }
-    const size_t fieldCount = baseType.fields.size();
-    std::vector<int> lefts(fieldCount);
-    std::vector<int> rights(fieldCount);
-    std::vector<bool> ascendings(fieldCount);
-    std::vector<bool> have(fieldCount, false);
-    std::vector<bool> seen(fieldCount, false);
-    const auto fieldIndex = [&](const std::string& name) { return baseType.indexOf(name); };
-    const auto actualTypeOf = [&](const Expr& actual, VType& type) {
-        if (typeOfDesignator(actual, type)) return true;
-        AstNodeExpr* const valuep = lowerExpr(actual, nullptr);
-        if (!valuep) return false;
-        type = typeOfDType(valuep->dtypep());
-        valuep->deleteTree();
-        return true;
-    };
-    const auto setMember = [&](const int field, const VType& type) {
-        lefts[field] = type.left;
-        rights[field] = type.right;
-        ascendings[field] = type.ascending;
-        have[field] = true;
-    };
-    for (const PortAssoc* const assocp : assocs) {
-        if (assocp->hasFormalRange) {
-            unsupportedError(assocp->flp, "part of a port that is not a bit vector");
-            return false;
-        }
-        if (!assocp->formalMember.empty()) {
-            const int field = fieldIndex(assocp->formalMember);
-            if (field < 0) {
-                assocp->flp->v3error("VHDL: record port '" + port.names.front().second
-                                     + "' has no element '" + assocp->formalMemberSpelling + "'.");
-                return false;
-            }
-            if (seen[field]) {
-                assocp->flp->v3error("VHDL: record port '" + port.names.front().second
-                                     + "' element '" + assocp->formalMemberSpelling
-                                     + "' is associated more than once.");
-                return false;
-            }
-            seen[field] = true;
-            if (baseType.fields[field].width != 0) continue;  // range from the declaration
-            if (!assocp->actual) {
-                unsupportedError(assocp->flp, "open record-member port association");
-                return false;
-            }
-            VType actualType;
-            if (!actualTypeOf(*assocp->actual, actualType)) return false;
-            if (!actualType.isVector()) {
-                unsupportedError(assocp->flp, "record port element actual is not a vector");
-                return false;
-            }
-            setMember(field, actualType);
-            continue;
-        }
-        // A whole record actual fixes every unconstrained element's range
-        if (!assocp->actual) {
-            unsupportedError(assocp->flp, "open unconstrained record port with no default value");
-            return false;
-        }
-        VType actualType;
-        if (!actualTypeOf(*assocp->actual, actualType)) return false;
-        if (actualType.kind != VType::RECORD) {
-            unsupportedError(assocp->flp,
-                             "actual of an unconstrained record port is not a record");
-            return false;
-        }
-        for (size_t field = 0; field < fieldCount; ++field) {
-            seen[field] = true;
-            if (baseType.fields[field].width != 0) continue;
-            const VField* actualp = nullptr;
-            for (const VField& f : actualType.fields.data()) {
-                if (f.name == baseType.fields[field].name) actualp = &f;
-            }
-            if (!actualp || !actualp->type || !actualp->type->isVector()) {
-                unsupportedError(assocp->flp,
-                                 "unconstrained record port element has no vector actual");
-                return false;
-            }
-            setMember(static_cast<int>(field), *actualp->type);
-        }
-    }
-    out.isRecord = true;
-    for (size_t field = 0; field < fieldCount; ++field) {
-        if (baseType.fields[field].width != 0) continue;
-        if (!have[field]) {
-            unsupportedError(port.flp, "unconstrained record port element '"
-                                           + baseType.fields[field].name + "' has no association");
-            return false;
-        }
-        out.memberNames.push_back(baseType.fields[field].name);
-        out.memberLeft.push_back(lefts[field]);
-        out.memberRight.push_back(rights[field]);
-        out.memberAscending.push_back(ascendings[field]);
     }
     return true;
 }
@@ -2255,9 +2214,11 @@ bool Lowering::checkComponentConformance(const Concurrent& conc, const EntityUni
         }
     }
     for (const PortAssoc& assoc : instanceAssocs(conc)) {
-        if (assoc.formal.empty() || componentPorts.count(assoc.formal)) continue;
-        assoc.flp->v3error("VHDL: component '" + component.spelling + "' has no port '"
-                           + assoc.formalSpelling + "'.");
+        if (componentPorts.count(assoc.formal)) continue;
+        assoc.flp->v3error("VHDL: component '" + component.spelling + "' has no port "
+                           + (assoc.formal.empty() ? "for a positional association"
+                                                   : "'" + assoc.formalSpelling + "'")
+                           + ".");
         ok = false;
     }
     return ok;
@@ -2305,17 +2266,10 @@ bool Lowering::specializeInstancePorts(const Concurrent& conc, const EntityUnit*
     }
     if (entityp) {
         for (const PortDecl& port : entityp->ports) {
-            const bool unconstrainedRange
-                = !port.type.hasRange && port.type.constraintMark.empty();
-            const bool isRecordPort
-                = unconstrainedRange && !unconstrainedPort(port)
-                  && m_designp->unconstrainedRecordMembers.count(port.type.mark);
-            if (!unconstrainedPort(port) && !isRecordPort) continue;
-            PortBounds bounds;
-            const bool ok = isRecordPort ? deriveRecordBounds(*entityp, conc, port, bounds)
-                                         : derivePortBounds(*entityp, conc, port, bounds);
-            if (!ok) return false;
-            for (const auto& name : port.names) portBounds[name.first] = bounds;
+            if (port.isView || !unconstrainedPort(*entityp, port)) continue;
+            const auto typep = std::make_shared<VType>();
+            if (!derivePortType(*entityp, conc, port, *typep)) return false;
+            for (const auto& name : port.names) portBounds[name.first] = typep;
         }
         if (!entityp->generics.empty() || !portBounds.empty()) {
             modp = specializeInstance(conc, *entityp, modp, portBounds);
@@ -2348,22 +2302,6 @@ bool Lowering::collectInstancePorts(const Concurrent& conc, AstModule* modp,
         return false;
     }
     return true;
-}
-
-//! The record type a port was declared with, if any, for member associations
-VType Lowering::instanceRecordPortType(const EntityUnit* entityp, const AstVar* portp) const {
-    VType none;
-    if (!entityp) return none;
-    for (const PortDecl& port : entityp->ports) {
-        const bool match = std::any_of(port.names.begin(), port.names.end(),
-                                       [&](const std::pair<std::string, std::string>& name) {
-                                           return name.first == portp->name();
-                                       });
-        if (!match) continue;
-        VType found;
-        return resolvePortRecordType(*entityp, port, found) ? found : VType{};
-    }
-    return none;
 }
 
 const VField* Lowering::findRecordField(const VType& rec, const std::string& member) {
@@ -2401,7 +2339,7 @@ AstNodeExpr* Lowering::instanceDeclaredDefault(const Concurrent& conc, const Ent
             defaultError = true;
             return nullptr;
         }
-        if (aggType.width > 0 && defaultp->width() != aggType.width) {
+        if (valueWidth(defaultp) != aggType.width) {
             port.flp->v3error("VHDL: default of port " + portp->prettyNameQ()
                               + " does not have the port's length (IEEE 1076-2008 14.3.5).");
             defaultp->deleteTree();
@@ -2413,76 +2351,6 @@ AstNodeExpr* Lowering::instanceDeclaredDefault(const Concurrent& conc, const Ent
     return nullptr;
 }
 
-//! Bind a record port whose individual elements are associated
-bool Lowering::bindRecordMemberPort(InstancePortBind& ctx, AstVar* portp,
-                                    const std::vector<const PortAssoc*>& assocs,
-                                    const VType& recType, AstNodeExpr*& actualp) {
-    FileLine* const flp = ctx.conc.flp;
-    if (recType.kind != VType::RECORD) {
-        unsupportedError(flp, "record-member association on a non-record port");
-        return false;
-    }
-    for (const PortAssoc* const assocp : assocs) {
-        if (assocp->formalMember.empty()) {
-            unsupportedError(assocp->flp, "mixing whole-port and record-member associations");
-            return false;
-        }
-    }
-    if (portp->direction().isOutput()) {
-        // Each member actual is driven from its element of a packed temp the instance
-        // writes, mirroring how the instance reads and writes record elements
-        AstVar* const tempVarp = new AstVar{
-            flp, VVarType::VAR, "__Vind_" + std::to_string(++m_loopSeq) + "__" + portp->name(),
-            portp->dtypep()};
-        m_modp->addStmtsp(tempVarp);
-        AstNodeStmt* headp = nullptr;
-        for (const PortAssoc* const assocp : assocs) {
-            if (!assocp->actual) continue;
-            const VField* const fieldp = findRecordField(recType, assocp->formalMember);
-            if (!fieldp) {
-                assocp->flp->v3error("VHDL: record port " + portp->prettyNameQ()
-                                     + " has no element '" + assocp->formalMemberSpelling + "'.");
-                if (headp) headp->deleteTree();
-                return false;
-            }
-            AstNodeExpr* const lhsp = lowerDesignator(*assocp->actual, true);
-            if (!lhsp) {
-                if (headp) headp->deleteTree();
-                return false;
-            }
-            AstSel* const rhsp = new AstSel{flp, new AstVarRef{flp, tempVarp, VAccess::READ},
-                                            fieldp->offset, fieldp->width};
-            rhsp->dtypep(fieldp->type->dtp);
-            AstNodeStmt* const assp = new AstAssign{flp, lhsp, rhsp};
-            headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, assp) : assp;
-        }
-        if (headp) {
-            m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, headp});
-        }
-        actualp = new AstVarRef{flp, tempVarp, VAccess::WRITE};
-    } else {
-        // An input record packs its member actuals exactly like a record aggregate
-        Expr agg{Expr::AGG_NAMED};
-        agg.flp = flp;
-        for (const PortAssoc* const assocp : assocs) {
-            if (!assocp->actual) {
-                unsupportedError(assocp->flp, "open record-member port association");
-                return false;
-            }
-            ExprP choicep = std::make_unique<Expr>(Expr::NAME);
-            choicep->flp = flp;
-            choicep->text = assocp->formalMember;
-            choicep->spelling = assocp->formalMemberSpelling;
-            agg.choices.emplace_back();
-            agg.choices.back().push_back(std::move(choicep));
-            agg.args.push_back(cloneExpr(*assocp->actual));
-        }
-        actualp = lowerAggregate(agg, recType);
-        if (!actualp) return false;
-    }
-    return true;
-}
-
 //! Bind a whole port to one actual, or take its declared default for `open`
 bool Lowering::bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAssoc& assoc,
                              const VType& aggType, const VType& portType, AstNodeExpr*& actualp) {
@@ -2492,34 +2360,23 @@ bool Lowering::bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAss
     if (assoc.actual) {
         // IEEE 1076-2008 6.5.7.1: the actual must conform to the formal's
         // type. A scalar of another base type is a user error, not a resize.
+        const ScopeGuard guard{*this};
+        enterActualScope(assoc);
         if (!valueConforms(aggType, *assoc.actual, "port actual")) return false;
         const bool driven = portp->direction().isOutput() || portp->direction().isInout();
         AstNodeExpr* valuep
             = driven ? lowerDesignator(*assoc.actual, true) : lowerExpr(*assoc.actual, &aggType);
         if (!valuep) return false;
-        // valueConforms cannot see the element kind of a packed vector, and
-        // cannot size a literal or a context-typed call
-        const VType actualType = typeOfLowered(*assoc.actual, valuep);
-        bool conforms = true;
-        if (actualType.isVector() && portType.isVector()) {
-            conforms = actualType.width == portType.width;
-            if (conforms && assoc.actual->kind == Expr::NAME) {
-                conforms = actualType.kwd == portType.kwd;
-            }
-        }
-        if (!conforms) {
-            assoc.flp->v3error("VHDL: actual of port " + portp->prettyNameQ()
-                               + " does not conform to the port's type "
-                                 "(IEEE 1076-2008 6.5.7.1).");
-            valuep->deleteTree();
-            return false;
-        }
-        if (aggType.width > 0 && valuep->width() != aggType.width) {
+        if (valueWidth(valuep) != aggType.width) {
             assoc.flp->v3error("VHDL: actual of port " + portp->prettyNameQ()
                                + " does not have the port's length "
                                  "(IEEE 1076-2008 14.3.5).");
             valuep->deleteTree();
             return false;
+        }
+        if (driven && portType.isNull()) {
+            valuep->deleteTree();  // No bits to drive, so no net to connect
+            return true;
         }
         actualp = resizeExpr(valuep, portType, flp);
     } else {
@@ -2572,128 +2429,178 @@ bool Lowering::bindConvertedPort(InstancePortBind& ctx, AstVar* portp, const Por
     return true;
 }
 
-//! Bind the individual bit ranges of a vector port
-bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
-                               const std::vector<const PortAssoc*>& assocs, const VType& portType,
-                               const VType& partType, bool declared, AstNodeExpr*& actualp) {
-    FileLine* const flp = ctx.conc.flp;
-    //! One association of a port, resolved to the bit range it connects
-    struct Connection final {
-        int lsb = 0;  // Least significant bit of the connected range
-        int width = 1;  // Width of the connected range
-        const PortAssoc* assocp = nullptr;  // The association that connects the range
-    };
-    // A part of an array of vectors is whole elements: the range counts elements, each
-    // elemWidth bits wide
-    const int elemWidth
-        = partType.kind == VType::ARRAY && partType.elemp && partType.elemp->isVector()
-              ? partType.elemWidth
-              : 1;
-    // Collect the bit range each association connects
-    std::vector<Connection> connections;
-    bool bad = false;
-    for (const PortAssoc* const assocp : assocs) {
+//! The part of a port that a formal such as `p(1).f(3 downto 0)` names: its type, and its
+//! offset from the least significant bit
+bool Lowering::resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, const Expr& part,
+                                 const VType& portType, VType& type, int& lsb) {
+    if (part.kind == Expr::NAME) {
+        type = portType;
+        lsb = 0;
+        return true;
+    }
+    if (!resolveFormalPart(portp, assoc, *part.a, portType, type, lsb)) return false;
+    if (part.kind == Expr::SELECTED) {
+        const VField* const fieldp = findRecordField(type, part.text);
+        if (!fieldp) {
+            assoc.flp->v3error("VHDL: port " + portp->prettyNameQ() + " has no element '"
+                               + part.spelling + "'.");
+            return false;
+        }
+        lsb += fieldp->offset;
+        const VTypeP fieldTypep = fieldp->type;
+        type = *fieldTypep;
+        return true;
+    }
+    const bool slice = part.kind == Expr::SLICE;
+    for (size_t k = 0; k < (slice ? 1 : part.args.size()); ++k) {
         int64_t left = 0;
         int64_t right = 0;
-        if (!assocp->hasFormalRange) {
-            unsupportedError(assocp->flp, "mixing whole-port and part-port associations");
-            bad = true;
-            break;
+        if (!type.isVector() || (!slice && part.kind != Expr::INDEX)) {
+            assoc.flp->v3error("VHDL: index of an element of port " + portp->prettyNameQ()
+                               + " that is not an array.");
+            return false;
         }
-        const bool haveRight = assocp->formalRight != nullptr;
-        if (!staticInt(assocp->formalLeft, left)
-            || (haveRight && !staticInt(assocp->formalRight, right))) {
-            unsupportedError(assocp->flp, "non-static port association range");
-            bad = true;
-            break;
+        if (slice ? !staticIndexesFold(part.b, part.c, left, right)
+                  : !staticIntFold(part.args[k], left)) {
+            unsupportedError(assoc.flp, "non-static port association range");
+            return false;
         }
-        if (!haveRight) right = left;
-        Connection connection;
-        const int offsetLeft = partType.indexOffset(static_cast<int>(left));
-        const int offsetRight = partType.indexOffset(static_cast<int>(right));
-        connection.lsb = std::min(offsetLeft, offsetRight) * elemWidth;
-        connection.width = (std::abs(offsetLeft - offsetRight) + 1) * elemWidth;
-        if (connection.lsb < 0 || connection.lsb + connection.width > portType.width) {
-            assocp->flp->v3error("VHDL: association is out of range of port "
-                                 + portp->prettyNameQ() + ".");
-            bad = true;
-            break;
+        const bool ascending = part.text == "to";
+        VType elem = elementType(type, assoc.flp);
+        elem.width = type.elemWidth;
+        if (!slice) {
+            right = left;
+        } else {
+            elem = type;
+            elem.left = static_cast<int>(left);
+            elem.right = static_cast<int>(right);
+            elem.ascending = ascending;
+            elem.width = elem.elemWidth * elem.length();
+            elem.dtp = findVectorWidth(assoc.flp, elem.kwd, elem.signing, elem.width);
         }
-        connection.assocp = assocp;
-        connections.push_back(connection);
+        const int offsetLeft = type.indexOffset(static_cast<int>(left));
+        const int offsetRight = type.indexOffset(static_cast<int>(right));
+        const int low = std::min(offsetLeft, offsetRight);
+        const bool null = slice && !elem.length();
+        if (!null && (low < 0 || std::max(offsetLeft, offsetRight) >= type.length())) {
+            assoc.flp->v3error("VHDL: association is out of range of port " + portp->prettyNameQ()
+                               + ".");
+            return false;
+        }
+        if (!null) lsb += low * type.elemWidth;
+        type = elem;
     }
-    if (bad) return false;
-    if (portp->direction().isInput()) {
-        // Concatenate from the most significant connected range down
-        std::sort(connections.begin(), connections.end(),
-                  [](const Connection& lhs, const Connection& rhs) { return lhs.lsb > rhs.lsb; });
-        for (const Connection& connection : connections) {
-            AstNodeExpr* valuep = nullptr;
-            if (connection.assocp->actual) {
-                const VType elementType
-                    = vectorType(flp, portType.kwd, VSigning::NOSIGN, connection.width);
-                valuep = lowerExpr(*connection.assocp->actual, &elementType);
-                if (!valuep) return false;
-                if (declared && valuep->width() != connection.width) {
-                    connection.assocp->flp->v3error(
-                        "VHDL: actual of a part of port " + portp->prettyNameQ()
-                        + " does not have the part's length (IEEE 1076-2008 14.3.5).");
-                    valuep->deleteTree();
-                    if (actualp) actualp->deleteTree();
-                    return false;
-                }
-                valuep = resizeExpr(valuep, elementType, flp);
-            } else {
-                // An open input element keeps the port's default, unknown without one
-                AstNodeExpr* const defp = instanceDeclaredDefault(
-                    ctx.conc, ctx.entityp, portp, partType, portType, ctx.defaultError);
-                if (ctx.defaultError) return false;
-                valuep = defp ? static_cast<AstNodeExpr*>(
-                                    new AstSel{flp, defp, connection.lsb, connection.width})
-                              : makeRepeatedConst(flp,
-                                                  vectorType(flp, portType.kwd, VSigning::NOSIGN,
-                                                             connection.width),
-                                                  'x');
-            }
-            actualp = actualp ? static_cast<AstNodeExpr*>(new AstConcat{flp, actualp, valuep})
-                              : valuep;
+    return true;
+}
+
+//! Bind a port whose parts are associated individually
+bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
+                               const std::vector<const PortAssoc*>& assocs, const VType& portType,
+                               AstNodeExpr*& actualp) {
+    FileLine* const flp = ctx.conc.flp;
+    struct Connection final {
+        int lsb = 0;  // Least significant bit of the connected part
+        VType type;  // Type of the connected part
+        const PortAssoc* assocp = nullptr;  // The association that connects it
+    };
+    std::vector<Connection> connections;
+    for (const PortAssoc* const assocp : assocs) {
+        Connection connection;
+        connection.assocp = assocp;
+        if (!resolveFormalPart(portp, *assocp, *assocp->formalPart, portType, connection.type,
+                               connection.lsb)) {
+            return false;
         }
-        actualp->dtypep(portp->dtypep());
-    } else {
-        // Outputs: each element actual is driven from its slice of a temp
-        AstVar* const tempVarp = new AstVar{
-            flp, VVarType::VAR, "__Vind_" + std::to_string(++m_loopSeq) + "__" + portp->name(),
-            portp->dtypep()};
+        if (!assocp->formalConversion.empty()) {
+            VType converted = unconstrainedVectorType(assocp->formalConversion);
+            constrainType(assocp->flp, converted, connection.type);
+            connection.type = converted;
+        }
+        if (connection.type.width) connections.push_back(std::move(connection));
+    }
+    // From the most significant part down
+    std::sort(connections.begin(), connections.end(),
+              [](const Connection& lhs, const Connection& rhs) { return lhs.lsb > rhs.lsb; });
+    int next = portType.width;
+    for (const Connection& connection : connections) {
+        if (connection.lsb + connection.type.width > next) {
+            connection.assocp->flp->v3error("VHDL: part of port " + portp->prettyNameQ()
+                                            + " is associated more than once "
+                                              "(IEEE 1076-2008 6.5.7.1).");
+            return false;
+        }
+        if (portp->direction().isInput() && connection.lsb + connection.type.width < next) break;
+        next = connection.lsb;
+    }
+    if (portp->direction().isInput() && next) {
+        flp->v3error("VHDL: part of input port " + portp->prettyNameQ()
+                     + " is not associated (IEEE 1076-2008 6.5.7.1).");
+        return false;
+    }
+    const bool drives = !portp->direction().isInput();
+    AstVar* tempVarp = nullptr;
+    if (portp->direction().isOutput()) {
+        // Each actual is driven from its part of a temporary that the instance writes
+        tempVarp = new AstVar{flp, VVarType::VAR,
+                              "__Vind_" + std::to_string(++m_loopSeq) + "__" + portp->name(),
+                              portp->dtypep()};
         m_modp->addStmtsp(tempVarp);
-        AstNodeStmt* headp = nullptr;
-        for (const Connection& connection : connections) {
-            if (!connection.assocp->actual) continue;
-            AstNodeExpr* const lhsp = lowerDesignator(*connection.assocp->actual, true);
-            if (!lhsp) {
-                if (headp) headp->deleteTree();
+    }
+    AstNodeStmt* headp = nullptr;
+    for (const Connection& connection : connections) {
+        const PortAssoc& assoc = *connection.assocp;
+        const VType& type = connection.type;
+        AstNodeExpr* valuep = nullptr;
+        if (assoc.actual) {
+            if (!valueConforms(type, *assoc.actual, "port actual", false)) return false;
+            valuep
+                = drives ? lowerDesignator(*assoc.actual, true) : lowerExpr(*assoc.actual, &type);
+            if (!valuep) return false;
+            if (valueWidth(valuep) != type.width) {
+                assoc.flp->v3error("VHDL: actual of a part of port " + portp->prettyNameQ()
+                                   + " does not have the part's length (IEEE 1076-2008 14.3.5).");
+                valuep->deleteTree();
                 return false;
             }
-            if (declared && lhsp->width() != connection.width) {
-                connection.assocp->flp->v3error(
-                    "VHDL: actual of a part of port " + portp->prettyNameQ()
-                    + " does not have the part's length (IEEE 1076-2008 14.3.5).");
-                lhsp->deleteTree();
-                if (headp) headp->deleteTree();
-                return false;
-            }
-            const VType elementType
-                = vectorType(flp, portType.kwd, VSigning::NOSIGN, connection.width);
-            AstSel* const rhsp = new AstSel{flp, new AstVarRef{flp, tempVarp, VAccess::READ},
-                                            connection.lsb, connection.width};
-            rhsp->dtypep(elementType.dtp);
-            AstNodeStmt* const assp = new AstAssign{flp, resizeExpr(lhsp, elementType, flp), rhsp};
-            headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, assp) : assp;
+            valuep = resizeExpr(valuep, type, flp);
+        } else if (tempVarp) {
+            continue;
+        } else if (assoc.partDefault) {
+            const ScopeGuard guard{*this};
+            enterActualScope(assoc);
+            AstNodeExpr* const defp = lowerValue(*assoc.partDefault, portType, "port default");
+            if (!defp) return false;
+            valuep = new AstSel{flp, defp, connection.lsb, type.width};
+        } else if (AstNodeExpr* const defp = instanceDeclaredDefault(
+                       ctx.conc, ctx.entityp, portp, portType, portType, ctx.defaultError)) {
+            // An open input element keeps the port's default, unknown without one
+            valuep = new AstSel{flp, defp, connection.lsb, type.width};
+        } else if (ctx.defaultError) {
+            return false;
+        } else if (portType.kind == VType::RECORD) {
+            unsupportedError(assoc.flp, "open record-member port association");
+            return false;
+        } else {
+            valuep = makeRepeatedConst(
+                flp, vectorType(flp, portType.kwd, VSigning::NOSIGN, type.width), 'x');
         }
+        if (tempVarp) {
+            AstSel* const partp = new AstSel{flp, new AstVarRef{flp, tempVarp, VAccess::READ},
+                                             connection.lsb, type.width};
+            partp->dtypep(type.dtp);
+            headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp,
+                                                               new AstAssign{flp, valuep, partp});
+        } else {
+            actualp = actualp ? new AstConcat{flp, actualp, valuep} : valuep;
+        }
+    }
+    if (tempVarp) {
         if (headp) {
             m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, headp});
         }
         actualp = new AstVarRef{flp, tempVarp, VAccess::WRITE};
     }
+    if (actualp) actualp->dtypep(portp->dtypep());
     return true;
 }
 
@@ -2715,65 +2622,23 @@ bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t por
         // A whole port may be associated once; only a part of it (a slice or a record
         // element) may be associated alongside another part
         if (assocs.size() > 1
-            && std::any_of(assocs.begin(), assocs.end(), [](const PortAssoc* assocp) {
-                   return !assocp->hasFormalRange && assocp->formalMember.empty();
-               })) {
+            && std::any_of(assocs.begin(), assocs.end(),
+                           [](const PortAssoc* assocp) { return !assocp->formalPart; })) {
             flp->v3error("VHDL: port '" + assocs.front()->formalSpelling
                          + "' is associated more than once.");
             return false;
         }
     }
-    VType portType = typeOfDType(portp->dtypep());
-    // An enumeration port packs into a logic vector, which names no VHDL type to check against
-    VType enumPortType;
-    if (enumTypeOfDType(portp->dtypep(), enumPortType)) portType = enumPortType;
-    // A boolean port packs into one logic bit, but the actual must still be a boolean
-    if (ctx.entityp) {
-        for (const PortDecl& port : ctx.entityp->ports) {
-            const bool named = std::any_of(port.names.begin(), port.names.end(),
-                                           [&](const std::pair<std::string, std::string>& name) {
-                                               return name.first == portp->name();
-                                           });
-            if (named && port.type.mark == "boolean") portType.typeName = "boolean";
-        }
-    }
-    // The packed vector of a record port does not name its elements, so an aggregate
-    // actual or default takes the record type the port is declared with. An
-    // unconstrained record port takes the element ranges this instance fixed.
-    VType recPortType = instanceRecordPortType(ctx.entityp, portp);
-    const auto boundsIt = ctx.portBounds.find(portp->name());
-    if (boundsIt != ctx.portBounds.end() && boundsIt->second.isRecord
-        && recPortType.kind == VType::RECORD) {
-        const PortBounds& bounds = boundsIt->second;
-        std::vector<VField>& fields = recPortType.fields.mutate();
-        for (size_t i = 0; i < bounds.memberNames.size(); ++i) {
-            for (VField& field : fields) {
-                if (field.name != bounds.memberNames[i]) continue;
-                setRecordField(flp, field, bounds.memberLeft[i], bounds.memberRight[i],
-                               bounds.memberAscending[i]);
-            }
-        }
-        finalizeRecordFields(flp, recPortType);
-    }
-    // An array of vectors is a flat vector in the AST, so its actual conforms to the declared type
-    VType declaredArrayType;
+    // The data type of a port is a flat vector, so its actual conforms to the declared type, with
+    // the index ranges this instance fixed. The port of a view element only has a data type.
+    VType portType;
+    if (!enumTypeOfDType(portp->dtypep(), portType)) portType = typeOfDType(portp->dtypep());
     const auto declaredIt = m_designp->portTypes.find(portp);
-    if (declaredIt != m_designp->portTypes.end() && declaredIt->second->kind == VType::ARRAY
-        && declaredIt->second->elemp && declaredIt->second->elemp->isVector()) {
-        declaredArrayType = *declaredIt->second;
-    }
-    // Neither does the data type of a number tell which numeric type the port has
-    if (declaredIt != m_designp->portTypes.end()
-        && (portType.kind == VType::INT || portType.kind == VType::REAL)) {
-        portType.typeName = declaredIt->second->typeName;
-        portType.universal = false;
-    }
-    const VType& aggType = recPortType.kind == VType::RECORD        ? recPortType
-                           : declaredArrayType.kind == VType::ARRAY ? declaredArrayType
-                                                                    : portType;
+    const VType& declaredType
+        = declaredIt != m_designp->portTypes.end() ? *declaredIt->second : portType;
     AstNodeExpr* actualp = nullptr;
     if (assocs.empty()) {
-        actualp = instanceDeclaredDefault(conc, ctx.entityp, portp, aggType, portType,
+        actualp = instanceDeclaredDefault(conc, ctx.entityp, portp, declaredType, portType,
                                           ctx.defaultError);
         if (!actualp && !ctx.defaultError && portp->direction().isInput()) {
             flp->v3error("VHDL: input port " + portp->prettyNameQ()
@@ -2781,40 +2646,14 @@ bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t por
             return false;
         }
     } else {
-        const bool partial
-            = std::any_of(assocs.begin(), assocs.end(),
-                          [](const PortAssoc* assocp) { return assocp->hasFormalRange; });
-        const bool recordMember
-            = std::any_of(assocs.begin(), assocs.end(),
-                          [](const PortAssoc* assocp) { return !assocp->formalMember.empty(); });
-        if (recordMember) {
-            if (!bindRecordMemberPort(ctx, portp, assocs, recPortType, actualp)) return false;
+        if (assocs.front()->formalPart) {
+            if (!bindPartialPort(ctx, portp, assocs, declaredType, actualp)) return false;
         } else if (!assocs.front()->formalConversion.empty()
                    && (!assocs.front()->conversionKeepsBits
                        || portp->direction() == VDirection::OUTPUT)) {
             if (!bindConvertedPort(ctx, portp, *assocs.front(), portType, actualp)) return false;
-        } else if (!partial) {
-            if (!bindWholePort(ctx, portp, *assocs.front(), aggType, portType, actualp)) {
-                return false;
-            }
-        } else {
-            // The data type of a port is a flat vector; the declared type has its elements
-            const auto declaredIt = m_designp->portTypes.find(portp);
-            const bool declared = declaredIt != m_designp->portTypes.end();
-            const VType& partType = declared ? *declaredIt->second : portType;
-            const bool vectorOfVectors
-                = partType.kind == VType::ARRAY && partType.elemp && partType.elemp->isVector();
-            if (!partType.isVector() || (partType.elemWidth != 1 && !vectorOfVectors)) {
-                unsupportedError(flp, "part of a port that is not a bit vector");
-                return false;
-            }
-            if (portp->direction().isInout()) {
-                unsupportedError(flp, "part of an inout port");
-                return false;
-            }
-            if (!bindPartialPort(ctx, portp, assocs, portType, partType, declared, actualp)) {
-                return false;
-            }
+        } else if (!bindWholePort(ctx, portp, *assocs.front(), declaredType, portType, actualp)) {
+            return false;
         }
     }
     AstPin* const pinp = new AstPin{flp, portp->pinNum(), portp->name(), actualp};
@@ -2829,6 +2668,7 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     AstModule* modp = nullptr;
     const EntityUnit* entityp = nullptr;
     if (!lookupInstanceModule(conc, modp, entityp)) return nullptr;
+    mapComponentAssocs(conc);
     if (!expandViewAssocs(conc, entityp)) return nullptr;
     // A component declaration's interface must conform to the entity the instance binds
     if (!conc.entityInstantiation && entityp && !checkComponentConformance(conc, *entityp)) {
@@ -2839,7 +2679,7 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     if (!specializeInstancePorts(conc, entityp, modp, portBounds)) return nullptr;
     std::vector<AstVar*> ports;
     if (!collectInstancePorts(conc, modp, ports)) return nullptr;
-    InstancePortBind ctx{conc, entityp, portBounds, false, {}};
+    InstancePortBind ctx{conc, entityp, false, {}};
     AstPin* pinsp = nullptr;
     for (size_t portIndex = 0; portIndex < ports.size(); ++portIndex) {
         if (!bindInstancePort(ctx, ports[portIndex], portIndex, pinsp)) return nullptr;
@@ -3093,8 +2933,7 @@ bool Lowering::bindBlockPorts(const Concurrent& conc) {
             }
             if (!assocp->formal.empty()) ++namedMatched;
             const Expr& actual = *assocp->actual;
-            if (actual.kind != Expr::NAME || !assocp->formalMember.empty()
-                || assocp->hasFormalRange) {
+            if (actual.kind != Expr::NAME || assocp->formalPart) {
                 unsupportedError(assocp->flp, "block port map that is not a whole signal");
                 return false;
             }
@@ -3286,6 +3125,16 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
 }
 
 //! One concurrent assignment, with the statements an inlined call's locals produced
+//! The levels of a value that is only 'H' and 'L', else empty: one for all its elements, or
+//! one for each from the left
+static std::string weakLevels(const Expr& value) {
+    if (value.kind == Expr::PAREN || value.kind == Expr::AGG_OTHERS) return weakLevels(*value.a);
+    const std::string levels = value.kind == Expr::CHAR_LIT   ? std::string(1, value.charValue)
+                               : value.kind == Expr::BITS_LIT ? value.spelling
+                                                              : "";
+    return levels.find_first_not_of("HL") == std::string::npos ? levels : "";
+}
+
 void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     // The assignment body is a statement list, so an inlined function's array local can
     // be a real variable here; a failure leaves statements behind, so they are dropped
@@ -3396,8 +3245,17 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
                           takePendingFor(new AstAssignW{stmt.flp, lhsp, rhsp, delayp})});
         return;
     }
-    m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr,
-                                    takePendingFor(new AstAssignW{stmt.flp, lhsp, rhsp})});
+    AstAssignW* const assignp = new AstAssignW{stmt.flp, lhsp, rhsp};
+    const std::string levels
+        = stmt.kind == Concurrent::ASSIGN ? weakLevels(*stmt.value) : std::string{};
+    if (!levels.empty()
+        || std::any_of(
+            stmt.alternatives.begin(), stmt.alternatives.end(),
+            [](const std::pair<ExprP, ExprP>& alt) { return !weakLevels(*alt.first).empty(); })) {
+        m_designp->weakDrivers.emplace(assignp, levels);
+    }
+    m_modp->addStmtsp(
+        new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, takePendingFor(assignp)});
 }
 
 void Lowering::emitClockedConcurrentAssign(const Concurrent& stmt, const VType& ltype,

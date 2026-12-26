@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_intvec_range_unsup.vhdl:16:8: Unsupported: VHDL non-static array range.
+%Error-UNSUPPORTED: t/t_vhdl_inout_real_unsup.vhdl:12:9: Unsupported: VHDL inout port of type real.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: Exiting due to

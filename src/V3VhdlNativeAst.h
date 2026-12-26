@@ -476,14 +476,12 @@ struct PortAssoc final {
     FileLine* flp = nullptr;  // Source location
     std::string formal;  // Folded
     std::string formalSpelling;  // As written
-    // A formal naming one element of a record port: `rec.field => ...`
-    std::string formalMember;  // Folded
-    std::string formalMemberSpelling;  // As written
-    // A formal that names part of a port: `a(7 downto 4) => ...`
-    bool hasFormalRange = false;
-    bool formalAscending = true;  // "to", else "downto"
-    ExprP formalLeft, formalRight;  // Range bounds of a partial formal; see hasFormalRange
+    // A formal that names part of a port, `p(1).f(3 downto 0) => ...`: its name, from `p` on
+    ExprP formalPart;
     ExprP actual;  // Null for `open`
+    ExprP partDefault;  // For an `open` part: the whole port's default in the component
+    // Package that declares the component whose default is used here, else empty
+    std::string actualUnit;
     // `f(port) => actual`: the conversion from the formal to the actual, empty when none
     std::string formalConversion;
     std::string formalConversionSpelling;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL record-member association on a non-record port is unsupported
+# DESCRIPTION: Verilator: VHDL 'H' and 'L' on elements and slices of a released vector
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -9,11 +9,11 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_port_member_nonrec_unsup.vhdl'
+test.scenarios('simulator')
+test.top_filename = 't/t_vhdl_weak_element.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--top-module', 't'])
+
+test.execute()
 
 test.passes()

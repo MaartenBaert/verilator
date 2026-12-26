@@ -195,11 +195,10 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
 //! lowest index becomes the left bound and the range is ascending
 bool Lowering::aggregateBounds(const Expr& agg, int64_t& low, int64_t& high) const {
     bool any = false;
+    bool null = false;
     const auto include = [&](int64_t first, int64_t last) {
-        const int64_t lo = std::min(first, last);
-        const int64_t hi = std::max(first, last);
-        low = any ? std::min(low, lo) : lo;
-        high = any ? std::max(high, hi) : hi;
+        low = any ? std::min(low, first) : first;
+        high = any ? std::max(high, last) : last;
         any = true;
     };
     if (agg.kind == Expr::AGG_POSITIONAL) {
@@ -218,7 +217,14 @@ bool Lowering::aggregateBounds(const Expr& agg, int64_t& low, int64_t& high) con
                 int64_t left = 0;
                 int64_t right = 0;
                 if (!staticIndexes(choicep->b, choicep->c, left, right)) return false;
-                include(left, right);
+                if (choicep->text == "downto") std::swap(left, right);
+                if (left <= right) {
+                    include(left, right);
+                } else if (!any) {
+                    low = left;  // A null range, the bounds unless another choice has elements
+                    high = right;
+                    null = true;
+                }
                 continue;
             }
             int64_t index = 0;
@@ -226,7 +232,7 @@ bool Lowering::aggregateBounds(const Expr& agg, int64_t& low, int64_t& high) con
             include(index, index);
         }
     }
-    return any;
+    return any || null;
 }
 
 void Lowering::constrainAggregateType(const Expr& agg, VType& type) const {
@@ -236,17 +242,17 @@ void Lowering::constrainAggregateType(const Expr& agg, VType& type) const {
     int64_t high = 0;
     // An `others` association or a non-static choice leaves the length to the context
     if (!aggregateBounds(agg, low, high)) return;
+    const bool up = type.indexAscending;
     if (agg.kind == Expr::AGG_POSITIONAL) {
-        // Positional associations start at the index subtype's low bound
-        low += type.intLow;
-        high += type.intLow;
+        // Positional associations start at the left bound of the index subtype
+        const int64_t last = high;
+        low = up ? type.indexLeft : type.indexLeft - last;
+        high = low + last;
     }
-    type.left = static_cast<int>(low);
-    type.right = static_cast<int>(high);
-    // An unconstrained index subtype is ascending, so the choices give ascending bounds
-    // (IEEE 1076-2008 9.3.3.3)
-    type.ascending = true;
-    type.width = type.elemWidth * (std::abs(type.left - type.right) + 1);
+    type.left = static_cast<int>(up ? low : high);
+    type.right = static_cast<int>(up ? high : low);
+    type.ascending = up;
+    type.width = type.elemWidth * type.length();
     type.dtp = findVectorWidth(agg.flp, type.kwd, type.signing, type.width);
 }
 
@@ -769,6 +775,19 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
     }
 }
 
+//! Make each 'Z' of a value '0', except one that the value compares with
+void clearHighZ(AstNodeExpr* exprp) {
+    if (VN_IS(exprp, EqCase) || VN_IS(exprp, NeqCase)) return;
+    if (AstConst* const constp = VN_CAST(exprp, Const)) {
+        for (int bit = 0; bit < constp->width(); ++bit) {
+            if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, '0');
+        }
+    }
+    for (AstNode* const operandp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
+        if (AstNodeExpr* const nodep = VN_CAST(operandp, NodeExpr)) clearHighZ(nodep);
+    }
+}
+
 //! Whether an expression passes on a 'Z', of a constant or of one of the signals. A logical
 //! operator or a comparison never gives one.
 static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstVar*>& signalps) {
@@ -936,19 +955,6 @@ class HighZVariables final {
         maskp->dtypeFrom(nodep);
         return maskp;
     }
-    //! Make each 'Z' of a value '0', except one that the value compares with
-    static void clearHighZ(AstNodeExpr* exprp) {
-        if (VN_IS(exprp, EqCase) || VN_IS(exprp, NeqCase)) return;
-        if (AstConst* const constp = VN_CAST(exprp, Const)) {
-            for (int bit = 0; bit < constp->width(); ++bit) {
-                if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, '0');
-            }
-        }
-        for (AstNode* const operandp :
-             {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
-            if (AstNodeExpr* const nodep = VN_CAST(operandp, NodeExpr)) clearHighZ(nodep);
-        }
-    }
     //! Give a mask to the variables whose 'Z' this value may pass on
     void addMasks(const AstNodeExpr* exprp) {
         if (!mayBeHighZ(exprp, m_highZps)) return;
@@ -1085,6 +1091,84 @@ public:
 
 void lowerHighZVariables(AstNetlist* rootp, const Design& design) {
     HighZVariables{rootp, design};
+}
+
+//! An inout port is a net, for V3Tristate to connect its drivers, and a net is four-state (IEEE
+//! 1800-2023 6.7.1). An integer or a bit has the same bits as a logic vector of its width.
+void makeInoutsFourState(AstNetlist* rootp) {
+    std::unordered_map<const AstVar*, AstNodeDType*> dtypeps;
+    rootp->foreach([&](AstVar* varp) {
+        if (varp->varType() != VVarType::WIRE || !varp->dtypep() || !varp->isInout()
+            || varp->dtypep()->isFourstate()) {
+            return;
+        }
+        const int width = varp->width();
+        AstNodeDType* const dtypep = rootp->typeTablep()->findLogicBitDType(
+            varp->fileline(), VBasicDTypeKwd::LOGIC, VNumRange{width - 1, 0}, width,
+            varp->dtypep()->isSigned() ? VSigning::SIGNED : VSigning::UNSIGNED);
+        varp->dtypep(dtypep);
+        dtypeps.emplace(varp, dtypep);
+    });
+    if (dtypeps.empty()) return;
+    rootp->foreach([&](AstVarRef* refp) {
+        const auto it = dtypeps.find(refp->varp());
+        if (it != dtypeps.end()) refp->dtypep(it->second);
+    });
+}
+
+//! Fit the drivers of a signal that may be 'Z' to V3Tristate, which resolves them
+void resolveHighZDrivers(AstNetlist* rootp, const Design& design) {
+    std::unordered_set<const AstVar*> signalps;
+    addHighZSignals(rootp, signalps);
+    std::unordered_set<const AstVar*> strongps;  // With a weak driver that is modelled as strong
+    std::vector<AstAssignW*> weakps;
+    rootp->foreach([&](AstAssignW* assignp) {
+        const auto it = design.weakDrivers.find(assignp);
+        if (it == design.weakDrivers.end()) return;
+        assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+            if (!refp->access().isWriteOrRW() || !signalps.count(refp->varp())) return;
+            const AstSel* const selp = VN_CAST(assignp->lhsp(), Sel);
+            const bool whole = refp == assignp->lhsp();
+            if (!it->second.empty()
+                && (whole || (selp && refp == selp->fromp() && VN_IS(selp->lsbp(), Const)))) {
+                weakps.push_back(assignp);
+            } else {
+                strongps.insert(refp->varp());
+            }
+        });
+    });
+    // A process that waits is an initial block, which may drive such a signal along with a
+    // continuous assignment, unless that one is weak without being a pull
+    rootp->foreach([&](AstInitial* initialp) {
+        initialp->foreach([&](AstVarRef* refp) {
+            if (!refp->access().isWriteOrRW() || !signalps.count(refp->varp())
+                || strongps.count(refp->varp())) {
+                return;
+            }
+            FileLine* const flp = new FileLine{refp->fileline()};
+            flp->modifyWarnOff(V3ErrorCode::E_CONTASSINIT, true);
+            refp->fileline(flp);
+        });
+    });
+    // Any other driver overrides a concurrent 'H' or 'L', so a pull takes the place of one
+    for (AstAssignW* const assignp : weakps) {
+        AstNode* const alwaysp = assignp->backp();
+        const std::string& levels = design.weakDrivers.at(assignp);  // Leftmost element first
+        FileLine* const flp = assignp->fileline();
+        AstNodeExpr* basep = assignp->lhsp();
+        int lsb = 0;
+        if (const AstSel* const selp = VN_CAST(basep, Sel)) {
+            basep = selp->fromp();
+            lsb = selp->lsbConst();
+        }
+        for (int bit = 0; bit < assignp->width(); ++bit) {
+            const char level = levels[levels.size() == 1 ? 0 : levels.size() - 1 - bit];
+            AstNodeExpr* lhsp = basep->cloneTree(false);
+            if (basep->width() > 1) lhsp = new AstSel{flp, lhsp, lsb + bit, 1};
+            alwaysp->addNextHere(new AstPull{flp, lhsp, level == 'H'});
+        }
+        alwaysp->unlinkFrBack()->deleteTree();
+    }
 }
 
 //! The time-zero run of a process is a statement of its own, so on a signal that may be 'Z' it
@@ -1845,14 +1929,14 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
     std::vector<std::pair<int64_t, int64_t>> intervals;
     bool hasOthers = false;
     bool bad = false;
-    const bool constantSelector = !namesObject(*stmt.selector);
     const auto logic = [this, flp] { return findBasic(flp, VBasicDTypeKwd::LOGIC); };
+    AstConst* const selConstp = foldStatic(selectorp);
+    VL_RESTORER(m_maybeDead);
+    m_maybeDead += !selConstp && !namesObject(*stmt.selector);
+    bool found = false;
     for (const auto& item : stmt.caseItems) {
-        restoreVarVals(entryVals);
         Alternative alt;
-        m_maybeDead += constantSelector;
-        alt.bodyp = lowerStmtList(item.second);
-        m_maybeDead -= constantSelector;
+        bool runs = !selConstp;
         const bool others
             = item.first.empty()
               || std::any_of(item.first.begin(), item.first.end(), [](const ExprP& c) {
@@ -1890,6 +1974,10 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
                 continue;
             }
             intervals.emplace_back(low, high);
+            if (selConstp && selConstp->num().toSInt() >= low
+                && selConstp->num().toSInt() <= high) {
+                runs = true;
+            }
             if (alt.condp) {
                 AstNodeExpr* const orp = new AstOr{flp, alt.condp, condp};
                 orp->dtypep(logic());
@@ -1897,8 +1985,13 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
             }
             alt.condp = condp;
         }
+        found = found || runs;
+        restoreVarVals(entryVals);
+        // As in an if, an alternative that cannot run may hold what has no model form
+        if (runs || (others && !found)) alt.bodyp = lowerStmtList(item.second);
         alternatives.push_back(alt);
     }
+    if (selConstp) selConstp->deleteTree();
     // Choices must neither overlap nor, without others, leave a value of the selector out
     std::sort(intervals.begin(), intervals.end());
     for (size_t i = 1; i < intervals.size(); ++i) {
@@ -1979,13 +2072,12 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     }
     std::vector<std::pair<AstNodeExpr*, AstNodeStmt*>> highZArms;  // Tested before the case
     bool bad = false;
-    const bool constantSelector = !namesObject(*stmt.selector);
+    AstConst* const selConstp = foldStatic(selectorp);
+    VL_RESTORER(m_maybeDead);
+    m_maybeDead += !selConstp && !namesObject(*stmt.selector);
+    bool found = false;
     for (const auto& item : stmt.caseItems) {
         if (deadArm(item.first)) continue;
-        restoreVarVals(entryVals);
-        m_maybeDead += constantSelector;
-        AstNodeStmt* bodyp = lowerStmtList(item.second);
-        m_maybeDead -= constantSelector;
         for (const ExprP& choicep : item.first) {
             if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
                 checkLiteralElements(choicep->flp, *choicep, &selType);
@@ -1994,11 +2086,20 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         std::vector<AstConst*> cops;
         if (!lowerChoiceConsts(item.first, selectorp, selType, cops, nullptr, true)) {
             for (AstConst* const cop : cops) cop->deleteTree();
-            if (bodyp) bodyp->deleteTree();
+            if (selConstp) selConstp->deleteTree();
             if (itemsp) itemsp->deleteTree();
             selectorp->deleteTree();
             return nullptr;
         }
+        const bool runs
+            = !selConstp || std::any_of(cops.begin(), cops.end(), [&](const AstConst* cop) {
+                  return cop->num().isCaseEq(selConstp->num());
+              });
+        found = found || runs;
+        restoreVarVals(entryVals);
+        // As in an if, an alternative that cannot run may hold what has no model form
+        AstNodeStmt* bodyp
+            = runs || (item.first.empty() && !found) ? lowerStmtList(item.second) : nullptr;
         const auto highZ = std::stable_partition(
             cops.begin(), cops.end(), [](const AstConst* cop) { return !cop->num().hasZ(); });
         if (highZ != cops.end()) {
@@ -2014,7 +2115,6 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
             // A second "others" alternative can never be selected (IEEE 1076-2008 10.9)
             flp->v3error("VHDL: more than one 'others' choice in a case statement.");
             bad = true;
-            if (bodyp) bodyp->deleteTree();
             continue;
         }
         if (!addChoiceValues(cops, covered, "case statement")) bad = true;
@@ -2025,6 +2125,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         itemsp
             = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, caseItemp) : caseItemp;
     }
+    if (selConstp) selConstp->deleteTree();
     if (!itemsp) {
         selectorp->deleteTree();
         return nullptr;
@@ -2042,7 +2143,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     AstConst* const fixedp = highZArms.empty() ? nullptr : foldStatic(selectorp);
     if (fixedp && fixedp->num().hasZ()) {
         // V3Tristate takes no case on a constant 'Z', and only `others` is left of it here
-        if (currentp) casep = currentp->stmtsp()->unlinkFrBackWithNext();
+        if (currentp && currentp->stmtsp()) { casep = currentp->stmtsp()->unlinkFrBackWithNext(); }
         itemsp->deleteTree();
         selectorp->deleteTree();
     } else {
@@ -3220,7 +3321,8 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         }
         break;
     case Expr::NAME: {
-        if (isNullObject(expr)) return true;
+        VType type;
+        if (typeOfDesignator(expr, type) && type.isNull()) return true;
         std::string text;
         if (!staticReportNameText(expr.text, text)) return false;
         appendFormatText(fmt, text);
@@ -3287,7 +3389,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         // A function of constant actuals folds to its characters, as a constant
         // initialized from it does; an aggregate in a message is a string
         const bool aggregate = expr.kind == Expr::AGG_POSITIONAL || expr.kind == Expr::AGG_NAMED;
-        const VType anyLength = stringType(expr.flp, 0);
+        const VType anyLength = openStringType(expr.flp);
         VType type;
         if (!aggregate && (!actualType(expr, type) || type.elemWidth != 8)) return false;
         if (readsObject(expr)) return false;

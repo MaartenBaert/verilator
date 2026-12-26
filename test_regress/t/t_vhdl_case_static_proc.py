@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: a constant too wide to fold
+# DESCRIPTION: Verilator: VHDL case alternatives in a procedure that a constant selector rules out
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -9,12 +9,11 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
+test.scenarios('simulator')
+test.top_filename = 't/t_vhdl_case_static_proc.vhdl'
 
-test.top_filename = 't/t_vhdl_const_unresolved_unsup.vhdl'
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--top-module', 't'])
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.execute()
 
 test.passes()

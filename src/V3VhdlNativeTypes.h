@@ -123,6 +123,10 @@ struct VType final {
     int right = 0;  // Index range right bound
     bool ascending = false;  // Index range is `to`, not `downto`
     bool runtimeBounds = false;  // Of a slice with run-time bounds: these count from zero
+    // Array: the left bound and direction of its index subtype, which an aggregate or a
+    // concatenation takes (IEEE 1076-2008 9.3.3.3, 9.2.5)
+    int indexLeft = 0;
+    bool indexAscending = true;
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
     // Range constraint of a bit, boolean or std_logic subtype, as positions in the type; -1
     // when unconstrained
@@ -175,6 +179,27 @@ struct VType final {
         // above it) has no elements: IEEE 1076-2008 5.2.1 calls it a null range
         if (ascending ? right < left : right > left) return 0;
         return std::abs(left - right) + 1;
+    }
+    //! Whether an object may have this type: every array in it has an index range
+    bool isConstrained() const {
+        if (kind == RECORD) {
+            const std::vector<VField>& elements = fields.data();
+            return std::all_of(elements.begin(), elements.end(),
+                               [](const VField& field) { return field.type->isConstrained(); });
+        }
+        return !isVector() || (dtp && (!elemp || elemp->isConstrained()));
+    }
+    //! An array without bits: its range is null (IEEE 1076-2008 5.3.2.2), or that of its element
+    bool isNull() const { return isVector() && !width && isConstrained(); }
+    //! The index ranges of the type and of its parts, to tell two subtypes of one type apart
+    std::string shapeText() const {
+        std::string out;
+        if (isVector()) {
+            out = std::to_string(left) + (ascending ? "to" : "downto") + std::to_string(right);
+            if (elemp) out += "," + elemp->shapeText();
+        }
+        for (const VField& field : fields.data()) out += "(" + field.type->shapeText() + ")";
+        return out;
     }
     //! Bit offset of a declared array index from the least significant element;
     //! the right bound is the least significant element in either direction

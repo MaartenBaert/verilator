@@ -1,7 +1,7 @@
 %Error: t/t_vhdl_expr_bad.vhdl:27:18: VHDL: record 'rv' has no element 'b'.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_expr_bad.vhdl:29:23: VHDL: record has no element 'b'.
-%Error: t/t_vhdl_expr_bad.vhdl:31:42: VHDL: empty or reversed slice.
+%Error: t/t_vhdl_expr_bad.vhdl:31:42: VHDL: constant value of type 'bit_vector' does not have the target's length.
 %Error: t/t_vhdl_expr_bad.vhdl:32:43: VHDL: unknown name 'nosuch' in 'range.
 %Error: t/t_vhdl_expr_bad.vhdl:33:28: VHDL: package 'p' has no declaration 'nosuch'.
 %Error: t/t_vhdl_expr_bad.vhdl:34:20: VHDL: alias 'a' refers to itself.

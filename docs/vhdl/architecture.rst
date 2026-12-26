@@ -147,9 +147,9 @@ Elaboration
    generic package is instantiated per binding.
 3. **Create one module per entity.** ``createModules`` makes the base module
    before any instance is seen, so an instance can bind to any entity.
-4. **Collect unconstrained record marks.** A record port whose element width
-   comes from an actual needs the actual, so the marks are recorded before
-   lowering.
+4. **Find unconstrained ports.** An entity with a port whose index ranges come
+   from the actual is only lowered for its instances, so these entities are recorded
+   before lowering.
 5. **Lower each entity** into its module, then remove what cannot be
    elaborated: an entity whose generics have no defaults and no binding, or
    whose unconstrained ports no instance fixes, is dropped when its
@@ -212,9 +212,12 @@ the value is assigned, so ``maybeDead`` leaves out the branches that constants m
 running, and the errors are collected in ``Design::lengthErrors`` until every instance is known:
 an entity is also lowered with the defaults of its generics, which no instance may use.
 
-An array without elements has no packed form, so a placeholder of one bit stands for it.
-``nullDType`` gives the placeholder a data type of its own, which conversions, element-wise
-operators and calls keep, so a concatenation can leave it out.
+An unconstrained type has no data type. ``constrainType`` takes the ranges it leaves open, at
+any depth, from the type of an actual or a value, and ``sizeAggregateType`` from the choices and
+values of an aggregate. A null array has a ``VType`` of width 0, but no node can be 0 bits wide, so
+``nullArrayDType`` gives it a data type of one bit that ``typeOfDType`` recognizes, and
+``lowerExpr`` replaces whatever computes such a value with the constant 0. ``valueWidth`` is the
+width of a lowered value with that in mind.
 
 **Constants.** A constant is folded at elaboration time. Integer constants go
 through ``evalInt``, reals through ``evalReal``, and a constant declared in a
@@ -276,7 +279,8 @@ signal updates are applied; a delay only known at run time selects between the
 two with an ``AstIf``. A zero ``after`` in a process body is a delta, and a
 longer one there is refused.
 
-**Choice lists.** Every case and selected-assignment choice list is validated
+**Choice lists.** Only the alternative that a constant selector picks is lowered, as an ``if``
+lowers only the branch that can run. Every case and selected-assignment choice list is validated
 as it lowers: a value covered twice (an overlapping range is one), a second
 ``others`` arm, and a list without ``others`` that does not cover every value
 the selector can take are reported (IEEE 1076-2008 10.9, 10.5.4). Coverage is
@@ -295,7 +299,10 @@ binding. A concurrent assignment is a continuous assignment, delayed if it has
 an ``after`` clause; a list of waveform elements becomes a timed block that
 waits and drives each in turn. A conditional assignment with delays is a process that keeps the pending
 transaction of the inertial model and forks its drive. A conversion on the formal side of a port map drives a temporary
-that a concurrent assignment converts onto the actual. A whole-port association compares the actual's type with the formal's
+that a concurrent assignment converts onto the actual. ``resolveFormalPart`` finds the bits that a
+formal such as ``p(1).f(3 downto 0)`` names; the actuals of the parts of an input are concatenated.
+An instance of a component first gets the order and the defaults of the component
+(``mapComponentAssocs``). A whole-port association compares the actual's type with the formal's
 before connecting it, and an unassociated or ``open`` input takes the port's
 declared default.
 
@@ -339,7 +346,7 @@ unit is lowered, ``foldHighZCompares`` finds the signals that may be ``'Z'``: th
 comparison of anything else with a ``'Z'`` constant folds to false.
 
 **Tristate drivers.** ``V3Tristate`` gives every statement that assigns a ``'Z'`` to a
-signal an output enable. Two steps make that fit VHDL processes, and neither touches a
+signal an output enable. These steps make that fit VHDL, and none touches the signals of a
 design without such a statement:
 
 - A variable stores 0 for ``'Z'``. ``lowerHighZVariables`` follows the ``'Z'`` constants
@@ -350,6 +357,11 @@ design without such a statement:
   ``replaceTimeZeroRuns`` removes it from a process with a sensitivity list that drives a
   signal that may be ``'Z'``, and adds a start signal to the list, which has its only event
   at time zero.
+- ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
+  process that waits, which is an initial block, drive a signal beside a continuous assignment.
+
+An ``inout`` port is a net, which has to be four-state, so ``makeInoutsFourState`` gives one of
+an integer or a bit type a logic data type of the same width.
 
 **Driver count.** Once every statement has been emitted, ``checkDrivers`` walks
 the module and counts, per bit position, which statement drives each bit of a

@@ -711,8 +711,10 @@ class Lowering final {
     std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
     std::vector<AstNode*> m_firstRuns;  // What each process does at time zero
     LayeredMap<std::map<std::string, AliasInfo>> m_aliases;  // Aliases visible in the unit
-    // Port associations of an instance whose entity has view ports, one per element
-    std::map<const Concurrent*, std::vector<PortAssoc>> m_viewAssocs;
+    // Generic and port associations of an instance, where they are not the ones written: those
+    // of a component in its order and with its defaults, one per element of a view port
+    std::map<const Concurrent*, std::vector<PortAssoc>> m_genericAssocs;
+    std::map<const Concurrent*, std::vector<PortAssoc>> m_portAssocs;
     mutable std::set<std::string> m_aliasBusy;  // Aliases being expanded (recursion guard)
     Design* const m_designp;  // Design context for generic specialization
 
@@ -723,8 +725,28 @@ class Lowering final {
     AstNodeDType* findBasic(FileLine* flp, VBasicDTypeKwd kwd) const {
         return m_rootp->typeTablep()->findBasicDType(flp, kwd);
     }
+    AstNodeDType* nullArrayDType(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing) const {
+        AstBasicDType* const dtp
+            = new AstBasicDType{flp, kwd, VSigning::UNSIGNED, VNumRange{0, 0}, 1};
+        dtp->numeric(signing);
+        m_rootp->typeTablep()->addTypesp(dtp);
+        m_designp->nullDtypes.insert(dtp);
+        return dtp;
+    }
+    bool isNullDType(const AstNodeDType* dtp) const { return m_designp->nullDtypes.count(dtp); }
+    //! Width of a lowered value in the type of the source
+    int valueWidth(const AstNodeExpr* nodep) const {
+        return isNullDType(nodep->dtypep()) ? 0 : nodep->width();
+    }
+    //! The value of a null array
+    static AstConst* makeNullArray(FileLine* flp, AstNodeDType* dtp) {
+        AstConst* const constp = new AstConst{flp, V3Number{flp, 1, 0}};
+        constp->dtypep(dtp);
+        return signedConst(constp);
+    }
     AstNodeDType* findVector(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing, int left,
                              int right, bool ascending) const {
+        if (ascending ? left > right : left < right) return nullArrayDType(flp, kwd, signing);
         const int width = std::abs(left - right) + 1;
         if (signing == VSigning::NOSIGN) {
             // AstBasicDType normalizes NOSIGN to UNSIGNED for a logic keyword, which would
@@ -738,23 +760,6 @@ class Lowering final {
         }
         return m_rootp->typeTablep()->findLogicBitDType(
             flp, kwd, VNumRange{left, right, ascending}, width, signing);
-    }
-    //! The data type of an array without elements. A packed value has at least one bit, so only
-    //! this type tells the placeholder from an array of one bit, whatever expression gives it.
-    AstNodeDType* nullDType(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing) const {
-        AstNodeDType*& dtp = m_designp->nullDTypes[std::make_pair(kwd, signing)];
-        if (!dtp) {
-            AstBasicDType* const basicp
-                = new AstBasicDType{flp, kwd, VSigning::UNSIGNED, VNumRange{0, 0, false}, 1};
-            basicp->numeric(signing);
-            m_rootp->typeTablep()->addTypesp(basicp);
-            dtp = basicp;
-        }
-        return dtp;
-    }
-    bool isNullArray(const AstNodeExpr* valuep) const {
-        return std::any_of(m_designp->nullDTypes.begin(), m_designp->nullDTypes.end(),
-                           [&](const auto& entry) { return entry.second == valuep->dtypep(); });
     }
     AstNodeDType* findVectorWidth(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing,
                                   int width) const {
@@ -824,7 +829,7 @@ class Lowering final {
         type.typeName = "std_ulogic";
         return type;
     }
-    static VType typeOfDType(AstNodeDType* dtp) {
+    VType typeOfDType(AstNodeDType* dtp) const {
         VType type;
         type.dtp = dtp;
         type.width = dtp->width();
@@ -863,6 +868,10 @@ class Lowering final {
             type.kind = basicp->keyword() == VBasicDTypeKwd::BIT ? VType::BIT : VType::LOGIC;
             type.typeName = type.kind == VType::BIT ? "bit" : "std_ulogic";
         }
+        if (isNullDType(dtp)) {
+            type.width = 0;
+            type.left = -1;
+        }
         return type;
     }
     //! The enumeration type behind a dtype, with its literal order, if it has one. A dtype
@@ -893,12 +902,7 @@ class Lowering final {
     VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const {
         UASSERT_OBJ(nodep->dtypep(), nodep, "VHDL expression has no data type");
         VType type;
-        // A null array is one placeholder bit wide in the packed model, so its declared
-        // zero length is the type to keep (IEEE 1076-2008 5.2.1)
-        if (typeOfDesignator(expr, type)
-            && (type.width == nodep->width() || (type.isVector() && type.width == 0))) {
-            return type;
-        }
+        if (typeOfDesignator(expr, type) && type.width == valueWidth(nodep)) return type;
         const Expr* structp = &expr;
         while (structp->kind == Expr::PAREN && structp->a) structp = structp->a.get();
         const auto exprIt = m_exprTypes.find(structp);
@@ -961,6 +965,7 @@ class Lowering final {
     }
     //! Constant from a logic bit string; '1' sets, 'x'/'-' are don't-care, 'z' resolves low
     AstConst* makeBitsConst(FileLine* flp, AstNodeDType* dtp, const std::string& bits) const {
+        if (bits.empty()) return makeNullArray(flp, dtp);
         const int width = static_cast<int>(bits.size());
         V3Number num{flp, width, 0u};
         for (int i = 0; i < width; ++i) {
@@ -979,13 +984,11 @@ class Lowering final {
         constp->dtypep(dtp);
         return constp;
     }
-    AstConst* makeNullArray(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing) const {
-        return makeBitsConst(flp, nullDType(flp, kwd, signing), "0");
-    }
     AstConst* makeRepeatedConst(FileLine* flp, const VType& type, char bit) const {
         return makeBitsConst(flp, type.dtp, std::string(static_cast<size_t>(type.width), bit));
     }
     AstNodeExpr* makeVectorConst(FileLine* flp, const VType& type, int64_t value) const {
+        if (isNullDType(type.dtp)) return makeNullArray(flp, type.dtp);
         V3Number num{flp, type.width, static_cast<uint32_t>(value)};
         AstConst* const constp = new AstConst{flp, num};
         constp->dtypep(type.dtp);
@@ -1000,6 +1003,7 @@ class Lowering final {
         const int width = 8 * length;
         AstNodeDType* const dtp
             = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, width);
+        if (text.empty()) return makeNullArray(flp, dtp);
         V3Number num{flp, width, 0u};
         for (int i = 0; i < length; ++i) {
             const unsigned char code = static_cast<unsigned char>(text[static_cast<size_t>(i)]);
@@ -1036,9 +1040,9 @@ class Lowering final {
         return resultp;
     }
     AstNodeExpr* resizeExpr(AstNodeExpr* exprp, const VType& to, FileLine* flp) const {
-        if (to.isVector() && to.width == 0 && to.dtp) {
+        if (isNullDType(to.dtp)) {
             exprp->deleteTree();
-            return makeNullArray(flp, to.kwd, to.signing);
+            return makeNullArray(flp, to.dtp);
         }
         AstNodeExpr* resultp = exprp;
         const int fromWidth = exprp->width();
@@ -1096,6 +1100,7 @@ class Lowering final {
     bool resolveType(const TypeSpec& spec, VType& out);
     static bool constrainedTwice(const TypeSpec& spec, const VType& type);
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);
+    bool predefinedArrayType(FileLine* flp, const std::string& mark, VType& out) const;
     //! Whether a use clause or a qualified name makes a type of a standard package visible
     bool checkStdTypeVisible(const TypeSpec& spec, const std::string& mark);
     bool checkStdTypeVisible(const TypeSpec& spec);
@@ -1192,22 +1197,11 @@ class Lowering final {
     void freeInstanceBindings();  // Releases the bindings kept for one instance's ports
     AstModule* specializeInstance(const Concurrent& conc, const EntityUnit& entity,
                                   AstModule* basep, const PortBoundsMap& portBounds);
-    //! Whether a port's index range comes from the instance rather than the entity
-    static bool unconstrainedPort(const PortDecl& port) {
-        const std::string& mark = port.type.mark;
-        const bool unconstrainedMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
-                                       || mark == "bit_vector" || mark == "unsigned"
-                                       || mark == "signed";
-        return unconstrainedMark && !port.type.hasRange && port.type.constraintMark.empty();
-    }
-    //! Derive an unconstrained port's range from its associations at one instance
-    bool derivePortBounds(const EntityUnit& entity, const Concurrent& conc, const PortDecl& port,
-                          PortBounds& out);
-    //! Derive an unconstrained record port's element ranges from its associations
-    bool deriveRecordBounds(const EntityUnit& entity, const Concurrent& conc, const PortDecl& port,
-                            PortBounds& out);
-    //! The record type a port declares, from the parent's scope or the child's packages
-    bool resolvePortRecordType(const EntityUnit& entity, const PortDecl& port, VType& out) const;
+    //! The type that gives an unconstrained port its index ranges at one instance
+    bool derivePortType(const EntityUnit& entity, const Concurrent& conc, const PortDecl& port,
+                        VType& out);
+    //! Take each index range that `type` leaves open from `from`
+    void constrainType(FileLine* flp, VType& type, const VType& from) const;
     //! Resolve a generic type association such as `std_logic_vector(3 downto 0)`
     bool resolveTypeActual(const Expr& actual, VType& out);
     bool reserveName(const std::string& folded, const std::string& spelling, FileLine* flp);
@@ -1241,13 +1235,14 @@ class Lowering final {
     //! Apply a record subtype's per-member ranges, widening each constrained element
     bool applyMemberConstraints(const TypeSpec& spec, VType& out);
     //! Complete a record type with unconstrained members from a constant's aggregate
-    void completeRecordType(TypeSpec& spec, const Expr& init);
+    bool typeOfOperand(const Expr& value, const VType* contextp, VType& type);
+    void sizeAggregateType(const Expr& agg, VType& type);
     //! Deep copy of a subtype indication, for a constraint completed from a value
     static TypeSpec copySpec(const TypeSpec& spec);
     //! Constrain one record element to a fixed vector range
     void setRecordField(FileLine* flp, VField& field, int left, int right, bool ascending);
     //! Recompute a record's total width, MSB-first offsets and packed dtype
-    void finalizeRecordFields(FileLine* flp, VType& rec);
+    void finalizeRecordFields(FileLine* flp, VType& rec) const;
     static std::vector<TypeSpec::MemberConstraint>
     copyMemberConstraints(const std::vector<TypeSpec::MemberConstraint>& members);
     bool constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right, bool& ascending);
@@ -1522,8 +1517,8 @@ class Lowering final {
         int64_t first = 0;
         int64_t last = 0;
         if (staticIndexes(leftCopy, rightCopy, first, last)) {
-            width = (ascending ? last - first : first - last) + 1;
-            return width > 0;
+            width = std::max<int64_t>((ascending ? last - first : first - last) + 1, 0);
+            return true;
         }
         const Expr& hip = ascending ? *rightCopy : *leftCopy;
         const Expr& lop = ascending ? *leftCopy : *rightCopy;
@@ -1537,8 +1532,8 @@ class Lowering final {
             return false;
         }
         if (hiCoef != loCoef || (hiCoef != 0 && !sameExpr(*hiAtomp, *loAtomp))) return false;
-        width = hiCon - loCon + 1;
-        return width > 0;
+        width = std::max<int64_t>(hiCon - loCon + 1, 0);
+        return true;
     }
 
     //! The variable a name denotes; an alias of a signal denotes its target, which is
@@ -1596,6 +1591,13 @@ class Lowering final {
         type.width = 8 * length;
         type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, type.width);
         type.typeName = "string";
+        type.indexLeft = 1;
+        return type;
+    }
+    //! A string whose length its value gives
+    VType openStringType(FileLine* flp) const {
+        VType type = stringType(flp, 0);
+        type.dtp = nullptr;
         return type;
     }
     //! Signing a vector mark denotes: numeric_std unsigned/signed, or a VHDL array
@@ -1603,6 +1605,16 @@ class Lowering final {
         if (mark == "signed" || mark == "u_signed") return VSigning::SIGNED;
         if (mark == "unsigned" || mark == "u_unsigned") return VSigning::UNSIGNED;
         return VSigning::NOSIGN;
+    }
+    //! The type a vector mark names, without an index range
+    static VType unconstrainedVectorType(const std::string& mark) {
+        VType type;
+        type.kind = VType::VECTOR;
+        type.kwd = mark == "bit_vector" ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC;
+        type.signing = vectorSigning(mark);
+        type.width = 0;
+        type.typeName = mark == "u_signed" ? "signed" : (mark == "u_unsigned" ? "unsigned" : mark);
+        return type;
     }
     //! The type such a value has: the mark's element type and the literal's width
     VType literalVectorType(FileLine* flp, const std::string& mark, int width) const {
@@ -1788,8 +1800,6 @@ class Lowering final {
                                 VType& opType, const VType& modelType);
     AstNodeExpr* lowerRelation(FileLine* flp, const Expr& expr, const std::string& cmpOp,
                                BinaryOperands& ops, AstNodeDType* bitDtp);
-    bool isNullAggregate(const Expr& expr);
-    bool isNullObject(const Expr& expr) const;
     AstNodeExpr* lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops);
     AstNodeExpr* lowerLogicalBinary(FileLine* flp, const std::string& op, BinaryOperands& ops);
     AstNodeExpr* lowerShiftBinary(FileLine* flp, const Expr& expr, const std::string& op,
@@ -1824,7 +1834,6 @@ class Lowering final {
                     int64_t& out);
     bool staticSliceRange(const Expr& expr, const VType& baseType, int64_t& hi, int64_t& lo);
     bool hasOwnDirection(const Expr& object) const;
-    bool isNullSliceArg(const Expr& arg);
     AstNodeExpr* sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& baseType, int elemWidth,
                          int hi, int lo, bool ascending);
 
@@ -2419,6 +2428,8 @@ class Lowering final {
     static std::vector<const Stmt*> rawPtrs(const std::vector<StmtP>& stmts);
 
 public:
+    //! Whether an index range of a port comes from the instance rather than the entity
+    bool unconstrainedPort(const EntityUnit& entity, const PortDecl& port) const;
     //! Fold a static expression to a constant, or null when one operand is not static
     static AstConst* foldStatic(AstNodeExpr* exprp);
     explicit Lowering(AstNetlist* rootp, const PackageTable::Impl* packagesp = nullptr,
@@ -2447,7 +2458,6 @@ public:
     struct InstancePortBind final {
         const Concurrent& conc;  // Instance statement binding the ports
         const EntityUnit* entityp;  // Entity being instantiated, null when unknown
-        const PortBoundsMap& portBounds;  // Bounds of the unconstrained ports, from the instance
         bool defaultError;  // The port default was rejected, with its error reported
         // Assignments converting outputs onto their actuals, each with the temporary it reads
         std::vector<std::pair<std::unique_ptr<Concurrent>, VarInfo>> conversions;
@@ -2470,6 +2480,10 @@ public:
                            const VType& portType, AstNodeExpr*& actualp);
     bool expandViewAssocs(const Concurrent& conc, const EntityUnit* entityp);
     const std::vector<PortAssoc>& instanceAssocs(const Concurrent& conc) const;
+    //! Name what an instance of a component associates by position or leaves to a default
+    void mapComponentAssocs(const Concurrent& conc);
+    //! See what the actual of an association sees where it is written
+    void enterActualScope(const PortAssoc& assoc);
     void emitArchitectureDecls(const Architecture& arch);
 
     const Architecture* selectInstanceArchitecture(const Concurrent& conc,
@@ -2501,19 +2515,17 @@ public:
                                  AstModule*& modp, PortBoundsMap& portBounds);
     bool collectInstancePorts(const Concurrent& conc, AstModule* modp,
                               std::vector<AstVar*>& ports);
-    VType instanceRecordPortType(const EntityUnit* entityp, const AstVar* portp) const;
     static const VField* findRecordField(const VType& rec, const std::string& member);
     AstNodeExpr* instanceDeclaredDefault(const Concurrent& conc, const EntityUnit* entityp,
                                          const AstVar* portp, const VType& aggType,
                                          const VType& portType, bool& defaultError);
-    bool bindRecordMemberPort(InstancePortBind& ctx, AstVar* portp,
-                              const std::vector<const PortAssoc*>& assocs, const VType& recType,
-                              AstNodeExpr*& actualp);
     bool bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAssoc& assoc,
                        const VType& aggType, const VType& portType, AstNodeExpr*& actualp);
     bool bindPartialPort(InstancePortBind& ctx, AstVar* portp,
                          const std::vector<const PortAssoc*>& assocs, const VType& portType,
-                         const VType& partType, bool declared, AstNodeExpr*& actualp);
+                         AstNodeExpr*& actualp);
+    bool resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, const Expr& part,
+                           const VType& portType, VType& type, int& lsb);
     bool bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t portIndex, AstPin*& pinsp);
     bool hasDeferredConsts() const { return !m_deferredConsts.empty(); }
     void scanBodyIntConsts(const std::vector<PackageUnit>& packages);
@@ -2555,6 +2567,7 @@ bool isUnconstrainedMark(const std::string& mark);
 bool isVectorKind(const VType::Kind kind);
 bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);
 bool unconstrainedVectorSpec(const TypeSpec& spec);
+void clearHighZ(AstNodeExpr* exprp);
 bool isBuiltinGenericMark(const std::string& mark);
 bool memberTypeUnconstrained(const TypeSpec& type);
 

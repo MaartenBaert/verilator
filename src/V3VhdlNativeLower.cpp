@@ -322,28 +322,16 @@ void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
 }
 
 //! Whether a record element's type is an unconstrained array (its width is set elsewhere)
-bool memberTypeUnconstrained(const TypeSpec& type) {
-    const std::string& mark = type.mark;
-    const bool unconstrainedMark
-        = mark == "std_logic_vector" || mark == "std_ulogic_vector" || mark == "bit_vector"
-          || mark == "unsigned" || mark == "signed" || mark == "u_unsigned" || mark == "u_signed";
-    return unconstrainedMark && !type.hasRange && type.constraintMark.empty();
-}
-
-void collectUnconstrainedRecordMembers(const DesignLibrary& library, UnconstrainedRecordMap& out) {
-    const auto scan = [&](const std::vector<TypeDecl>& types) {
-        for (const TypeDecl& decl : types) {
-            if (decl.kind != TypeDecl::RECORD) continue;
-            std::unordered_set<std::string> members;
-            for (const TypeDecl::Member& member : decl.members) {
-                if (!memberTypeUnconstrained(member.type)) continue;
-                for (const auto& name : member.names) members.insert(name.first);
-            }
-            if (!members.empty()) out[decl.name] = std::move(members);
+void collectUnconstrainedPorts(const DesignLibrary& library, AstNetlist* rootp,
+                               const PackageTable& table, Design& design) {
+    const Lowering lowering{rootp, &table.impl(), nullptr, &design};
+    for (const EntityUnit& entity : library.entities) {
+        for (const PortDecl& port : entity.ports) {
+            if (port.isView || !lowering.unconstrainedPort(entity, port)) continue;
+            design.unconstrainedPorts.emplace(&entity, &port);
+            break;
         }
-    };
-    for (const PackageUnit& pkg : library.packages) scan(pkg.types);
-    for (const EntityUnit& entity : library.entities) scan(entity.types);
+    }
 }
 
 //! Record the physical unit names of every package and entity, each with the multiple of
@@ -359,60 +347,14 @@ void collectPhysicalUnits(const DesignLibrary& library, Design& design) {
     for (const EntityUnit& entity : library.entities) scan(entity.types);
 }
 
-bool recordPortFullyConstrained(const PortDecl& port, const UnconstrainedRecordMap& members) {
-    const auto it = members.find(port.type.mark);
-    if (it == members.end()) return false;
-    for (const std::string& member : it->second) {
-        const bool named
-            = std::any_of(port.type.memberConstraints.begin(), port.type.memberConstraints.end(),
-                          [&](const TypeSpec::MemberConstraint& constraint) {
-                              return constraint.name == member;
-                          });
-        if (!named) return false;
-    }
-    return true;
-}
-
-bool hasUnconstrainedPorts(const EntityUnit& entity, const UnconstrainedRecordMap& members) {
-    for (const PortDecl& port : entity.ports) {
-        const std::string& mark = port.type.mark;
-        const bool unconstrainedMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
-                                       || mark == "bit_vector" || mark == "unsigned"
-                                       || mark == "signed";
-        if (unconstrainedMark && !port.type.hasRange && port.type.constraintMark.empty())
-            return true;
-        if (!port.type.hasRange && port.type.constraintMark.empty() && members.count(mark)
-            && !recordPortFullyConstrained(port, members))
-            return true;
-    }
-    return false;
-}
-
 bool entityNeedsSpecialization(const EntityUnit& entity, const Design& design) {
-    if (hasUnconstrainedPorts(entity, design.unconstrainedRecordMembers)) return true;
+    if (design.unconstrainedPorts.count(&entity)) return true;
     for (const GenericDecl& gen : entity.generics) {
         // A type or subprogram generic has no default, and a value generic without one
         // cannot elaborate the base module
         if (gen.isType || gen.isSubprogram || !gen.init) return true;
     }
     return false;
-}
-
-//! Report why an unconstrained-port entity with no instance cannot be modelled, at the
-//! offending port, matching the message a top-level use of the type would give
-void reportUnspecializedPorts(const EntityUnit& entity, const UnconstrainedRecordMap& members) {
-    for (const PortDecl& port : entity.ports) {
-        const std::string& mark = port.type.mark;
-        const bool unconstrainedMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
-                                       || mark == "bit_vector" || mark == "unsigned"
-                                       || mark == "signed";
-        if ((!port.type.hasRange && port.type.constraintMark.empty()
-             && (unconstrainedMark
-                 || (members.count(mark) && !recordPortFullyConstrained(port, members))))) {
-            unsupportedError(port.flp, "unconstrained type '" + mark + "'");
-            return;
-        }
-    }
 }
 
 bool lower(AstNetlist* rootp, const EntityUnit& entity, const Architecture& arch, AstModule* modp,

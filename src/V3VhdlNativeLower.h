@@ -48,19 +48,8 @@ struct VType;
 //! Module created for each entity, so instances can bind to it by name
 using ModuleMap = std::map<std::string, AstModule*>;
 
-//! Index range fixed for an unconstrained entity port by one instantiation
-struct PortBounds final {
-    int left = 0;  // Index range left bound
-    int right = 0;  // Index range right bound
-    bool ascending = false;  // Index range is `to`, not `downto`
-    // A port of an unconstrained record: one member entry per element, declaration order
-    bool isRecord = false;
-    std::vector<std::string> memberNames;  // Record member names
-    std::vector<int> memberLeft;  // Index range left bound of each member
-    std::vector<int> memberRight;  // Index range right bound of each member
-    std::vector<bool> memberAscending;  // Index range direction of each member
-};
-using PortBoundsMap = std::map<std::string, PortBounds>;
+//! Type whose index ranges one instantiation gives to each unconstrained entity port
+using PortBoundsMap = std::map<std::string, std::shared_ptr<VType>>;
 
 //! Cache key for one specialized entity module. Each part has a distinct meaning so
 //! coverage tests never depend on a raw string prefix.
@@ -76,9 +65,6 @@ struct SpecKeyLess final {
                < std::tie(b.entity, b.portPart, b.arch, b.genericPart);
     }
 };
-
-//! Record type mark -> the names of its unconstrained array elements
-using UnconstrainedRecordMap = std::unordered_map<std::string, std::unordered_set<std::string>>;
 
 //! Elaborated package declarations, shared by every unit that uses them
 class PackageTable final {
@@ -127,10 +113,11 @@ struct Design final {
     std::set<AstVar*> unresolvedSignals;
     // Static initial values of package signals, which a declaration in any unit may read
     std::map<const AstVar*, AstConst*> packageSignalValues;
+    // The data types of null arrays. A node cannot be 0 bits wide, so they have one bit, and
+    // only the type tells such a value, a constant 0, from a one-element vector.
+    std::unordered_set<const AstNodeDType*> nullDtypes;
     // The declared type of every entity port, whose AST data type is a flat vector
     std::unordered_map<const AstVar*, std::shared_ptr<VType>> portTypes;
-    // Data types of the one-bit placeholder that stands for an array without elements
-    std::map<std::pair<VBasicDTypeKwd, VSigning>, AstNodeDType*> nullDTypes;
     // A value without the length of its target. It is an error only in a module that is part
     // of the design: a module lowered with the defaults of its generics may not be.
     struct LengthError final {
@@ -140,7 +127,8 @@ struct Design final {
     };
     std::vector<LengthError> lengthErrors;  // Reported once all instances are known
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
-    UnconstrainedRecordMap unconstrainedRecordMembers;  // Unconstrained record elements
+    // First port of each entity whose index ranges are those of the actual, not the entity's
+    std::unordered_map<const EntityUnit*, const PortDecl*> unconstrainedPorts;
     // Physical unit name -> multiple of its type's step unit, and the names two physical
     // types give different multiples to, which no literal can name without its type
     std::unordered_map<std::string, int64_t> unitFactors;
@@ -151,6 +139,9 @@ struct Design final {
     // The always of each process with a sensitivity list that tests no edge or event -> its
     // time-zero run
     std::unordered_map<const AstNode*, AstInitialStatic*> levelProcesses;
+    // Concurrent assignments of only 'H' and 'L' -> their levels, one for all or one a bit. None
+    // where they are given under a condition, which no pull can model.
+    std::unordered_map<const AstNode*, std::string> weakDrivers;
     // Targets of variable assignments, which are no drivers as those of a signal are
     std::unordered_set<const AstVar*> variableps;
     int specSeq = 0;  // Disambiguates the specialized module names
@@ -168,21 +159,12 @@ inline bool specializationCovers(const Design& design, const std::string& entity
                        });
 }
 
-//! Whether a port spec fixes every unconstrained element of its record type
-bool recordPortFullyConstrained(const PortDecl& port, const UnconstrainedRecordMap& members);
-
-//! Whether an entity port's index range is fixed by each instance, not the entity
-bool hasUnconstrainedPorts(const EntityUnit& entity, const UnconstrainedRecordMap& members);
-
 //! Whether an entity's base module needs an instance's generic or port bindings
 bool entityNeedsSpecialization(const EntityUnit& entity, const Design& design);
 
-//! Report why an unconstrained-port entity with no instance cannot be modelled
-void reportUnspecializedPorts(const EntityUnit& entity, const UnconstrainedRecordMap& members);
-
-//! Record the unconstrained elements of every record type declared in the library
-void collectUnconstrainedRecordMembers(const DesignLibrary& library,
-                                       UnconstrainedRecordMap& out) VL_MT_DISABLED;
+//! Record the entities whose ports take index ranges from their actuals
+void collectUnconstrainedPorts(const DesignLibrary& library, AstNetlist* rootp,
+                               const PackageTable& table, Design& design) VL_MT_DISABLED;
 
 //! Record the physical unit names declared by the packages and entities of the library
 void collectPhysicalUnits(const DesignLibrary& library, Design& design) VL_MT_DISABLED;
@@ -199,6 +181,12 @@ void checkDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Let a variable pass on a 'Z' to a signal
 void lowerHighZVariables(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
+
+//! Give each inout port a four-state data type, as a net has to have
+void makeInoutsFourState(AstNetlist* rootp) VL_MT_DISABLED;
+
+//! Let several drivers of a signal that may be 'Z' resolve
+void resolveHighZDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Make each process that drives a signal that may be 'Z' a single driver
 void replaceTimeZeroRuns(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;

@@ -142,7 +142,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
     const bool sized = initp->kind == Expr::STRING_LIT || initp->kind == Expr::BITS_LIT
                        || initp->kind == Expr::NAME || initp->kind == Expr::SELECTED
                        || initp->kind == Expr::SLICE;
-    if (sized && constType.width > 0 && valuep->width() != constType.width) {
+    if (sized && constType.width > 0 && valueWidth(valuep) != constType.width) {
         m_designp->lengthErrors.push_back(
             {m_modp, flp, "VHDL: constant value does not have the type's length."});
         valuep->deleteTree();
@@ -223,7 +223,6 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
         // An unconstrained string takes its bounds from a static expression too, such as
         // the image of a value, so the value is folded before the type is fixed
         VType base = stringType(flp, 0);
-        base.intLow = 1;
         constrainAggregateType(init, base);
         const bool bounded = base.width > 0;
         valuep = lowerExpr(init, bounded ? &base : baseContext(init, type, base));
@@ -260,108 +259,36 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
         if (!resolveType(bounded, constType)) return false;
         intConstant = false;
     } else {
-        // A record constant whose type leaves a member unconstrained takes that member's
-        // bounds from the initial value, as a vector does
-        TypeSpec declaredType = copySpec(type);
-        completeRecordType(declaredType, init);
-        if (declaredType.flp && resolveType(declaredType, constType)) {
+        if (type.flp && resolveType(type, constType)) {
             intConstant = constType.isInt();
             realConstant = constType.kind == VType::REAL;
         }
-        // Only a named aggregate fixes the bounds of a record's unconstrained element
-        const auto unsizedRecord = [](const VType& valueType, const auto& self) -> bool {
-            if (valueType.kind == VType::ARRAY && valueType.elemp) {
-                return self(*valueType.elemp, self);
-            }
-            if (valueType.kind != VType::RECORD) return false;
-            const std::vector<VField>& fields = valueType.fields.data();
-            return std::any_of(fields.begin(), fields.end(), [&self](const VField& field) {
-                return field.width == 0 || (field.type && self(*field.type, self));
-            });
-        };
-        if (init.kind == Expr::AGG_POSITIONAL && unsizedRecord(constType, unsizedRecord)) {
-            unsupportedError(flp, "constant of a record with an unconstrained element");
-            return false;
-        }
-        // An array whose element type leaves a member unconstrained has no width until its
-        // value fixes one: a call takes its bounds from what the function returns
-        if (constType.dtp && constType.kind == VType::ARRAY && constType.elemp
-            && constType.elemp->width == 0
-            && (init.kind == Expr::AGG_POSITIONAL || init.kind == Expr::AGG_NAMED)) {
-            unsupportedError(flp, "constant of an array of unconstrained elements");
-            return false;
-        }
-        if (!constType.dtp && constType.kind == VType::ARRAY
-            && (!constType.elemp || constType.elemp->width == 0)) {
-            if (init.kind == Expr::AGG_POSITIONAL || init.kind == Expr::AGG_NAMED) {
-                unsupportedError(flp, "constant of an array of unconstrained elements");
-                return false;
-            }
-            valuep = lowerExpr(init, nullptr);
-            if (!valuep) return false;
-            if (AstConst* const foldedp = foldStatic(valuep)) {
-                if (foldedp != valuep) valuep->deleteTree();
-                valuep = foldedp;
-            }
-            const VType valueType = typeOfLowered(init, valuep);
-            if (valueType.kind != VType::ARRAY || !valueType.dtp
-                || valueType.width != valuep->width() || valueType.width == 0) {
-                unsupportedError(flp, "constant of an array of unconstrained elements");
-                return false;
-            }
-            constType = valueType;
-            intConstant = false;
-        }
-        // An unconstrained array constant whose initializer is a value rather than an
-        // aggregate takes its length from that value, as a function returning an
-        // unconstrained array constrains it: poc's `RAM_Type_Depth` is
-        // `integer_vector := get_ram_type(...)` (IEEE 1076-2008 5.3.2.2)
-        if (!constType.dtp && constType.kind == VType::ARRAY && init.kind != Expr::AGG_POSITIONAL
-            && init.kind != Expr::AGG_NAMED && !type.hasRange && type.constraintMark.empty()
-            && type.indexConstraints.empty() && constType.elemWidth > 0) {
-            VType base;
-            valuep = lowerExpr(init, baseContext(init, type, base));
-            if (!valuep) return false;
-            if (AstConst* const foldedp = foldStatic(valuep)) {
-                if (foldedp != valuep) valuep->deleteTree();
-                valuep = foldedp;
-            }
-            const int length = valuep->width() / constType.elemWidth;
-            if (length > 0) {
-                TypeSpec bounded = copySpec(type);
-                bounded.hasRange = true;
-                bounded.ascending = true;
-                bounded.left = std::unique_ptr<Expr>(new Expr{Expr::INT_LIT});
-                bounded.left->flp = flp;
-                bounded.left->intValue = constType.intLow;
-                bounded.right = std::unique_ptr<Expr>(new Expr{Expr::INT_LIT});
-                bounded.right->flp = flp;
-                bounded.right->intValue = constType.intLow + length - 1;
-                if (resolveType(bounded, constType)) {
-                    intConstant = constType.isInt();
-                    realConstant = constType.kind == VType::REAL;
+        // The value gives the index ranges that the type leaves open (IEEE 1076-2008 5.3.2.2)
+        if (!constType.isConstrained()) {
+            VType sized = constType;
+            sizeAggregateType(init, sized);
+            if (!sized.isConstrained()) {
+                VType base;
+                valuep = lowerExpr(init, baseContext(init, type, base));
+                if (!valuep) return false;
+                const int width = valueWidth(valuep);
+                const VType valueType = typeOfLowered(init, valuep);
+                if (AstConst* const foldedp = foldStatic(valuep)) {
+                    valuep->deleteTree();
+                    valuep = foldedp;
+                }
+                if (constType.kind != VType::RECORD || valueType.kind == VType::RECORD) {
+                    constrainType(flp, sized, valueType);
+                }
+                if (!sized.isConstrained() || sized.width != width) {
+                    unsupportedError(flp, "constant of a type with an unconstrained element");
+                    valuep->deleteTree();
+                    valuep = nullptr;
+                    return false;
                 }
             }
-        }
-        // An unconstrained array constant takes its bounds from its aggregate, one element
-        // per aggregate element from the index subtype's low bound (IEEE 1076-2008 9.3.3.3)
-        if (!constType.dtp && constType.kind == VType::ARRAY && init.kind == Expr::AGG_POSITIONAL
-            && !init.args.empty() && !type.hasRange && type.constraintMark.empty()
-            && type.indexConstraints.empty()) {
-            TypeSpec bounded = copySpec(type);
-            bounded.hasRange = true;
-            bounded.ascending = true;
-            bounded.left = std::unique_ptr<Expr>(new Expr{Expr::INT_LIT});
-            bounded.left->flp = flp;
-            bounded.left->intValue = constType.intLow;
-            bounded.right = std::unique_ptr<Expr>(new Expr{Expr::INT_LIT});
-            bounded.right->flp = flp;
-            bounded.right->intValue
-                = constType.intLow + static_cast<int64_t>(init.args.size()) - 1;
-            if (resolveType(bounded, constType)) {
-                intConstant = constType.isInt();
-                realConstant = constType.kind == VType::REAL;
-            }
+            constType = sized;
+            intConstant = false;
         }
     }
     return true;

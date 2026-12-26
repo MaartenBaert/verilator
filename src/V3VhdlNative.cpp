@@ -425,9 +425,7 @@ void prepareModules(EmitContext& ctx) {
     for (const vhdlnative::Architecture& arch : ctx.library.archs) {
         ctx.design.archsByName[arch.entityName][arch.name] = &arch;
     }
-    // Record ports whose element widths come from the actual, like unconstrained arrays
-    vhdlnative::collectUnconstrainedRecordMembers(ctx.library,
-                                                  ctx.design.unconstrainedRecordMembers);
+    vhdlnative::collectUnconstrainedPorts(ctx.library, ctx.m_rootp, ctx.packages, ctx.design);
 }
 
 //! Create a module for each architecture explicitly selected by an instance
@@ -524,7 +522,7 @@ void elaborateEntities(EmitContext& ctx) {
                                 + "' has no architecture; cannot elaborate it.");
             continue;
         }
-        if (vhdlnative::hasUnconstrainedPorts(entity, ctx.design.unconstrainedRecordMembers)) {
+        if (ctx.design.unconstrainedPorts.count(&entity)) {
             // Only an instance's actuals fix the port ranges
             ctx.portUnelaborated.push_back(&entity);
             continue;
@@ -641,7 +639,9 @@ void finishElaboration(EmitContext& ctx) {
         if (covered) {
             ctx.deletedModules.insert(entityp->name);
         } else {
-            vhdlnative::reportUnspecializedPorts(*entityp, ctx.design.unconstrainedRecordMembers);
+            // At the port, matching the message a top-level use of the type would give
+            const vhdlnative::PortDecl& port = *ctx.design.unconstrainedPorts.at(entityp);
+            vhdlnative::unsupportedError(port.flp, "unconstrained type '" + port.type.mark + "'");
         }
     }
     // A base module no instance binds to is dead: it has no parent and would look like
@@ -1970,9 +1970,11 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::checkDrivers(rootp, ctx.design);
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
     vhdlnative::foldHighZCompares(rootp);
+    vhdlnative::resolveHighZDrivers(rootp, ctx.design);
     vhdlnative::makeCombProcesses(rootp, ctx.design);
     vhdlnative::replaceTimeZeroRuns(rootp, ctx.design);
     vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);
+    vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
     // Elaboration reports the names of the code it reaches itself, with what they are used for
     if (V3Error::errorCount() == errorsBefore) NameCheck{ctx.library};

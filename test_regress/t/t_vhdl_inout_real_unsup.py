@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL two-state inout port diagnostic
+# DESCRIPTION: Verilator: VHDL inout port of type real
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,10 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_bit_inout_unsup.vhdl'
-
-# A `bit` inout port is legal VHDL but not representable as a V3Tristate net;
-# the frontend must report it instead of leaking into the net-type check.
+test.top_filename = 't/t_vhdl_inout_real_unsup.vhdl'
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

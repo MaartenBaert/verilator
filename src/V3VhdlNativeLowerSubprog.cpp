@@ -400,6 +400,10 @@ bool Lowering::actualKind(const Expr& expr, VType::Kind& out) const {
             out = VType::LOGIC;
             return true;
         }
+        if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
+            && m_types.count(expr.a->text)) {
+            return markKind(expr.a->text, out);  // A type conversion
+        }
         VType type;
         if (typeOfDesignator(expr, type)) {
             out = type.kind;
@@ -427,8 +431,8 @@ bool Lowering::actualKind(const Expr& expr, VType::Kind& out) const {
             return true;
         }
         // Signal attributes that yield a boolean
-        if (expr.text == "event" || expr.text == "active" || expr.text == "quiet"
-            || expr.text == "stable" || expr.text == "rising_edge"
+        if (expr.text == "ascending" || expr.text == "event" || expr.text == "active"
+            || expr.text == "quiet" || expr.text == "stable" || expr.text == "rising_edge"
             || expr.text == "falling_edge") {
             out = VType::LOGIC;
             return true;
@@ -927,9 +931,9 @@ bool Lowering::actualTypeAttr(const Expr& expr, VType& out) const {
         return true;
     }
     // Signal attributes that yield a boolean
-    if (expr.text == "event" || expr.text == "active" || expr.text == "quiet"
-        || expr.text == "stable" || expr.text == "rising_edge" || expr.text == "falling_edge"
-        || expr.text == "ascending") {
+    if (expr.text == "ascending" || expr.text == "event" || expr.text == "active"
+        || expr.text == "quiet" || expr.text == "stable" || expr.text == "rising_edge"
+        || expr.text == "falling_edge") {
         out = VType{};
         out.kind = VType::LOGIC;
         out.typeName = "boolean";
@@ -1171,16 +1175,10 @@ bool Lowering::formalType(const TypeSpec& spec, VType& out, const ScopeSave* sco
         return true;
     }
     if (isUnconstrainedMark(mark) || mark == "u_unsigned" || mark == "u_signed") {
-        out = VType{};
-        out.kind = VType::VECTOR;
-        out.kwd = mark == "bit_vector" ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC;
-        out.signing = vectorSigning(mark);
-        out.typeName = (mark == "u_signed" || mark == "signed")
-                           ? "signed"
-                           : ((mark == "u_unsigned" || mark == "unsigned") ? "unsigned" : mark);
+        out = unconstrainedVectorType(mark);
         return true;
     }
-    return false;
+    return predefinedArrayType(spec.flp, mark, out);
 }
 
 //! Whether an actual may be associated with a formal of the given base type
@@ -1211,20 +1209,19 @@ bool Lowering::sameBaseType(const VType& lhs, const VType& rhs) {
     return typesMatch(lhs, rhs) && typesMatch(rhs, lhs);
 }
 
-//! Whether two values of one base type have the same array or record shape. A null or
-//! unconstrained width is left to the later lowering, which reports it if it matters.
+//! Whether two values of one base type have the same array or record shape. An
+//! unconstrained one is left to the later lowering, which reports it if it matters.
 bool Lowering::sameShape(const VType& target, const VType& value) {
+    if (!target.isConstrained() || !value.isConstrained()) return true;
     if (target.kind == VType::ARRAY && value.kind == VType::ARRAY) {
-        if (target.width <= 0 || value.width <= 0) return true;
         if (target.length() != value.length()) return false;
         if (target.elemp && value.elemp) return sameShape(*target.elemp, *value.elemp);
         return true;
     }
     // A scalar's width is part of its type; the type mark already matched
-    if (target.kind == VType::VECTOR && value.kind == VType::VECTOR) {
-        if (target.width > 0 && value.width > 0) return target.width == value.width;
-    } else if (target.kind == VType::RECORD && value.kind == VType::RECORD) {
-        if (target.width > 0 && value.width > 0) return target.width == value.width;
+    if ((target.kind == VType::VECTOR && value.kind == VType::VECTOR)
+        || (target.kind == VType::RECORD && value.kind == VType::RECORD)) {
+        return target.width == value.width;
     }
     return true;
 }
@@ -1472,7 +1469,7 @@ void Lowering::checkLength(const VType& target, const Expr& value, const AstNode
         || target.width <= 0 || isPaddedString(valuep)) {
         return;
     }
-    const bool isNull = isNullArray(valuep);
+    const bool isNull = isNullDType(valuep->dtypep());
     // Arrays of arrays of one width may still differ in shape
     VType source;
     if (!isNull && valuep->width() == target.width
@@ -2009,7 +2006,8 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
             const bool literalInit
                 = formal.init->kind == Expr::BITS_LIT && !isPredefinedUnconstrained(formal.type);
             const bool typed = (aggregateInit || literalInit)
-                               && resolveType(formal.type, formalType) && formalType.width > 0;
+                               && resolveType(formal.type, formalType)
+                               && formalType.isConstrained();
             AstNodeExpr* const initp = lowerExpr(
                 *formal.init,
                 typed ? &formalType : baseContext(*formal.init, formal.type, formalType));
@@ -2095,15 +2093,11 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         const auto resolvedIt = formalTypes.find(formalp);
         if (resolvedIt != formalTypes.end()) {
             formalType = resolvedIt->second;
-            if (formalType.isVector() && formalType.width <= 0) {
-                // An unconstrained array formal takes its bounds from the actual: an
-                // aggregate names its own range (IEEE 1076-2008 9.3.3.3), while a name
-                // brings its own through typeOfDesignator below
-                constrainAggregateType(actual, formalType);
-                haveFormalType = formalType.width > 0;
-            } else {
-                haveFormalType = formalType.isVector() || formalType.dtp != nullptr;
-            }
+            // An unconstrained formal takes its bounds from the actual: an aggregate names its
+            // own range (IEEE 1076-2008 9.3.3.3), while a name brings its own through
+            // typeOfDesignator below
+            if (!formalType.isConstrained()) constrainAggregateType(actual, formalType);
+            haveFormalType = formalType.isConstrained();
         }
         const VType* ctxp = haveFormalType ? &formalType : nullptr;
         // A literal's characters do not say what it is: the formal does
@@ -2112,7 +2106,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
                 = sizedLiteralType(actual.flp, formalMark, static_cast<int>(actual.bits.size()));
             ctxp = &formalType;
         } else if (formalMark == "string" && !haveFormalType) {
-            formalType = stringType(actual.flp, 0);
+            formalType = openStringType(actual.flp);
             ctxp = &formalType;
         }
         VType pickBase;
@@ -2165,7 +2159,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         // A constrained array formal indexes by its own bounds, whatever the actual's are
         // (IEEE 1076-2008 5.3.2.2); an unconstrained one takes the actual's
         if (haveFormalType && formalType.isVector() && binding.type.isVector()
-            && formalType.width > 0 && formalType.length() == binding.type.length()) {
+            && formalType.length() == binding.type.length()) {
             binding.type.left = formalType.left;
             binding.type.right = formalType.right;
             binding.type.ascending = formalType.ascending;
@@ -2622,7 +2616,9 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
         if (!bindAliasesBefore(decl.flp->lineno())) return false;
         registerTypesBefore(decl.flp->lineno());
         VType declType;
-        const bool resolved = resolveType(decl.type, declType);
+        // A constant without bounds of its own takes those of its value
+        const bool open = decl.init && unconstrainedVectorSpec(decl.type);
+        const bool resolved = !open && resolveType(decl.type, declType);
         AstNodeExpr* initp = nullptr;
         // A local whose range is null holds no elements, so its value needs no evaluating:
         // `lower : v(mid - 1 downto 0) := v(mid - 1 downto 0)` with `mid = 0`
@@ -2654,16 +2650,11 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
         if (resolved && !nullRange && declType.width == 0 && isCharacterArray(declType)) {
             declType = stringType(decl.flp, initp->width() / 8);
         }
-        VType localType = resolved ? declType : typeOfDType(initp->dtypep());
-        if (decl.init && localType.isVector() && !decl.type.hasRange
-            && decl.type.constraintMark.empty()
-            && (isUnconstrainedMark(decl.type.mark) || localType.unconstrainedBase)) {
-            const VType initType = typeOfValue(*decl.init, initp);
-            if (originOf(initType.right) >= 0) {
-                localType.left = initType.left;
-                localType.right = initType.right;
-                localType.ascending = initType.ascending;
-            }
+        VType localType = open       ? typeOfValue(*decl.init, initp)
+                          : resolved ? declType
+                                     : typeOfDType(initp->dtypep());
+        if (decl.init && !localType.isConstrained()) {
+            constrainType(decl.flp, localType, typeOfValue(*decl.init, initp));
         }
         // An element write rebuilds an array local's whole value, and each read of the
         // local copies that value into the rebuild, so its expression can grow by a
@@ -2708,10 +2699,11 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
 void Lowering::noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep) {
     if (frame.returnedTypeMixed) return;
     const VType type = typeOfValue(value, valuep);
-    if (!type.isVector() || !type.dtp || type.width != valuep->width()) return;
-    if (frame.hasReturnedType
-        && (frame.returnedType.left != type.left || frame.returnedType.right != type.right
-            || frame.returnedType.ascending != type.ascending)) {
+    if ((!type.isVector() && type.kind != VType::RECORD) || !type.dtp
+        || type.width != valueWidth(valuep)) {
+        return;
+    }
+    if (frame.hasReturnedType && frame.returnedType.shapeText() != type.shapeText()) {
         frame.returnedTypeMixed = true;
         return;
     }
@@ -2739,17 +2731,16 @@ AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Expr& cal
                                            const SubprogramDecl& subp, const VType& retType,
                                            const VType* contextp) {
     FileLine* const flp = call.flp;
-    if (retType.dtp && retType.width > 0) {
+    if (retType.dtp && retType.isConstrained()) {
         // The return expression was lowered without the return type; normalize it so an
         // enum-backed std_ulogic adopts the one-bit logic type and vice versa
-        if (resultp->width() == retType.width) {
+        if (valueWidth(resultp) == retType.width) {
             resultp->dtypep(retType.dtp);
         } else {
             resultp = resizeExpr(resultp, retType, flp);
         }
     }
-    if (contextp && contextp->dtp && resultp->width() == contextp->width
-        && !isNullArray(resultp)) {
+    if (contextp && contextp->dtp && valueWidth(resultp) == contextp->width) {
         resultp->dtypep(contextp->dtp);
     }
     // A constrained array return type keeps the element structure that the packed dtype
@@ -2760,7 +2751,7 @@ AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Expr& cal
     const InlineFrame& frame = m_inlineFrames.back();
     // A return type without bounds of its own takes the ones the body returned
     if ((!haveStruct || retType.width == 0) && frame.hasReturnedType && !frame.returnedTypeMixed
-        && frame.returnedType.width == resultp->width()) {
+        && frame.returnedType.width == valueWidth(resultp)) {
         noteCallType(call, resultp, frame.returnedType);
         return resultp;
     }
@@ -2774,8 +2765,8 @@ AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Expr& cal
             haveStruct = true;
         }
     }
-    if (haveStruct && resultp->width() % structType.elemWidth == 0) {
-        structType.width = resultp->width();
+    if (haveStruct && valueWidth(resultp) % structType.elemWidth == 0) {
+        structType.width = valueWidth(resultp);
         const int elements = structType.width / structType.elemWidth;
         if (elements > 0 && structType.length() != elements) {
             // Packed order: the first element is the most significant one
@@ -3129,6 +3120,10 @@ bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
     };
     if (!constLocalp && !chargeWrite()) return false;
     AstNodeExpr* const readp = lowerDesignator(target, false);
+    if (readp && isNullDType(readp->dtypep())) {
+        readp->deleteTree();
+        return true;
+    }
     AstSel* const selp = VN_CAST(readp, Sel);
     if (!selp) {
         if (readp) readp->deleteTree();
@@ -3209,17 +3204,17 @@ bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
 //! ownership of all three trees, and is null when the paths cannot share one value
 AstNodeExpr* Lowering::joinReturned(FileLine* flp, AstNodeExpr* condp, AstNodeExpr* thenp,
                                     AstNodeExpr* elsep) {
-    if (thenp->width() != elsep->width()) {
+    if (valueWidth(thenp) != valueWidth(elsep)) {
         // Widening the null string would give it characters
         if (m_inlineFrames.back().declp->returnType.mark == "string"
-            && std::min(thenp->width(), elsep->width()) < 8) {
+            && std::min(valueWidth(thenp), valueWidth(elsep)) < 8) {
             unsupportedError(flp, "function returns values of different lengths");
             condp->deleteTree();
             thenp->deleteTree();
             elsep->deleteTree();
             return nullptr;
         }
-        if (thenp->width() > elsep->width()) {
+        if (valueWidth(thenp) > valueWidth(elsep)) {
             elsep = resizeExpr(elsep, typeOfDType(thenp->dtypep()), flp);
         } else {
             thenp = resizeExpr(thenp, typeOfDType(elsep->dtypep()), flp);
@@ -4745,9 +4740,11 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
     std::vector<Alternative> alternatives;
     bool anyWide = false;
     fallsThroughp = false;
+    AstConst* const selConstp = foldStatic(selectorp);
+    bool found = false;
     ChoiceCover covered;
     VL_RESTORER(m_maybeDead);
-    m_maybeDead += !namesObject(*stmt.selector);
+    m_maybeDead += !selConstp && !namesObject(*stmt.selector);
     bool failed = !classifyArms(stmt.caseItems, selectorp, selType, covered);
     for (const auto& item : stmt.caseItems) {
         if (failed) break;
@@ -4759,11 +4756,21 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
             break;
         }
         anyWide = anyWide || !alt.wide.empty();
-        bool altFalls = true;
-        alt.bodyp = lowerProcChainWithTail(item.second, tail, altFalls);
-        fallsThroughp = fallsThroughp || altFalls;
+        const bool runs
+            = !selConstp || wideContains(alt.wide, selConstp)
+              || std::any_of(alt.cops.begin(), alt.cops.end(), [&](const AstConst* cop) {
+                     return cop->num().isCaseEq(selConstp->num());
+                 });
+        found = found || runs;
+        // As in lowerCase, an alternative that cannot run is not lowered
+        if (runs || (alt.cops.empty() && alt.wide.empty() && !found)) {
+            bool altFalls = true;
+            alt.bodyp = lowerProcChainWithTail(item.second, tail, altFalls);
+            fallsThroughp = fallsThroughp || altFalls;
+        }
         alternatives.push_back(std::move(alt));
     }
+    if (selConstp) selConstp->deleteTree();
     if (!failed && hasMetavalues(selType) && !covered.allSpelled
         && std::none_of(alternatives.begin(), alternatives.end(),
                         [](const Alternative& alt) { return alt.cops.empty(); })) {
@@ -4855,7 +4862,7 @@ AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
             m_retFrames[frameIndex].resultp = newResultVar(flp, "result", type);
         }
         const VType type = m_retFrames[frameIndex].type;
-        if (!m_retFrames[frameIndex].sized && valuep->width() != type.width) {
+        if (!m_retFrames[frameIndex].sized && valueWidth(valuep) != type.width) {
             unsupportedError(flp, "function returns values of different lengths");
             valuep->deleteTree();
             return nullptr;
