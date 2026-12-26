@@ -1,0 +1,20 @@
+%Error: t/t_vhdl_labels_bad.vhdl:8:48: VHDL: record type end name 'other_t' does not match 'rec_t' (IEEE 1076-2008 5.3.3).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_labels_bad.vhdl:9:67: VHDL: physical type end name 'other_t' does not match 'dist_t' (IEEE 1076-2008 5.2.4.1).
+%Error: t/t_vhdl_labels_bad.vhdl:10:32: VHDL: component end name 'other_c' does not match 'c' (IEEE 1076-2008 6.8).
+%Error: t/t_vhdl_labels_bad.vhdl:27:34: VHDL: block end name 'other' does not match 'blk' (IEEE 1076-2008 11.2).
+%Error: t/t_vhdl_labels_bad.vhdl:28:47: VHDL: generate statement end name 'other' does not match 'gen' (IEEE 1076-2008 11.8).
+%Error: t/t_vhdl_labels_bad.vhdl:31:34: VHDL: if statement end name 'other' does not match 'lbl' (IEEE 1076-2008 10.8).
+%Error: t/t_vhdl_labels_bad.vhdl:32:28: VHDL: if statement end name 'lbl2' closes an unlabeled statement (IEEE 1076-2008 10.8).
+%Error: t/t_vhdl_labels_bad.vhdl:33:51: VHDL: case statement end name 'other' does not match 'cas' (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_labels_bad.vhdl:34:47: VHDL: loop end name 'other' does not match 'lop' (IEEE 1076-2008 10.10).
+%Error: t/t_vhdl_labels_bad.vhdl:35:25: VHDL: loop end name 'lop2' closes an unlabeled statement (IEEE 1076-2008 10.10).
+%Error: t/t_vhdl_labels_bad.vhdl:37:15: VHDL: process end name 'other' does not match 'proc' (IEEE 1076-2008 11.3).
+%Error: t/t_vhdl_labels_bad.vhdl:41:15: VHDL: process end name 'p' closes an unlabeled statement (IEEE 1076-2008 11.3).
+%Error: t/t_vhdl_labels_bad.vhdl:42:3: VHDL: a block statement requires a label (IEEE 1076-2008 11.2).
+%Error: t/t_vhdl_labels_bad.vhdl:43:3: VHDL: a generate statement requires a label (IEEE 1076-2008 11.8).
+%Error: t/t_vhdl_labels_bad.vhdl:44:3: VHDL: a generate statement requires a label (IEEE 1076-2008 11.8).
+%Error: t/t_vhdl_labels_bad.vhdl:45:3: VHDL: a generate statement requires a label (IEEE 1076-2008 11.8).
+%Error: t/t_vhdl_labels_bad.vhdl:46:3: VHDL: component instantiation requires a label (IEEE 1076-2008 11.7).
+%Error: t/t_vhdl_labels_bad.vhdl:47:47: VHDL: generic 'g' is associated more than once (IEEE 1076-2008 6.5.7.1).
+%Error: Exiting due to

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Verilator: a return statement in a process is refusedRIPTION: DESC
+# DESCRIPTION: Verilator: VHDL shared variable declared in a process
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,7 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_return_process_unsup.vhdl'
+test.top_filename = 't/t_vhdl_shared_in_process_bad.vhdl'
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

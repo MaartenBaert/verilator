@@ -19,7 +19,7 @@ end entity t;
 
 architecture rtl of t is
   shared variable g : bit_vector(0 to 1);
-  function f(x : bit) return bit is
+  impure function f(x : bit) return bit is
   begin
     g(0) := x;
     return g(0);

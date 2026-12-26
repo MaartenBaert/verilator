@@ -18,7 +18,7 @@ entity t is
 end entity t;
 
 architecture rtl of t is
-  function f(x : out bit) return bit is
+  impure function f(x : out bit) return bit is
   begin
     x := '1';
     return '0';

@@ -19,7 +19,7 @@ end entity t;
 
 architecture rtl of t is
   shared variable g : bit;
-  function f(x : bit) return bit is
+  impure function f(x : bit) return bit is
   begin
     g := x;
     return g;

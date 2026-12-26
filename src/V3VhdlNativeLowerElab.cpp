@@ -1328,6 +1328,11 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
                                 "part (IEEE 1076-2008 3.2.4).");
             continue;
         }
+        if (stmtp->kind == Concurrent::ASSIGN || stmtp->kind == Concurrent::COND_ASSIGN
+            || stmtp->kind == Concurrent::SEL_ASSIGN) {
+            stmtp->flp->v3error("VHDL: assignment in the entity statement part.");
+            continue;
+        }
         emitConcurrent(*stmtp);
     }
     m_passive = savedPassive;
@@ -1654,13 +1659,18 @@ bool Lowering::bindInstanceGenerics(const Concurrent& conc, const EntityUnit& en
     }
     for (const PortAssoc& assoc : assocs) {
         if (assoc.formal.empty()) continue;
-        const bool known
-            = std::any_of(items.begin(), items.end(), [&](const InstanceGeneric& item) {
+        const auto itemIt
+            = std::find_if(items.begin(), items.end(), [&](const InstanceGeneric& item) {
                   return item.folded == assoc.formal;
               });
-        if (!known) {
+        if (itemIt == items.end()) {
             assoc.flp->v3error("VHDL: entity '" + entity.spelling + "' has no generic '"
                                + assoc.formalSpelling + "'.");
+            return false;
+        }
+        if (static_cast<size_t>(itemIt - items.begin()) < positionalCount) {
+            assoc.flp->v3error("VHDL: generic '" + assoc.formalSpelling
+                               + "' is associated more than once (IEEE 1076-2008 6.5.7.1).");
             return false;
         }
     }

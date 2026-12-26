@@ -324,6 +324,29 @@ class Parser final {
         error(std::string{"expected '"} + expected + "', got '" + m_cur.text + "'");
         return false;
     }
+    //! Consume the optional name after `end`, which must repeat `name`; an unlabeled
+    //! statement has an empty one, which nothing repeats
+    void parseEndName(const std::string& name, const char* what, const char* clause) {
+        if (m_failed || (m_cur.kind != Token::ID && m_cur.kind != Token::STRING)) return;
+        // A reserved word is a missing ';', which the caller reports
+        if (m_cur.kind == Token::ID && isReservedWord(m_cur.text)) return;
+        const bool op = m_cur.kind == Token::STRING;  // An operator symbol, of either case
+        if (op ? VString::downcase(m_cur.text) != VString::downcase(name) : m_cur.text != name) {
+            // Not error(): the parse can go on, and report the next one too
+            m_cur.flp->v3error(std::string{"VHDL: "} + what + " end name '"
+                               + (op ? m_cur.text : m_cur.spelling) + "' "
+                               + (name.empty() ? std::string{"closes an unlabeled statement"}
+                                               : "does not match '" + name + "'")
+                               + " (IEEE 1076-2008 " + clause + ").");
+        }
+        advance();
+    }
+    void requireLabel(const std::string& label, FileLine* flp, const char* what,
+                      const char* clause) {
+        if (m_failed || !label.empty()) return;
+        flp->v3error(std::string{"VHDL: "} + what + " requires a label (IEEE 1076-2008 " + clause
+                     + ").");
+    }
     void addName(std::vector<std::pair<std::string, std::string>>& names, const Token& tok) {
         names.emplace_back(tok.text, tok.spelling);
     }
@@ -380,7 +403,7 @@ class Parser final {
                 if (isId("end")) {
                     advance();
                     if (!expectId("context")) return;
-                    if (m_cur.kind == Token::ID) advance();  // Optional end name
+                    parseEndName(context.name, "context", "13.3");
                     expectSym(";");
                     break;
                 }
@@ -576,12 +599,12 @@ class Parser final {
     void parseConfigItems(ConfigurationUnit& unit, FileLine* flp);
     void parseConcurrentStatement(Architecture& arch);
     //! Consume PSL/label/instantiation/process prefixes; return true if the statement is done
-    bool parseConcurrentPreamble(Architecture& arch, FileLine* flp);
+    bool parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::string& label);
     void parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch);
-    void parseConcurrentForGenerate(FileLine* flp, Architecture& arch);
-    void parseConcurrentIfGenerate(FileLine* flp, Architecture& arch);
-    void parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch);
-    void parseConcurrentBlock(FileLine* flp, Architecture& arch);
+    void parseConcurrentForGenerate(FileLine* flp, Architecture& arch, const std::string& label);
+    void parseConcurrentIfGenerate(FileLine* flp, Architecture& arch, const std::string& label);
+    void parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch, const std::string& label);
+    void parseConcurrentBlock(FileLine* flp, Architecture& arch, const std::string& label);
     void parseConcurrentAssert(FileLine* flp, Architecture& arch);
     void parseConcurrentAssignOrCall(FileLine* flp, Architecture& arch);
     ExprP parseChoice();
@@ -601,8 +624,8 @@ class Parser final {
                              std::vector<TypeDecl>* typesp = nullptr,
                              std::vector<SubprogramDecl>* subprogramsp = nullptr,
                              std::vector<ComponentDecl>* componentsp = nullptr);
-    bool parseGenerateEnd();
-    void parseProcess(Architecture& arch, FileLine* flp);
+    bool parseGenerateEnd(const std::string& label);
+    void parseProcess(Architecture& arch, FileLine* flp, const std::string& label);
     std::vector<StmtP> parseStmtList(bool stopAtElse);
     StmtP parseSequentialStatement();
     StmtP parseSequentialLoopOrJump(FileLine* flp, const std::string& label);
@@ -610,13 +633,25 @@ class Parser final {
     StmtP parseSequentialReportAssertReturn(FileLine* flp);
     StmtP parseSequentialAssignOrCall(FileLine* flp);
     StmtP parseSequentialSelectedAssign(FileLine* flp);
+    //! `others` is only the last alternative (IEEE 1076-2008 10.9). A second `others` is
+    //! the lowering's to report.
+    bool checkOthersLast(const Stmt& caseStmt) {
+        for (std::size_t i = 0; i + 1 < caseStmt.caseItems.size(); ++i) {
+            if (!caseStmt.caseItems[i].first.empty() || caseStmt.caseItems[i + 1].first.empty()) {
+                continue;
+            }
+            error(caseStmt.flp, "'others' is not the last choice (IEEE 1076-2008 10.9)");
+            return false;
+        }
+        return true;
+    }
     ExprP parseWaveformValue();
     bool parseConditionalTail(Stmt& stmt, bool allowUnaffected);
-    StmtP parseIf(FileLine* flp);
-    StmtP parseCase(FileLine* flp);
+    StmtP parseIf(FileLine* flp, const std::string& label);
+    StmtP parseCase(FileLine* flp, const std::string& label);
     static StmtP matchingCaseToIf(Stmt& caseStmt);
     StmtP parseFor(FileLine* flp, const std::string& label);
-    bool parseLoopEnd(const char* what);
+    bool parseLoopEnd(const char* what, const std::string& label);
 
 public:
     Parser(std::string filename, std::string text, std::string libname, bool inLibrary)
@@ -1765,15 +1800,7 @@ void Parser::parseEntity(FileLine* flp) {
     }
     if (!expectId("end")) return;
     (void)acceptId("entity");
-    if (m_cur.kind == Token::ID) {
-        Token endTok;
-        if (!takeId(endTok)) return;
-        if (endTok.text != entity.name) {
-            error(flp, "entity end name '" + endTok.spelling + "' does not match '"
-                           + entity.spelling + "'");
-            return;
-        }
-    }
+    parseEndName(entity.name, "entity", "3.2.1");
     if (!acceptSym(";")) {
         error("expected ';' after 'end' of entity");
         return;
@@ -2003,15 +2030,7 @@ void Parser::parseSubprogramInto(std::vector<SubprogramDecl>& out) {
     } else {
         (void)acceptId("procedure");
     }
-    if (m_cur.kind == Token::ID || m_cur.kind == Token::STRING) {
-        Token endTok;
-        if (!takeDesignator(endTok)) return;
-        if (endTok.text != sub.name) {
-            error(sub.flp, "subprogram end name '" + endTok.spelling + "' does not match '"
-                               + sub.spelling + "'");
-            return;
-        }
-    }
+    parseEndName(sub.name, "subprogram", "4.3");
     if (!acceptSym(";")) {
         error("expected ';' after 'end' of subprogram");
         return;
@@ -2076,7 +2095,7 @@ void Parser::parseRecordBody(TypeDecl& decl) {
     note(ScopeEvent::CLOSE, decl.flp);
     if (!expectId("end")) return;
     if (!expectId("record")) return;
-    if (m_cur.kind == Token::ID) advance();  // Optional end name
+    parseEndName(decl.name, "record type", "5.3.3");
     if (!acceptSym(";")) error("expected ';' after 'end record'");
 }
 
@@ -2172,6 +2191,7 @@ void Parser::parseTypeDeclInto(std::vector<TypeDecl>& types) {
             }
             if (!expectId("end")) return;
             if (!expectId("units")) return;
+            parseEndName(decl.name, "physical type", "5.2.4.1");
         }
     } else {
         unsupported("type definition '" + m_cur.text + "'");
@@ -2325,7 +2345,7 @@ void Parser::parseComponentDecl(std::vector<ComponentDecl>& components) {
     note(ScopeEvent::CLOSE, component.flp);
     if (!expectId("end")) return;
     if (!expectId("component")) return;
-    if (m_cur.kind == Token::ID) advance();  // Optional end name
+    parseEndName(component.name, "component", "6.8");
     if (!acceptSym(";")) error("expected ';' after 'end component'");
     components.push_back(std::move(component));
 }
@@ -2335,6 +2355,7 @@ void Parser::parseInstance(Architecture& arch, FileLine* flp, const std::string&
                            bool direct, bool configuration) {
     auto inst = std::make_unique<Concurrent>(Concurrent::INSTANCE);
     inst->flp = flp;
+    requireLabel(label, flp, "component instantiation", "11.7");
     inst->instanceLabel = label.empty() ? "inst" : label;
     // The entity may be library qualified, `work.child`; the library is not modelled
     Token nameTok;
@@ -2521,6 +2542,16 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
             assoc.actual = parseExpr();
             if (!assoc.actual) return;
         }
+        // Elements of a composite generic may be associated one by one
+        if (std::string{what} == "generic" && !assoc.formal.empty() && !assoc.hasFormalRange
+            && assoc.formalMember.empty()
+            && std::any_of(out.begin(), out.end(), [&](const PortAssoc& other) {
+                   return other.formal == assoc.formal && !other.hasFormalRange
+                          && other.formalMember.empty();
+               })) {
+            assoc.flp->v3error("VHDL: generic '" + assoc.formalSpelling
+                               + "' is associated more than once (IEEE 1076-2008 6.5.7.1).");
+        }
         out.push_back(std::move(assoc));
         if (!acceptSym(",")) break;
     }
@@ -2581,6 +2612,20 @@ void Parser::parseConfigSpec(std::vector<ConfigSpec>& specs) {
         return;
     }
     specs.push_back(std::move(spec));
+}
+
+//! Whether an instance of this label is among the statements or the bodies nested in them
+static bool hasInstance(const std::string& label,
+                        const std::vector<std::unique_ptr<Concurrent>>& stmts) {
+    for (const std::unique_ptr<Concurrent>& stmtp : stmts) {
+        if (!stmtp) continue;
+        if (stmtp->kind == Concurrent::INSTANCE && stmtp->instanceLabel == label) return true;
+        if (hasInstance(label, stmtp->body)) return true;
+        for (const GenBranch& branch : stmtp->branches) {
+            if (hasInstance(label, branch.stmts)) return true;
+        }
+    }
+    return false;
 }
 
 //! Give each instance of the specified component its architecture, in the statements and
@@ -2723,6 +2768,12 @@ void Parser::parseArchitecture(FileLine* flp) {
         }
     }
     for (const ConfigSpec& spec : configSpecs) {
+        for (const std::string& label : spec.labels) {
+            if (hasInstance(label, arch.stmts)) continue;
+            error(spec.flp, "configuration specification names '" + label
+                                + "', which labels no instance (IEEE 1076-2008 7.3.1)");
+            return;
+        }
         for (const std::unique_ptr<Concurrent>& stmtp : arch.stmts) {
             if (stmtp->kind == Concurrent::INSTANCE && stmtp->entityInstantiation
                 && spec.labels.count(stmtp->instanceLabel)) {
@@ -2742,15 +2793,7 @@ void Parser::parseArchitecture(FileLine* flp) {
     }
     if (!expectId("end")) return;
     (void)acceptId("architecture");
-    if (m_cur.kind == Token::ID) {
-        Token endTok;
-        if (!takeId(endTok)) return;
-        if (endTok.text != arch.name) {
-            error(flp, "architecture end name '" + endTok.spelling + "' does not match '"
-                           + arch.name + "'");
-            return;
-        }
-    }
+    parseEndName(arch.name, "architecture", "3.3.1");
     if (!acceptSym(";")) {
         error("expected ';' after 'end' of architecture");
         return;
@@ -2793,25 +2836,30 @@ bool Parser::parseChoices(std::vector<ExprP>& choices) {
 void Parser::parseConcurrentStatement(Architecture& arch) {
     if (m_failed) return;
     FileLine* const flp = m_cur.flp;
-    if (parseConcurrentPreamble(arch, flp)) return;
+    std::string label;  // Of the statement
+    if (parseConcurrentPreamble(arch, flp, label)) return;
     if (isId("with")) {
         parseConcurrentSelectedAssign(flp, arch);
         return;
     }
     if (isId("for")) {
-        parseConcurrentForGenerate(flp, arch);
+        requireLabel(label, flp, "a generate statement", "11.8");
+        parseConcurrentForGenerate(flp, arch, label);
         return;
     }
     if (isId("if")) {
-        parseConcurrentIfGenerate(flp, arch);
+        requireLabel(label, flp, "a generate statement", "11.8");
+        parseConcurrentIfGenerate(flp, arch, label);
         return;
     }
     if (isId("case")) {
-        parseConcurrentCaseGenerate(flp, arch);
+        requireLabel(label, flp, "a generate statement", "11.8");
+        parseConcurrentCaseGenerate(flp, arch, label);
         return;
     }
     if (isId("block")) {
-        parseConcurrentBlock(flp, arch);
+        requireLabel(label, flp, "a block statement", "11.2");
+        parseConcurrentBlock(flp, arch, label);
         return;
     }
     if (isId("assert")) {
@@ -2821,7 +2869,7 @@ void Parser::parseConcurrentStatement(Architecture& arch) {
     parseConcurrentAssignOrCall(flp, arch);
 }
 
-bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp) {
+bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::string& label) {
     if (isId("default")) {  // A PSL directive has no synthesis meaning
         skipContextClause();
         return true;
@@ -2831,7 +2879,6 @@ bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp) {
         return true;
     }
     // Optional statement label: `label : statement`
-    std::string label;
     if (m_cur.kind == Token::ID) {
         const auto saved = m_lexer.state();
         const Token ahead = m_lexer.next();
@@ -2899,13 +2946,9 @@ bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp) {
             return true;
         }
     }
-    if (!label.empty()
-        && (isId("block") || isId("process") || isId("for") || isId("if") || isId("with"))) {
-        // The label belongs to the statement itself; fall through to its parser
-    }
     if (isId("process")) {
         advance();
-        parseProcess(arch, flp);
+        parseProcess(arch, flp, label);
         return true;
     }
     return false;
@@ -2934,11 +2977,19 @@ void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
         conc->choices.emplace_back(std::move(choices), std::move(value));
         if (!acceptSym(",")) break;
     }
+    const auto othersIt = std::find_if(conc->choices.begin(), conc->choices.end(),
+                                       [](const auto& item) { return item.first.empty(); });
+    if (othersIt != conc->choices.end() && othersIt + 1 != conc->choices.end()
+        && !(othersIt + 1)->first.empty()) {
+        error(flp, "'others' is not the last choice (IEEE 1076-2008 10.5.4)");
+        return;
+    }
     expectSym(";");
     arch.stmts.push_back(std::move(conc));
 }
 
-void Parser::parseConcurrentForGenerate(FileLine* flp, Architecture& arch) {
+void Parser::parseConcurrentForGenerate(FileLine* flp, Architecture& arch,
+                                        const std::string& label) {
     advance();
     Token varTok;
     if (!takeName(varTok)) return;
@@ -2963,11 +3014,12 @@ void Parser::parseConcurrentForGenerate(FileLine* flp, Architecture& arch) {
     parseConcurrentList(gen->body, &gen->decls, &gen->types, &gen->subprograms, &gen->components);
     if (m_failed) return;
     note(ScopeEvent::CLOSE, flp);
-    if (!parseGenerateEnd()) return;
+    if (!parseGenerateEnd(label)) return;
     arch.stmts.push_back(std::move(gen));
 }
 
-void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch) {
+void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
+                                       const std::string& label) {
     advance();
     auto gen = std::make_unique<Concurrent>(Concurrent::GEN_IF);
     gen->flp = flp;
@@ -3017,14 +3069,15 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch) {
         }
         break;
     }
-    if (!parseGenerateEnd()) return;
+    if (!parseGenerateEnd(label)) return;
     arch.stmts.push_back(std::move(gen));
 }
 
 //! A case generate is an if generate whose conditions test the selector against each
 //! choice; `others` is the else part. Its choices are static and may not overlap
 //! (IEEE 1076-2008 11.8), so the order of the tests does not matter.
-void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch) {
+void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
+                                         const std::string& label) {
     advance();
     auto gen = std::make_unique<Concurrent>(Concurrent::GEN_IF);
     gen->flp = flp;
@@ -3085,11 +3138,11 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch) {
         error("expected 'when' in a case generate");
         return;
     }
-    if (!parseGenerateEnd()) return;
+    if (!parseGenerateEnd(label)) return;
     arch.stmts.push_back(std::move(gen));
 }
 
-void Parser::parseConcurrentBlock(FileLine* flp, Architecture& arch) {
+void Parser::parseConcurrentBlock(FileLine* flp, Architecture& arch, const std::string& label) {
     advance();
     auto block = std::make_unique<Concurrent>(Concurrent::BLOCK);
     block->flp = flp;
@@ -3195,7 +3248,7 @@ void Parser::parseConcurrentBlock(FileLine* flp, Architecture& arch) {
     note(ScopeEvent::CLOSE, flp);
     if (!expectId("end")) return;
     (void)acceptId("block");
-    if (m_cur.kind == Token::ID) advance();  // Optional end label
+    parseEndName(label, "block", "11.2");
     if (!acceptSym(";")) error("expected ';' after 'end block'");
     arch.stmts.push_back(std::move(block));
 }
@@ -3385,10 +3438,10 @@ void Parser::parseConcurrentList(std::vector<std::unique_ptr<Concurrent>>& out,
 }
 
 //! Consume `end [generate] [label];`
-bool Parser::parseGenerateEnd() {
+bool Parser::parseGenerateEnd(const std::string& label) {
     if (!expectId("end")) return false;
     (void)acceptId("generate");
-    if (m_cur.kind == Token::ID) advance();  // Optional end label
+    parseEndName(label, "generate statement", "11.8");
     if (!acceptSym(";")) {
         error("expected ';' after 'end generate'");
         return false;
@@ -3396,7 +3449,7 @@ bool Parser::parseGenerateEnd() {
     return true;
 }
 
-void Parser::parseProcess(Architecture& arch, FileLine* flp) {
+void Parser::parseProcess(Architecture& arch, FileLine* flp, const std::string& label) {
     Process process;
     process.flp = flp;
     if (acceptSym("(")) {
@@ -3452,10 +3505,8 @@ void Parser::parseProcess(Architecture& arch, FileLine* flp) {
             continue;
         }
         if (isId("shared")) {
-            advance();
-            if (!expectId("variable")) return;
-            parseDeclInto(process.decls, Decl::VARIABLE);
-            continue;
+            error("a shared variable cannot be declared in a process (IEEE 1076-2008 6.4.2.4)");
+            return;
         }
         if (isId("subtype")) {
             advance();
@@ -3500,7 +3551,7 @@ void Parser::parseProcess(Architecture& arch, FileLine* flp) {
     if (!expectId("end")) return;
     (void)acceptId("postponed");
     (void)acceptId("process");
-    if (m_cur.kind == Token::ID) advance();  // Optional end label
+    parseEndName(label, "process", "11.3");
     if (!acceptSym(";")) {
         error("expected ';' after 'end process'");
         return;
@@ -3547,11 +3598,11 @@ StmtP Parser::parseSequentialStatement() {
     if (!addLabel(label, flp)) return nullptr;
     if (isId("if")) {
         advance();
-        return parseIf(flp);
+        return parseIf(flp, label);
     }
     if (isId("case")) {
         advance();
-        return parseCase(flp);
+        return parseCase(flp, label);
     }
     if (isId("for")) {
         advance();
@@ -3600,6 +3651,7 @@ StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
         stmt->caseItems.emplace_back(std::move(choices), std::move(body));
         if (!acceptSym(",")) break;
     }
+    if (!checkOthersLast(*stmt)) return nullptr;
     expectSym(";");
     return stmt;
 }
@@ -3615,7 +3667,7 @@ StmtP Parser::parseSequentialLoopOrJump(FileLine* flp, const std::string& label)
         if (!expectId("loop")) return nullptr;
         stmt->body = parseLoopBody(label);
         if (m_failed) return nullptr;
-        if (!parseLoopEnd("while")) return nullptr;
+        if (!parseLoopEnd("while", label)) return nullptr;
         return stmt;
     }
     if (isId("loop")) {
@@ -3625,7 +3677,7 @@ StmtP Parser::parseSequentialLoopOrJump(FileLine* flp, const std::string& label)
         stmt->loopLabel = label;
         stmt->body = parseLoopBody(label);
         if (m_failed) return nullptr;
-        if (!parseLoopEnd("loop")) return nullptr;
+        if (!parseLoopEnd("loop", label)) return nullptr;
         return stmt;
     }
     if (isId("exit") || isId("next")) {
@@ -3860,7 +3912,7 @@ bool Parser::parseConditionalTail(Stmt& stmt, bool allowUnaffected) {
     return true;
 }
 
-StmtP Parser::parseIf(FileLine* flp) {
+StmtP Parser::parseIf(FileLine* flp, const std::string& label) {
     auto stmt = std::make_unique<Stmt>(Stmt::IF);
     stmt->flp = flp;
     while (true) {
@@ -3880,7 +3932,7 @@ StmtP Parser::parseIf(FileLine* flp) {
     }
     if (!expectId("end")) return nullptr;
     (void)acceptId("if");
-    if (m_cur.kind == Token::ID) advance();  // Optional end label
+    parseEndName(label, "if statement", "10.8");
     if (!acceptSym(";")) {
         error("expected ';' after 'end if'");
         return nullptr;
@@ -4107,15 +4159,7 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
     if (!expectId("end")) return;
     (void)acceptId("package");
     if (isBody) (void)acceptId("body");
-    if (m_cur.kind == Token::ID) {
-        Token endTok;
-        if (!takeId(endTok)) return;
-        if (endTok.text != pkg.name) {
-            error(flp, "package end name '" + endTok.spelling + "' does not match '" + pkg.spelling
-                           + "'");
-            return;
-        }
-    }
+    parseEndName(pkg.name, "package", isBody ? "4.8" : "4.7");
     if (!acceptSym(";")) {
         error("expected ';' after 'end' of package");
         return;
@@ -4156,7 +4200,7 @@ StmtP Parser::matchingCaseToIf(Stmt& caseStmt) {
     return stmt;
 }
 
-StmtP Parser::parseCase(FileLine* flp) {
+StmtP Parser::parseCase(FileLine* flp, const std::string& label) {
     auto stmt = std::make_unique<Stmt>(Stmt::CASE);
     stmt->flp = flp;
     const bool matching = acceptSym("?");
@@ -4176,13 +4220,14 @@ StmtP Parser::parseCase(FileLine* flp) {
         if (m_failed) return nullptr;
         stmt->caseItems.emplace_back(std::move(choices), std::move(body));
     }
+    if (!checkOthersLast(*stmt)) return nullptr;
     if (!expectId("end")) return nullptr;
     if (!expectId("case")) return nullptr;
     if (matching && !acceptSym("?")) {
         error("expected '?' after 'end case' of a matching case");
         return nullptr;
     }
-    if (m_cur.kind == Token::ID) advance();  // Optional end label
+    parseEndName(label, "case statement", "10.9");
     if (!acceptSym(";")) {
         error("expected ';' after 'end case'");
         return nullptr;
@@ -4216,7 +4261,7 @@ StmtP Parser::parseFor(FileLine* flp, const std::string& label) {
     stmt->body = parseLoopBody(label);
     if (m_failed) return nullptr;
     note(ScopeEvent::CLOSE, flp);
-    if (!parseLoopEnd("for")) return nullptr;
+    if (!parseLoopEnd("for", label)) return nullptr;
     return stmt;
 }
 
@@ -4228,13 +4273,13 @@ std::vector<StmtP> Parser::parseLoopBody(const std::string& label) {
 }
 
 //! Consume `end loop [label];`
-bool Parser::parseLoopEnd(const char* what) {
+bool Parser::parseLoopEnd(const char* what, const std::string& label) {
     if (!expectId("end")) return false;
     if (!expectId("loop")) {
         error(std::string{"expected 'end loop' to close the "} + what + " statement");
         return false;
     }
-    if (m_cur.kind == Token::ID) advance();  // Optional end label
+    parseEndName(label, "loop", "10.10");
     if (!acceptSym(";")) {
         error("expected ';' after 'end loop'");
         return false;
@@ -4397,7 +4442,7 @@ void Parser::parseConfiguration(FileLine* flp) {
     if (!acceptSym(";")) error("expected ';' after the architecture's 'end for'");
     if (!expectId("end")) return;
     (void)acceptId("configuration");
-    if (m_cur.kind == Token::ID) advance();  // Optional end name
+    parseEndName(unit.name, "configuration", "3.4.1");
     if (!acceptSym(";")) error("expected ';' after 'end configuration'");
     dropNames(mark);  // A binding sees names of the architecture and of the component
     endUnit(ScopeUnit::CONFIGURATION, unit.name);

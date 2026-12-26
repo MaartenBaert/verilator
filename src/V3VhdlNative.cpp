@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <cctype>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -617,134 +618,6 @@ void finishElaboration(EmitContext& ctx) {
 }
 
 //######################################################################
-// Rules on subprograms, checked on the syntax tree as a body that is not called is not lowered
-
-using SubprogramNest = std::vector<const vhdlnative::SubprogramDecl*>;  // Innermost last
-
-//! Check the target of a signal assignment in a subprogram
-void checkSignalTarget(const vhdlnative::Expr& target, const SubprogramNest& nest,
-                       bool inProcess) {
-    using vhdlnative::Expr;
-    if (target.kind == Expr::AGG_POSITIONAL || target.kind == Expr::AGG_NAMED) {
-        for (const auto& argp : target.args) checkSignalTarget(*argp, nest, inProcess);
-        return;
-    }
-    const Expr* namep = &target;
-    while (namep->kind == Expr::INDEX || namep->kind == Expr::SLICE
-           || namep->kind == Expr::SELECTED) {
-        namep = namep->a.get();
-    }
-    if (namep->kind != Expr::NAME) return;
-    for (auto it = nest.rbegin(); it != nest.rend(); ++it) {
-        if ((*it)->name == namep->text) return;  // An expanded name of a formal
-        for (const vhdlnative::AliasDecl& alias : (*it)->aliases) {
-            if (alias.name == namep->text) return;  // May rename a formal
-        }
-        for (const vhdlnative::FormalDecl& formal : (*it)->formals) {
-            for (const auto& name : formal.names) {
-                if (name.first != namep->text) continue;
-                if (formal.cls != vhdlnative::FormalDecl::SIGNAL) {
-                    target.flp->v3error("VHDL: target '" + namep->spelling
-                                        + "' of a signal assignment is not a signal "
-                                          "(IEEE 1076-2008 10.5.2.1).");
-                }
-                return;
-            }
-        }
-    }
-    const vhdlnative::SubprogramDecl& subp = *nest.back();
-    if (inProcess || subp.kind != vhdlnative::SubprogramDecl::PROCEDURE) return;
-    target.flp->v3error("VHDL: procedure '" + subp.spelling + "' outside a process assigns '"
-                        + namep->spelling
-                        + "', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).");
-}
-
-void checkSignalTargets(const std::vector<vhdlnative::StmtP>& stmts, const SubprogramNest& nest,
-                        bool inProcess) {
-    for (const vhdlnative::StmtP& stmtp : stmts) {
-        if (!stmtp) continue;
-        if (stmtp->kind == vhdlnative::Stmt::ASSIGN
-            && stmtp->force == vhdlnative::Stmt::FORCE_NONE) {
-            checkSignalTarget(*stmtp->target, nest, inProcess);
-        }
-        checkSignalTargets(stmtp->body, nest, inProcess);
-        for (const auto& branch : stmtp->branches) {
-            checkSignalTargets(branch.second, nest, inProcess);
-        }
-        for (const auto& item : stmtp->caseItems) {
-            checkSignalTargets(item.second, nest, inProcess);
-        }
-    }
-}
-
-//! Check that a declarative part, continued by `bodyp` for a package, has a body for each
-//! subprogram it declares. Counting them by name finds a missing one whatever the profiles.
-void checkBodies(const std::vector<vhdlnative::SubprogramDecl>& subps,
-                 const std::vector<vhdlnative::SubprogramDecl>* bodyp) {
-    std::map<std::string, int> bodies;  // Name -> bodies less declarations
-    for (const vhdlnative::SubprogramDecl& subp : subps) bodies[subp.name] += subp.hasBody * 2 - 1;
-    if (bodyp) {
-        for (const vhdlnative::SubprogramDecl& subp : *bodyp) {
-            bodies[subp.name] += subp.hasBody * 2 - 1;
-        }
-    }
-    for (const vhdlnative::SubprogramDecl& subp : subps) {
-        if (subp.hasBody || bodies[subp.name] >= 0) continue;
-        subp.flp->v3error("VHDL: a declaration of subprogram '" + subp.spelling
-                          + "' has no body (IEEE 1076-2008 4.3).");
-        bodies[subp.name] = 0;
-    }
-}
-
-void checkSubprograms(const std::vector<vhdlnative::SubprogramDecl>& subps, bool inProcess,
-                      const SubprogramNest& outer = {}) {
-    for (const vhdlnative::SubprogramDecl& subp : subps) {
-        SubprogramNest nest = outer;
-        nest.push_back(&subp);
-        checkSignalTargets(subp.body, nest, inProcess);
-        checkSubprograms(subp.subprograms, inProcess, nest);
-    }
-}
-
-void checkConcurrents(const std::vector<std::unique_ptr<vhdlnative::Concurrent>>& stmts) {
-    for (const std::unique_ptr<vhdlnative::Concurrent>& stmtp : stmts) {
-        if (!stmtp) continue;
-        if (stmtp->process) checkSubprograms(stmtp->process->subprograms, true);
-        checkSubprograms(stmtp->subprograms, false);
-        checkConcurrents(stmtp->body);
-        for (const vhdlnative::GenBranch& branch : stmtp->branches) {
-            checkConcurrents(branch.stmts);
-        }
-    }
-}
-
-void checkLibrary(const vhdlnative::DesignLibrary& library) {
-    std::map<std::string, const vhdlnative::PackageUnit*> specs;
-    for (const vhdlnative::PackageUnit& pkg : library.packages) {
-        if (!pkg.isBody) specs.emplace(pkg.name, &pkg);
-    }
-    for (const vhdlnative::PackageUnit& pkg : library.packages) {
-        checkSubprograms(pkg.subprograms, false);
-        const auto it = specs.find(pkg.name);
-        if (pkg.isBody && it != specs.end()) {
-            checkBodies(it->second->subprograms, &pkg.subprograms);
-        }
-    }
-    // The body of a subprogram that an entity declares may be in its architecture
-    for (const vhdlnative::EntityUnit& entity : library.entities) {
-        checkSubprograms(entity.subprograms, false);
-        checkConcurrents(entity.stmts);
-    }
-    for (const vhdlnative::Architecture& arch : library.archs) {
-        checkBodies(arch.subprograms, nullptr);
-        checkSubprograms(arch.subprograms, false);
-        checkConcurrents(arch.stmts);
-    }
-}
-
-//######################################################################
-// Names, checked on the events of the parser as they cover code that is never elaborated
-
 //! The names each package of libraries STD and IEEE declares, over all editions of the standard;
 //! of STANDARD also the implicit file and conversion subprograms. No names: not listed here.
 const std::map<std::string, std::string>& predefinedNames() {
@@ -914,6 +787,761 @@ const std::map<std::string, std::string>& predefinedNames() {
         {"vital_timing", ""}};
     return names;
 }
+
+// Rules on names and statements, checked on the syntax tree as a body that is not called is
+// not lowered. A name not declared here, or one the frontend provides, is accepted.
+
+//! What a name denotes where it is used
+struct NamedObject final {
+    enum Class : uint8_t { OTHER, SIGNAL, VARIABLE, CONSTANT };
+    Class cls = OTHER;
+    bool formal = false;  // A subprogram parameter
+    vhdlnative::PortMode mode = vhdlnative::PortMode::IN;  // Of a formal
+    std::size_t depth = 0;  // Declarative region that declares it
+};
+
+//! One declarative region
+struct NameRegion final {
+    const vhdlnative::SubprogramDecl* subp = nullptr;  // The subprogram it is the region of
+    std::map<std::string, NamedObject> objects;
+    std::multimap<std::string, const vhdlnative::SubprogramDecl*> subps;
+};
+
+//! A formal's class, with the default the mode gives it (IEEE 1076-2008 4.2.2.1)
+vhdlnative::FormalDecl::Class formalClass(const vhdlnative::FormalDecl& formal) {
+    using vhdlnative::FormalDecl;
+    if (formal.cls != FormalDecl::CONSTANT) return formal.cls;
+    return formal.mode == vhdlnative::PortMode::IN ? FormalDecl::CONSTANT : FormalDecl::VARIABLE;
+}
+
+using FlatFormals = std::vector<std::pair<std::string, const vhdlnative::FormalDecl*>>;
+
+FlatFormals flatFormals(const vhdlnative::SubprogramDecl& subp) {
+    FlatFormals out;
+    for (const vhdlnative::FormalDecl& formal : subp.formals) {
+        for (const auto& name : formal.names) out.emplace_back(name.first, &formal);
+    }
+    return out;
+}
+
+//! Whether a body repeats its declaration (IEEE 1076-2008 4.10). `in` or a class left out on
+//! one side only, and `a, b : t` written as two, are let pass.
+bool conforms(const vhdlnative::SubprogramDecl& decl, const vhdlnative::SubprogramDecl& body) {
+    const FlatFormals a = flatFormals(decl);
+    const FlatFormals b = flatFormals(body);
+    return decl.kind == body.kind && decl.impure == body.impure
+           && decl.returnType.mark == body.returnType.mark
+           && std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& x, const auto& y) {
+                  return x.first == y.first && formalClass(*x.second) == formalClass(*y.second)
+                         && x.second->mode == y.second->mode
+                         && x.second->type.mark == y.second->type.mark
+                         && !x.second->init == !y.second->init;
+              });
+}
+
+//! Check that a declarative part, continued by `bodyp` for a package, has a body for each
+//! subprogram it declares. Counting them by name finds a missing one whatever the profiles.
+//! A name with one declaration and one body must have the two conform.
+void checkBodies(const std::vector<vhdlnative::SubprogramDecl>& subps,
+                 const std::vector<vhdlnative::SubprogramDecl>* bodyp) {
+    std::map<std::string, std::vector<const vhdlnative::SubprogramDecl*>> byName;
+    for (const vhdlnative::SubprogramDecl& subp : subps) byName[subp.name].push_back(&subp);
+    if (bodyp) {
+        for (const vhdlnative::SubprogramDecl& subp : *bodyp) byName[subp.name].push_back(&subp);
+    }
+    for (const auto& entry : byName) {
+        const auto& all = entry.second;
+        const auto bodies = std::count_if(all.begin(), all.end(),
+                                          [](const auto* subp) { return subp->hasBody; });
+        if (2 * bodies < static_cast<std::ptrdiff_t>(all.size())) {
+            all.front()->flp->v3error("VHDL: a declaration of subprogram '" + all.front()->spelling
+                                      + "' has no body (IEEE 1076-2008 4.3).");
+        } else if (all.size() == 2 && bodies == 1) {
+            const auto& decl = *all[all[0]->hasBody];
+            const auto& body = *all[!all[0]->hasBody];
+            if (!conforms(decl, body)) {
+                body.flp->v3error(
+                    "VHDL: the body of subprogram '" + body.spelling
+                    + "' does not conform to its declaration (IEEE 1076-2008 4.10).");
+            }
+        }
+    }
+}
+
+class RuleChecker final {
+    using Expr = vhdlnative::Expr;
+    using Stmt = vhdlnative::Stmt;
+    using Concurrent = vhdlnative::Concurrent;
+    using SubprogramDecl = vhdlnative::SubprogramDecl;
+    using FormalDecl = vhdlnative::FormalDecl;
+    using PortMode = vhdlnative::PortMode;
+
+    // What an actual is, as far as the class of a formal asks
+    enum class Actual : uint8_t { UNKNOWN, SIGNAL, VARIABLE, NEITHER };
+
+    std::vector<NameRegion> m_regions;  // Visible declarative regions, innermost last
+    std::multimap<std::string, const SubprogramDecl*> m_packageSubps;  // Of all packages
+    const SubprogramDecl* m_subp = nullptr;  // Innermost subprogram being checked
+    std::size_t m_pureDepth = 0;  // Region of the pure function being checked, 0 for none
+    bool m_inProcess = false;  // Within a process, however deeply
+
+    void push() { m_regions.emplace_back(); }
+    void pop() { m_regions.pop_back(); }
+
+    void declare(const std::string& name, NamedObject object) {
+        m_regions.back().objects.emplace(name, object);
+    }
+    void declare(const std::string& name, NamedObject::Class cls) {
+        NamedObject object;
+        object.cls = cls;
+        object.depth = m_regions.size() - 1;
+        declare(name, object);
+    }
+    void declareTypes(const std::vector<vhdlnative::TypeDecl>& types) {
+        NameRegion& region = m_regions.back();
+        NamedObject other;
+        for (const vhdlnative::TypeDecl& type : types) {
+            region.objects.emplace(type.name, other);
+            for (const auto& literal : type.literals) region.objects.emplace(literal.first, other);
+            for (const auto& unit : type.units) region.objects.emplace(unit.name, other);
+        }
+    }
+    void declareDecls(const std::vector<vhdlnative::Decl>& decls) {
+        using vhdlnative::Decl;
+        for (const Decl& decl : decls) {
+            if (decl.init) read(*decl.init);
+            const NamedObject::Class cls = decl.kind == Decl::SIGNAL     ? NamedObject::SIGNAL
+                                           : decl.kind == Decl::VARIABLE ? NamedObject::VARIABLE
+                                           : decl.kind == Decl::CONSTANT ? NamedObject::CONSTANT
+                                                                         : NamedObject::OTHER;
+            for (const auto& name : decl.names) declare(name.first, cls);
+        }
+    }
+    void declareGenerics(const std::vector<vhdlnative::GenericDecl>& generics) {
+        for (const vhdlnative::GenericDecl& gen : generics) {
+            for (const auto& name : gen.names) {
+                declare(name.first, gen.isType || gen.isSubprogram ? NamedObject::OTHER
+                                                                   : NamedObject::CONSTANT);
+            }
+        }
+    }
+    void declarePorts(const std::vector<vhdlnative::PortDecl>& ports) {
+        for (const vhdlnative::PortDecl& port : ports) {
+            for (const auto& name : port.names) { declare(name.first, NamedObject::SIGNAL); }
+        }
+    }
+    void declareAliases(const std::vector<vhdlnative::AliasDecl>& aliases) {
+        for (const vhdlnative::AliasDecl& alias : aliases) {
+            NamedObject object;  // An alias is what it renames
+            const Expr* const basep
+                = alias.hasSignature ? nullptr : baseName(alias.designator.get());
+            if (const NamedObject* const targetp = basep ? lookup(basep->text) : nullptr) {
+                object = *targetp;
+            }
+            if (!alias.hasSignature) declare(alias.name, object);
+        }
+    }
+    void declareSubprograms(const std::vector<SubprogramDecl>& subps) {
+        for (const SubprogramDecl& subp : subps) m_regions.back().subps.emplace(subp.name, &subp);
+    }
+    //! Check the bodies of the subprograms of the innermost region
+    void subprograms(const std::vector<SubprogramDecl>& subps) {
+        declareSubprograms(subps);
+        for (const SubprogramDecl& subp : subps) subprogram(subp);
+    }
+
+    static const Expr* baseName(const Expr* exprp) {
+        while (exprp
+               && (exprp->kind == Expr::INDEX || exprp->kind == Expr::SLICE
+                   || exprp->kind == Expr::SELECTED)) {
+            exprp = exprp->a.get();
+        }
+        return exprp && exprp->kind == Expr::NAME ? exprp : nullptr;
+    }
+    //! The object a name denotes, null for a subprogram or a name not declared here
+    const NamedObject* lookup(const std::string& name) const {
+        for (auto it = m_regions.rbegin(); it != m_regions.rend(); ++it) {
+            const auto found = it->objects.find(name);
+            if (found != it->objects.end()) return &found->second;
+            if (it->subps.count(name)) break;
+        }
+        return nullptr;
+    }
+    //! The subprograms a call of this name may be of
+    std::vector<const SubprogramDecl*> candidates(const std::string& name) const {
+        std::vector<const SubprogramDecl*> out;
+        // Predefined subprograms have no declaration here, so a user's overload of one
+        // of these says nothing about a call
+        static const std::unordered_set<std::string> predefined = []() {
+            std::unordered_set<std::string> names;
+            for (const auto& package : predefinedNames()) {
+                std::istringstream words{package.second};
+                names.insert(std::istream_iterator<std::string>{words}, {});
+            }
+            return names;
+        }();
+        if (predefined.count(name) || lookup(name)) return out;
+        const auto add = [&](const std::multimap<std::string, const SubprogramDecl*>& subps) {
+            const auto range = subps.equal_range(name);
+            for (auto it = range.first; it != range.second; ++it) out.push_back(it->second);
+        };
+        for (const NameRegion& region : m_regions) add(region.subps);
+        add(m_packageSubps);
+        return out;
+    }
+    bool waits(const SubprogramDecl& subp, std::set<const SubprogramDecl*>& seen) const {
+        return seen.insert(&subp).second && waits(subp.body, seen);
+    }
+    bool waits(const std::vector<vhdlnative::StmtP>& stmts,
+               std::set<const SubprogramDecl*>& seen) const {
+        for (const vhdlnative::StmtP& stmtp : stmts) {
+            if (!stmtp) continue;
+            if (stmtp->kind == Stmt::WAIT) return true;
+            if (stmtp->kind == Stmt::CALL) {
+                const Expr& call = *stmtp->value;
+                const std::string& name = call.a ? call.a->text : call.text;
+                const auto cands = candidates(name);
+                if (!cands.empty()
+                    && std::all_of(cands.begin(), cands.end(), [&](const SubprogramDecl* subp) {
+                           return waits(*subp, seen);
+                       })) {
+                    return true;
+                }
+            }
+            if (waits(stmtp->body, seen)) return true;
+            for (const auto& branch : stmtp->branches) {
+                if (waits(branch.second, seen)) return true;
+            }
+            for (const auto& item : stmtp->caseItems) {
+                if (waits(item.second, seen)) return true;
+            }
+        }
+        return false;
+    }
+
+    //! A pure function references nothing variable declared outside it (IEEE 1076-2008 4.3)
+    void checkPureReference(const Expr& name, const NamedObject& object) {
+        if (object.depth >= m_pureDepth) return;
+        if (object.cls != NamedObject::SIGNAL && object.cls != NamedObject::VARIABLE) return;
+        name.flp->v3error(std::string{"VHDL: a pure function references "}
+                          + (object.cls == NamedObject::SIGNAL ? "signal" : "variable") + " '"
+                          + name.spelling
+                          + "', which is declared outside it (IEEE 1076-2008 4.3).");
+    }
+    static bool isOutSignal(const NamedObject* objectp) {
+        return objectp && objectp->formal && objectp->cls == NamedObject::SIGNAL
+               && objectp->mode == PortMode::OUT;
+    }
+    //! A name whose value is used
+    void readName(const Expr& name) {
+        const NamedObject* const objectp = lookup(name.text);
+        if (!objectp) return;
+        checkPureReference(name, *objectp);
+        if (isOutSignal(objectp)) {
+            name.flp->v3error("VHDL: signal parameter '" + name.spelling
+                              + "' of mode out cannot be read (IEEE 1076-2008 6.5.2).");
+        }
+    }
+    //! The indexes and slice bounds of a designator, whose object itself is not read
+    void readIndexes(const Expr& expr) {
+        if (expr.kind == Expr::INDEX) {
+            for (const auto& argp : expr.args) read(*argp);
+        } else if (expr.kind == Expr::SLICE) {
+            read(*expr.b);
+            read(*expr.c);
+        } else if (expr.kind != Expr::SELECTED) {
+            return;
+        }
+        readIndexes(*expr.a);
+    }
+    void read(const Expr& expr) {
+        switch (expr.kind) {
+        case Expr::EXTERNAL: return;
+        case Expr::NAME:
+            readName(expr);
+            call(expr, false);
+            return;
+        case Expr::CALL: call(expr, false); return;
+        case Expr::INDEX:
+            // Only purity asks more of a function call than reading its parts
+            if (m_pureDepth && expr.a->kind == Expr::NAME && !candidates(expr.a->text).empty()) {
+                call(expr, false);
+                return;
+            }
+            break;
+        case Expr::ATTR: {
+            // Only these use the value of their prefix
+            static const std::set<std::string> values{"active",        "delayed",    "driving",
+                                                      "driving_value", "event",      "last_active",
+                                                      "last_event",    "last_value", "quiet",
+                                                      "stable",        "transaction"};
+            if (values.count(expr.text)) {
+                // An `out` signal parameter has a driver to ask about (IEEE 1076-2008 6.5.2)
+                const Expr* const basep = baseName(expr.a.get());
+                if ((expr.text == "driving" || expr.text == "driving_value") && basep
+                    && isOutSignal(lookup(basep->text))) {
+                    readIndexes(*expr.a);
+                } else {
+                    read(*expr.a);
+                }
+            }
+            for (const auto& argp : expr.args) {
+                if (argp) read(*argp);
+            }
+            return;
+        }
+        default: break;
+        }
+        if (expr.a) read(*expr.a);
+        if (expr.b) read(*expr.b);
+        if (expr.c) read(*expr.c);
+        for (const auto& argp : expr.args) {
+            if (argp) read(*argp);
+        }
+    }
+
+    Actual classOf(const Expr& expr) const {
+        switch (expr.kind) {
+        case Expr::NAME:
+        case Expr::INDEX:
+        case Expr::SLICE:
+        case Expr::SELECTED: break;
+        case Expr::ATTR:
+        case Expr::CALL:
+        case Expr::EXTERNAL:
+        case Expr::UNAFFECTED: return Actual::UNKNOWN;
+        default: return Actual::NEITHER;
+        }
+        const Expr* const basep = baseName(&expr);
+        const NamedObject* const objectp = basep ? lookup(basep->text) : nullptr;
+        if (!objectp) return Actual::UNKNOWN;
+        switch (objectp->cls) {
+        case NamedObject::SIGNAL: return Actual::SIGNAL;
+        case NamedObject::VARIABLE: return Actual::VARIABLE;
+        case NamedObject::CONSTANT: return Actual::NEITHER;
+        default: return Actual::UNKNOWN;
+        }
+    }
+    //! Whether an expression depends on a signal or a variable, so is not static
+    bool usesObject(const Expr& expr) const {
+        if (expr.kind == Expr::NAME) {
+            const NamedObject* const objectp = lookup(expr.text);
+            return objectp
+                   && (objectp->cls == NamedObject::SIGNAL
+                       || objectp->cls == NamedObject::VARIABLE);
+        }
+        if (expr.kind != Expr::ATTR && expr.a && usesObject(*expr.a)) return true;
+        if ((expr.b && usesObject(*expr.b)) || (expr.c && usesObject(*expr.c))) return true;
+        return std::any_of(expr.args.begin(), expr.args.end(),
+                           [&](const auto& argp) { return argp && usesObject(*argp); });
+    }
+    bool staticName(const Expr& expr) const {
+        if (expr.kind == Expr::INDEX) {
+            for (const auto& argp : expr.args) {
+                if (usesObject(*argp)) return false;
+            }
+        } else if (expr.kind == Expr::SLICE) {
+            if (usesObject(*expr.b) || usesObject(*expr.c)) return false;
+        } else if (expr.kind != Expr::SELECTED) {
+            return true;
+        }
+        return staticName(*expr.a);
+    }
+
+    //! A call, or a name that may be a call without parameters
+    void call(const Expr& expr, bool procedure) {
+        const Expr* const prefixp = expr.kind == Expr::NAME ? &expr : expr.a.get();
+        const std::string& name
+            = prefixp && prefixp->kind == Expr::NAME ? prefixp->text : expr.text;
+        std::vector<const Expr*> actuals;
+        if (expr.kind != Expr::NAME) {
+            for (std::size_t i = 0; i < expr.actualCount(); ++i) {
+                actuals.push_back(expr.actualp(i));
+            }
+        }
+        if (prefixp && prefixp->kind != Expr::NAME) read(*prefixp);
+        // Outside a pure function a function call only reads; skip matching its overloads
+        if (!procedure && !m_pureDepth) {
+            for (const Expr* const actualp : actuals) {
+                if (actualp) read(*actualp);
+            }
+            return;
+        }
+        const auto formalName = [&](std::size_t i) {
+            return i < expr.formalNames.size() ? expr.formalNames[i] : std::string{};
+        };
+        // The candidates these actuals fit, and the formal each gives each actual
+        std::vector<const SubprogramDecl*> subps;
+        std::vector<std::vector<const FormalDecl*>> formals;
+        for (const SubprogramDecl* const subp : candidates(name)) {
+            const FlatFormals flat = flatFormals(*subp);
+            std::vector<const FormalDecl*> matched;
+            for (std::size_t i = 0; i < actuals.size(); ++i) {
+                const std::string formal = formalName(i);
+                for (std::size_t f = 0; f < flat.size(); ++f) {
+                    if (formal.empty() ? f != i : flat[f].first != formal) continue;
+                    matched.push_back(flat[f].second);
+                    break;
+                }
+            }
+            if (matched.size() != actuals.size()) continue;
+            subps.push_back(subp);
+            formals.push_back(std::move(matched));
+        }
+        const auto all = [&](auto pred) {
+            return !subps.empty() && std::all_of(subps.begin(), subps.end(), pred);
+        };
+        if (m_pureDepth && all([](const SubprogramDecl* subp) { return subp->impure; })) {
+            expr.flp->v3error("VHDL: a pure function calls impure function '" + name
+                              + "' (IEEE 1076-2008 4.3).");
+        }
+        const bool inFunction = m_subp && m_subp->kind == SubprogramDecl::FUNCTION;
+        if (procedure && inFunction && all([&](const SubprogramDecl* subp) {
+                std::set<const SubprogramDecl*> seen;
+                return waits(*subp, seen);
+            })) {
+            expr.flp->v3error("VHDL: a function calls procedure '" + name
+                              + "', which has a wait statement (IEEE 1076-2008 10.2).");
+        }
+        for (std::size_t i = 0; i < actuals.size(); ++i) {
+            const Expr* const actualp = actuals[i];
+            if (!actualp) continue;
+            const auto allFormals = [&](FormalDecl::Class cls) {
+                return procedure && !formals.empty()
+                       && std::all_of(formals.begin(), formals.end(), [&](const auto& matched) {
+                              return formalClass(*matched[i]) == cls;
+                          });
+            };
+            const Actual actual = classOf(*actualp);
+            if (allFormals(FormalDecl::SIGNAL)) {
+                if (actual == Actual::VARIABLE || actual == Actual::NEITHER) {
+                    actualp->flp->v3error("VHDL: the actual of a signal parameter of '" + name
+                                          + "' is not a signal (IEEE 1076-2008 4.2.2.1).");
+                } else if (actual == Actual::SIGNAL && !staticName(*actualp)) {
+                    actualp->flp->v3error("VHDL: the actual of a signal parameter of '" + name
+                                          + "' is not a static name (IEEE 1076-2008 4.2.2.3).");
+                }
+            } else if (allFormals(FormalDecl::VARIABLE)
+                       && (actual == Actual::SIGNAL || actual == Actual::NEITHER)) {
+                actualp->flp->v3error("VHDL: the actual of a variable parameter of '" + name
+                                      + "' is not a variable (IEEE 1076-2008 4.2.2.1).");
+            }
+            // An `out` signal parameter may be passed on to another `out` one
+            const Expr* const basep = baseName(actualp);
+            const bool mayBeOut
+                = formals.empty()
+                  || std::any_of(formals.begin(), formals.end(), [&](const auto& matched) {
+                         return matched[i]->mode != PortMode::IN;
+                     });
+            if (mayBeOut && basep && isOutSignal(lookup(basep->text))) {
+                readIndexes(*actualp);
+            } else {
+                read(*actualp);
+            }
+        }
+    }
+
+    //! An assignment target; `seen` collects the names of an aggregate one
+    void target(const Expr& expr, NamedObject::Class want, bool force,
+                std::set<std::string>* seenp = nullptr) {
+        if (expr.kind == Expr::AGG_POSITIONAL || expr.kind == Expr::AGG_NAMED) {
+            std::set<std::string> seen;
+            for (const auto& argp : expr.args) {
+                target(*argp, want, force, seenp ? seenp : &seen);
+            }
+            return;
+        }
+        if (expr.kind == Expr::PAREN) {
+            target(*expr.a, want, force, seenp);
+            return;
+        }
+        readIndexes(expr);
+        const Expr* const basep = baseName(&expr);
+        if (!basep) return;
+        const bool signal = want == NamedObject::SIGNAL;
+        const std::string clause = signal ? "10.5.2.1" : "10.6.2.1";
+        if (seenp && expr.kind == Expr::NAME && !seenp->insert(expr.text).second) {
+            expr.flp->v3error("VHDL: '" + expr.spelling
+                              + "' is assigned twice in one aggregate "
+                                "target (IEEE 1076-2008 "
+                              + clause + ").");
+        }
+        const NamedObject* const objectp = lookup(basep->text);
+        if (!objectp) {
+            // An expanded name of a formal starts with its subprogram's name
+            for (const NameRegion& region : m_regions) {
+                if (region.subp && region.subp->name == basep->text) return;
+            }
+        } else {
+            checkPureReference(*basep, *objectp);
+            const NamedObject::Class cls = objectp->cls;
+            if (cls == NamedObject::OTHER) return;
+            // Outside a subprogram the lowering reports an assignment to a constant
+            if (cls == NamedObject::CONSTANT && !m_subp) return;
+            if (objectp->formal && objectp->mode == PortMode::IN && !force
+                && (cls == want || cls == NamedObject::CONSTANT)) {
+                basep->flp->v3error(std::string{"VHDL: cannot assign to "}
+                                    + (expr.kind == Expr::NAME ? "" : "an element of ") + "'"
+                                    + basep->spelling + "', an in parameter (IEEE 1076-2008 "
+                                    + clause + ").");
+                return;
+            }
+            if (cls != want) {
+                basep->flp->v3error("VHDL: target '" + basep->spelling + "' of a "
+                                    + (signal ? "signal" : "variable") + " assignment is not a "
+                                    + (signal ? "signal" : "variable") + " (IEEE 1076-2008 "
+                                    + clause + ").");
+                return;
+            }
+            if (objectp->formal) return;
+        }
+        if (!signal || force || m_inProcess || !m_subp
+            || m_subp->kind != SubprogramDecl::PROCEDURE) {
+            return;
+        }
+        basep->flp->v3error("VHDL: procedure '" + m_subp->spelling
+                            + "' outside a process assigns '" + basep->spelling
+                            + "', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).");
+    }
+
+    //! Choices written the same way are the same value, whatever the generics
+    static void checkDuplicateChoices(const Stmt& stmt) {
+        std::set<std::string> seen;
+        for (const auto& item : stmt.caseItems) {
+            for (const auto& choicep : item.first) {
+                const Expr& choice = *choicep;
+                std::string key;
+                if (choice.kind == Expr::NAME) {
+                    key = "n" + choice.text;
+                } else if (choice.kind == Expr::INT_LIT) {
+                    key = "i" + std::to_string(choice.intValue);
+                } else if (choice.kind == Expr::CHAR_LIT) {
+                    key = std::string{"c"} + choice.charValue;
+                } else if (choice.kind == Expr::STRING_LIT) {
+                    key = "s" + choice.spelling;
+                }
+                if (!key.empty() && !seen.insert(key).second) {
+                    choice.flp->v3error(
+                        "VHDL: duplicate choice in a case statement (IEEE 1076-2008 10.9).");
+                }
+            }
+        }
+    }
+
+    void statements(const std::vector<vhdlnative::StmtP>& stmts) {
+        for (const vhdlnative::StmtP& stmtp : stmts) {
+            if (stmtp) statement(*stmtp);
+        }
+    }
+    void statement(const Stmt& stmt) {
+        const bool force = stmt.force != Stmt::FORCE_NONE;
+        switch (stmt.kind) {
+        case Stmt::ASSIGN: target(*stmt.target, NamedObject::SIGNAL, force); break;
+        case Stmt::VAR_ASSIGN: target(*stmt.target, NamedObject::VARIABLE, force); break;
+        case Stmt::CALL: call(*stmt.value, true); return;
+        case Stmt::WAIT:
+            // In a procedure that a function calls, the call is what gets reported
+            if (m_subp && m_subp->kind == SubprogramDecl::FUNCTION) {
+                stmt.flp->v3error(
+                    "VHDL: a function cannot have a wait statement (IEEE 1076-2008 10.2).");
+            }
+            break;
+        case Stmt::RETURN:
+            if (!m_subp) {
+                stmt.flp->v3error("VHDL: return outside a subprogram (IEEE 1076-2008 10.13).");
+            } else if (m_subp->kind == SubprogramDecl::FUNCTION && !stmt.value) {
+                stmt.flp->v3error(
+                    "VHDL: return in a function needs a value (IEEE 1076-2008 10.13).");
+            } else if (m_subp->kind == SubprogramDecl::PROCEDURE && stmt.value) {
+                stmt.flp->v3error(
+                    "VHDL: return in a procedure cannot have a value (IEEE 1076-2008 10.13).");
+            }
+            break;
+        case Stmt::CASE:
+            if (m_subp) checkDuplicateChoices(stmt);
+            break;
+        default: break;
+        }
+        for (const Expr* const exprp : {stmt.value.get(), stmt.selector.get(), stmt.delay.get(),
+                                        stmt.message.get(), stmt.b.get(), stmt.c.get()}) {
+            if (exprp) read(*exprp);
+        }
+        for (const auto& alternative : stmt.alternatives) {
+            if (alternative.first) read(*alternative.first);
+            if (alternative.second) read(*alternative.second);
+        }
+        for (const auto& branch : stmt.branches) {
+            if (branch.first) read(*branch.first);
+            statements(branch.second);
+        }
+        for (const auto& item : stmt.caseItems) statements(item.second);
+        if (stmt.kind == Stmt::FOR) {
+            push();
+            declare(stmt.loopVar, NamedObject::CONSTANT);
+            statements(stmt.body);
+            pop();
+        } else {
+            statements(stmt.body);
+        }
+    }
+
+    void subprogram(const SubprogramDecl& subp) {
+        const SubprogramDecl* const outerp = m_subp;
+        const std::size_t outerPure = m_pureDepth;
+        const bool function = subp.kind == SubprogramDecl::FUNCTION;
+        push();
+        m_regions.back().subp = &subp;
+        m_subp = &subp;
+        // A procedure nested in a pure function counts only once it is called, so let it be
+        m_pureDepth = function && !subp.impure ? m_regions.size() - 1 : 0;
+        for (const FormalDecl& formal : subp.formals) {
+            // An impure function of VHDL-2019 may have any mode
+            if (function && !subp.impure
+                && (formal.mode != PortMode::IN || formal.cls == FormalDecl::VARIABLE)) {
+                formal.flp->v3error("VHDL: a parameter of pure function '" + subp.spelling
+                                    + "' must be a constant, signal or file of mode in "
+                                      "(IEEE 1076-2008 4.2.2.1).");
+            }
+            const FormalDecl::Class cls = formalClass(formal);
+            NamedObject object;
+            object.cls = cls == FormalDecl::SIGNAL     ? NamedObject::SIGNAL
+                         : cls == FormalDecl::VARIABLE ? NamedObject::VARIABLE
+                                                       : NamedObject::CONSTANT;
+            object.formal = true;
+            object.mode = formal.mode;
+            object.depth = m_regions.size() - 1;
+            for (const auto& name : formal.names) declare(name.first, object);
+        }
+        declareTypes(subp.types);
+        declareDecls(subp.decls);
+        declareAliases(subp.aliases);
+        checkBodies(subp.subprograms, nullptr);
+        subprograms(subp.subprograms);
+        statements(subp.body);
+        pop();
+        m_subp = outerp;
+        m_pureDepth = outerPure;
+    }
+
+    void process(const vhdlnative::Process& proc) {
+        push();
+        m_inProcess = true;
+        declareTypes(proc.types);
+        declareDecls(proc.decls);
+        declareAliases(proc.aliases);
+        checkBodies(proc.subprograms, nullptr);
+        subprograms(proc.subprograms);
+        statements(proc.body);
+        m_inProcess = false;
+        pop();
+    }
+    void concurrents(const std::vector<std::unique_ptr<Concurrent>>& stmts) {
+        for (const std::unique_ptr<Concurrent>& stmtp : stmts) {
+            if (stmtp) concurrent(*stmtp);
+        }
+    }
+    void concurrent(const Concurrent& stmt) {
+        switch (stmt.kind) {
+        case Concurrent::PROCESS: process(*stmt.process); return;
+        case Concurrent::CALL: call(*stmt.value, true); return;
+        case Concurrent::ASSIGN:
+        case Concurrent::COND_ASSIGN:
+        case Concurrent::SEL_ASSIGN: target(*stmt.target, NamedObject::SIGNAL, false); return;
+        case Concurrent::GEN_FOR:
+        case Concurrent::BLOCK:
+            push();
+            if (stmt.kind == Concurrent::GEN_FOR) { declare(stmt.loopVar, NamedObject::CONSTANT); }
+            declareGenerics(stmt.generics);
+            declarePorts(stmt.ports);
+            declareTypes(stmt.types);
+            declareDecls(stmt.decls);
+            declareAliases(stmt.aliases);
+            checkBodies(stmt.subprograms, nullptr);
+            subprograms(stmt.subprograms);
+            concurrents(stmt.body);
+            pop();
+            return;
+        case Concurrent::GEN_IF:
+            for (const vhdlnative::GenBranch& branch : stmt.branches) {
+                push();
+                declareTypes(branch.types);
+                declareDecls(branch.decls);
+                checkBodies(branch.subprograms, nullptr);
+                subprograms(branch.subprograms);
+                concurrents(branch.stmts);
+                pop();
+            }
+            return;
+        default: return;
+        }
+    }
+
+    void entityRegion(const vhdlnative::EntityUnit& entity) {
+        push();
+        declareGenerics(entity.generics);
+        declarePorts(entity.ports);
+        declareTypes(entity.types);
+        declareDecls(entity.decls);
+        declareSubprograms(entity.subprograms);
+    }
+
+public:
+    void check(const vhdlnative::DesignLibrary& library) {
+        push();  // Region 0: nothing, so that no function has depth 0
+        std::map<std::string, const vhdlnative::PackageUnit*> specs;
+        for (const vhdlnative::PackageUnit& pkg : library.packages) {
+            if (!pkg.isBody) specs.emplace(pkg.name, &pkg);
+            for (const SubprogramDecl& subp : pkg.subprograms) {
+                m_packageSubps.emplace(subp.name, &subp);
+            }
+        }
+        for (const vhdlnative::PackageUnit& pkg : library.packages) {
+            const auto it = specs.find(pkg.name);
+            const vhdlnative::PackageUnit* const specp
+                = pkg.isBody && it != specs.end() ? it->second : nullptr;
+            push();
+            if (specp) {
+                checkBodies(specp->subprograms, &pkg.subprograms);
+                declareGenerics(specp->generics);
+                declareTypes(specp->types);
+                declareDecls(specp->decls);
+                declareAliases(specp->aliases);
+            }
+            declareGenerics(pkg.generics);
+            declareTypes(pkg.types);
+            declareDecls(pkg.decls);
+            declareAliases(pkg.aliases);
+            subprograms(pkg.subprograms);
+            pop();
+        }
+        // The body of a subprogram that an entity declares may be in its architecture
+        std::map<std::string, const vhdlnative::EntityUnit*> entities;
+        for (const vhdlnative::EntityUnit& entity : library.entities) {
+            entities.emplace(entity.name, &entity);
+            entityRegion(entity);
+            for (const SubprogramDecl& subp : entity.subprograms) subprogram(subp);
+            concurrents(entity.stmts);
+            pop();
+        }
+        for (const vhdlnative::Architecture& arch : library.archs) {
+            const auto it = entities.find(arch.entityName);
+            if (it != entities.end()) entityRegion(*it->second);
+            push();
+            declareTypes(arch.types);
+            declareDecls(arch.decls);
+            declareAliases(arch.aliases);
+            checkBodies(arch.subprograms, nullptr);
+            subprograms(arch.subprograms);
+            concurrents(arch.stmts);
+            pop();
+            if (it != entities.end()) pop();
+        }
+        pop();
+    }
+};
+
+//######################################################################
+// Names, checked on the events of the parser as they cover code that is never elaborated
 
 //! Checks that each name is declared, before its use and once in its declarative region
 //! (IEEE 1076-2008 12.3). A name that may be visible in a way not modelled here is accepted.
@@ -1278,7 +1906,8 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     // A parse error may have dropped design units, so elaboration would report spurious
     // missing-architecture and unknown-entity errors on top of the real diagnostic
     if (V3Error::errorCount() != errorsBefore) return;
-    checkLibrary(ctx.library);
+    RuleChecker{}.check(ctx.library);
+    if (V3Error::errorCount() != errorsBefore) return;
     expandContexts(ctx.library);
 
     ctx.archByEntity = resolveArchitectures(ctx.library);

@@ -1,0 +1,16 @@
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:12:12: VHDL: the body of subprogram 'conf' does not conform to its declaration (IEEE 1076-2008 4.10).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:26:5: VHDL: return in a function needs a value (IEEE 1076-2008 10.13).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:30:5: VHDL: return in a procedure cannot have a value (IEEE 1076-2008 10.13).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:34:5: VHDL: a function cannot have a wait statement (IEEE 1076-2008 10.2).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:43:5: VHDL: a function calls procedure 'sleeper', which has a wait statement (IEEE 1076-2008 10.2).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:46:22: VHDL: a parameter of pure function 'out_param' must be a constant, signal or file of mode in (IEEE 1076-2008 4.2.2.1).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:50:22: VHDL: a parameter of pure function 'var_param' must be a constant, signal or file of mode in (IEEE 1076-2008 4.2.2.1).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:64:10: VHDL: signal parameter 'x' of mode out cannot be read (IEEE 1076-2008 6.5.2).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:65:12: VHDL: signal parameter 'x' of mode out cannot be read (IEEE 1076-2008 6.5.2).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:68:12: VHDL: the actual of a signal parameter of 'want_sig' is not a signal (IEEE 1076-2008 4.2.2.1).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:72:14: VHDL: the actual of a variable parameter of 'want_var' is not a variable (IEEE 1076-2008 4.2.2.1).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:73:14: VHDL: the actual of a signal parameter of 'want_sig' is not a static name (IEEE 1076-2008 4.2.2.3).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:74:14: VHDL: the actual of a signal parameter of 'want_sig' is not a static name (IEEE 1076-2008 4.2.2.3).
+%Error: t/t_vhdl_subprogram_rules_bad.vhdl:75:5: VHDL: return outside a subprogram (IEEE 1076-2008 10.13).
+%Error: Exiting due to

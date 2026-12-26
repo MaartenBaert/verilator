@@ -1,0 +1,17 @@
+%Error: t/t_vhdl_assign_operator_bad.vhdl:21:5: VHDL: target 'sig' of a variable assignment is not a variable (IEEE 1076-2008 10.6.2.1).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_assign_operator_bad.vhdl:22:5: VHDL: target 'var' of a signal assignment is not a signal (IEEE 1076-2008 10.5.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:23:5: VHDL: cannot assign to 'val', an in parameter (IEEE 1076-2008 10.6.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:24:5: VHDL: cannot assign to 'inp', an in parameter (IEEE 1076-2008 10.5.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:27:3: VHDL: target 'sh' of a signal assignment is not a signal (IEEE 1076-2008 10.5.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:33:7: VHDL: target 'x' of a signal assignment is not a signal (IEEE 1076-2008 10.5.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:36:5: VHDL: target 's' of a variable assignment is not a variable (IEEE 1076-2008 10.6.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:37:5: VHDL: target 'r' of a variable assignment is not a variable (IEEE 1076-2008 10.6.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:38:5: VHDL: target 'v' of a variable assignment is not a variable (IEEE 1076-2008 10.6.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:39:5: VHDL: target 'v' of a variable assignment is not a variable (IEEE 1076-2008 10.6.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:40:5: VHDL: target 'low' of a variable assignment is not a variable (IEEE 1076-2008 10.6.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:41:6: VHDL: target 's' of a variable assignment is not a variable (IEEE 1076-2008 10.6.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:41:9: VHDL: target 's2' of a variable assignment is not a variable (IEEE 1076-2008 10.6.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:42:5: VHDL: target 'x' of a signal assignment is not a signal (IEEE 1076-2008 10.5.2.1).
+%Error: t/t_vhdl_assign_operator_bad.vhdl:43:5: VHDL: target 'vv' of a signal assignment is not a signal (IEEE 1076-2008 10.5.2.1).
+%Error: Exiting due to

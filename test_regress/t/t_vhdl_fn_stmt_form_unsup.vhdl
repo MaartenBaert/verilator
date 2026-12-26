@@ -19,7 +19,7 @@ end entity t;
 
 architecture rtl of t is
   signal z : bit;
-  function f(x : bit) return bit is
+  impure function f(x : bit) return bit is
   begin
     z <= x;
     return x;

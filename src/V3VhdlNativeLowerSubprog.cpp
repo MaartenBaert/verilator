@@ -3082,10 +3082,7 @@ AstNodeExpr* Lowering::evalFuncExitNext(const std::vector<StmtP>& stmts, std::si
 
 //! The value a return statement of an inlined function body gives the call
 AstNodeExpr* Lowering::evalFuncReturn(const Stmt& stmt) {
-    if (!stmt.value) {
-        unsupportedError(stmt.flp, "return without a value in a VHDL function body");
-        return nullptr;
-    }
+    UASSERT(stmt.value, "Function return without a value passed the rule checks");
     VType base;
     const VType* const contextp
         = m_funcRetp ? m_funcRetp
@@ -4598,17 +4595,11 @@ AstVar* Lowering::newResultVar(FileLine* flp, const std::string& name, const VTy
 //! body also latches the flag and ends each of those loops
 AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
-    if (m_retFrames.empty()) {
-        unsupportedError(flp, "return outside a subprogram body");
-        return nullptr;
-    }
+    UASSERT(!m_retFrames.empty(), "Return outside a subprogram passed the rule checks");
     const std::size_t frameIndex = m_retFrames.size() - 1;
     AstNodeStmt* headp = nullptr;
     if (m_retFrames[frameIndex].function) {
-        if (!stmt.value) {
-            unsupportedError(flp, "return without a value in a function");
-            return nullptr;
-        }
+        UASSERT(stmt.value, "Function return without a value passed the rule checks");
         const VType declared = m_retFrames[frameIndex].type;
         VType base;
         const VType* const contextp
@@ -4633,9 +4624,8 @@ AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
             flp, new AstVarRef{flp, m_retFrames[frameIndex].resultp, VAccess::WRITE},
             resizeExpr(valuep, type, flp));
         headp = takePendingFor(headp);
-    } else if (stmt.value) {
-        unsupportedError(flp, "return value in a procedure body");
-        return nullptr;
+    } else {
+        UASSERT(!stmt.value, "Procedure return with a value passed the rule checks");
     }
     const std::size_t loopBase = m_retFrames[frameIndex].loopBase;
     if (m_loops.size() <= loopBase) return headp;

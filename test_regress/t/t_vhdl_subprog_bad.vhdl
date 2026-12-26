@@ -6,7 +6,7 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- Assignments to formals, reads of out formals, unknown and ambiguous subprograms.
+-- Unknown and ambiguous subprograms.
 
 entity top is
   port (x : out integer);
@@ -15,12 +15,12 @@ end entity;
 architecture rtl of top is
   procedure p (a : in integer) is
   begin
-    a := 2;
+    null;
   end procedure;
 
   procedure q (signal s : out bit; signal t : out bit) is
   begin
-    t <= s;
+    null;
   end procedure;
 
   function f return integer is

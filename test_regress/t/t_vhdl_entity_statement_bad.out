@@ -1,0 +1,5 @@
+%Error: t/t_vhdl_entity_statement_bad.vhdl:10:3: VHDL: assignment in the entity statement part.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_entity_statement_bad.vhdl:13:5: VHDL: assignment in the entity statement part.
+%Error: t/t_vhdl_entity_statement_bad.vhdl:16:3: VHDL: instance, block or generate in the entity statement part (IEEE 1076-2008 3.2.4).
+%Error: Exiting due to

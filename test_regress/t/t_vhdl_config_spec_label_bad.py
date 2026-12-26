@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Verilator: a return without a value in a function is refusedRIPTION: DESC
+# DESCRIPTION: Verilator: VHDL configuration specification of a label that does not exist
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,7 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_fn_return_novalue_unsup.vhdl'
+test.top_filename = 't/t_vhdl_config_spec_label_bad.vhdl'
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

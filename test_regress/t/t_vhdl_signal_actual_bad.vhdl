@@ -19,14 +19,6 @@ architecture rtl of t is
     return x;
   end function;
 
-  procedure show(signal x : in bit) is
-  begin
-    report bit'image(x);
-  end procedure;
 begin
   q <= pass(a and b);
-  process (a) is
-  begin
-    show('1');
-  end process;
 end architecture;
