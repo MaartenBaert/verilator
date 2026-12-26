@@ -2592,9 +2592,16 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
                 }
                 valuep = resizeExpr(valuep, elementType, flp);
             } else {
-                // An open input element contributes unknown bits
-                valuep = makeRepeatedConst(
-                    flp, vectorType(flp, portType.kwd, VSigning::NOSIGN, connection.width), 'x');
+                // An open input element keeps the port's default, unknown without one
+                AstNodeExpr* const defp = instanceDeclaredDefault(
+                    ctx.conc, ctx.entityp, portp, partType, portType, ctx.defaultError);
+                if (ctx.defaultError) return false;
+                valuep = defp ? static_cast<AstNodeExpr*>(
+                                    new AstSel{flp, defp, connection.lsb, connection.width})
+                              : makeRepeatedConst(flp,
+                                                  vectorType(flp, portType.kwd, VSigning::NOSIGN,
+                                                             connection.width),
+                                                  'x');
             }
             actualp = actualp ? static_cast<AstNodeExpr*>(new AstConcat{flp, actualp, valuep})
                               : valuep;

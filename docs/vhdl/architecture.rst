@@ -97,6 +97,8 @@ surface during elaboration.
 The parser also carries the checks that need the source form rather than a
 lowered value:
 
+- block, generate and instance statements have a label, and a name after ``end`` repeats
+  the one at the start;
 - the lexer checks the basic identifier spelling of IEEE 1076-2008 15.4.2
   (leading, trailing and doubled underscores), and a declared name may not be a
   reserved word (15.10). A reserved word that the grammar itself uses -- an
@@ -112,10 +114,14 @@ lowered value:
   name); the element designator is its own sensitivity item, so the process
   runs on that element's events and not on another element's (11.3).
 
-``checkLibrary`` then walks the parsed units, as a subprogram that is never called is not
-lowered: each subprogram declaration needs a body (4.3), the target of a signal assignment
-in a subprogram is not a formal of another class (10.5.2.1), and a procedure outside a
-process assigns only signal formals, its own or a parent's (10.5.2.2).
+``RuleChecker`` then walks the parsed units, as a subprogram that is never called is not
+lowered. It keeps the declarative regions, so that a name is known to be a signal, a
+variable, a constant or a subprogram, and checks what depends on that: the assignment
+operator (10.5.2.1, 10.6.2.1), the classes of actuals (4.2.2), pure functions and ``return``
+(4.3, 10.13), declarations against bodies (4.3, 4.10), that a procedure outside a process
+assigns only signal formals (10.5.2.2), and in subprograms duplicate case choices. A name
+declared in another package, and a predefined subprogram, is accepted. Elaboration does not
+run if it reports an error.
 
 The parser also records the declarations, the uses of names and the bounds of the declarative
 regions as a list of ``ScopeEvent`` for each design unit, since the syntax tree keeps neither
