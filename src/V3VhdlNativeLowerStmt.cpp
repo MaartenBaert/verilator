@@ -3632,12 +3632,10 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         // The value as written: the decimal of an integer, the literal of a Boolean,
         // enumeration, logic or character value, IEEE 1076-2008 16.2.2
         if (type.kind == VType::INT) {
-            // A time images in the resolution unit, which it names (IEEE 1076-2008 5.7)
-            const bool isTime = spec.mark == "time";
-            VType intT = isTime ? timeType(expr.flp) : intType(expr.flp);
-            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &intT);
+            const VType valueType = type.isPhysical() ? type : intType(expr.flp);
+            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &valueType);
             if (!valuep) break;
-            fmt += isTime ? "%0d fs" : "%0d";
+            fmt += "%0d" + unitSuffix(type);
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
             return true;
         }
@@ -3703,11 +3701,11 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
             return true;
         }
-        if (!type.isInt() || type.isPhysical()) break;
-        VType intT = intType(expr.flp);
-        AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &intT);
+        if (!type.isInt()) break;
+        if (!type.isPhysical()) type = intType(expr.flp);
+        AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
         if (!valuep) break;
-        fmt += "%0d";
+        fmt += "%0d" + unitSuffix(type);
         argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
         return true;
     }
@@ -3888,6 +3886,9 @@ AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDe
         if (!countp) return nullptr;
         countp = resizeExpr(countp, type, flp);
         if (zeroIsDelta) {
+            // The delay below only runs with a nonzero time
+            flp = new FileLine{flp};
+            flp->modifyWarnOff(V3ErrorCode::ZERODLY, true);
             zerop = new AstEq{flp, countp->cloneTree(false), makeTimeConst(flp, 0)};
             zerop->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
         }

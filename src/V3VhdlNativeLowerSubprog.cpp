@@ -1170,8 +1170,8 @@ bool Lowering::formalType(const TypeSpec& spec, VType& out, const ScopeSave* sco
         out.typeName = "string";
         return true;
     }
-    if (mark == "time") {
-        out = timeType(spec.flp);
+    if (isTimeMark(mark)) {
+        out = timeType(spec.flp, mark);
         return true;
     }
     if (mark == "text" || mark == "line") {

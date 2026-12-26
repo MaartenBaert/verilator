@@ -140,7 +140,7 @@ struct VType final {
     // Scalar T'left as the model encodes it, where an object with no initializer starts
     // (IEEE 1076-2008 6.4.2.3, 6.4.2.4). A double holds every 32-bit integer exactly.
     double leftValue = 0;
-    double rightValue = 0;  // REAL: T'right
+    double rightValue = 0;  // REAL and physical: T'right
     VTypeP elemp;  // ARRAY: element type
     VTypeP indexp;  // ARRAY: index type, null for an integer; the bounds are positions in it
     int elemWidth = 1;  // ARRAY: width of one element
@@ -162,6 +162,14 @@ struct VType final {
     bool isInt() const { return kind == INT; }
     //! A physical type, which is modelled as a 64-bit count of its step unit
     bool isPhysical() const { return kind == INT && kwd == VBasicDTypeKwd::LONGINT; }
+    //! T'left of a discrete or physical type; one of a physical type needs 64 bits
+    int64_t leftBound() const { return isPhysical() ? toCount(leftValue) : left; }
+    int64_t rightBound() const { return isPhysical() ? toCount(rightValue) : right; }
+    static int64_t toCount(double value) {
+        // The largest count is not a double, and rounds up to one that is out of range
+        return value >= 9223372036854775807.0 ? std::numeric_limits<int64_t>::max()
+                                              : static_cast<int64_t>(value);
+    }
     bool isSigned() const { return signing == VSigning::SIGNED; }
     //! A VHDL array type, as opposed to a numeric_std unsigned/signed vector
     bool isVhdlArray() const {
@@ -238,6 +246,9 @@ struct ViewInfo final {
     }
 };
 
+//! What the image of a value adds to its digits: the primary unit of a physical type, or the
+//! resolution limit for a time (IEEE 1076-2008 5.7)
+std::string unitSuffix(const VType& type);
 //! Code of a control character named by an enumeration literal of the predefined
 //! `character` type (IEEE 1076-2008 16.3), or -1 when the lower-cased name is not one
 int controlCharacterCode(const std::string& name);

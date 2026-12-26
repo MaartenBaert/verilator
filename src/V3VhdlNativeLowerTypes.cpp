@@ -314,19 +314,19 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
         return true;
     }
     if (attribute == "left") {
-        value = typep->left;
+        value = typep->leftBound();
         return true;
     }
     if (attribute == "right") {
-        value = typep->right;
+        value = typep->rightBound();
         return true;
     }
     if (attribute == "low") {
-        value = std::min(typep->left, typep->right);
+        value = std::min(typep->leftBound(), typep->rightBound());
         return true;
     }
     if (attribute == "high") {
-        value = std::max(typep->left, typep->right);
+        value = std::max(typep->leftBound(), typep->rightBound());
         return true;
     }
     if (expr.args.size() != 1) return false;
@@ -353,8 +353,8 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     // Neighbouring value in the type's order; an enumeration ascends, an integer type
     // follows its declared direction (IEEE 1076-2008 16.2.2)
     const bool ascending = typep->ascending;
-    const int64_t low = std::min(typep->left, typep->right);
-    const int64_t high = std::max(typep->left, typep->right);
+    const int64_t low = std::min(typep->leftBound(), typep->rightBound());
+    const int64_t high = std::max(typep->leftBound(), typep->rightBound());
     const bool up = attribute == "succ" || (attribute == "rightof" && ascending)
                     || (attribute == "leftof" && !ascending);
     const int64_t next = up ? position + 1 : position - 1;
@@ -1230,37 +1230,23 @@ bool Lowering::readsObject(const Expr& expr) const {
 //! variable with no data type. An object whose type stayed unconstrained (null data type) is
 //! rejected too; ports defer their width to a binding, so they opt out.
 bool Lowering::rejectUnmodelledObject(const VType& type, FileLine* flp, bool allowUnconstrained) {
-    // A physical value is a count of its step unit only while elaborating: the subset
-    // has no run-time physical object (5.14)
-    if (type.kind == VType::INT && type.kwd == VBasicDTypeKwd::LONGINT) {
-        unsupportedError(flp, "physical value at run time");
-        return true;
-    }
     if (!allowUnconstrained && !type.dtp) {
         unsupportedError(flp, "object of an unconstrained array type");
         return true;
     }
-    // An array or record whose element or member is physical has the same missing
-    // run-time model, but the checks above see only the object's own type.
-    // Walk the element and member types so a later conversion or comparison cannot
-    // dereference the element's null dtype.
+    // V3 has no packed real, so an object with a real element holds its bits
     static constexpr int MAX_NESTING = 32;
-    const auto rejectNested = [&](const VType& nested, const auto& self, int depth) -> bool {
+    const std::function<bool(const VType&, int)> hasReal = [&](const VType& nested, int depth) {
         if (depth > MAX_NESTING) v3fatalSrc("VHDL type nesting exceeds the supported depth");
-        if (nested.kind == VType::REAL && depth > 0) m_designp->realElements = true;
-        if (nested.kind == VType::INT && nested.kwd == VBasicDTypeKwd::LONGINT) {
-            unsupportedError(flp, "physical object at run time");
-            return true;
-        }
-        if (nested.isVector() && nested.elemp) return self(*nested.elemp, self, depth + 1);
-        if (nested.kind == VType::RECORD) {
-            for (const VField& field : nested.fields.data()) {
-                if (field.type && self(*field.type, self, depth + 1)) return true;
-            }
-        }
-        return false;
+        if (nested.kind == VType::REAL) return depth > 0;
+        if (nested.isVector() && nested.elemp) return hasReal(*nested.elemp, depth + 1);
+        const std::vector<VField>& fields = nested.fields.data();
+        return std::any_of(fields.begin(), fields.end(), [&](const VField& field) {
+            return field.type && hasReal(*field.type, depth + 1);
+        });
     };
-    return rejectNested(type, rejectNested, 0);
+    if (hasReal(type, 0)) m_designp->realElements = true;
+    return false;
 }
 
 //! How many of a type's scalars start at a value other than 0
@@ -1307,6 +1293,10 @@ static void fillDefault(V3Number& num, int lsb, const VType& type) {
         }
     } else if (type.kind == VType::REAL) {
         num.opSelInto(realBits(num.fileline(), type.leftValue), lsb, type.width);
+    } else if (type.isPhysical()) {
+        V3Number value{num.fileline(), type.width, 0u};
+        value.setQuad(static_cast<uint64_t>(type.leftBound()));
+        num.opSelInto(value, lsb, type.width);
     } else {
         const V3Number value{num.fileline(), type.width,
                              static_cast<uint32_t>(static_cast<int32_t>(type.leftValue))};
@@ -1587,6 +1577,8 @@ void Lowering::registerType(const TypeDecl& decl) {
         // type is a plain 64-bit integer and only the literals carry the units
         type = timeType(flp);
         addPhysicalUnits(decl, *m_designp);
+        if (!applyRange(decl.base, type)) return;
+        type.literals.assign({decl.units.front().name});  // The unit of its 'image
         break;
     case TypeDecl::ENUM: registerEnumType(flp, decl, type); break;
     case TypeDecl::ARRAY:
@@ -2368,6 +2360,7 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         type.ascending = ascending;
         if (type.kind == VType::INT || type.kind == VType::ENUM) {
             type.leftValue = static_cast<double>(left);
+            type.rightValue = static_cast<double>(right);
         }
         if (type.kind == VType::INT) {
             type.intLow = static_cast<int>(std::min(left, right));
@@ -2411,6 +2404,7 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
             type.intLow = it->second.intLow;
             type.intHigh = it->second.intHigh;
             type.leftValue = it->second.leftValue;
+            type.rightValue = it->second.rightValue;
         } else if (type.isVector()) {
             if (!arrayWidthFits(flp, type)) return false;
             type.width = type.elemWidth * type.length();
@@ -2837,7 +2831,7 @@ bool Lowering::predefinedArrayType(FileLine* flp, const std::string& mark, VType
         elem.dtp = findBasic(flp, VBasicDTypeKwd::BIT);
         elem.typeName = "boolean";
     } else if (mark == "time_vector") {
-        elem = timeType(flp);
+        predefinedIntegerType(flp, "time", elem);
     } else if (mark == "integer_vector" || mark == "natural_vector" || mark == "positive_vector") {
         // The mark is the element's with a "_vector" suffix
         predefinedIntegerType(flp, mark.substr(0, mark.rfind('_')), elem);
@@ -2913,9 +2907,9 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         out = severityType(flp);
         return true;
     }
-    if (mark == "time") {
-        out = timeType(flp);
-        return true;
+    if (isTimeMark(mark)) {
+        out = timeType(flp, mark);
+        return applyRange(spec, out);
     }
     if (mark == "real") {
         // A double: a real constant folds at elaboration, and a real variable or signal is

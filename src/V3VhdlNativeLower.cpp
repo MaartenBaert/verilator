@@ -94,6 +94,11 @@ bool arrayBaseTypesRelated(const std::string& a, const std::string& b) {
     return baseTypesRelated(canonical(a), canonical(b));
 }
 
+std::string unitSuffix(const VType& type) {
+    if (!type.isPhysical()) return "";
+    return " " + (type.literals.empty() ? std::string{"fs"} : type.literals[0]);
+}
+
 //! Whether an integer expression is built only from literals and static scalar attributes,
 //! so evaluating it cannot depend on a folded constant this pass has not completed
 bool literalIntegerExpr(const Expr& expr) {
@@ -115,7 +120,7 @@ bool literalIntegerExpr(const Expr& expr) {
 //! array of a character type (IEEE 1076-2008 10.9)
 bool discreteSelectorType(const VType& type) {
     if (type.kind == VType::LOGIC || type.kind == VType::BIT || type.kind == VType::BOOLEAN
-        || type.kind == VType::INT || type.kind == VType::ENUM) {
+        || (type.kind == VType::INT && !type.isPhysical()) || type.kind == VType::ENUM) {
         return true;
     }
     if (type.kind == VType::VECTOR) return true;

@@ -434,8 +434,9 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
             ltZerop = new AstLtD{flp, operandp->cloneTree(false), zerop};
             negp = new AstNegateD{flp, operandp->cloneTree(false)};
         } else {
-            AstNodeExpr* zerop = type.isInt() ? static_cast<AstNodeExpr*>(makeIntConst(flp, 0))
-                                              : makeVectorConst(flp, type, 0);
+            AstNodeExpr* zerop = type.isPhysical() ? makeTimeConst(flp, 0)
+                                 : type.isInt()    ? makeIntConst(flp, 0)
+                                                   : makeVectorConst(flp, type, 0);
             AstNodeExpr* valuep = operandp->cloneTree(false);
             if (signedLogic) {
                 // The width pass only keeps a signed comparison when its operands are signed
@@ -2453,6 +2454,18 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
         AstPowD* const powp = new AstPowD{flp, lp, exponentp};
         powp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
         return powp;
+    }
+    const bool physical = ops.lt.isPhysical() || ops.rt.isPhysical();
+    if (physical && (op == "*" || op == "/")) {
+        // T'val(integer(real(T'pos(t)) * r)), IEEE 1076-2008 9.2.7
+        AstNodeExpr*& countp = ops.lt.isPhysical() ? lp : rp;
+        countp = new AstIToRD{flp, countp};
+        countp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
+        AstNodeExpr* const realp = op == "*" ? static_cast<AstNodeExpr*>(new AstMulD{flp, lp, rp})
+                                             : new AstDivD{flp, lp, rp};
+        AstNodeExpr* const resultp = new AstRToIRoundS{flp, realp};
+        resultp->dtypep(timeType(flp).dtp);
+        return resultp;
     }
     if (ops.lt.kind != VType::REAL || ops.rt.kind != VType::REAL) {
         unsupportedError(flp, "operator '" + op + "' on a real and a non-real value");
@@ -4814,7 +4827,9 @@ AstNodeExpr* Lowering::lowerAttrWithArgs(FileLine* flp, const Expr& expr,
     // An attribute of a type mark with an argument folds statically, so a value path can
     // use the same answer a constant gets
     int64_t folded = 0;
-    if (evalInt(expr, folded)) return makeIntConst(flp, folded);
+    if (evalInt(expr, folded)) {
+        return type.isPhysical() ? makeTimeConst(flp, folded) : makeIntConst(flp, folded);
+    }
     // The value as written: the decimal of an integer, the literal of a Boolean or
     // enumeration value, IEEE 1076-2008 16.2.2
     if (attribute == "image" && expr.args[0]) {
@@ -4830,8 +4845,7 @@ AstNodeExpr* Lowering::lowerAttrWithArgs(FileLine* flp, const Expr& expr,
                 && static_cast<size_t>(folded) < type.literals.size()) {
                 text = type.literals[static_cast<size_t>(folded)];
             } else {
-                text = std::to_string(folded);
-                if (expr.a->text == "time") text += " fs";
+                text = std::to_string(folded) + unitSuffix(type);
             }
         }
         foldedAll = foldedAll || (type.kind == VType::REAL && staticRealText(expr, text));
@@ -4844,7 +4858,9 @@ AstNodeExpr* Lowering::lowerAttrWithArgs(FileLine* flp, const Expr& expr,
         && (attribute == "pos" || attribute == "val")) {
         AstNodeExpr* const argp = lowerExpr(*expr.args[0], &type);
         if (!argp) return nullptr;
-        return resizeExpr(argp, attribute == "pos" ? intType(flp) : type, flp);
+        // The position of a physical value is a universal integer, which may need 64 bits
+        return resizeExpr(argp, attribute == "pos" && !type.isPhysical() ? intType(flp) : type,
+                          flp);
     }
     if (expr.args.size() == 1 && stepAttr && type.kind == VType::INT && type.width == 32) {
         AstNodeExpr* argp = lowerExpr(*expr.args[0], &type);
@@ -4882,13 +4898,13 @@ AstNodeExpr* Lowering::lowerRangeAttr(FileLine* flp, const std::string& attribut
                                       const VType& type) {
     int64_t value = 0;
     if (attribute == "low") {
-        value = std::min(type.left, type.right);
+        value = std::min(type.leftBound(), type.rightBound());
     } else if (attribute == "high") {
-        value = std::max(type.left, type.right);
+        value = std::max(type.leftBound(), type.rightBound());
     } else if (attribute == "left") {
-        value = type.left;
+        value = type.leftBound();
     } else if (attribute == "right") {
-        value = type.right;
+        value = type.rightBound();
     } else if (attribute == "length") {
         if (!type.isVector()) {
             flp->v3error("VHDL: 'length is only defined for an array type.");
@@ -4901,6 +4917,7 @@ AstNodeExpr* Lowering::lowerRangeAttr(FileLine* flp, const std::string& attribut
         unsupportedError(flp, "attribute '" + attribute + "'");
         return nullptr;
     }
+    if (type.isPhysical()) return makeTimeConst(flp, value);
     return makeIntConst(flp, value);
 }
 

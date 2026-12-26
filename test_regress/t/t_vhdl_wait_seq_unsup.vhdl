@@ -22,7 +22,6 @@ begin
   begin
     wait for 1 ns;
     wait until c = '1';
-    wait on c;
     y <= '1';
   end process;
 end;

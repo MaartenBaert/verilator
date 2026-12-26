@@ -115,7 +115,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, argp);
         return true;
     };
-    if (type.kind == VType::INT) return take('d', valuep);
+    if (type.kind == VType::INT && !type.isPhysical()) return take('d', valuep);
     // %c ignores a width
     if (type.typeName == "character" && type.width == 8) {
         return take(field > 0 ? 's' : 'c', valuep);

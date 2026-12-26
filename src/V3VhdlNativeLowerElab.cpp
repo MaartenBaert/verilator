@@ -1465,7 +1465,8 @@ bool isBuiltinGenericMark(const std::string& mark) {
     static const char* const marks[]
         = {"integer",   "natural",    "positive",         "boolean",           "bit",
            "std_logic", "std_ulogic", "std_logic_vector", "std_ulogic_vector", "bit_vector",
-           "unsigned",  "signed",     "u_unsigned",       "u_signed"};
+           "unsigned",  "signed",     "u_unsigned",       "u_signed",          "time",
+           "delay_length"};
     for (const char* const candidate : marks) {
         if (mark == candidate) return true;
     }

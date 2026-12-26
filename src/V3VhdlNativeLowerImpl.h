@@ -810,7 +810,15 @@ class Lowering final {
     static bool isPredefinedIntegerMark(const std::string& mark) {
         return mark == "integer" || mark == "natural" || mark == "positive";
     }
+    //! `time', or its subtype of the values that are not negative (IEEE 1076-2008 5.2.4.2)
+    static bool isTimeMark(const std::string& mark) {
+        return mark == "time" || mark == "delay_length";
+    }
     bool predefinedIntegerType(FileLine* flp, const std::string& mark, VType& out) const {
+        if (isTimeMark(mark)) {
+            out = timeType(flp, mark);
+            return true;
+        }
         if (!isPredefinedIntegerMark(mark)) return false;
         out = intType(flp);
         out.left = mark == "integer" ? -0x80000000 : (mark == "natural" ? 0 : 1);
@@ -819,15 +827,19 @@ class Lowering final {
         out.ascending = true;
         return true;
     }
-    VType timeType(FileLine* flp) const {
-        // A physical type has no modelled delay here, so it is a 64-bit count of the step
-        // unit (femtoseconds for 'time'); 64 bits are needed for values like 2 sec = 2e15 fs
+    VType timeType(FileLine* flp, const std::string& mark = "time") const {
+        // A physical value is a 64-bit count of the step unit (femtoseconds for 'time'); 64
+        // bits are needed for values like 2 sec = 2e15 fs
         VType type;
         type.kind = VType::INT;
         type.width = 64;
         type.kwd = VBasicDTypeKwd::LONGINT;
         type.dtp = findBasic(flp, VBasicDTypeKwd::LONGINT);
         type.typeName = "time";
+        type.leftValue = mark == "time" ? static_cast<double>(std::numeric_limits<int64_t>::min())
+                                        : 0;
+        type.rightValue = static_cast<double>(std::numeric_limits<int64_t>::max());
+        type.ascending = true;
         return type;
     }
     VType logicType(FileLine* flp) const {
@@ -1793,7 +1805,7 @@ class Lowering final {
                || name == "unsigned" || name == "signed" || name == "u_unsigned"
                || name == "u_signed" || name == "to_integer" || name == "to_unsigned"
                || name == "to_signed" || name == "integer" || name == "natural"
-               || name == "positive" || name == "time";
+               || name == "positive" || isTimeMark(name);
     }
 
     bool isPaddedString(const AstNodeExpr* valuep) const;
