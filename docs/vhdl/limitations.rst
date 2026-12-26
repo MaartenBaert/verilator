@@ -573,8 +573,6 @@ Known limitations
 - ``rising_edge`` and ``falling_edge`` of an alias of part of a signal are refused.
 - A function that opens a file cannot be folded into a constant: the file is opened at
   elaboration, and one that the design only writes at run time does not exist yet.
-- A concurrent ``x <= x;`` beside another driver of ``x`` is refused by ``V3Const``, which
-  reports a wire that drives itself. Alone it is left out.
 - A process with a sensitivity list becomes a combinational block when it provably
   behaves like one (see :doc:`architecture`): 8000 ``process(all)`` bodies then verilate
   in about 1 s, and one that reads a memory of 16K words simulates as fast as SystemVerilog.
@@ -587,7 +585,30 @@ Known limitations
   reads and drives, and an output that depends on an input port of the top and is read by
   a clocked process, unless :vlopt:`--vhdl-comb-inputs` is given. ``--stats`` counts the
   processes made combinational.
+- The default value of an input port of the top entity is not applied: the port is 0 until the C++
+  code around the model writes it.
 - Large memories and some whole-core elaborations can exhaust memory.
+
+Outside the frontend
+--------------------
+
+These need a change in a pass behind the frontend, or in the runtime. The frontend refuses the
+construct, or the model differs as said.
+
+- The value model has two states, so there is no ``'X'`` from two drivers, no ``'U'`` before the
+  first assignment, and only output enables in ``V3Tristate`` (see `Value model`_).
+- The scheduler settles combinational logic without a delta of its own, applies a ``force`` or a
+  ``release`` at once, and has no region for ``postponed`` (see `Signals, variables and
+  scheduling`_).
+- A continuous assignment, a port or an instance reports only a new value to an event control, not
+  the transaction that made it, so ``'transaction``, ``'active``, ``'quiet`` and ``'last_active``
+  are refused for a signal that one of them drives.
+- ``V3Width`` takes no net of type ``real``, so an ``inout`` port of that type is refused.
+- ``CONTASSINIT`` refuses a conditional ``'H'`` or ``'L'`` beside a process that waits.
+- A concurrent ``x <= x;`` beside another driver of ``x`` is refused by ``V3Const``, which
+  reports a wire that drives itself. Alone it is left out.
+- ``V3Delayed`` is quadratic in initial blocks that hold nonblocking assignments, which many
+  processes with latches produce.
 - Verilation time also grows with the square of the number of arms in one
   ``case`` statement, or of ``elsif`` alternatives in one chain, in ``V3Const``
   and ``V3Case``. SystemVerilog shows the same growth with the same shapes.

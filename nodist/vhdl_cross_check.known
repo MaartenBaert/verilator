@@ -35,3 +35,10 @@ RUN_DIVERGE :: ^nvc/record31 :: Two drivers of different values give 'X', here '
 RUN_DIVERGE :: ^ghdl/issue1224 .*ref='2d \[0,0\]: 'u'' :: 'U' prints as 'X'
 RUN_DIVERGE :: ^nvc/issue1272 :: It reads a concurrently driven signal at time zero, as documented
 RUN_DIVERGE :: ^nvc/ename1 :: It counts the delta cycles of combinational logic, as documented
+RUN_DIVERGE :: ^nvc/(issue1062|driver20|implicit3|issue960) :: It counts the delta cycles of combinational logic, as documented
+RUN_DIVERGE :: ^nvc/implicit[26] .*ref=''1'' ours=''0'' :: The initial value of 'transaction is not defined (IEEE 1076-2008 14.7.5.2)
+RUN_DIVERGE :: ^nvc/(wait12|wait18|wait30) :: A postponed process runs with the others, as documented
+RUN_DIVERGE :: ^nvc/wait22 .*ref='<end>' ours='clock tick' :: A clock edge in the time step that stops the run still runs its processes
+RUN_DIVERGE :: ^nvc/issue430 :: It compares with 'U', which a two-state model cannot hold
+RUN_DIVERGE :: ^nvc/vests3 .*wrong initialization :: The defaults of the input ports of the top are not applied, as documented
+RUN_DIVERGE :: ^ghdl/issue3001 :: Its reports have several lines, which this script does not match in our output
