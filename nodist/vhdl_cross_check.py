@@ -40,6 +40,7 @@ Examples:
 """
 
 import argparse
+import copy
 import concurrent.futures
 import fnmatch
 import hashlib
@@ -60,6 +61,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SEVERITY = ['CRASH', 'ACCEPTS_ILLEGAL', 'REJECTS_LEGAL', 'RUN_DIVERGE', 'UNSUP', 'REF_DISAGREE',
             'TIMEOUT', 'KNOWN', 'SKIP', 'MATCH']
 MEM_LIMIT = 6 * 1024**3  # per Verilator process, so a runaway fails one case
+OLD_STDS = ('1993', '2000', '2002')  # The frontend reads every file as VHDL-2008
 CACHE_FORMAT = 3  # bump when what a stage runs or records changes
 OUTPUT_LIMIT = 64 * 1024**2  # per command; a simulation that prints without end counts as timed out
 STD_GHDL = {'1993': '93c', '2000': '00', '2002': '02', '2008': '08', '2019': '19'}
@@ -707,6 +709,18 @@ def cached(tools, store, name, case, parts, compute):
     return value
 
 
+def only_old_legal(case, tools, work, store, refs):
+    """Whether a reference refuses as VHDL-2008 what it accepts in the case's older standard."""
+    newer = copy.copy(case)
+    newer.std = '2008'
+    for tool, old in zip(('ghdl', 'nvc'), refs):
+        new = cached(tools, store, tool + '_an08', newer, [tool],
+                     lambda tool=tool: ref_analysis(tool, newer, work / (tool + '08'), tools))
+        if any(o[0] == 'ok' and n[0] == 'error' for o, n in zip(old, new)):
+            return True
+    return False
+
+
 def do_case(case, tools, known):
     work = tools.args.work_dir / case.corpus / case.name
     store = tools.args.cache_dir
@@ -719,6 +733,9 @@ def do_case(case, tools, known):
     ours = cached(tools, store, 'ours_an', case, ['ours'],
                   lambda: ours_analysis(case, work / 'ours', tools, ref_g))
     bucket, msg = classify_analysis(case, ref_g, ref_n, ours)
+    if bucket == 'REJECTS_LEGAL' and case.std in OLD_STDS:
+        if only_old_legal(case, tools, work, store, [ref_g, ref_n]):
+            bucket, msg = 'SKIP', 'legal only before VHDL-2008: ' + msg
     ran = ''
     all_ok = all(v[0] == 'ok' for v in ref_g) and all(v[0] == 'ok' for v in ref_n) and all(
         v[0] == 'ok' for v in ours)

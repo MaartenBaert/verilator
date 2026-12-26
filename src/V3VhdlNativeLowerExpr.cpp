@@ -2265,7 +2265,9 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     // std_logic_vector needs one of the packages that declare them
     if (lt.kwd == VBasicDTypeKwd::LOGIC && lt.signing == VSigning::NOSIGN
         && !usesStd("std_logic_arith") && !usesStd("std_logic_signed")
-        && !isUnsignedLogicVector(lt)) {
+        && !isUnsignedLogicVector(lt)
+        // `use ieee.std_logic_unsigned."-"` alone declares that operator
+        && !usesStd(("std_logic_unsigned." + op).c_str())) {
         flp->v3error("VHDL: arithmetic on std_logic_vector needs a package that defines it "
                      "(IEEE 1076-2008 9.2.5).");
         lp->deleteTree();
@@ -4427,7 +4429,10 @@ AstNodeExpr* Lowering::lowerEnumAttr(FileLine* flp, const Expr& expr, const std:
     };
     if (attribute == "left" || attribute == "low") return enumConst(0);
     if (attribute == "right" || attribute == "high") return enumConst(count - 1);
-    if (attribute == "length") return makeIntConst(flp, count);
+    if (attribute == "length") {
+        flp->v3error("VHDL: 'length is only defined for an array type (IEEE 1076-2008 16.2.3).");
+        return nullptr;
+    }
     // The remaining enumeration attributes are functions of one value. An enumeration
     // ascends, so 'rightof and 'leftof are its 'succ and 'pred.
     const std::string step = attribute == "rightof"  ? "succ"

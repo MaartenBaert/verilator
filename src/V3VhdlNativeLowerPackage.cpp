@@ -374,6 +374,12 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
                 if (a.formal == items[k].folded) assocp = &a;
         }
         if (!assocp) {
+            if (gen.isSubprogram) {  // Its `is <>` or named default is not modelled
+                unsupportedError(inst.flp, "subprogram generic '" + items[k].folded
+                                               + "' left to its default");
+                freeBindings(bindings);
+                return;
+            }
             if (!gen.init) {
                 inst.flp->v3error("VHDL: package generic '" + items[k].folded + "' of '"
                                   + inst.baseName + "' is not bound in instance '" + inst.spelling

@@ -138,9 +138,9 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
 }
 
 bool Lowering::isTextioProcedure(const std::string& name) {
-    static const std::set<std::string> names{
-        "deallocate", "file_close", "file_open", "hread", "hwrite",    "owrite",
-        "read",       "readline",   "swrite",    "tee",   "write",     "writeline"};
+    static const std::set<std::string> names{"deallocate", "file_close", "file_open", "hread",
+                                             "hwrite",     "owrite",     "read",      "readline",
+                                             "swrite",     "tee",        "write",     "writeline"};
     return names.count(name) != 0;
 }
 
@@ -155,8 +155,8 @@ AstVar* Lowering::textioVar(FileLine* flp, const char* role, AstNodeDType* dtp) 
 //! The variable a name of a `line` or a `text` file denotes, or null with a diagnostic
 AstVar* Lowering::textioObject(const Expr& expr, VType::Kind kind, FileLine* flp) {
     AstVar* const varp = expr.kind == Expr::NAME ? visibleVar(expr.text) : nullptr;
-    const auto it = m_scope.find(expr.text);
-    if (!varp || it == m_scope.end() || it->second.type.kind != kind) {
+    VType type;  // Also of a formal, which only the inline binding names
+    if (!varp || !actualType(expr, type) || type.kind != kind) {
         unsupportedError(flp, std::string{"textio operation on an object that is not "}
                                   + (kind == VType::LINE ? "a line variable" : "a file"));
         return nullptr;

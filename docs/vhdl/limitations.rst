@@ -100,10 +100,14 @@ a chain of instances that keeps specializing the same entity 32 levels deep is r
 with no entity outside it needs ``--top-module``, as it has no unique top.
 
 A configuration specification in an architecture, ``for all|others|labels : comp use entity
-work.comp(arch);``, selects the architecture of a component instance. A configuration declaration
-does the same for the architecture it configures and overrides a specification. The entity must
-have the component's name, and a generic map, a port map, ``use configuration`` and ``use open``
-are refused, as are two configurations that select different architectures for one instance.
+work.comp(arch);``, selects the architecture of a component instance; a generic map, a port map,
+``use configuration`` and ``use open`` in one are refused, and the entity must have the
+component's name. A configuration declaration does the same for the architecture it configures,
+overrides a specification, and may bind another entity, give a generic map or name
+``use configuration``. Two configurations that select different architectures for one instance
+are refused, and so are a port map and ``use open``. ``--top-module`` may name a configuration:
+its entity and architecture are the top, and other configurations of that entity do not apply.
+Every other configuration of the design applies to the architecture it configures, used or not.
 
 The choices of a ``case`` statement or a selected assignment on an integer may be ranges or subtype
 names of any width, in a process, a function or a procedure: a range of a few values is expanded
@@ -333,7 +337,8 @@ an integer, a ``character``, a ``string``, a ``boolean`` (printed ``true`` or ``
 ``bit`` or ``std_logic`` (its value) or a ``bit_vector`` or ``std_logic_vector``
 (its bits). The ``justified`` and ``field`` arguments are supported for everything
 but a bit or a vector. ``writeline`` prints a line to ``output`` or to a file and
-empties it. ``swrite`` is ``write`` of a string, and ``hwrite`` and ``owrite`` append what ``to_hstring`` and ``to_ostring`` give.
+empties it, ``tee`` also prints it to ``output``, and ``deallocate`` of a line empties it.
+``justify`` is not supported. ``swrite`` is ``write`` of a string, and ``hwrite`` and ``owrite`` append what ``to_hstring`` and ``to_ostring`` give.
 
 ``file f : text open read_mode is "name";``, ``file_open(f, "name", mode)`` with
 ``read_mode``, ``write_mode`` or ``append_mode``, ``file_close``, ``readline`` and
@@ -341,8 +346,8 @@ empties it. ``swrite`` is ``write`` of a string, and ``hwrite`` and ``owrite`` a
 ``read`` takes an integer, a ``bit``, a ``std_logic`` or a vector from the front of
 a line after skipping blanks, and ``hread`` a vector whose width is a multiple of
 four. A character that is not ``1`` or ``H`` reads as 0, and the ``good`` argument is
-not supported. A file declared in a package, a file passed to a
-subprogram, ``file_open`` with a status, ``read`` of a real or a string, ``oread`` and
+not supported. A file may be a subprogram parameter. A file declared in a package,
+``file_open`` with a status, ``read`` of a real or a string, ``oread`` and
 ``bwrite`` are refused. A ``std_logic`` value other than ``'0'`` and
 ``'1'`` prints as in a report message (see above).
 
@@ -481,7 +486,11 @@ Known limitations
   statement on ``std_logic`` that leaves out metavalues, a ``case?`` statement
   on a string, a choice that is not locally static or, unless the selector of a ``case`` is a
   string, not as long as the selector, and an attribute of a scalar object such as ``count'high``
-  (legal only since VHDL-2019). A slice against the direction of its array
+  (legal only since VHDL-2019). Of the choices only a generic written in one is known not to be
+  locally static. Also accepted: a ``case`` in a subprogram that leaves out values its constant
+  selector does not take, an alias of a constrained subtype indication, a signal assignment in a
+  function, a component with the name of a port of its entity, and a port default with the wrong
+  number of elements. A slice against the direction of its array
   is reported for a signal or variable, but not in a subprogram, for a constant, or in an
   entity with a port or a generic whose index range is that of the actual: the direction may
   be another one there, with the slice in a branch that does not run. Code that is
@@ -496,6 +505,17 @@ Known limitations
   libmap even for a VHDL ``work`` file in a mixed run. A library clause of any name is
   accepted, and ``use lib.p.all`` finds the package ``p`` whatever library it was read into.
 - Some legal constructs are rejected as ``BLKANDNBLK`` or ``ASSIGNIN``.
+- A package of the design may not have the name of a predefined one, such as a
+  ``work.numeric_std``: the frontend looks up packages by their simple name, and reports the
+  predefined types of that name as not visible.
+- An external name whose path goes through a block label is not found: the frontend flattens
+  blocks into their module and does not map such a path, so ``V3LinkDot`` finds no scope.
+- A subprogram generic of a package that is left to its ``is <>`` or named default is refused.
+- ``rising_edge`` and ``falling_edge`` of an alias of part of a signal are refused.
+- A function that opens a file cannot be folded into a constant: the file is opened at
+  elaboration, and one that the design only writes at run time does not exist yet.
+- A concurrent ``x <= x;`` beside another driver of ``x`` is refused by ``V3Const``, which
+  reports a wire that drives itself. Alone it is left out.
 - A process with a sensitivity list becomes a combinational block when it provably
   behaves like one (see :doc:`architecture`): 8000 ``process(all)`` bodies then verilate
   in about 1 s, and one that reads a memory of 16K words simulates as fast as SystemVerilog.

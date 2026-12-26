@@ -654,6 +654,7 @@ struct ConfigBinding final {
     std::string architecture;  // Folded architecture the `use entity` clause selects, or empty
     std::string libname;  // Library named by the `use entity` clause
     std::string entity;  // Folded entity name the `use entity` clause binds
+    std::string configuration;  // Folded name after `use configuration`, or empty
     std::vector<PortAssoc> genericMap;  // `generic map (...)` of the binding indication
     FileLine* flp = nullptr;  // Source location
 };
@@ -669,6 +670,7 @@ struct ConfigurationUnit final {
     std::string archName;  // Folded architecture of that entity
     std::vector<ConfigBinding> bindings;  // Component bindings
     std::vector<std::string> usedConfigurations;  // Folded names of `use configuration`
+    std::vector<UseClause> uses;  // Its context, for the names in a generic map
 };
 
 //! A context declaration: a named bundle of library and use clauses

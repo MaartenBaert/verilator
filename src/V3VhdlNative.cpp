@@ -219,6 +219,8 @@ struct EmitContext final {
     vhdlnative::PackageTable packages;  // Elaborated packages
     vhdlnative::ModuleMap modules;  // Module of each entity, by folded name
     ArchByEntity archByEntity;  // Architecture bound to each entity
+    const vhdlnative::ConfigurationUnit* topConfigp = nullptr;  // --top-module names it
+    std::string topName;  // Folded entity of the requested top, empty when none is
     // Entities in elaboration order, instantiated entities first
     std::vector<const vhdlnative::EntityUnit*> order;
     std::set<std::string> entityNames;  // Entity names elaborated so far, to reject duplicates
@@ -325,8 +327,36 @@ void applyConfigBinding(const vhdlnative::ConfigurationUnit& config,
     }
 }
 
-//! Bind each entity to one architecture and apply the configuration bindings
-ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library) {
+//! The configuration that --top-module names, or null
+const vhdlnative::ConfigurationUnit*
+findTopConfiguration(const vhdlnative::DesignLibrary& library) {
+    const std::string name = VString::downcase(v3Global.opt.topModule());
+    for (const vhdlnative::EntityUnit& entity : library.entities) {
+        if (entity.name == name) return nullptr;
+    }
+    for (const vhdlnative::ConfigurationUnit& config : library.configurations) {
+        if (config.name == name) return &config;
+    }
+    return nullptr;
+}
+
+//! `use configuration work.X` binds the entity and the architecture that X configures
+void resolveUsedConfigurations(vhdlnative::DesignLibrary& library) {
+    for (vhdlnative::ConfigurationUnit& config : library.configurations) {
+        for (vhdlnative::ConfigBinding& binding : config.bindings) {
+            for (const vhdlnative::ConfigurationUnit& used : library.configurations) {
+                if (used.name != binding.configuration) continue;
+                binding.entity = used.entityName;
+                binding.architecture = used.archName;
+            }
+        }
+    }
+}
+
+//! Bind each entity to one architecture and apply the configuration bindings. Another
+//! configuration of the entity that the top configuration configures does not apply.
+ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
+                                  const vhdlnative::ConfigurationUnit* topConfigp) {
     // The last analyzed architecture is the default
     ArchByEntity archByEntity;
     for (const vhdlnative::Architecture& arch : library.archs) {
@@ -356,6 +386,7 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library) {
             instp->architectureName = configIt->archName;
         }
     }
+    resolveUsedConfigurations(library);
     std::set<const vhdlnative::Concurrent*> configured;  // Instances a configuration selected
     // A configuration selects the architecture of the instances it binds. A binding that
     // names no architecture leaves the instance as written.
@@ -369,6 +400,9 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library) {
                                     + "' uses configuration '" + used
                                     + "', which was not analyzed.");
             }
+        }
+        if (topConfigp && &config != topConfigp && config.entityName == topConfigp->entityName) {
+            continue;
         }
         const auto archIt = archByEntity.find(config.entityName);
         if (archIt == archByEntity.end()) {
@@ -390,6 +424,14 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library) {
                                 + "' does not have.");
             continue;
         }
+        if (&config == topConfigp) archByEntity[config.entityName] = configuredp;
+        // A generic map is written in the configuration, whose context names what it uses
+        if (std::any_of(
+                config.bindings.begin(), config.bindings.end(),
+                [](const vhdlnative::ConfigBinding& b) { return !b.genericMap.empty(); })) {
+            configuredp->uses.insert(configuredp->uses.end(), config.uses.begin(),
+                                     config.uses.end());
+        }
         std::vector<vhdlnative::Concurrent*> instances;
         collectInstanceStmts(configuredp->stmts, instances);
         std::set<std::string> namedLabels;
@@ -400,7 +442,8 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library) {
         }
         for (const bool others : {false, true}) {
             for (const vhdlnative::ConfigBinding& binding : config.bindings) {
-                if (binding.others == others) {
+                // An unknown configuration after `use configuration` is reported above
+                if (binding.others == others && !binding.entity.empty()) {
                     applyConfigBinding(config, binding, instances, namedLabels, configured);
                 }
             }
@@ -613,7 +656,7 @@ void finishElaboration(EmitContext& ctx) {
     }
     // An entity whose generics have no defaults elaborates only through instances, so it
     // cannot be the requested top
-    const std::string topName = VString::downcase(v3Global.opt.topModule());
+    const std::string& topName = ctx.topName;
     for (const vhdlnative::EntityUnit* const entityp : ctx.unelaborated) {
         if (entityp->name == topName) {
             reportUnboundTop(*entityp);
@@ -648,7 +691,7 @@ void finishElaboration(EmitContext& ctx) {
     // another top. An instance that binds nothing uses the base itself.
     for (const auto& entry : ctx.modules) {
         if (!ctx.design.instantiated.count(entry.first)) continue;
-        if (ctx.design.baseUsed.count(entry.first)) continue;
+        if (ctx.design.baseUsed.count(entry.first) || entry.first == topName) continue;
         ctx.deletedModules.insert(entry.first);
     }
     reportLengthErrors(ctx, topName);
@@ -839,6 +882,7 @@ struct NamedObject final {
     enum Class : uint8_t { OTHER, SIGNAL, VARIABLE, CONSTANT };
     Class cls = OTHER;
     bool formal = false;  // A subprogram parameter
+    bool generic = false;  // A generic, whose value is not locally static
     vhdlnative::PortMode mode = vhdlnative::PortMode::IN;  // Of a formal
     std::size_t depth = 0;  // Declarative region that declares it
 };
@@ -963,8 +1007,11 @@ class RuleChecker final {
     void declareGenerics(const std::vector<vhdlnative::GenericDecl>& generics) {
         for (const vhdlnative::GenericDecl& gen : generics) {
             for (const auto& name : gen.names) {
-                declare(name.first, gen.isType || gen.isSubprogram ? NamedObject::OTHER
-                                                                   : NamedObject::CONSTANT);
+                NamedObject object;
+                if (!gen.isType && !gen.isSubprogram) object.cls = NamedObject::CONSTANT;
+                object.generic = true;
+                object.depth = m_regions.size() - 1;
+                declare(name.first, object);
             }
         }
     }
@@ -1319,8 +1366,9 @@ class RuleChecker final {
             checkPureReference(*basep, *objectp);
             const NamedObject::Class cls = objectp->cls;
             if (cls == NamedObject::OTHER) return;
-            // Outside a subprogram the lowering reports an assignment to a constant
-            if (cls == NamedObject::CONSTANT && !m_subp) return;
+            // Outside a subprogram the lowering reports an assignment to a constant, but not
+            // to a generic of an entity that is not elaborated
+            if (cls == NamedObject::CONSTANT && !m_subp && !objectp->generic) return;
             if (objectp->formal && objectp->mode == PortMode::IN && !force
                 && (cls == want || cls == NamedObject::CONSTANT)) {
                 basep->flp->v3error(std::string{"VHDL: cannot assign to "}
@@ -1345,6 +1393,24 @@ class RuleChecker final {
         basep->flp->v3error("VHDL: procedure '" + m_subp->spelling
                             + "' outside a process assigns '" + basep->spelling
                             + "', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).");
+    }
+
+    //! A generic as a choice, alone or in an operation, is not locally static
+    void checkStaticChoice(const Expr& expr) const {
+        if (expr.kind == Expr::NAME) {
+            const NamedObject* const objectp = lookup(expr.text);
+            if (objectp && objectp->generic) {
+                expr.flp->v3error("VHDL: choice '" + expr.spelling
+                                  + "' is not locally static (IEEE 1076-2008 10.9).");
+            }
+        } else if (expr.kind == Expr::PAREN || expr.kind == Expr::UNARY
+                   || expr.kind == Expr::BINARY) {
+            checkStaticChoice(*expr.a);
+            if (expr.b) checkStaticChoice(*expr.b);
+        } else if (expr.kind == Expr::SLICE && !expr.a) {  // A range
+            checkStaticChoice(*expr.b);
+            checkStaticChoice(*expr.c);
+        }
     }
 
     //! Choices written the same way are the same value, whatever the generics
@@ -1402,6 +1468,9 @@ class RuleChecker final {
             break;
         case Stmt::CASE:
             if (m_subp) checkDuplicateChoices(stmt);
+            for (const auto& item : stmt.caseItems) {
+                for (const auto& choicep : item.first) checkStaticChoice(*choicep);
+            }
             break;
         default: break;
         }
@@ -1961,7 +2030,10 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     if (V3Error::errorCount() != errorsBefore) return;
     expandContexts(ctx.library);
 
-    ctx.archByEntity = resolveArchitectures(ctx.library);
+    ctx.topConfigp = findTopConfiguration(ctx.library);
+    ctx.topName = ctx.topConfigp ? ctx.topConfigp->entityName
+                                 : VString::downcase(v3Global.opt.topModule());
+    ctx.archByEntity = resolveArchitectures(ctx.library, ctx.topConfigp);
     prepareModules(ctx);
     createSelectedArchModules(ctx);
     orderEntities(ctx);
@@ -1983,6 +2055,10 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
+    // The top module is found by the name --top-module gives, here the configuration's
+    if (ctx.topConfigp && ctx.modules[ctx.topName]) {
+        ctx.modules[ctx.topName]->name(ctx.topConfigp->name);
+    }
     // Elaboration reports the names of the code it reaches itself, with what they are used for
     if (V3Error::errorCount() == errorsBefore) NameCheck{ctx.library};
 }

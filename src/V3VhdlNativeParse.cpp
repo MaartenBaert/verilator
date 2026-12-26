@@ -2012,6 +2012,8 @@ void Parser::parseInterfaceList(std::vector<FormalDecl>& formals) {
             formal.cls = FormalDecl::SIGNAL;
         } else if (acceptId("variable")) {
             formal.cls = FormalDecl::VARIABLE;
+        } else if (acceptId("file")) {  // The descriptor passes like any value
+            formal.cls = FormalDecl::CONSTANT;
         }
         parseNameList(formal.names);
         if (m_failed) return;
@@ -4526,8 +4528,6 @@ void Parser::parseConfigItems(ConfigurationUnit& unit, FileLine* flp) {
         if (isId("use")) {
             advance();
             if (isId("configuration")) {
-                // Every configuration of the design applies to its own entity, so naming
-                // one here binds nothing further
                 advance();
                 Token nameTok2;
                 if (!takeId(nameTok2)) return;
@@ -4535,6 +4535,8 @@ void Parser::parseConfigItems(ConfigurationUnit& unit, FileLine* flp) {
                     if (!takeId(nameTok2)) return;
                 }
                 unit.usedConfigurations.push_back(nameTok2.text);
+                binding.configuration = nameTok2.text;
+                bound = true;
             } else if (isId("entity")) {
                 advance();
                 Token libTok;
@@ -4604,11 +4606,8 @@ void Parser::parseConfiguration(FileLine* flp) {
         unit.entityName = partTok.text;
     }
     if (!expectId("is")) return;
-    {
-        // A `use` clause of the configuration only makes declarations visible
-        std::vector<UseClause> ignoredUses;
-        while (isId("use")) parseUseClauseInto(ignoredUses);
-    }
+    unit.uses = m_uses;
+    while (isId("use")) parseUseClauseInto(unit.uses);
     if (!expectId("for")) return;
     Token archTok;
     if (!takeId(archTok)) return;

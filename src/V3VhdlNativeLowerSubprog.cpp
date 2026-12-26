@@ -1674,6 +1674,16 @@ bool Lowering::relationalOperandsConform(const Expr& a, const Expr& b) const {
                 || usesStd("std_logic_signed"))) {
             return true;
         }
+        // std_logic_arith's arithmetic also returns a std_logic_vector, as the context asks
+        const auto isArithmetic = [](const Expr& expr) {
+            return expr.kind == Expr::BINARY
+                   && (expr.text == "+" || expr.text == "-" || expr.text == "*");
+        };
+        if (usesStd("std_logic_arith")
+            && ((isArithmetic(a) && numericVector(aType.typeName))
+                || (isArithmetic(b) && numericVector(bType.typeName)))) {
+            return true;
+        }
         // Otherwise both operands must be of one VHDL array type (or closely related
         // logic subtypes); std_logic_vector and unsigned are unrelated (IEEE 1076-2008
         // 9.2.3)

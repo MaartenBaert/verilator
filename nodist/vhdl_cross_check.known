@@ -17,3 +17,16 @@ REJECTS_LEGAL :: ^own/t_vhdl_noarch %Error: .*Entity 'lonely' has no architectur
 REJECTS_LEGAL :: ^own/t_vhdl_pkg_dup_bad %Error: .*Duplicate VHDL package: 'p' :: A second package of one name in one run is refused rather than replacing the first
 REJECTS_LEGAL :: ^own/t_vhdl_unbound_component_bad %Error: .*Cannot find VHDL entity 'other' :: An unbound component is refused rather than left open
 ACCEPTS_ILLEGAL :: ^own/t_vhdl_shared step 0: .*shared variable must be a protected type :: Accepted as VHDL-93 allows, as documented
+# The references take these for legal because they only analyze them or stop later
+REJECTS_LEGAL :: ^ghdl/bug085 .*integer literal does not fit :: Its run is expected to fail on the overflow
+REJECTS_LEGAL :: ^ghdl/(bug21332|issue2488) .*does not have the target's length :: Its elaboration or run is expected to fail on the length
+REJECTS_LEGAL :: ^ghdl/(issue2909|issue3055) .*(elements of an aggregate have different|aggregate element does not have the target's) length :: Its run is expected to fail on the lengths
+REJECTS_LEGAL :: ^ghdl/issue1379 .*has generic 'length', which component :: Its elaboration is expected to fail on the unbound generic
+# VHDL-2019
+REJECTS_LEGAL :: ^nvc/integer2 .*integer literal does not fit :: VHDL-2019 has 64-bit integers
+REJECTS_LEGAL :: ^nvc/issue924 .*expected an identifier :: A generic list ending in ';' is VHDL-2019
+REJECTS_LEGAL :: ^ghdl/issue3133 .*'GetVhdlAssertCount' :: The assert API of std.env is VHDL-2019
+ACCEPTS_ILLEGAL :: ^own/t_vhdl_port_open_element step 0: .*individual association with open :: VHDL-2019 allows it
+# Two-state model
+RUN_DIVERGE :: ^nvc/synopsys2 .*in an arithmetic operand :: It compares with metavalues, which a two-state model cannot hold
+RUN_DIVERGE :: ^ghdl/bug16287 .*ref='a32 = 0' :: A concurrently driven signal has its value at time zero, as documented

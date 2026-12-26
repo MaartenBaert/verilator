@@ -788,7 +788,8 @@ void removeSelfAssigns(AstNetlist* rootp, const std::vector<AstNodeModule*>& mod
         });
     });
     rootp->foreach([&](AstPin* pinp) {
-        if (!pinp->exprp() || !pinp->modVarp() || !pinp->modVarp()->direction().isWritable()) return;
+        if (!pinp->exprp() || !pinp->modVarp() || !pinp->modVarp()->direction().isWritable())
+            return;
         pinp->exprp()->foreach([&](AstVarRef* refp) { ++writes[refp->varp()]; });
     });
     for (AstNodeModule* const modp : modules) {
@@ -2234,7 +2235,12 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
                                   : pendingp;
                 }
             }
-            AstNodeStmt* const setp = setLoopFlag(stmtp->flp, flagp, condp);
+            AstNodeStmt* setp = setLoopFlag(stmtp->flp, flagp, condp);
+            // Not after an earlier exit or next was taken
+            if (runCondp) setp = new AstIf{stmtp->flp, runCondp->cloneTree(false), setp, nullptr};
+            if (AstNodeExpr* const guardp = loopGuard(stmtp->flp)) {
+                setp = new AstIf{stmtp->flp, guardp, setp, nullptr};
+            }
             if (setp)
                 headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, setp) : setp;
             if (!condp) break;  // Unconditional: the rest of this body is unreachable
@@ -3002,7 +3008,17 @@ bool Lowering::isPartAlias(const std::string& name) {
 
 AstNodeExpr* Lowering::lowerSignalName(FileLine* flp, const std::string& name) {
     if (AstVar* const varp = visibleVar(name)) return new AstVarRef{flp, varp, VAccess::READ};
-    if (!m_aliases.count(name)) return nullptr;
+    // Only an alias of a signal: one of a constant or a literal has no events
+    std::string base = name;
+    std::set<std::string> seen;
+    for (auto it = m_aliases.find(base); it != m_aliases.end() && seen.insert(base).second;
+         it = m_aliases.find(base)) {
+        const Expr* exprp = it->second.designatorp;
+        while (exprp->a && exprp->kind != Expr::EXTERNAL) exprp = exprp->a.get();
+        base = exprp->text;
+    }
+    AstVar* const basep = visibleVar(base);
+    if (seen.empty() || !basep || m_variables.count(basep)) return nullptr;
     Expr nameExpr{Expr::NAME};
     nameExpr.flp = flp;
     nameExpr.text = name;

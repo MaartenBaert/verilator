@@ -303,6 +303,8 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
         return false;  // A scalar's bounds are values of its own type, not integers
     }
     if (attribute == "length") {
+        // Only an array has a length, which lowering reports
+        if (typep->kind == VType::INT || typep->kind == VType::ENUM) return false;
         value = typep->length();
         return true;
     }

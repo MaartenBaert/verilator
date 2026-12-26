@@ -339,6 +339,13 @@ for each of its instances:
 - an output is on a combinational loop, or another statement drives the same bits, or a
   clocked process drives other bits of the same signal.
 
+**Self-assignments.** ``V3Const`` refuses a wire that drives itself, so
+``removeSelfAssigns`` leaves out a concurrent ``x <= x`` that is the only driver of ``x``.
+
+**Configuration as top.** The frontend applies the configurations to the architectures, so a
+top configuration only picks the architecture of its entity, and the module of that entity
+takes the configuration's name once everything is lowered.
+
 **Comparisons with 'Z'.** ``V3Tristate`` compares a signal with ``'Z'`` through its output
 enable, which it only drives for a signal that has a tristate driver in the module. Once every
 unit is lowered, ``foldHighZCompares`` finds the signals that may be ``'Z'``: the ones a
