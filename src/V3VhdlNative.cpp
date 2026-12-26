@@ -37,10 +37,15 @@
 #include "V3VhdlNativeLower.h"
 
 #include <algorithm>
+#include <cctype>
+#include <deque>
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -737,6 +742,533 @@ void checkLibrary(const vhdlnative::DesignLibrary& library) {
     }
 }
 
+//######################################################################
+// Names, checked on the events of the parser as they cover code that is never elaborated
+
+//! The names each package of libraries STD and IEEE declares, over all editions of the standard;
+//! of STANDARD also the implicit file and conversion subprograms. No names: not listed here.
+const std::map<std::string, std::string>& predefinedNames() {
+    static const std::map<std::string, std::string> names = {
+        {"env", "call_path_element call_path_vector call_path_vector_ptr clearpslstate "
+                "clearvhdlassert dayofweek dir_close dir_create_status dir_createdir "
+                "dir_delete_status dir_deletedir dir_deletefile dir_itemexists dir_itemisdir "
+                "dir_itemisfile dir_open dir_open_status dir_separator dir_workingdir directory "
+                "directory_items epoch file_delete_status file_line file_name file_path finish "
+                "friday get_call_path getenv getpslcoverassert getvhdlassertcount "
+                "getvhdlassertenable getvhdlassertformat getvhdlreadseverity gmtime "
+                "isvhdlassertfailed localtime monday pslassertfailed pslisassertcovered "
+                "psliscovered resolution_limit saturday seconds_to_time setpslcoverassert "
+                "setvhdlassertenable setvhdlassertformat setvhdlreadseverity "
+                "status_access_denied status_error status_item_exists status_no_directory "
+                "status_no_file status_not_empty status_not_found status_ok stop sunday "
+                "thursday time_record time_to_seconds to_string tool_edition tool_name "
+                "tool_type tool_vendor tool_version tuesday vhdl_version wednesday"},
+        {"fixed_float_types",
+         "fixed_overflow_style_type fixed_round fixed_round_style_type fixed_saturate "
+         "fixed_truncate fixed_wrap round_inf round_nearest round_neginf round_type "
+         "round_zero"},
+        {"fixed_generic_pkg",
+         "add_carry binary_read binary_write boolean bread bwrite divide find_leftmost "
+         "find_rightmost fixed_guard_bits fixed_overflow_style fixed_overflow_style_type "
+         "fixed_round_style fixed_round_style_type from_binary_string from_bstring "
+         "from_hex_string from_hstring from_octal_string from_ostring from_string "
+         "hex_read hex_write hread hwrite is_negative is_x maximum minimum modulo "
+         "natural no_warning octal_read octal_write oread owrite read reciprocal "
+         "remainder resize saturate scalb sfix_high sfix_low sfixed sfixed_high "
+         "sfixed_low shift_left shift_right std_match to_01 to_binary_string to_bstring "
+         "to_hex_string to_hstring to_integer to_octal_string to_ostring to_real to_sfix "
+         "to_sfixed to_signed to_slv to_std_logic_vector to_std_ulogic_vector "
+         "to_stdlogicvector to_stdulogicvector to_string to_sulv to_ufix to_ufixed "
+         "to_unsigned to_ux01 to_x01 to_x01z u_sfixed u_ufixed ufix_high ufix_low ufixed "
+         "ufixed_high ufixed_low unresolved_sfixed unresolved_ufixed write"},
+        {"fixed_pkg",
+         "add_carry binary_read binary_write boolean bread bwrite divide find_leftmost "
+         "find_rightmost fixed_guard_bits fixed_overflow_style fixed_overflow_style_type "
+         "fixed_round_style fixed_round_style_type from_binary_string from_bstring "
+         "from_hex_string from_hstring from_octal_string from_ostring from_string "
+         "hex_read hex_write hread hwrite is_negative is_x maximum minimum modulo "
+         "natural no_warning octal_read octal_write oread owrite read reciprocal "
+         "remainder resize saturate scalb sfix_high sfix_low sfixed sfixed_high "
+         "sfixed_low shift_left shift_right std_match to_01 to_binary_string to_bstring "
+         "to_hex_string to_hstring to_integer to_octal_string to_ostring to_real to_sfix "
+         "to_sfixed to_signed to_slv to_std_logic_vector to_std_ulogic_vector "
+         "to_stdlogicvector to_stdulogicvector to_string to_sulv to_ufix to_ufixed "
+         "to_unsigned to_ux01 to_x01 to_x01z u_sfixed u_ufixed ufix_high ufix_low ufixed "
+         "ufixed_high ufixed_low unresolved_sfixed unresolved_ufixed write"},
+        {"float_generic_pkg",
+         "add binary_read binary_write bitstoreal boolean bread break_number bwrite "
+         "classfp copysign divide dividebyp2 eq find_leftmost find_rightmost finite "
+         "float float128 float32 float64 float_check_error float_denormalize "
+         "float_exponent_width float_fraction_width float_guard_bits float_round_style "
+         "fphdlsynth_or_real from_binary_string from_bstring from_hex_string "
+         "from_hstring from_octal_string from_ostring from_string ge gt hex_read "
+         "hex_write hread hwrite is_negative is_x isnan isx le logb lt mac maximum "
+         "minimum modulo multiply nan nanfp natural ne neg_denormal neg_inf neg_inffp "
+         "neg_normal neg_zero neg_zerofp nextafter no_warning normalize octal_read "
+         "octal_write oread owrite pos_denormal pos_inf pos_inffp pos_normal pos_zero "
+         "qnanfp quiet_nan read realtobits reciprocal remainder resize round_type scalb "
+         "sqrt std_match subtract to_01 to_binary_string to_bstring to_float to_float128 "
+         "to_float32 to_float64 to_hex_string to_hstring to_integer to_octal_string "
+         "to_ostring to_real to_sfixed to_signed to_slv to_std_logic_vector "
+         "to_std_ulogic_vector to_stdlogicvector to_stdulogicvector to_string to_sulv "
+         "to_ufixed to_unsigned to_ux01 to_x01 to_x01z u_float u_float128 u_float32 "
+         "u_float64 unordered unresolved_float unresolved_float128 unresolved_float32 "
+         "unresolved_float64 valid_fpstate write zerofp"},
+        {"float_pkg",
+         "add binary_read binary_write bitstoreal boolean bread break_number bwrite "
+         "classfp copysign divide dividebyp2 eq find_leftmost find_rightmost finite "
+         "float float128 float32 float64 float_check_error float_denormalize "
+         "float_exponent_width float_fraction_width float_guard_bits float_round_style "
+         "fphdlsynth_or_real from_binary_string from_bstring from_hex_string "
+         "from_hstring from_octal_string from_ostring from_string ge gt hex_read "
+         "hex_write hread hwrite is_negative is_x isnan isx le logb lt mac maximum "
+         "minimum modulo multiply nan nanfp natural ne neg_denormal neg_inf neg_inffp "
+         "neg_normal neg_zero neg_zerofp nextafter no_warning normalize octal_read "
+         "octal_write oread owrite pos_denormal pos_inf pos_inffp pos_normal pos_zero "
+         "qnanfp quiet_nan read realtobits reciprocal remainder resize round_type scalb "
+         "sqrt std_match subtract to_01 to_binary_string to_bstring to_float to_float128 "
+         "to_float32 to_float64 to_hex_string to_hstring to_integer to_octal_string "
+         "to_ostring to_real to_sfixed to_signed to_slv to_std_logic_vector "
+         "to_std_ulogic_vector to_stdlogicvector to_stdulogicvector to_string to_sulv "
+         "to_ufixed to_unsigned to_ux01 to_x01 to_x01z u_float u_float128 u_float32 "
+         "u_float64 unordered unresolved_float unresolved_float128 unresolved_float32 "
+         "unresolved_float64 valid_fpstate write zerofp"},
+        {"math_complex", "arg cmplx complex complex_polar complex_to_polar conj cos cosh exp "
+                         "get_principal_value log log10 log2 math_cbase_1 math_cbase_j math_czero "
+                         "polar_to_complex positive_real principal_value sin sinh sqrt"},
+        {"math_real",
+         "arccos arccosh arcsin arcsinh arctan arctanh cbrt ceil cos cosh exp floor log "
+         "log10 log2 math_1_over_e math_1_over_pi math_1_over_sqrt_2 math_2_pi "
+         "math_3_pi_over_2 math_deg_to_rad math_e math_log10_of_e math_log2_of_e "
+         "math_log_of_10 math_log_of_2 math_pi math_pi_over_2 math_pi_over_3 "
+         "math_pi_over_4 math_rad_to_deg math_sqrt_2 math_sqrt_pi realmax realmin round "
+         "sign sin sinh sqrt tan tanh trunc uniform"},
+        {"numeric_bit",
+         "binary_read binary_write bread bwrite falling_edge find_leftmost "
+         "find_rightmost hex_read hex_write hread hwrite maximum minimum octal_read "
+         "octal_write oread owrite read resize rising_edge rotate_left rotate_right "
+         "shift_left shift_right signed to_binary_string to_bstring to_hex_string "
+         "to_hstring to_integer to_octal_string to_ostring to_signed to_unsigned "
+         "unsigned write"},
+        {"numeric_bit_unsigned",
+         "find_leftmost find_rightmost maximum minimum resize rotate_left rotate_right "
+         "shift_left shift_right to_bit_vector to_bitvector to_bv to_integer"},
+        {"numeric_std",
+         "binary_read binary_write bread bwrite find_leftmost find_rightmost hex_read "
+         "hex_write hread hwrite is_x maximum minimum octal_read octal_write oread "
+         "owrite read resize rotate_left rotate_right shift_left shift_right signed "
+         "std_match to_01 to_binary_string to_bstring to_hex_string to_hstring "
+         "to_integer to_octal_string to_ostring to_signed to_unsigned to_ux01 to_x01 "
+         "to_x01z u_signed u_unsigned unresolved_signed unresolved_unsigned unsigned "
+         "write"},
+        {"numeric_std_unsigned",
+         "find_leftmost find_rightmost maximum minimum resize rotate_left rotate_right "
+         "shift_left shift_right to_integer to_slv to_std_logic_vector "
+         "to_std_ulogic_vector to_stdlogicvector to_stdulogicvector to_sulv"},
+        {"reflection", ""},
+        {"standard",
+         "ack append_mode ascending bel bit bit_vector boolean boolean_vector bs c128 "
+         "c129 c130 c131 c132 c133 c134 c135 c136 c137 c138 c139 c140 c141 c142 c143 "
+         "c144 c145 c146 c147 c148 c149 c150 c151 c152 c153 c154 c155 c156 c157 c158 "
+         "c159 can character cr dc1 dc2 dc3 dc4 deallocate del delay_length descending "
+         "dle em endfile enq eot error esc etb etx failure falling_edge false ff "
+         "file_canseek file_close file_logical_name file_mode file_open file_open_kind "
+         "file_open_state file_open_status file_origin_begin file_origin_current "
+         "file_origin_end file_origin_kind file_position file_rewind file_seek file_size "
+         "file_state file_truncate flush foreign fs fsp gsp hr ht integer integer_vector "
+         "lf maximum min minimum mode_error ms nak name_error natural note now ns nul "
+         "open_ok positive ps range_direction read read_mode read_write_mode real "
+         "real_vector rising_edge rsp sec severity_level si so soh state_closed "
+         "state_open status_error string stx sub syn time time_vector to_binary_string "
+         "to_bstring to_hex_string to_hstring to_octal_string to_ostring to_string true "
+         "us usp vt warning write write_mode"},
+        {"std_logic_1164",
+         "binary_read binary_write bread bwrite falling_edge hex_read hex_write hread "
+         "hwrite is_x octal_read octal_write oread owrite read resolved rising_edge "
+         "std_logic std_logic_vector std_ulogic std_ulogic_vector to_01 to_binary_string "
+         "to_bit to_bit_vector to_bitvector to_bstring to_bv to_hex_string to_hstring "
+         "to_octal_string to_ostring to_slv to_std_logic_vector to_std_ulogic_vector "
+         "to_stdlogicvector to_stdulogic to_stdulogicvector to_sulv to_ux01 to_x01 "
+         "to_x01z ux01 ux01z write x01 x01z"},
+        {"std_logic_arith",
+         "conv_integer conv_signed conv_std_logic_vector conv_unsigned eq ext ge gt le "
+         "lt ne shl shr sign_extend signed small_int std_ulogic_wired_and "
+         "std_ulogic_wired_or sxt to_integer to_signed to_stdlogic to_stdlogicvector "
+         "to_stdulogicvector to_unsigned unsigned zero_extend"},
+        {"std_logic_misc",
+         "and_reduce drive fun_buf3s fun_buf3sl fun_maj23 fun_mux2x1 fun_wiredx minomax "
+         "nand_reduce nor_reduce or_reduce sense std_logic_vectortobit_vector "
+         "std_ulogic_vectortobit_vector std_ulogictobit strength strength_map "
+         "strength_map_z strn_w0h strn_wl1 strn_wlh strn_wlz strn_wzh strn_x01 strn_x0h "
+         "strn_x0z strn_xl1 strn_xz1 xnor_reduce xor_reduce"},
+        {"std_logic_signed", "conv_integer shl shr"},
+        {"std_logic_textio", "hread hwrite oread owrite read write"},
+        {"std_logic_unsigned", "conv_integer shl shr"},
+        {"textio",
+         "binary_read binary_write bread bwrite hex_read hex_write hread hwrite input "
+         "justify left line line_vector never_waits octal_read octal_write oread output "
+         "owrite read readline right side sread string_read string_write swrite tee text "
+         "width write writeline"},
+        {"vital_memory", ""},
+        {"vital_primitives", ""},
+        {"vital_timing", ""}};
+    return names;
+}
+
+//! Checks that each name is declared, before its use and once in its declarative region
+//! (IEEE 1076-2008 12.3). A name that may be visible in a way not modelled here is accepted.
+class NameCheck final {
+    using NameClass = vhdlnative::NameClass;
+    using ScopeEvent = vhdlnative::ScopeEvent;
+    using ScopeUnit = vhdlnative::ScopeUnit;
+    using NameList = std::vector<std::string>;
+
+    // TYPES
+    struct Entry final {
+        uint32_t classes;  // Bit of each NameClass declared with the name
+        std::size_t at;  // Event of the first declaration
+        std::string typeName;  // Type of the last enumeration literal
+    };
+    using Names = std::unordered_map<std::string, Entry>;
+    //! The declarations that a package makes visible
+    struct Package final {
+        std::vector<const Names*> declared;  // Of each analyzed package of the name
+        std::unordered_set<std::string> predefined;  // Of a predefined one
+        bool known = false;  // Its declarations are known
+        bool has(const std::string& name) const {
+            return !known || predefined.count(name)
+                   || std::any_of(declared.begin(), declared.end(),
+                                  [&](const Names* namesp) { return namesp->count(name); });
+        }
+    };
+    struct Use final {
+        const Package* packagep;  // Null for the units of a library
+        std::string item;  // Or "all"
+    };
+    struct Region final {
+        const ScopeUnit* unitp;  // Unit it is in
+        Region* parentp;  // Enclosing region
+        bool loop;  // Loop statement, whose labels are declared outside of it
+        Names names;
+        std::vector<Use> uses;  // Use clauses passed so far
+        bool opaque = false;  // A use clause here is not understood, so any name may be visible
+    };
+
+    // STATE
+    const vhdlnative::DesignLibrary& m_library;
+    std::deque<Region> m_regions;
+    // The regions of each unit in source order; the first holds its context clause
+    std::map<const ScopeUnit*, std::vector<Region*>> m_unitRegions;
+    std::map<std::string, Region*> m_entities;  // Region of each entity
+    std::map<std::string, Region*> m_packageRegions;  // Region of each package
+    std::map<std::string, const ScopeUnit*> m_contexts;
+    std::unordered_map<std::string, NameClass> m_units;  // All design units: PACKAGE or NONE
+    std::map<std::string, Package> m_packages;  // By name, see package()
+    const Package& m_standard = package("standard");  // Visible in every unit
+    std::unordered_set<std::string> m_literals;  // Every enumeration literal and physical unit
+    bool m_importsOne = false;  // An alias or a use clause may import the literals of a type
+    const ScopeUnit* m_unitp = nullptr;  // Unit being checked
+    std::size_t m_at = 0;  // Its current event
+
+    // METHODS
+    static constexpr uint32_t bit(NameClass cls) { return 1U << static_cast<uint32_t>(cls); }
+    static constexpr uint32_t OVERLOADABLE
+        = 1U << static_cast<uint32_t>(NameClass::FUNCTION)
+          | 1U << static_cast<uint32_t>(NameClass::PROCEDURE)
+          | 1U << static_cast<uint32_t>(NameClass::LITERAL)
+          | 1U << static_cast<uint32_t>(NameClass::OVERLOAD_ALIAS);
+
+    void declare(Region* regionp, const ScopeEvent& event, std::size_t at) {
+        if (event.cls == NameClass::LABEL) {
+            while (regionp->loop) regionp = regionp->parentp;
+        }
+        const bool literal = event.cls == NameClass::LITERAL;
+        if (literal || event.cls == NameClass::UNIT) m_literals.insert(event.names[0]);
+        if (event.cls == NameClass::ALIAS) m_importsOne = true;
+        const std::string typeName = literal ? event.names[1] : "";
+        const auto pair
+            = regionp->names.emplace(event.names[0], Entry{bit(event.cls), at, typeName});
+        if (pair.second) return;
+        Entry& entry = pair.first->second;
+        if (event.cls == NameClass::LIBRARY) {  // May repeat, or have the name of the unit
+            entry.classes |= bit(event.cls);
+            return;
+        }
+        if (!((entry.classes | bit(event.cls)) & ~OVERLOADABLE)
+            && !(literal && entry.typeName == typeName)) {
+            entry.classes |= bit(event.cls);
+            entry.typeName = typeName;
+            return;
+        }
+        event.flp->v3error("VHDL: '" + event.names[0]
+                           + "' is already declared in this region (IEEE 1076-2008 12.3).");
+    }
+
+    //! Collect the declarations of a unit into its regions
+    void collect(const ScopeUnit& unit) {
+        std::vector<Region*>& regions = m_unitRegions[&unit];
+        const auto open = [&](Region* parentp, bool loop) {
+            m_regions.push_back(Region{&unit, parentp, loop, {}, {}});
+            regions.push_back(&m_regions.back());
+            return regions.back();
+        };
+        Region* regionp = open(nullptr, false);
+        const bool package = unit.kind == ScopeUnit::PACKAGE
+                             || unit.kind == ScopeUnit::PACKAGE_BODY
+                             || unit.kind == ScopeUnit::PACKAGE_INSTANCE;
+        const NameClass cls = package ? NameClass::PACKAGE : NameClass::NONE;
+        regionp->names.emplace(unit.name, Entry{bit(cls), 0, ""});
+        for (std::size_t at = 0; at < unit.events.size(); ++at) {
+            const ScopeEvent& event = unit.events[at];
+            if (event.kind == ScopeEvent::OPEN) {
+                regionp = open(regionp, event.cls == NameClass::LABEL);
+            } else if (event.kind == ScopeEvent::CLOSE) {
+                regionp = regionp->parentp;
+            } else if (event.kind == ScopeEvent::DECLARE) {
+                declare(regionp, event, at);
+            } else if (event.kind == ScopeEvent::USE && event.names.back() != "all") {
+                m_importsOne = true;
+            }
+        }
+        if (unit.kind == ScopeUnit::CONTEXT) m_contexts.emplace(unit.name, &unit);
+        if (unit.kind == ScopeUnit::ENTITY) m_entities.emplace(unit.name, regions.at(1));
+        if (unit.kind == ScopeUnit::PACKAGE) m_packageRegions.emplace(unit.name, regions.at(1));
+        if (unit.primary.empty()) m_units.emplace(unit.name, cls);
+    }
+
+    //! The declarations of a package, which may be an instance of another one
+    const Package& package(const std::string& name) {
+        const auto known = m_packages.find(name);
+        if (known != m_packages.end()) return known->second;
+        Package& package = m_packages[name];
+        std::set<std::string> done;
+        NameList work{name};
+        while (!work.empty()) {
+            const std::string base = work.back();
+            work.pop_back();
+            if (!done.insert(base).second) continue;
+            for (const vhdlnative::PackageInstance& inst : m_library.packageInstances) {
+                if (inst.name == base) work.push_back(inst.baseName);
+            }
+            const auto regionIt = m_packageRegions.find(base);
+            if (regionIt != m_packageRegions.end()) {
+                package.declared.push_back(&regionIt->second->names);
+                package.known = true;
+            }
+            const auto it = predefinedNames().find(base);
+            if (it == predefinedNames().end()) continue;
+            std::istringstream words{it->second};
+            std::string word;
+            while (words >> word) package.predefined.insert(word);
+            package.known |= !package.predefined.empty();
+        }
+        return package;
+    }
+
+    //! The classes a name may have at the current event, zero if it is not visible
+    uint32_t find(const Region* regionp, const std::string& name) {
+        for (const Region* rp = regionp; rp; rp = rp->parentp) {
+            const auto it = rp->names.find(name);
+            if (it != rp->names.end() && visible(*rp, it->second)) return it->second.classes;
+        }
+        if (name == "std" || name == "work") return bit(NameClass::LIBRARY);
+        if (m_standard.has(name)) return bit(NameClass::NONE);
+        for (const Region* rp = regionp; rp; rp = rp->parentp) {
+            if (rp->opaque) return bit(NameClass::NONE);
+            for (const Use& use : rp->uses) {
+                if (use.item != "all" && use.item != name) continue;
+                if (use.packagep) {
+                    if (use.packagep->has(name)) return bit(NameClass::NONE);
+                } else {
+                    const auto it = m_units.find(name);
+                    if (it != m_units.end()) return bit(it->second);
+                }
+            }
+        }
+        return 0;
+    }
+    //! A declaration is visible from its end on, a label in the whole region
+    bool visible(const Region& region, const Entry& entry) const {
+        return entry.classes != bit(NameClass::FIELD)
+               && (region.unitp != m_unitp || entry.at < m_at
+                   || (entry.classes & bit(NameClass::LABEL)));
+    }
+
+    void unknown(const Region* regionp, const ScopeEvent& event) {
+        const std::string& name = event.names[0];
+        if (vhdlnative::isReservedWord(name)) return;  // `open` or `others` as an operand
+        for (const Region* rp = regionp; rp; rp = rp->parentp) {
+            const auto it = rp->names.find(name);
+            if (it != rp->names.end() && it->second.classes != bit(NameClass::FIELD)) {
+                event.flp->v3error("VHDL: '" + event.spelling
+                                   + "' is used before its declaration (IEEE 1076-2008 12.3).");
+                return;
+            }
+        }
+        if (m_importsOne && m_literals.count(name)) return;
+        event.flp->v3error("VHDL: unknown identifier '" + event.spelling + "'.");
+    }
+
+    //! Check that a package declares a name selected from it
+    void checkMember(const ScopeEvent& event, const std::string& name, const std::string& member) {
+        // A type declares operators, and subprograms such as to_string, implicitly
+        const bool identifier
+            = member[0] == '\\' || std::isalpha(static_cast<unsigned char>(member[0]));
+        if (!identifier || member == "all" || m_standard.has(member) || m_literals.count(member)
+            || package(name).has(member)) {
+            return;
+        }
+        event.flp->v3error("VHDL: package '" + name + "' does not declare '" + member
+                           + "' (IEEE 1076-2008 12.3).");
+    }
+
+    //! Check a name whose prefix may be a library or a package
+    void refer(const Region* regionp, const ScopeEvent& event) {
+        const NameList& names = event.names;
+        const uint32_t classes = find(regionp, names[0]);
+        if (!classes) {
+            unknown(regionp, event);
+        } else if (names.size() > 1 && classes == bit(NameClass::PACKAGE)) {
+            checkMember(event, names[0], names[1]);
+        } else if (names.size() > 1 && classes == bit(NameClass::LIBRARY)) {
+            const auto it = m_units.find(names[1]);
+            if (it == m_units.end()
+                || (event.kind == ScopeEvent::ENTITY && !m_entities.count(names[1]))) {
+                event.flp->v3error("VHDL: design unit '" + names[1]
+                                   + "' was not analyzed (IEEE 1076-2008 13.5).");
+            } else if (names.size() > 2 && it->second == NameClass::PACKAGE) {
+                checkMember(event, names[1], names[2]);
+            }
+        }
+    }
+
+    //! Add a use clause to a region, and report what it does not find if the clause is written
+    //! there
+    void use(Region* regionp, const ScopeEvent& event, bool report) {
+        const NameList& names = event.names;
+        uint32_t classes = find(regionp, names[0]);
+        if (!classes) {
+            // The clauses of a context declaration have no scope (IEEE 1076-2008 13.4)
+            if (report && m_unitp->kind != ScopeUnit::CONTEXT) {
+                event.flp->v3error("VHDL: '" + names[0] + "' is not a visible library or package"
+                                   + "; a library clause may be missing (IEEE 1076-2008 13.2).");
+                regionp->names.emplace(names[0], Entry{bit(NameClass::LIBRARY), 0, ""});
+            }
+            classes = bit(NameClass::LIBRARY);
+        }
+        std::size_t item = 1;
+        if (classes & bit(NameClass::LIBRARY)) {
+            if (names[1] != "all" && !m_units.count(names[1])) {
+                if (report) {
+                    event.flp->v3error("VHDL: design unit '" + names[1]
+                                       + "' was not analyzed (IEEE 1076-2008 13.5).");
+                }
+                regionp->opaque = true;
+                return;
+            }
+            if (names.size() == 2) {
+                regionp->uses.push_back(Use{nullptr, names[1]});
+                return;
+            }
+            item = 2;
+        } else if (classes != bit(NameClass::PACKAGE)) {
+            regionp->opaque = true;  // Hidden by another declaration, or from an unknown package
+            return;
+        }
+        const std::string& name = names[item - 1];
+        if (report) checkMember(event, name, names[item]);
+        regionp->uses.push_back(Use{&package(name), names[item]});
+    }
+
+    //! Add the clauses of a context declaration to the region of a unit's context clause
+    void expandContext(Region* regionp, const std::string& name, std::set<std::string>& done) {
+        if (!done.insert(name).second) return;
+        const auto it = m_contexts.find(name);
+        if (it == m_contexts.end()) {
+            const std::vector<vhdlnative::UseClause> uses = ieeeContextUses(name);
+            regionp->opaque |= uses.empty();
+            for (const vhdlnative::UseClause& clause : uses) {
+                regionp->names.emplace(clause.lib, Entry{bit(NameClass::LIBRARY), 0, ""});
+                regionp->uses.push_back(Use{&package(clause.pkg), "all"});
+            }
+            return;
+        }
+        for (const ScopeEvent& event : it->second->events) {
+            if (event.kind == ScopeEvent::DECLARE) {
+                declare(regionp, event, 0);
+            } else if (event.kind == ScopeEvent::USE) {
+                use(regionp, event, false);
+            } else if (event.kind == ScopeEvent::CONTEXT) {
+                expandContext(regionp, event.names.back(), done);
+            }
+        }
+    }
+
+    //! Check an attribute specification of a name
+    void decorate(const Region* regionp, const ScopeEvent& event) {
+        const auto it = regionp->names.find(event.names[0]);
+        if (it == regionp->names.end() || !visible(*regionp, it->second)) {
+            // A port named in the architecture is common, though it belongs to the entity
+            if (!find(regionp, event.names[0])) unknown(regionp, event);
+        } else if (!(it->second.classes
+                     & (bit(event.cls) | bit(NameClass::ALIAS)
+                        | bit(NameClass::OVERLOAD_ALIAS)))) {
+            event.flp->v3error("VHDL: '" + event.spelling + "' is not of the class '"
+                               + event.names[1] + "' (IEEE 1076-2008 7.2).");
+        }
+    }
+
+    void check(const ScopeUnit& unit) {
+        m_unitp = &unit;
+        const std::vector<Region*>& regions = m_unitRegions[&unit];
+        std::size_t opened = 0;
+        Region* regionp = regions[opened];
+        if (!unit.primary.empty()) {
+            const auto& primaries
+                = unit.kind == ScopeUnit::ARCHITECTURE ? m_entities : m_packageRegions;
+            const auto it = primaries.find(unit.primary);
+            if (it != primaries.end()) regionp->parentp = it->second;
+        }
+        for (m_at = 0; m_at < unit.events.size(); ++m_at) {
+            const ScopeEvent& event = unit.events[m_at];
+            switch (event.kind) {
+            case ScopeEvent::OPEN: regionp = regions[++opened]; break;
+            case ScopeEvent::CLOSE: regionp = regionp->parentp; break;
+            case ScopeEvent::CONTEXT: {
+                const std::string& name = event.names.back();
+                if (!m_contexts.count(name) && ieeeContextUses(name).empty()) {
+                    event.flp->v3error("VHDL: context '" + name
+                                       + "' was not analyzed (IEEE 1076-2008 13.4).");
+                }
+                std::set<std::string> done;
+                expandContext(regionp, name, done);
+                break;
+            }
+            case ScopeEvent::DECLARE: break;
+            case ScopeEvent::DECORATE: decorate(regionp, event); break;
+            case ScopeEvent::ENTITY:
+            case ScopeEvent::REFER: refer(regionp, event); break;
+            case ScopeEvent::USE: use(regionp, event, true); break;
+            }
+        }
+    }
+
+public:
+    explicit NameCheck(const vhdlnative::DesignLibrary& library)
+        : m_library{library} {
+        for (const auto& entry : predefinedNames()) {
+            m_units.emplace(entry.first, NameClass::PACKAGE);
+        }
+        for (const ScopeUnit& unit : library.scopes) collect(unit);
+        // A secondary unit sees the use clauses of its primary unit
+        for (const bool secondary : {false, true}) {
+            for (const ScopeUnit& unit : library.scopes) {
+                if (unit.primary.empty() != secondary) check(unit);
+            }
+        }
+    }
+};
+
 }  // namespace
 
 void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& files) {
@@ -762,4 +1294,6 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::replaceTimeZeroRuns(rootp, ctx.design);
     vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);
     vhdlnative::normalizeBitSelects(rootp);
+    // Elaboration reports the names of the code it reaches itself, with what they are used for
+    if (V3Error::errorCount() == errorsBefore) NameCheck{ctx.library};
 }

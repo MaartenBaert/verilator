@@ -122,12 +122,17 @@ A context clause applies to one design unit and to that entity's architectures,
 as in a VHDL analyzer. The IEEE library's predefined contexts
 ``ieee.ieee_std_context`` (``std_logic_1164`` and ``numeric_std``) and
 ``ieee.ieee_bit_context`` (``numeric_bit``) are recognized (IEEE 1076-2008 16.8).
-The types of the IEEE packages ``std_logic_1164``,
-``numeric_std``, ``numeric_bit`` and ``std_logic_arith`` are visible only where
-a use clause, a use clause naming that one type, or a selected name such as
-``ieee.std_logic_1164.std_logic`` makes them so; otherwise the type is refused
-as not visible. A second entity in a file therefore needs its own context
-clause.
+The names of a package, one of the IEEE library included, are visible only where a
+``library`` and a ``use`` clause, a use clause naming that one declaration, or a
+selected name such as ``ieee.std_logic_1164.std_logic`` makes them so. A second entity
+in a file therefore needs its own context clause. A use clause of a package that is
+neither predefined nor among the files, such as one of a vendor library, is an error,
+also if nothing is used from the package.
+
+A name that is not declared, not visible or used before its declaration, and one that is
+declared twice in a region, is reported in all code, including a generate that is not
+taken and a subprogram that is never called. These errors come after the others: they are
+reported once a design has no other error.
 
 Mixed-language designs are partially supported: a SystemVerilog top may
 instantiate a VHDL entity in one invocation, and a VHDL hierarchy can be built
@@ -435,27 +440,21 @@ Known limitations
 - Not every rule of the language is checked, so some illegal VHDL is accepted: a ``case?``
   statement on ``std_logic`` that leaves out metavalues, a ``case?`` statement
   on a string, a choice that is not locally static or, unless the selector of a ``case`` is a
-  string, not as long as the selector, an attribute of a scalar object such as ``count'high``
-  (legal only since VHDL-2019), a
-  component or subprogram with the name of a signal of the same region, and an attribute
-  specification of a name that does not exist. A slice against the direction of its array
+  string, not as long as the selector, and an attribute of a scalar object such as ``count'high``
+  (legal only since VHDL-2019). A slice against the direction of its array
   is reported for a signal or variable, but not in a subprogram, for a constant, or in an
   entity with a port or a generic whose index range is that of the actual: the direction may
-  be another one there, with the slice in a branch that does not run. The body of a
-  subprogram that is not called is only checked for its syntax and the targets of its signal
-  assignments.
-- Visibility is enforced for the types of the IEEE packages only. The
-  subprograms of those packages are not checked, so ``to_integer`` is
-  accepted without ``use ieee.numeric_std.all``, and a missing
-  ``library ieee;`` clause is not reported, where a VHDL analyzer rejects both.
-  A type conversion such as ``unsigned(v)`` is not checked either.
-  A unit that calls these subprograms almost always declares a signal or port of
-  the matching type, and that type is checked, so the gap shows only in a unit
-  that uses the functions on ``integer`` or ``std_logic`` alone. The frontend
-  resolves these subprograms by name rather than through the package, which
-  makes a precise check hard.
-- Library namespace handling is simplified; library names can come from a
-  libmap even for a VHDL ``work`` file in a mixed run.
+  be another one there, with the slice in a branch that does not run. Code that is
+  not elaborated, such as a generate that is not taken, a subprogram that is never called or
+  a branch of a function that a constant call does not reach, is checked for its syntax, its
+  names and the targets of its signal assignments, but not for types: ``i <= true;`` with an
+  integer ``i`` is accepted there.
+- The name check accepts what it cannot decide: an element name in a record aggregate, the
+  name of a formal, an element selected from an object, and an enumeration literal that is
+  not visible when an alias or a use clause of a single name in the design might import it.
+- Which library a design unit is in is not modelled, as library names can come from a
+  libmap even for a VHDL ``work`` file in a mixed run. A library clause of any name is
+  accepted, and ``use lib.p.all`` finds the package ``p`` whatever library it was read into.
 - Some legal constructs are rejected as ``BLKANDNBLK`` or ``ASSIGNIN``.
 - A process with a sensitivity list becomes a combinational block when it provably
   behaves like one (see :doc:`architecture`): 8000 ``process(all)`` bodies then verilate

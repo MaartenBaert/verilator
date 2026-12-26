@@ -117,6 +117,16 @@ lowered: each subprogram declaration needs a body (4.3), the target of a signal 
 in a subprogram is not a formal of another class (10.5.2.1), and a procedure outside a
 process assigns only signal formals, its own or a parent's (10.5.2.2).
 
+The parser also records the declarations, the uses of names and the bounds of the declarative
+regions as a list of ``ScopeEvent`` for each design unit, since the syntax tree keeps neither
+their order nor the names of what is skipped, such as an attribute specification. Every
+declaration it parses has to be recorded with ``declare``, or its uses are reported as unknown.
+``NameCheck`` replays the lists after elaboration, if nothing else was reported: a name has to
+be declared in an enclosing region before its use, in the primary unit, or in a package of a use
+clause (12.3, 12.4), and once in its region unless it is overloadable. The names of the
+predefined packages are listed in ``predefinedNames``. Values are not looked at, so an index out
+of range in a generate that is not taken is no error.
+
 -----------
 Elaboration
 -----------

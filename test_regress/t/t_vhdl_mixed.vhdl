@@ -47,7 +47,7 @@ end;
 
 architecture rtl of mixed_dut is
 begin
-  u_leaf : mixed_leaf port map (
+  u_leaf : entity work.mixed_leaf port map (
     clk => clk,
     en  => en,
     q   => q

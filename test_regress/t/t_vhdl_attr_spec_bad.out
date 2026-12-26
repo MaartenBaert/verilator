@@ -1,0 +1,9 @@
+%Error: t/t_vhdl_attr_spec_bad.vhdl:17:21: VHDL: unknown identifier 'notype'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_attr_spec_bad.vhdl:19:21: VHDL: unknown identifier 'noname'.
+%Error: t/t_vhdl_attr_spec_bad.vhdl:20:21: VHDL: 's' is not of the class 'variable' (IEEE 1076-2008 7.2).
+%Error: t/t_vhdl_attr_spec_bad.vhdl:21:21: VHDL: 'early' is used before its declaration (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_attr_spec_bad.vhdl:22:13: VHDL: unknown identifier 'undeclared'.
+%Error: t/t_vhdl_attr_spec_bad.vhdl:23:36: VHDL: unknown identifier 'novalue'.
+%Error: t/t_vhdl_attr_spec_bad.vhdl:29:21: VHDL: 'f' is not of the class 'procedure' (IEEE 1076-2008 7.2).
+%Error: Exiting due to

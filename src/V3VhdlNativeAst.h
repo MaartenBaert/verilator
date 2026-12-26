@@ -670,6 +670,64 @@ struct ContextUnit final {
     std::vector<std::string> contextNames;  // Contexts this one references
 };
 
+//! What a declaration declares, as far as the name check tells it apart
+enum class NameClass : uint8_t {
+    NONE,
+    ALIAS,
+    ATTRIBUTE,
+    COMPONENT,
+    CONSTANT,
+    FIELD,  // Record element
+    FILE,
+    FUNCTION,
+    LABEL,
+    LIBRARY,
+    LITERAL,  // Enumeration literal
+    OVERLOAD_ALIAS,  // Alias with a signature
+    PACKAGE,
+    PROCEDURE,
+    SIGNAL,
+    TYPE,
+    UNIT,  // Physical unit
+    VARIABLE,
+    VIEW
+};
+
+//! One declaration, use of a name, or bound of a declarative region, in source order. The syntax
+//! tree keeps neither the order of a declarative part nor all of its names.
+struct ScopeEvent final {
+    enum Kind : uint8_t {
+        OPEN,  // Start of a declarative region; cls=LABEL: a loop, whose labels are outside
+        CLOSE,  // End of the innermost region
+        CONTEXT,  // `context names;`
+        DECLARE,  // names: the name, then the type of a literal
+        DECORATE,  // An attribute specification of a name of class cls; names: name, class
+        ENTITY,  // Instantiated entity
+        REFER,  // Use of the name `names`, prefix first
+        USE  // `use names;`
+    } kind;
+    NameClass cls;
+    FileLine* flp;  // Source location
+    std::vector<std::string> names;  // Folded
+    std::string spelling;  // First name as written, of a REFER or DECORATE
+};
+
+//! The names of one design unit, its context clause included
+struct ScopeUnit final {
+    enum Kind : uint8_t {
+        ARCHITECTURE,
+        CONFIGURATION,
+        CONTEXT,
+        ENTITY,
+        PACKAGE,
+        PACKAGE_BODY,
+        PACKAGE_INSTANCE
+    } kind;
+    std::string name;  // Folded
+    std::string primary;  // Folded primary unit of an architecture or a package body
+    std::vector<ScopeEvent> events;  // In source order
+};
+
 //! Design units parsed from all source files, in source order
 struct DesignLibrary final {
     std::vector<EntityUnit> entities;  // Entity units
@@ -678,6 +736,7 @@ struct DesignLibrary final {
     std::vector<PackageInstance> packageInstances;  // Generic-package instances
     std::vector<ConfigurationUnit> configurations;  // Configuration units
     std::vector<ContextUnit> contexts;  // Context declarations, in source order
+    std::vector<ScopeUnit> scopes;  // Names of all design units, for the name check
 };
 
 //! Parse one design file and append its design units to the library
