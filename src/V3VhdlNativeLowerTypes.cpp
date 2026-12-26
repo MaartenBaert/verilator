@@ -223,7 +223,28 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
         popPureCall();
         return folded;
     }
-    return false;
+    return unitValue(expr, value);
+}
+
+//! Only for a name nothing declares, which a unit is visible behind (IEEE 1076-2008 5.2.4.1)
+bool Lowering::unitValue(const Expr& expr, int64_t& value) const {
+    const std::string& name = expr.text;
+    if (activeEnv().count(name) || m_scope.count(name) || m_subprograms.count(name)
+        || m_aliases.count(name) || m_types.count(name) || m_consts.count(name)
+        || m_preConsts.count(name) || m_constValues.count(name) || m_constTypes.count(name)
+        || m_realConsts.count(name) || m_enumConsts.count(name)) {
+        return false;
+    }
+    int64_t factor = 0;
+    if (!m_designp->unitFactors.count(expr.text) && !predefinedUnit(expr.text, factor)) {
+        return false;
+    }
+    Expr literal{Expr::PHYS_LIT};
+    literal.flp = expr.flp;
+    literal.text = expr.text;
+    literal.spelling = expr.spelling;
+    literal.realValue = 1;
+    return physicalValue(*m_designp, literal, value);
 }
 
 //! Position of the argument of an attribute such as `e'pos(red)`. All but 'val take a value
@@ -277,7 +298,9 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     const std::string& attribute = expr.text;
     // Fold to the index range the attribute names, which a bracketed index selects
     typep = indexRangeLevel(expr, *typep);
-    if (!typep) return false;
+    if (!typep || typep->kind == VType::LOGIC || typep->kind == VType::BIT) {
+        return false;  // A scalar's bounds are values of its own type, not integers
+    }
     if (attribute == "length") {
         value = typep->length();
         return true;
@@ -2106,8 +2129,49 @@ bool Lowering::arrayWidthFits(FileLine* flp, const VType& type) {
     return false;
 }
 
+//! Position in std_ulogic, whose literals are U X 0 1 Z W L H -, or in bit and boolean
+//! of the bound of a scalar range constraint
+bool Lowering::scalarPosition(const Expr& bound, const VType& type, int& position) {
+    const bool logic = type.kind == VType::LOGIC && type.typeName != "boolean";
+    if (bound.kind == Expr::CHAR_LIT && logic) {
+        const std::size_t found = std::string{"UX01ZWLH-"}.find(bound.charValue);
+        position = static_cast<int>(found);
+        return found != std::string::npos;
+    }
+    AstNodeExpr* const valuep = lowerExpr(bound, &type);
+    if (!valuep) return false;
+    AstConst* const constp = foldStatic(valuep);
+    valuep->deleteTree();
+    if (!constp) return false;
+    position = static_cast<int>(constp->num().toUInt()) + (logic ? 2 : 0);
+    VL_DO_DANGLING(constp->deleteTree(), constp);
+    return true;
+}
+
+//! The two-state value of a position of a bit, boolean or std_logic type
+bool scalarValue(const VType& type, int position) {
+    const bool logic = type.kind == VType::LOGIC && type.typeName != "boolean";
+    return logic ? position == 3 || position == 7 : position == 1;
+}
+
 bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
     FileLine* const flp = spec.flp;
+    if (spec.hasRange && (type.kind == VType::LOGIC || type.kind == VType::BIT)) {
+        const auto numeric = [](const Expr* boundp) {
+            return boundp && (boundp->kind == Expr::INT_LIT || boundp->kind == Expr::REAL_LIT);
+        };
+        if (numeric(spec.left.get()) || numeric(spec.right.get())) {
+            flp->v3error("VHDL: range constraint on scalar type '" + type.typeName + "'.");
+            return false;
+        }
+        if (!spec.left || !spec.right || !scalarPosition(*spec.left, type, type.scalarLeft)
+            || !scalarPosition(*spec.right, type, type.scalarRight)) {
+            unsupportedError(flp, "non-static range constraint");
+            return false;
+        }
+        type.leftValue = scalarValue(type, type.scalarLeft);
+        return true;
+    }
     if (spec.hasRange) {
         int64_t left = 0;
         int64_t right = 0;
@@ -2152,6 +2216,13 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         type.left = it->second.left;
         type.right = it->second.right;
         type.ascending = it->second.ascending;
+        const VType& index = it->second;
+        if (index.kind == VType::LOGIC || index.kind == VType::BIT) {
+            const bool constrained = index.scalarLeft >= 0;
+            type.left = constrained ? index.scalarLeft : 0;
+            type.right = constrained ? index.scalarRight : 1;
+            type.ascending = type.left <= type.right;
+        }
         if (type.kind == VType::INT) {
             type.intLow = it->second.intLow;
             type.intHigh = it->second.intHigh;
@@ -2237,6 +2308,7 @@ TypeSpec Lowering::copySpec(const TypeSpec& spec) {
     out.pkg = spec.pkg;
     out.resolution = spec.resolution;
     out.objectName = spec.objectName;
+    out.objectPrefix = spec.objectPrefix;
     out.elementMark = spec.elementMark;
     out.flp = spec.flp;
     out.hasRange = spec.hasRange;
@@ -2413,6 +2485,16 @@ bool Lowering::notATypeView(FileLine* flp, const std::string& mark) {
     return false;
 }
 
+//! The type of the object a `'subtype` or `'element` indication names
+bool Lowering::typeOfObject(const TypeSpec& spec, VType& out) {
+    if (spec.objectPrefix) return typeOfDesignator(*spec.objectPrefix, out);
+    Expr prefix{Expr::NAME};
+    prefix.flp = spec.flp;
+    prefix.text = spec.objectName;
+    prefix.spelling = spec.objectName;
+    return typeOfDesignator(prefix, out);
+}
+
 bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
     FileLine* const flp = spec.flp;
     if (!flp) return false;
@@ -2427,15 +2509,11 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
         // as a type or as an object
         if (spec.elementMark) {
             VType base;
-            const auto typeIt = m_types.find(spec.objectName);
+            const auto typeIt = spec.objectPrefix ? m_types.end() : m_types.find(spec.objectName);
             if (typeIt != m_types.end()) {
                 base = typeIt->second;
-            } else {
-                Expr prefix{Expr::NAME};
-                prefix.flp = flp;
-                prefix.text = spec.objectName;
-                prefix.spelling = spec.objectName;
-                if (!typeOfDesignator(prefix, base)) return false;
+            } else if (!typeOfObject(spec, base)) {
+                return false;
             }
             if (!base.isVector() || !base.elemp) {
                 unsupportedError(flp, "'element of a type that is not an array");
@@ -2444,11 +2522,7 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
             out = *base.elemp;
             return true;
         }
-        Expr prefix{Expr::NAME};
-        prefix.flp = flp;
-        prefix.text = spec.objectName;
-        prefix.spelling = spec.objectName;
-        return typeOfDesignator(prefix, out);
+        return typeOfObject(spec, out);
     }
     const std::string& mark = spec.mark;
     if (!spec.pkg.empty() && m_packagesp) {
@@ -2498,6 +2572,20 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
         if (!spec.memberConstraints.empty() && !applyMemberConstraints(spec, out)) return false;
         if (!spec.indexConstraints.empty()) return applyIndexConstraints(spec, out);
         return applyRange(spec, out);
+    }
+    // `alias slv is std_logic_vector;` renames a type mark, which takes its constraints
+    const auto aliasIt = m_aliases.find(mark);
+    if (spec.pkg.empty() && aliasIt != m_aliases.end() && !aliasIt->second.hasType) {
+        const Expr& designator = *aliasIt->second.designatorp;
+        if ((designator.kind == Expr::NAME || designator.kind == Expr::SELECTED)
+            && m_aliasBusy.insert(mark).second) {
+            TypeSpec renamed = copySpec(spec);
+            renamed.mark = designator.text;
+            if (designator.kind == Expr::SELECTED) packageNameOf(*designator.a, renamed.pkg);
+            const bool resolved = resolveType(renamed, out);
+            m_aliasBusy.erase(mark);
+            return resolved;
+        }
     }
     return resolveTypePredefined(spec, mark, out);
 }
@@ -2578,14 +2666,10 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         return true;
     }
     if (mark == "std_logic" || mark == "std_ulogic" || mark == "bit" || mark == "boolean") {
-        if (spec.hasRange) {
-            flp->v3error("VHDL: range constraint on scalar type '" + mark + "'.");
-            return false;
-        }
         out.kind = mark == "bit" ? VType::BIT : VType::LOGIC;
         out.dtp = findBasic(flp, mark == "bit" ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC);
         out.typeName = mark == "bit" ? "bit" : (mark == "boolean" ? "boolean" : mark);
-        return true;
+        return applyRange(spec, out);
     }
     if (mark == "integer" || mark == "natural" || mark == "positive") {
         VType bounds;
@@ -2595,6 +2679,10 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         out.intLow = mark == "positive" ? 1 : 0;
         out.intHigh = mark == "integer" ? 0x7fffffff : 0x7fffffff;
         return applyRange(spec, out);
+    }
+    if (mark == "severity_level") {
+        out = severityType(flp);
+        return true;
     }
     if (mark == "time") {
         out = timeType(flp);

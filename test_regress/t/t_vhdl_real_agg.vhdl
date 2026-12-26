@@ -17,6 +17,7 @@ package real_agg_pkg is
   type time_vec_t is array (natural range <>) of time_r;
   constant times_s : real_vec_t(0 to 1) := (1.25e-9, 3.0 * 60.0e1);
   constant res : time_vec_t(0 to 2) := (1.0e-9, 1.0e-6, 1.0e-3);
+  constant filled : real_vec_t(0 to 2) := (others => 1.5);
   constant no_stall : stall_t := (stall_probability => 0.0, count => 3, scale => -2.5);
   constant stalled : stall_t := (stall_probability => 0.75, count => 7, scale => 1.0);
 end package;
@@ -41,6 +42,7 @@ begin
     assert stalled.stall_probability > no_stall.stall_probability report "compare" severity failure;
     assert integer(stalled.stall_probability * 4.0) + stalled.count = 10 report "mixed" severity failure;
     assert integer(res(2) * 1.0e6) = 1000 report "res(2)" severity failure;
+    assert filled(0) = 1.5 and filled(2) = 1.5 report "filled" severity failure;
     report "all real aggregates match";
     wait;
   end process;

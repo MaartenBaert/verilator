@@ -262,9 +262,12 @@ as it lowers: a value covered twice (an overlapping range is one), a second
 ``others`` arm, and a list without ``others`` that does not cover every value
 the selector can take are reported (IEEE 1076-2008 10.9, 10.5.4). Coverage is
 computed from the lowered constants: an enumeration's literals, both values of
-a bit, or every combination of a bit vector up to 16 bits. A ``std_logic`` selector,
-or an array of it, always needs ``others``, as its metavalues are not modelled as
-choices.
+a bit, or every combination of a bit vector up to 16 bits. A ``std_logic`` selector
+needs ``others`` unless all nine values are written or its subtype is ``'0'`` to
+``'1'``, and an array of it always does. ``classifyChoices`` compares the
+``std_logic`` literals as written for duplicates, then drops those two states never
+select. A ``'Z'`` choice of a statement in a process is tested apart from the case,
+with the comparison that ``s = 'Z'`` lowers to.
 
 **Concurrent statements.** ``emitConcurrent`` lowers each statement into the
 module. An instantiation either drives the entity's base module or, when it

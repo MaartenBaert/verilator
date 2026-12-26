@@ -1,3 +1,4 @@
-%Error: t/t_vhdl_severity_bad.vhdl:17:25: VHDL: unknown severity level 'fatal'; expected note, warning, error or failure.
+%Error: t/t_vhdl_severity_bad.vhdl:17:25: VHDL: unknown identifier 'fatal'.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_severity_bad.vhdl:18:25: VHDL: severity is not of type 'severity_level' (IEEE 1076-2008 10.3).
 %Error: Exiting due to

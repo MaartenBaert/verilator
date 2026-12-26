@@ -15,6 +15,7 @@ begin
   process
   begin
     report "x" severity fatal;
+    report "x" severity y;
     y <= 1;
     wait;
   end process;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: an attribute declaration in a process is unsupported
+# DESCRIPTION: Verilator: ascending, a field of a call and resize of an overloaded call
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -9,11 +9,13 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_parse_proc_attr_decl_unsup.vhdl'
+test.scenarios('vlt_all')
+test.top_filename = 't/t_vhdl_expr_forms.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--top-module', 't'])
+
+test.execute()
+
+test.file_grep(test.run_log_filename, r'All Finished')
 
 test.passes()

@@ -77,9 +77,22 @@ line for an enumeration and a character. Elsewhere, only a constant argument fol
 run-time one is refused. ``to_string`` of a run-time character is the character itself.
 
 An external name, ``<< signal dut.accum : std_logic_vector(7 downto 0) >>``, reads an
-object of an instance. The path starts at this unit, as ``dut.accum`` or ``.top.dut.accum``,
+object of an instance, and can be forced and released. A ``constant`` external name reads a
+constant declared in an architecture; a generic or a constant of an entity declarative part is
+not found. The path starts at this unit, as ``dut.accum`` or ``.top.dut.accum``,
 or climbs out of blocks with ``^``. Paths through an indexed generate, to a package object,
 or up out of this unit are refused.
+
+An operator may be called by its symbol, ``"+"(a, b)``, or by its expanded name,
+``ieee.numeric_std."+"(a, b)``, which names the predefined operator whatever else is visible.
+Named association with a predefined operator, the expanded name of a predefined operator of
+a type of a user package, and an index of an operator's result, ``"not"(v)(7)``, are refused;
+the index range of such a result is not modelled.
+
+An alias of a predefined unconstrained type, ``alias slv is std_logic_vector;``, may name the
+type of a signal, variable, constant or subtype; as the type of a formal, in a qualified
+expression or as a conversion it is refused. An alias of a predefined function, such as
+``alias s is to_string [bit return string];``, is not resolved.
 
 An entity may instantiate itself, or two entities may instantiate each other, under a generate
 condition that stops the recursion. Each distinct set of generics is one specialized module, and
@@ -96,7 +109,9 @@ The choices of a ``case`` statement or a selected assignment on an integer may b
 names of any width, in a process, a function or a procedure: a range of a few values is expanded
 to one case item per value, and a wider one lowers the statement to comparisons. A
 sequential selected assignment, ``with sel select x <= ...`` or ``x := ...``, is a case
-statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4).
+statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4), and so is a
+concurrent one with ``select?`` or an aggregate target. An aggregate target may name the
+elements of a record; choices that are array indexes are refused.
 
 The selector may be a string. A choice that is not as long as a string selector is an error, also
 in a statement or a call that never runs; for an unconstrained formal, each call is checked with
@@ -152,6 +167,13 @@ Value model
 preserved for a tristate driver and resolves to 0 elsewhere. There is no
 nine-state resolution: two enabled drivers with different values resolve to 1,
 where VHDL produces ``'X'``.
+
+A ``case`` choice of ``'U'``, ``'X'``, ``'W'`` or ``'-'`` is never selected, and neither is
+``'L'`` or ``'H'`` where the statement also names the ``'0'`` or ``'1'`` it reads as, so a
+signal driven ``'L'`` takes the ``'0'`` alternative. A selector fixed at elaboration that
+this would mislead, a metavalue or one of such a pair, is refused. A ``'Z'`` choice is
+compared as ``s = 'Z'`` is (see below); in the body of a function or a procedure it is
+refused.
 
 A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit
 by bit, and compares with a ``'Z'`` literal as in VHDL. Its ``'Z'`` is lost, and the signal
@@ -284,7 +306,7 @@ elements as ``Z``, and ``'X'``, ``'U'``, ``'W'`` and ``'-'`` all as ``X``; ``'L'
 that VHDL holds at ``'Z'`` or ``'L'`` prints ``0``, with no diagnostic: whether it can be
 ``'Z'`` there is not known at elaboration. This holds for ``to_string``, ``to_hstring``,
 ``to_ostring``, ``'image`` and ``write`` alike. The
-severity picks the printed prefix: a note is ``-Info``, a warning ``%Warning``
+severity may be any expression, evaluated only when the statement prints. It picks the printed prefix: a note is ``-Info``, a warning ``%Warning``
 and an error ``%Error``, each with the time, file and line, as for a
 SystemVerilog ``$info``, ``$warning`` and ``$error``. An error does not stop
 the run, as a VHDL implementation continues after it. A report or failing
@@ -300,13 +322,14 @@ Text output and files
 ~~~~~~~~~~~~~~~~~~~~~
 
 ``std.textio`` works in a process, and in a procedure it calls. A ``line`` variable is a
-run-time string and a ``text`` file declared in the process is the descriptor of an
-open file. ``write(l, v)`` appends the text ``std.textio`` prints for ``v``:
+run-time string and a ``text`` file declared in the process or the architecture is the
+descriptor of an open file. ``write(f, "text")`` of a file or ``output`` writes the string
+without ending a line. ``write(l, v)`` appends the text ``std.textio`` prints for ``v``:
 an integer, a ``character``, a ``string``, a ``boolean`` (printed ``true`` or ``false``), a
 ``bit`` or ``std_logic`` (its value) or a ``bit_vector`` or ``std_logic_vector``
 (its bits). The ``justified`` and ``field`` arguments are supported for everything
 but a bit or a vector. ``writeline`` prints a line to ``output`` or to a file and
-empties it.
+empties it. ``swrite`` is ``write`` of a string, and ``hwrite`` and ``owrite`` append what ``to_hstring`` and ``to_ostring`` give.
 
 ``file f : text open read_mode is "name";``, ``file_open(f, "name", mode)`` with
 ``read_mode``, ``write_mode`` or ``append_mode``, ``file_close``, ``readline`` and
@@ -314,9 +337,9 @@ empties it.
 ``read`` takes an integer, a ``bit``, a ``std_logic`` or a vector from the front of
 a line after skipping blanks, and ``hread`` a vector whose width is a multiple of
 four. A character that is not ``1`` or ``H`` reads as 0, and the ``good`` argument is
-not supported. A file declared in an architecture or a package, a file passed to a
-subprogram, ``file_open`` with a status, ``read`` of a real or a string, ``hwrite``,
-``owrite``, ``oread`` and ``bwrite`` are refused. A ``std_logic`` value other than ``'0'`` and
+not supported. A file declared in a package, a file passed to a
+subprogram, ``file_open`` with a status, ``read`` of a real or a string, ``oread`` and
+``bwrite`` are refused. A ``std_logic`` value other than ``'0'`` and
 ``'1'`` prints as in a report message (see above).
 
 Timing

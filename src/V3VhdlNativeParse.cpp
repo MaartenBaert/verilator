@@ -197,6 +197,7 @@ class Parser final {
     std::vector<PackageUnit> m_packages;  // Parsed package specs and bodies
     std::vector<PackageInstance> m_packageInstances;  // Parsed generic-package instances
     std::vector<ContextUnit> m_contexts;  // Parsed context declarations
+    std::set<std::string> m_externalConstants;  // See DesignLibrary
     // Packages named by the context clauses seen so far
     std::vector<UseClause> m_uses;  // Use clauses seen since the last library unit
     // The context clause of the library unit a secondary unit belongs to: a design file
@@ -472,6 +473,25 @@ class Parser final {
         error("unexpected end of file in a declaration");
     }
 
+    //! Whether the file declaration ahead is of a TEXT file, the only type with a model
+    bool declaresTextFile() {
+        const auto saved = m_lexer.state();
+        std::string mark;
+        bool inMark = false;
+        while (true) {
+            const Token tok = m_lexer.next();
+            if (tok.kind == Token::END) break;
+            if (tok.kind == Token::SYM && tok.text == ":") {
+                inMark = true;
+            } else if (inMark && tok.kind == Token::ID && tok.text != "open" && tok.text != "is") {
+                mark = tok.text;  // The last name of `std.textio.text`
+            } else if (inMark && !(tok.kind == Token::SYM && tok.text == ".")) {
+                break;
+            }
+        }
+        m_lexer.restore(saved);
+        return mark == "text";
+    }
     //! Consume a `file` declaration: a file has no synthesis meaning, so only its name is kept
     bool skipFileDecl() {
         if (!isId("file")) return false;
@@ -552,10 +572,9 @@ class Parser final {
     ExprP parseExternalName();
     ExprP parseDesignator();
     bool parseRange(TypeSpec& type);
-    //! Consume `severity <note|warning|error|failure>`, which decides if the run stops
-    //! Returns `none` when there is no severity clause
-    std::optional<Stmt::Severity> parseSeverityValue();
-    void parseSeverity(Stmt& stmt, Stmt::Severity defaultSeverity);
+    bool parseObjectSubtype(TypeSpec& type);
+    bool parseIndexRange(TypeSpec& type);
+    void parseSeverity(Stmt::Severity& severity, ExprP& expr, Stmt::Severity defaultSeverity);
     void parseTypeSpec(TypeSpec& type);
     //! The `name(range)` list of a record constraint
     bool parseMemberConstraints(TypeSpec& type);
@@ -600,6 +619,10 @@ class Parser final {
     void parseConcurrentStatement(Architecture& arch);
     //! Consume PSL/label/instantiation/process prefixes; return true if the statement is done
     bool parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::string& label);
+    static StmtP selectedAsCase(FileLine* flp, ExprP selector, const Expr& target, bool variable,
+                                bool matching,
+                                std::vector<std::pair<std::vector<ExprP>, ExprP>>& arms);
+    ExprP parseTarget();
     void parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch);
     void parseConcurrentForGenerate(FileLine* flp, Architecture& arch, const std::string& label);
     void parseConcurrentIfGenerate(FileLine* flp, Architecture& arch, const std::string& label);
@@ -625,6 +648,7 @@ class Parser final {
                              std::vector<SubprogramDecl>* subprogramsp = nullptr,
                              std::vector<ComponentDecl>* componentsp = nullptr);
     bool parseGenerateEnd(const std::string& label);
+    void parseAlternativeEnd(const std::string& label);
     void parseProcess(Architecture& arch, FileLine* flp, const std::string& label);
     std::vector<StmtP> parseStmtList(bool stopAtElse);
     StmtP parseSequentialStatement();
@@ -633,14 +657,13 @@ class Parser final {
     StmtP parseSequentialReportAssertReturn(FileLine* flp);
     StmtP parseSequentialAssignOrCall(FileLine* flp);
     StmtP parseSequentialSelectedAssign(FileLine* flp);
-    //! `others` is only the last alternative (IEEE 1076-2008 10.9). A second `others` is
-    //! the lowering's to report.
-    bool checkOthersLast(const Stmt& caseStmt) {
-        for (std::size_t i = 0; i + 1 < caseStmt.caseItems.size(); ++i) {
-            if (!caseStmt.caseItems[i].first.empty() || caseStmt.caseItems[i + 1].first.empty()) {
-                continue;
-            }
-            error(caseStmt.flp, "'others' is not the last choice (IEEE 1076-2008 10.9)");
+    //! `others` is only the last alternative. A second `others` is the lowering's to report.
+    template <typename T_Arms>
+    bool checkOthersLast(FileLine* flp, const T_Arms& arms, const char* clause) {
+        for (std::size_t i = 0; i + 1 < arms.size(); ++i) {
+            if (!arms[i].first.empty() || arms[i + 1].first.empty()) continue;
+            error(flp,
+                  std::string{"'others' is not the last choice (IEEE 1076-2008 "} + clause + ")");
             return false;
         }
         return true;
@@ -668,10 +691,35 @@ public:
     std::vector<ConfigurationUnit>& configurations() { return m_configurations; }
     std::vector<ContextUnit>& contexts() { return m_contexts; }
     std::vector<ScopeUnit>& scopes() { return m_scopes; }
+    std::set<std::string>& externalConstants() { return m_externalConstants; }
 };
 
 //######################################################################
 // Parser
+
+//! Whether an operator symbol takes this many operands (IEEE 1076-2008 9.2)
+static bool isOperator(const std::string& op, std::size_t operands) {
+    static const std::set<std::string> unary{"+",   "-",   "??", "abs",  "and", "nand",
+                                             "nor", "not", "or", "xnor", "xor"};
+    static const std::set<std::string> binary{
+        "&",  "*",   "**",  "+",   "-",   "/",   "/=",  "<",   "<=",   "=",    ">",
+        ">=", "?/=", "?<",  "?<=", "?=",  "?>",  "?>=", "and", "mod",  "nand", "nor",
+        "or", "rem", "rol", "ror", "sla", "sll", "sra", "srl", "xnor", "xor"};
+    return (operands == 1 && unary.count(op)) || (operands == 2 && binary.count(op));
+}
+
+static std::string foldedOperator(const Token& tok) {
+    std::string op = tok.text;
+    for (char& c : op) c = std::tolower(static_cast<unsigned char>(c));
+    return isOperator(op, 1) || isOperator(op, 2) ? op : std::string{};
+}
+
+//! Whether a name is `std.pkg.x` or `ieee.pkg.x`
+static bool isStdLibraryName(const Expr& expr) {
+    const Expr* rootp = &expr;
+    while (rootp->kind == Expr::SELECTED && rootp->a) rootp = rootp->a.get();
+    return rootp != &expr && (rootp->text == "ieee" || rootp->text == "std");
+}
 
 ExprP Parser::parseExpr() { return parseLogical(); }
 
@@ -896,6 +944,7 @@ ExprP Parser::parseExternalName() {
         unsupported("external name through an indexed generate");
         return nullptr;
     }
+    if (node->text == "constant") m_externalConstants.insert(path->text);
     node->a = std::move(path);
     if (!acceptSym(":")) {
         error("expected ':' in an external name");
@@ -955,6 +1004,13 @@ ExprP Parser::parsePrimary() {
         }
         return node;
     }
+    // An operator symbol followed by an actual part calls the operator, `"+"(a, b)`
+    if (m_cur.kind == Token::STRING && !foldedOperator(m_cur).empty()) {
+        const auto saved = m_lexer.state();
+        const Token ahead = m_lexer.next();
+        m_lexer.restore(saved);
+        if (ahead.kind == Token::SYM && ahead.text == "(") return parseDesignator();
+    }
     if (m_cur.kind == Token::STRING || m_cur.kind == Token::BITS) {
         // A string of logic characters is a bit-vector value, e.g. "1001" or x"9", but a
         // report message is a string whatever its characters are (IEEE 1076-2008 15.8)
@@ -980,23 +1036,6 @@ ExprP Parser::parsePrimary() {
             node->text = m_cur.text;
         }
         advance();
-        // A string literal followed by an actual part is an operator-symbol call,
-        // e.g. `"or"(a)` for the overloaded `or` operator
-        if (!allBits && isSym("(")) {
-            ExprP call = std::make_unique<Expr>(Expr::CALL);
-            call->flp = node->flp;
-            call->text = node->text;
-            call->spelling = node->spelling;
-            advance();
-            while (true) {
-                ExprP arg = parseExpr();
-                if (!arg) return nullptr;
-                call->args.push_back(std::move(arg));
-                if (!acceptSym(",")) break;
-            }
-            expectSym(")");
-            return call;
-        }
         return node;
     }
     if (isSym("(")) {
@@ -1068,8 +1107,20 @@ ExprP Parser::parsePrimary() {
 
 ExprP Parser::parseDesignator() {
     if (isSym("<<")) return parseExternalName();
+    // The name may be an operator symbol, also after a package prefix
+    const auto takeSymbol = [this](Token& out) {
+        if (m_cur.kind == Token::CHAR) {
+            unsupported("selected character literal");
+            return false;
+        }
+        if (m_cur.kind != Token::STRING || foldedOperator(m_cur).empty()) return takeId(out);
+        out = m_cur;
+        out.spelling = out.text = foldedOperator(m_cur);
+        advance();
+        return true;
+    };
     Token nameTok;
-    if (!takeId(nameTok)) return nullptr;
+    if (!takeSymbol(nameTok)) return nullptr;
     ExprP node = std::make_unique<Expr>(Expr::NAME);
     node->flp = nameTok.flp;
     node->text = nameTok.text;
@@ -1116,7 +1167,7 @@ ExprP Parser::parseDesignator() {
         if (isSym(".")) {
             advance();
             Token memberTok;
-            if (!takeId(memberTok)) return nullptr;
+            if (!takeSymbol(memberTok)) return nullptr;
             ExprP sel = std::make_unique<Expr>(Expr::SELECTED);
             sel->flp = node->flp;
             sel->text = memberTok.text;
@@ -1143,6 +1194,12 @@ ExprP Parser::parseDesignator() {
         std::size_t mark = m_events.size();
         ExprP first = parseExpr();
         if (!first) return nullptr;
+        // `v(natural range 3 downto 0)`: the bounds alone give the slice
+        if (isId("range") && (first->kind == Expr::NAME || first->kind == Expr::SELECTED)) {
+            advance();
+            first = parseExpr();
+            if (!first) return nullptr;
+        }
         if (isId("downto") || isId("to")) {
             ExprP node2 = std::make_unique<Expr>(Expr::SLICE);
             node2->flp = node->flp;
@@ -1187,6 +1244,18 @@ ExprP Parser::parseDesignator() {
                 call->args = std::move(actuals);
                 call->formalNames = std::move(formalNames);
                 node = std::move(call);
+            } else if (isOperator(node->text, actuals.size())
+                       && (node->kind == Expr::NAME || isStdLibraryName(*node))) {
+                // The operator as written infix or prefix; one of a library package by its
+                // expanded name is the predefined one, whatever else is visible
+                ExprP op
+                    = std::make_unique<Expr>(actuals.size() == 1 ? Expr::UNARY : Expr::BINARY);
+                op->flp = node->flp;
+                op->text = node->text;
+                op->predefined = node->kind == Expr::SELECTED;
+                op->a = std::move(actuals[0]);
+                if (actuals.size() == 2) op->b = std::move(actuals[1]);
+                node = std::move(op);
             } else {
                 ExprP node2 = std::make_unique<Expr>(Expr::INDEX);
                 node2->flp = node->flp;
@@ -1199,23 +1268,27 @@ ExprP Parser::parseDesignator() {
     return node;
 }
 
-//! Consume `severity <note|warning|error|failure>`; only failure ends the run
-std::optional<Stmt::Severity> Parser::parseSeverityValue() {
-    if (!acceptId("severity")) return std::nullopt;  // No clause, so the caller's default holds
-    Token severityTok;
-    if (!takeId(severityTok)) return Stmt::SEV_NOTE;
-    if (severityTok.text == "warning") return Stmt::SEV_WARNING;
-    if (severityTok.text == "error") return Stmt::SEV_ERROR;
-    if (severityTok.text == "failure") return Stmt::SEV_FAILURE;
-    if (severityTok.text == "note") return Stmt::SEV_NOTE;
-    error(severityTok.flp, "unknown severity level '" + severityTok.spelling
-                               + "'; expected note, warning, error or failure");
-    return Stmt::SEV_NOTE;
-}
-
-//! Consume the severity of a report or an assert, if it has one
-void Parser::parseSeverity(Stmt& stmt, Stmt::Severity defaultSeverity) {
-    stmt.severity = parseSeverityValue().value_or(defaultSeverity);
+//! Consume the severity of a report or an assert, if it has one. A level written by name
+//! is taken here; any other expression is left to the lowering.
+void Parser::parseSeverity(Stmt::Severity& severity, ExprP& expr, Stmt::Severity defaultSeverity) {
+    severity = defaultSeverity;
+    if (!acceptId("severity")) return;
+    static const std::map<std::string, Stmt::Severity> levels{{"error", Stmt::SEV_ERROR},
+                                                              {"failure", Stmt::SEV_FAILURE},
+                                                              {"note", Stmt::SEV_NOTE},
+                                                              {"warning", Stmt::SEV_WARNING}};
+    if (m_cur.kind == Token::ID) {
+        const auto it = levels.find(m_cur.text);
+        const auto saved = m_lexer.state();
+        const Token ahead = m_lexer.next();
+        m_lexer.restore(saved);
+        if (it != levels.end() && ahead.kind == Token::SYM && ahead.text == ";") {
+            severity = it->second;
+            advance();
+            return;
+        }
+    }
+    expr = parseExpr();
 }
 
 bool Parser::parseRange(TypeSpec& type) {
@@ -1258,6 +1331,61 @@ bool Parser::parseRange(TypeSpec& type) {
     type.right = std::move(right);
     type.hasRange = true;
     return true;
+}
+
+//! `x(0)'subtype` or `x.f(1)'element`: the prefix is a name with parentheses, which would
+//! otherwise read as a constrained type mark
+bool Parser::parseObjectSubtype(TypeSpec& type) {
+    if (m_cur.kind != Token::ID) return false;
+    const auto saved = m_lexer.state();
+    bool parens = false;
+    bool found = false;
+    for (int depth = 0;;) {
+        const Token t = m_lexer.next();
+        if (t.kind == Token::END) break;
+        if (t.kind == Token::SYM && t.text == "(") {
+            ++depth;
+            parens = true;
+        } else if (depth > 0) {
+            if (t.kind == Token::SYM && t.text == ")") --depth;
+        } else if (t.kind == Token::SYM && t.text == "'") {
+            const Token attr = m_lexer.next();
+            found = parens && attr.kind == Token::ID
+                    && (attr.text == "subtype" || attr.text == "element");
+            break;
+        } else if (t.kind != Token::ID && !(t.kind == Token::SYM && t.text == ".")) {
+            break;
+        }
+    }
+    m_lexer.restore(saved);
+    if (!found) return false;
+    FileLine* const flp = m_cur.flp;
+    ExprP attr = parseDesignator();
+    if (!attr || attr->kind != Expr::ATTR || !attr->a) return true;  // Already reported
+    const Expr* rootp = attr->a.get();
+    while (rootp->a) rootp = rootp->a.get();
+    type.flp = flp;
+    type.objectName = rootp->text;
+    type.elementMark = attr->text == "element";
+    type.objectPrefix = std::move(attr->a);
+    return true;
+}
+
+//! One index constraint of a list: a range, or the name of a discrete subtype
+bool Parser::parseIndexRange(TypeSpec& type) {
+    if (m_cur.kind == Token::ID) {
+        const auto saved = m_lexer.state();
+        const Token ahead = m_lexer.next();
+        m_lexer.restore(saved);
+        if (ahead.kind == Token::SYM && (ahead.text == "," || ahead.text == ")")) {
+            type.flp = m_cur.flp;
+            refer(m_cur);
+            type.constraintMark = m_cur.text;
+            advance();
+            return true;
+        }
+    }
+    return parseRange(type);
 }
 
 //! The groups after a member's range, `x(0 to 3)(y(7 downto 0))`, constrain its elements
@@ -1363,6 +1491,7 @@ void Parser::parseTypeSpec(TypeSpec& type) {
         expectSym(")");
         if (m_failed) return;
     }
+    if (parseObjectSubtype(type)) return;
     Token markTok;
     if (!takeId(markTok)) return;
     refer(markTok);
@@ -1460,11 +1589,11 @@ void Parser::parseTypeSpec(TypeSpec& type) {
             }
         }
         if (!markOnly) {
-            if (!parseRange(type)) return;
+            if (!parseIndexRange(type)) return;
             // `t(r1, r2)` constrains the same nested array as the chained `t(r1)(r2)`
             while (acceptSym(",")) {
                 type.indexConstraints.emplace_back();
-                if (!parseRange(type.indexConstraints.back())) return;
+                if (!parseIndexRange(type.indexConstraints.back())) return;
             }
             expectSym(")");
         }
@@ -1756,6 +1885,11 @@ void Parser::parseEntity(FileLine* flp) {
             declare(NameClass::PACKAGE, instTok.flp, {instTok.text});
             continue;
         }
+        if (isId("alias")) {
+            advance();
+            parseAliasInto(entity.aliases);
+            continue;
+        }
         if (isId("function") || isId("procedure") || isId("pure") || isId("impure")) {
             parseSubprogramInto(entity.subprograms);
             continue;
@@ -1777,7 +1911,7 @@ void Parser::parseEntity(FileLine* flp) {
             parseAttribute();
             continue;
         }
-        if (isId("default")) {  // A PSL directive has no synthesis meaning
+        if (isId("default") || isId("group")) {  // PSL directives and groups have no meaning here
             skipContextClause();
             continue;
         }
@@ -2688,7 +2822,7 @@ void Parser::parseArchitecture(FileLine* flp) {
             parseAttribute();
             continue;
         }
-        if (isId("default")) {  // A PSL directive has no synthesis meaning
+        if (isId("default") || isId("group")) {  // PSL directives and groups have no meaning here
             skipContextClause();
             continue;
         }
@@ -2754,6 +2888,11 @@ void Parser::parseArchitecture(FileLine* flp) {
         }
         if (isId("for")) {  // IEEE 1076-2008 7.3.1 configuration specification
             parseConfigSpec(configSpecs);
+            continue;
+        }
+        if (isId("file") && declaresTextFile()) {
+            advance();
+            parseFileDeclInto(arch.decls);
             continue;
         }
         if (skipFileDecl()) continue;
@@ -2954,6 +3093,30 @@ bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::str
     return false;
 }
 
+//! A selected assignment is a case over the selector with one assignment per arm, and a
+//! matching one an if chain of `?=` (IEEE 1076-2008 10.5.4, 10.6.4)
+StmtP Parser::selectedAsCase(FileLine* flp, ExprP selector, const Expr& target, bool variable,
+                             bool matching,
+                             std::vector<std::pair<std::vector<ExprP>, ExprP>>& arms) {
+    auto stmt = std::make_unique<Stmt>(Stmt::CASE);
+    stmt->flp = flp;
+    stmt->selector = std::move(selector);
+    for (auto& arm : arms) {
+        auto assign = std::make_unique<Stmt>(variable ? Stmt::VAR_ASSIGN : Stmt::ASSIGN);
+        assign->flp = arm.second->flp;
+        assign->target = cloneExpr(target);
+        assign->value = std::move(arm.second);
+        std::vector<StmtP> body;
+        body.push_back(std::move(assign));
+        stmt->caseItems.emplace_back(std::move(arm.first), std::move(body));
+    }
+    return matching ? matchingCaseToIf(*stmt) : std::move(stmt);
+}
+
+//! An assignment target: a name, or an aggregate, of which only the primary is parsed so a
+//! following `<=` or `:=` is not taken as part of an expression
+ExprP Parser::parseTarget() { return isSym("(") ? parsePrimary() : parseDesignator(); }
+
 void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
     advance();
     auto conc = std::make_unique<Concurrent>(Concurrent::SEL_ASSIGN);
@@ -2961,7 +3124,8 @@ void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
     conc->selector = parseExpr();
     if (!conc->selector) return;
     if (!expectId("select")) return;
-    conc->target = parseDesignator();
+    const bool matching = acceptSym("?");
+    conc->target = parseTarget();
     if (!conc->target) return;
     if (!acceptSym("<=")) {
         error("expected '<=' in a selected signal assignment");
@@ -2977,15 +3141,25 @@ void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
         conc->choices.emplace_back(std::move(choices), std::move(value));
         if (!acceptSym(",")) break;
     }
-    const auto othersIt = std::find_if(conc->choices.begin(), conc->choices.end(),
-                                       [](const auto& item) { return item.first.empty(); });
-    if (othersIt != conc->choices.end() && othersIt + 1 != conc->choices.end()
-        && !(othersIt + 1)->first.empty()) {
-        error(flp, "'others' is not the last choice (IEEE 1076-2008 10.5.4)");
+    if (!checkOthersLast(flp, conc->choices, "10.5.4")) return;
+    expectSym(";");
+    const bool aggregate
+        = conc->target->kind == Expr::AGG_POSITIONAL || conc->target->kind == Expr::AGG_NAMED;
+    if (!matching && !aggregate) {
+        arch.stmts.push_back(std::move(conc));
         return;
     }
-    expectSym(";");
-    arch.stmts.push_back(std::move(conc));
+    // These have no form of their own: they are the process they stand for (11.6)
+    auto process = std::make_unique<Process>();
+    process->flp = flp;
+    process->hasSensitivity = true;
+    process->sensitivityAll = true;
+    process->body.push_back(selectedAsCase(flp, std::move(conc->selector), *conc->target, false,
+                                           matching, conc->choices));
+    auto proc = std::make_unique<Concurrent>(Concurrent::PROCESS);
+    proc->flp = flp;
+    proc->process = std::move(process);
+    arch.stmts.push_back(std::move(proc));
 }
 
 void Parser::parseConcurrentForGenerate(FileLine* flp, Architecture& arch,
@@ -3013,6 +3187,7 @@ void Parser::parseConcurrentForGenerate(FileLine* flp, Architecture& arch,
     declare(NameClass::CONSTANT, varTok.flp, {varTok.text});
     parseConcurrentList(gen->body, &gen->decls, &gen->types, &gen->subprograms, &gen->components);
     if (m_failed) return;
+    parseAlternativeEnd("");
     note(ScopeEvent::CLOSE, flp);
     if (!parseGenerateEnd(label)) return;
     arch.stmts.push_back(std::move(gen));
@@ -3025,6 +3200,7 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
     gen->flp = flp;
     while (true) {
         GenBranch branch;
+        std::string alternative;  // Its label
         note(ScopeEvent::OPEN, flp);
         // A condition may carry a label, `if name: condition generate`. The label is a
         // name and nothing else, and GHDL and nvc both take the expression after it as
@@ -3037,7 +3213,8 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
             m_cur = nameTok;
             m_lexer.restore(saved);
             if (labelled) {
-                declare(NameClass::LABEL, m_cur.flp, {m_cur.text});
+                alternative = m_cur.text;
+                declare(NameClass::LABEL, m_cur.flp, {alternative});
                 advance();  // The label's name
                 advance();  // The colon
             }
@@ -3048,14 +3225,17 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
         parseConcurrentList(branch.stmts, &branch.decls, &branch.types, &branch.subprograms,
                             &branch.components);
         if (m_failed) return;
+        parseAlternativeEnd(alternative);
         note(ScopeEvent::CLOSE, flp);
         gen->branches.push_back(std::move(branch));
         if (acceptId("elsif")) continue;
         if (acceptId("else")) {
             GenBranch elseBranch;  // The else part carries no condition
+            alternative.clear();
             note(ScopeEvent::OPEN, flp);
             if (m_cur.kind == Token::ID && !isId("generate")) {  // `else label: generate`
-                declare(NameClass::LABEL, m_cur.flp, {m_cur.text});
+                alternative = m_cur.text;
+                declare(NameClass::LABEL, m_cur.flp, {alternative});
                 advance();
                 expectSym(":");
                 if (m_failed) return;
@@ -3064,6 +3244,7 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
             parseConcurrentList(elseBranch.stmts, &elseBranch.decls, &elseBranch.types,
                                 &elseBranch.subprograms, &elseBranch.components);
             if (m_failed) return;
+            parseAlternativeEnd(alternative);
             note(ScopeEvent::CLOSE, flp);
             gen->branches.push_back(std::move(elseBranch));
         }
@@ -3094,6 +3275,7 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
     };
     while (isId("when")) {
         advance();
+        std::string alternative;  // Its label
         note(ScopeEvent::OPEN, flp);
         if (m_cur.kind == Token::ID) {  // An alternative label, `when name: choice =>`
             const auto saved = m_lexer.state();
@@ -3103,7 +3285,8 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
             m_cur = nameTok;
             m_lexer.restore(saved);
             if (labelled) {
-                declare(NameClass::LABEL, m_cur.flp, {m_cur.text});
+                alternative = m_cur.text;
+                declare(NameClass::LABEL, m_cur.flp, {alternative});
                 advance();  // The label's name
                 advance();  // The colon
             }
@@ -3129,6 +3312,7 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
         parseConcurrentList(branch.stmts, &branch.decls, &branch.types, &branch.subprograms,
                             &branch.components);
         if (m_failed) return;
+        parseAlternativeEnd(alternative);
         note(ScopeEvent::CLOSE, flp);
         const bool others = !branch.cond;
         gen->branches.push_back(std::move(branch));
@@ -3219,6 +3403,10 @@ void Parser::parseConcurrentBlock(FileLine* flp, Architecture& arch, const std::
             parseAttribute();
             continue;
         }
+        if (isId("group")) {
+            skipContextClause();
+            continue;
+        }
         if (isId("alias")) {
             advance();
             parseAliasInto(block->aliases);
@@ -3270,7 +3458,7 @@ void Parser::parseConcurrentAssert(FileLine* flp, Architecture& arch) {
         --m_stringContext;
         if (!conc->value) return;
     }
-    conc->severity = parseSeverityValue().value_or(Stmt::SEV_ERROR);
+    parseSeverity(conc->severity, conc->severityExpr, Stmt::SEV_ERROR);
     if (!acceptSym(";")) error("expected ';' after 'assert'");
     arch.stmts.push_back(std::move(conc));
 }
@@ -3281,7 +3469,7 @@ void Parser::parseConcurrentAssignOrCall(FileLine* flp, Architecture& arch) {
         return;
     }
     ExprP target;
-    if (m_cur.kind == Token::ID) {
+    if (m_cur.kind == Token::ID || isSym("<<")) {
         target = parseDesignator();
     } else if (isSym("(")) {
         // An aggregate assignment target, e.g. `(a, b) <= value`. Parse only the
@@ -3414,7 +3602,7 @@ void Parser::parseConcurrentList(std::vector<std::unique_ptr<Concurrent>>& out,
             parseAttribute();
             continue;
         }
-        if (isId("default")) {  // A PSL directive has no synthesis meaning
+        if (isId("default") || isId("group")) {  // PSL directives and groups have no meaning here
             skipContextClause();
             continue;
         }
@@ -3435,6 +3623,18 @@ void Parser::parseConcurrentList(std::vector<std::unique_ptr<Concurrent>>& out,
         parseConcurrentStatement(scratch);
     }
     out = std::move(scratch.stmts);
+}
+
+//! The `end [label];` of a generate alternative that has one (IEEE 1076-2008 11.8)
+void Parser::parseAlternativeEnd(const std::string& label) {
+    if (!isId("end")) return;
+    const auto saved = m_lexer.state();
+    const Token ahead = m_lexer.next();
+    m_lexer.restore(saved);
+    if (ahead.kind == Token::ID && ahead.text == "generate") return;
+    advance();
+    parseEndName(label, "generate alternative", "11.8");
+    expectSym(";");
 }
 
 //! Consume `end [generate] [label];`
@@ -3495,8 +3695,15 @@ void Parser::parseProcess(Architecture& arch, FileLine* flp, const std::string& 
             return;
         }
         if (isId("use")) {
-            std::vector<UseClause> ignoredUses;
-            parseUseClauseInto(ignoredUses);
+            parseUseClauseInto(process.uses);
+            continue;
+        }
+        if (isId("attribute")) {
+            parseAttribute();
+            continue;
+        }
+        if (isId("group")) {
+            skipContextClause();
             continue;
         }
         if (isId("variable")) {
@@ -3618,23 +3825,21 @@ StmtP Parser::parseSequentialStatement() {
     return parseSequentialAssignOrCall(flp);
 }
 
-//! A sequential selected assignment is a case over the selector with one assignment per
-//! arm (IEEE 1076-2008 10.5.4 for a signal, 10.6.4 for a variable)
 StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
     advance();  // `with`
-    auto stmt = std::make_unique<Stmt>(Stmt::CASE);
-    stmt->flp = flp;
-    stmt->selector = parseExpr();
-    if (!stmt->selector) return nullptr;
+    ExprP selector = parseExpr();
+    if (!selector) return nullptr;
     if (!expectId("select")) return nullptr;
+    const bool matching = acceptSym("?");
     // The target and the assignment symbol are the same for every arm
-    ExprP target = parseDesignator();
+    ExprP target = parseTarget();
     if (!target) return nullptr;
     const bool variable = acceptSym(":=");
     if (!variable && !acceptSym("<=")) {
         error("expected ':=' or '<=' in a selected assignment");
         return nullptr;
     }
+    std::vector<std::pair<std::vector<ExprP>, ExprP>> arms;
     while (true) {
         // A signal arm may hold its current value rather than assign one
         ExprP value = (!variable && isId("unaffected")) ? parseWaveformValue() : parseExpr();
@@ -3642,18 +3847,12 @@ StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
         if (!expectId("when")) return nullptr;
         std::vector<ExprP> choices;
         if (!parseChoices(choices)) return nullptr;
-        auto assign = std::make_unique<Stmt>(variable ? Stmt::VAR_ASSIGN : Stmt::ASSIGN);
-        assign->flp = value->flp;
-        assign->target = cloneExpr(*target);
-        assign->value = std::move(value);
-        std::vector<StmtP> body;
-        body.push_back(std::move(assign));
-        stmt->caseItems.emplace_back(std::move(choices), std::move(body));
+        arms.emplace_back(std::move(choices), std::move(value));
         if (!acceptSym(",")) break;
     }
-    if (!checkOthersLast(*stmt)) return nullptr;
+    if (!checkOthersLast(flp, arms, "10.9")) return nullptr;
     expectSym(";");
-    return stmt;
+    return selectedAsCase(flp, std::move(selector), *target, variable, matching, arms);
 }
 
 StmtP Parser::parseSequentialLoopOrJump(FileLine* flp, const std::string& label) {
@@ -3757,7 +3956,7 @@ StmtP Parser::parseSequentialReportAssertReturn(FileLine* flp) {
         stmt->value = parseExpr();  // The message
         --m_stringContext;
         if (!stmt->value) return nullptr;
-        parseSeverity(*stmt, Stmt::SEV_NOTE);
+        parseSeverity(stmt->severity, stmt->severityExpr, Stmt::SEV_NOTE);
         expectSym(";");
         return stmt;
     }
@@ -3773,7 +3972,7 @@ StmtP Parser::parseSequentialReportAssertReturn(FileLine* flp) {
             --m_stringContext;
             if (!stmt->message) return nullptr;
         }
-        parseSeverity(*stmt, Stmt::SEV_ERROR);
+        parseSeverity(stmt->severity, stmt->severityExpr, Stmt::SEV_ERROR);
         expectSym(";");
         return stmt;
     }
@@ -3797,7 +3996,7 @@ StmtP Parser::parseSequentialReportAssertReturn(FileLine* flp) {
 
 StmtP Parser::parseSequentialAssignOrCall(FileLine* flp) {
     ExprP target;
-    if (m_cur.kind == Token::ID) {
+    if (m_cur.kind == Token::ID || isSym("<<")) {
         target = parseDesignator();
     } else if (isSym("(")) {
         // An aggregate assignment target, e.g. `(a, b) := value`. Parse only the
@@ -4122,7 +4321,7 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
             parseAttribute();
             continue;
         }
-        if (isId("default")) {  // A PSL directive has no synthesis meaning
+        if (isId("default") || isId("group")) {  // PSL directives and groups have no meaning here
             skipContextClause();
             continue;
         }
@@ -4220,7 +4419,7 @@ StmtP Parser::parseCase(FileLine* flp, const std::string& label) {
         if (m_failed) return nullptr;
         stmt->caseItems.emplace_back(std::move(choices), std::move(body));
     }
-    if (!checkOthersLast(*stmt)) return nullptr;
+    if (!checkOthersLast(flp, stmt->caseItems, "10.9")) return nullptr;
     if (!expectId("end")) return nullptr;
     if (!expectId("case")) return nullptr;
     if (matching && !acceptSym("?")) {
@@ -4542,6 +4741,8 @@ void parseFile(const V3VhdlNativeFile& file, DesignLibrary& library) {
         library.contexts.push_back(std::move(context));
     }
     for (ScopeUnit& unit : parser.scopes()) library.scopes.push_back(std::move(unit));
+    library.externalConstants.insert(parser.externalConstants().begin(),
+                                     parser.externalConstants().end());
 }
 
 }  // namespace vhdlnative

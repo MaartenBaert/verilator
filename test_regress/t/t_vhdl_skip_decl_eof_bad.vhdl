@@ -14,4 +14,4 @@ entity t is
 end entity t;
 
 architecture rtl of t is
-  file f : text
+  file f : words

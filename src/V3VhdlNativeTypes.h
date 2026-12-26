@@ -124,6 +124,10 @@ struct VType final {
     bool ascending = false;  // Index range is `to`, not `downto`
     bool runtimeBounds = false;  // Of a slice with run-time bounds: these count from zero
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
+    // Range constraint of a bit, boolean or std_logic subtype, as positions in the type; -1
+    // when unconstrained
+    int scalarLeft = -1;
+    int scalarRight = -1;
     int intLow = 0;  // INTEGER subtype bounds
     int intHigh = 0;  // Upper bound of the INTEGER subtype
     // Scalar T'left as the model encodes it, where an object with no initializer starts

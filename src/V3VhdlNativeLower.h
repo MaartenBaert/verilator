@@ -134,6 +134,8 @@ struct Design final {
     std::unordered_map<std::string, int64_t> unitFactors;
     // Unit names with conflicting multiples; no literal can name them
     std::unordered_set<std::string> ambiguousUnits;
+    // Names some external name reads as a constant, which then needs a variable to be found
+    std::set<std::string> externalConstants;
     // The always of each process with a sensitivity list that tests no edge or event -> its
     // time-zero run
     std::unordered_map<const AstNode*, AstInitialStatic*> levelProcesses;

@@ -415,6 +415,7 @@ void prepareModules(EmitContext& ctx) {
     // A physical literal names its unit but not its type, and a generic default lowers
     // before the declarations around it, so the unit names are read from the library first
     vhdlnative::collectPhysicalUnits(ctx.library, ctx.design);
+    ctx.design.externalConstants = ctx.library.externalConstants;
     vhdlnative::lowerPackages(ctx.library, ctx.m_rootp, ctx.packages, ctx.design);
     vhdlnative::createModules(ctx.library.entities, ctx.m_rootp, ctx.modules);
     for (const vhdlnative::EntityUnit& entity : ctx.library.entities) {
@@ -1362,8 +1363,9 @@ class RuleChecker final {
             break;
         default: break;
         }
-        for (const Expr* const exprp : {stmt.value.get(), stmt.selector.get(), stmt.delay.get(),
-                                        stmt.message.get(), stmt.b.get(), stmt.c.get()}) {
+        for (const Expr* const exprp :
+             {stmt.value.get(), stmt.selector.get(), stmt.delay.get(), stmt.message.get(),
+              stmt.severityExpr.get(), stmt.b.get(), stmt.c.get()}) {
             if (exprp) read(*exprp);
         }
         for (const auto& alternative : stmt.alternatives) {
@@ -1482,6 +1484,7 @@ class RuleChecker final {
         declarePorts(entity.ports);
         declareTypes(entity.types);
         declareDecls(entity.decls);
+        declareAliases(entity.aliases);
         declareSubprograms(entity.subprograms);
     }
 
@@ -1737,13 +1740,18 @@ class NameCheck final {
         event.flp->v3error("VHDL: unknown identifier '" + event.spelling + "'.");
     }
 
+    //! Whether a name is no operator symbol, which a type may declare implicitly
+    static bool isIdentifier(const std::string& name) {
+        return name[0] == '\\'
+               || (std::isalpha(static_cast<unsigned char>(name[0]))
+                   && !vhdlnative::isReservedWord(name));
+    }
+
     //! Check that a package declares a name selected from it
     void checkMember(const ScopeEvent& event, const std::string& name, const std::string& member) {
         // A type declares operators, and subprograms such as to_string, implicitly
-        const bool identifier
-            = member[0] == '\\' || std::isalpha(static_cast<unsigned char>(member[0]));
-        if (!identifier || member == "all" || m_standard.has(member) || m_literals.count(member)
-            || package(name).has(member)) {
+        if (!isIdentifier(member) || member == "all" || m_standard.has(member)
+            || m_literals.count(member) || package(name).has(member)) {
             return;
         }
         event.flp->v3error("VHDL: package '" + name + "' does not declare '" + member
@@ -1753,6 +1761,7 @@ class NameCheck final {
     //! Check a name whose prefix may be a library or a package
     void refer(const Region* regionp, const ScopeEvent& event) {
         const NameList& names = event.names;
+        if (!isIdentifier(names[0])) return;
         const uint32_t classes = find(regionp, names[0]);
         if (!classes) {
             unknown(regionp, event);

@@ -138,8 +138,9 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
 }
 
 bool Lowering::isTextioProcedure(const std::string& name) {
-    static const std::set<std::string> names{"write", "writeline", "readline",  "read",
-                                             "hread", "file_open", "file_close"};
+    static const std::set<std::string> names{"file_close", "file_open", "hread",    "hwrite",
+                                             "owrite",     "read",      "readline", "swrite",
+                                             "write",      "writeline"};
     return names.count(name) != 0;
 }
 
@@ -165,18 +166,53 @@ AstVar* Lowering::textioObject(const Expr& expr, VType::Kind kind, FileLine* flp
 
 AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const std::string& name) {
     const Expr& call = *stmt.value;
-    if (name == "write") return lowerTextWrite(stmt, call);
+    // swrite is the alias of write for a string (IEEE 1076-2008 16.4)
+    if (name == "write" || name == "swrite") return lowerTextWrite(stmt, call, "");
+    if (name == "hwrite") return lowerTextWrite(stmt, call, "to_hstring");
+    if (name == "owrite") return lowerTextWrite(stmt, call, "to_ostring");
     if (name == "writeline") return lowerWriteline(stmt, call);
     if (name == "readline") return lowerReadline(stmt, call);
     if (name == "read" || name == "hread") return lowerTextRead(stmt, call, name == "hread");
     return lowerFileOpenClose(stmt, call, name == "file_open");
 }
 
-AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call) {
+//! `write (file, string)` of a TEXT file writes the characters alone (IEEE 1076-2008 5.5.2),
+//! so without ending a line
+AstNodeStmt* Lowering::lowerFileWrite(const Stmt& stmt, const Expr& call) {
+    FileLine* const flp = stmt.flp;
+    AstNodeExpr* filep = nullptr;  // Null prints to the standard output
+    if (call.args[0]->text != "output") {
+        AstVar* const filevarp = textioObject(*call.args[0], VType::FILE, flp);
+        if (!filevarp) return nullptr;
+        filep = new AstVarRef{flp, filevarp, VAccess::READ};
+    }
+    std::string fmt;
+    AstNodeExpr* argsp = nullptr;
+    if (!appendWriteValue(*call.args[1], fmt, argsp, 0, false)) {
+        if (filep) filep->deleteTree();
+        if (argsp) argsp->deleteTree();
+        return nullptr;
+    }
+    AstNodeStmt* const pendingp = takePendingStmts();
+    AstNodeStmt* const writep = new AstDisplay{flp, VDisplayType::DT_WRITE, fmt, filep, argsp};
+    return pendingp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, writep) : writep;
+}
+
+//! `write (line, value [, justified [, field]])`; hwrite and owrite write the value through
+//! `conversion`
+AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
+                                      const std::string& conversion) {
     FileLine* const flp = stmt.flp;
     if (call.args.size() < 2 || call.args.size() > 4) {
         unsupportedError(flp, "'write' with this argument list");
         return nullptr;
+    }
+    const std::string& target = call.args[0]->text;
+    const auto scopeIt = m_scope.find(target);
+    if (conversion.empty() && call.args.size() == 2
+        && (target == "output"
+            || (scopeIt != m_scope.end() && scopeIt->second.type.kind == VType::FILE))) {
+        return lowerFileWrite(stmt, call);
     }
     AstVar* const linep = textioObject(*call.args[0], VType::LINE, flp);
     if (!linep) return nullptr;
@@ -199,7 +235,17 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call) {
         argsp->deleteTree();
         return nullptr;
     }
-    if (!appendWriteValue(*call.args[1], fmt, argsp, static_cast<int>(field), left)) {
+    const Expr* valuep = call.args[1].get();
+    Expr converted{Expr::INDEX};
+    if (!conversion.empty()) {
+        converted.flp = valuep->flp;
+        converted.a = std::make_unique<Expr>(Expr::NAME);
+        converted.a->flp = valuep->flp;
+        converted.a->text = converted.a->spelling = conversion;
+        converted.args.push_back(cloneExpr(*valuep));
+        valuep = &converted;
+    }
+    if (!appendWriteValue(*valuep, fmt, argsp, static_cast<int>(field), left)) {
         argsp->deleteTree();
         return nullptr;
     }
@@ -249,7 +295,8 @@ AstNodeStmt* Lowering::lowerFileOpenClose(const Stmt& stmt, const Expr& call, bo
 AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
                                     const std::string& modeName) {
     const char* mode = nullptr;
-    if (modeName == "read_mode") mode = "r";
+    // A declaration without `open` reads (IEEE 1076-2008 6.4.2.5)
+    if (modeName == "read_mode" || modeName.empty()) mode = "r";
     if (modeName == "write_mode") mode = "w";
     if (modeName == "append_mode") mode = "a";
     if (!mode) {

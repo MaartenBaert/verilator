@@ -1,0 +1,4 @@
+%Error: t/t_vhdl_case_spelled_bad.vhdl:26:12: VHDL: duplicate choice in a case or selected assignment (IEEE 1076-2008 10.9).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_case_spelled_bad.vhdl:31:12: VHDL: duplicate choice in a case or selected assignment (IEEE 1076-2008 10.9).
+%Error: Exiting due to

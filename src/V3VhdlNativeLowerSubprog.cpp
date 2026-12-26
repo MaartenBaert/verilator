@@ -901,7 +901,8 @@ bool Lowering::actualTypeAttr(const Expr& expr, VType& out) const {
     }
     // Signal attributes that yield a boolean
     if (expr.text == "event" || expr.text == "active" || expr.text == "quiet"
-        || expr.text == "stable" || expr.text == "rising_edge" || expr.text == "falling_edge") {
+        || expr.text == "stable" || expr.text == "rising_edge" || expr.text == "falling_edge"
+        || expr.text == "ascending") {
         out = VType{};
         out.kind = VType::LOGIC;
         out.typeName = "boolean";
@@ -1639,6 +1640,7 @@ const VType* Lowering::baseContext(const Expr& expr, const TypeSpec& mark, VType
 std::vector<const Lowering::SubprogramRef*> Lowering::userOperators(const Expr& expr,
                                                                     const VType* contextp) const {
     std::vector<const SubprogramRef*> matches;
+    if (expr.predefined) return matches;
     const std::vector<const SubprogramRef*> visible = visibleSubprograms(expr.text);
     if (visible.empty() || !expr.a) return matches;
     const std::array<const Expr*, 2> operands{expr.a.get(), expr.b.get()};
@@ -1651,7 +1653,15 @@ std::vector<const Lowering::SubprogramRef*> Lowering::userOperators(const Expr& 
     const auto sized = [](const Expr* operandp) {
         return operandp && operandp->kind == Expr::BITS_LIT && !operandp->bits.empty();
     };
-    if (!known[0] && !known[1] && !(sized(operands[0]) && sized(operands[1]))) return matches;
+    // No predefined operator takes two aggregates, which have no type of their own
+    const auto aggregate = [](const Expr* operandp) {
+        return operandp
+               && (operandp->kind == Expr::AGG_POSITIONAL || operandp->kind == Expr::AGG_NAMED);
+    };
+    if (!known[0] && !known[1] && !(sized(operands[0]) && sized(operands[1]))
+        && !(aggregate(operands[0]) && (count == 1 || aggregate(operands[1])))) {
+        return matches;
+    }
     for (const SubprogramRef* const refp : visible) {
         const SubprogramDecl* const subp = refp->declp;
         if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody || subp->impure) continue;
@@ -3349,8 +3359,10 @@ bool Lowering::evalMergedCase(const Stmt& stmt, InlineEnv& env, int depth) {
     std::vector<Arm> arms;
     const std::vector<StmtP>* othersp = nullptr;
     ChoiceCover covered;
-    bool ok = true;
+    bool ok = classifyArms(stmt.caseItems, selectorp, selType, covered);
     for (const auto& item : stmt.caseItems) {
+        if (!ok) break;
+        if (deadArm(item.first)) continue;
         std::vector<AstConst*> cops;
         WideRanges wide;
         const bool lowered = lowerChoiceConsts(item.first, selectorp, selType, cops, &wide);
@@ -3558,8 +3570,14 @@ AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
         }
     };
     ChoiceCover covered;
+    if (!classifyArms(stmt.caseItems, selectorp, selType, covered)) {
+        if (selConstp) selConstp->deleteTree();
+        selectorp->deleteTree();
+        return nullptr;
+    }
     bool bad = false;
     for (const auto& item : stmt.caseItems) {
+        if (deadArm(item.first)) continue;
         std::vector<AstConst*> cops;
         WideRanges wide;
         if (!lowerChoiceConsts(item.first, selectorp, selType, cops, &wide)) {
@@ -3621,7 +3639,7 @@ AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
             break;
         }
     }
-    if (!resultp && !known && hasMetavalues(selType)
+    if (!resultp && !known && hasMetavalues(selType) && !covered.allSpelled
         && std::all_of(branches.begin(), branches.end(),
                        [](const Branch& branch) { return branch.condp; })) {
         errorCaseCoverage(stmt.flp);
@@ -3838,8 +3856,11 @@ bool Lowering::execFuncCaseArm(const Stmt& stmt, const std::vector<StmtP>*& armp
     bool ok = selConstp && !selConstp->num().isFourState();
     const VType selType = selectorp ? selectorType(*stmt.selector, selectorp->dtypep()) : VType{};
     // Every choice is lowered, as evalFuncCase does, so a bad one is reported either way
+    ChoiceCover covered;
+    ok = ok && classifyArms(stmt.caseItems, selectorp, selType, covered);
     for (const auto& item : stmt.caseItems) {
         if (!ok) break;
+        if (deadArm(item.first)) continue;
         std::vector<AstConst*> cops;
         WideRanges wide;
         ok = lowerChoiceConsts(item.first, selectorp, selType, cops, &wide);
@@ -4513,8 +4534,11 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
     std::vector<Alternative> alternatives;
     bool anyWide = false;
     fallsThroughp = false;
-    bool failed = false;
+    ChoiceCover covered;
+    bool failed = !classifyArms(stmt.caseItems, selectorp, selType, covered);
     for (const auto& item : stmt.caseItems) {
+        if (failed) break;
+        if (deadArm(item.first)) continue;
         Alternative alt;
         if (!lowerChoiceConsts(item.first, selectorp, selType, alt.cops, &alt.wide)) {
             for (AstConst* const cop : alt.cops) cop->deleteTree();
@@ -4527,7 +4551,7 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
         fallsThroughp = fallsThroughp || altFalls;
         alternatives.push_back(std::move(alt));
     }
-    if (!failed && hasMetavalues(selType)
+    if (!failed && hasMetavalues(selType) && !covered.allSpelled
         && std::none_of(alternatives.begin(), alternatives.end(),
                         [](const Alternative& alt) { return alt.cops.empty(); })) {
         errorCaseCoverage(flp);
@@ -4585,8 +4609,10 @@ bool Lowering::containsReturn(const Stmt& stmt) {
 }
 
 AstVar* Lowering::newResultVar(FileLine* flp, const std::string& name, const VType& type) {
+    // The function may be an operator, `"="`
     AstVar* const varp = new AstVar{
-        flp, VVarType::VAR, "__Vret_" + std::to_string(++m_procVarSeq) + "__" + name, type.dtp};
+        flp, VVarType::VAR,
+        "__Vret_" + std::to_string(++m_procVarSeq) + "__" + AstNode::encodeName(name), type.dtp};
     m_modp->addStmtsp(varp);
     return varp;
 }

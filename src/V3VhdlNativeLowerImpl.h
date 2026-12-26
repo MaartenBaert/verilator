@@ -1064,6 +1064,9 @@ class Lowering final {
         return new AstBitsToRealD{flp, selp};
     }
 
+    bool typeOfObject(const TypeSpec& spec, VType& out);
+    //! The value of a physical unit used as a name, such as the `ns` of `n * ns`
+    bool unitValue(const Expr& expr, int64_t& value) const;
     bool resolveType(const TypeSpec& spec, VType& out);
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);
     //! Whether a use clause or a qualified name makes a type of a standard package visible
@@ -1201,6 +1204,7 @@ class Lowering final {
     //! A variable of the frontend's own, which gets no unused or undriven warning
     static AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
     AstNodeDType* enumDType(FileLine* flp, const TypeDecl& decl, int width);
+    bool scalarPosition(const Expr& bound, const VType& type, int& position);
     bool applyRange(const TypeSpec& spec, VType& type);
     //! Whether an array of this length and element width stays within MAX_TYPE_WIDTH
     bool arrayWidthFits(FileLine* flp, const VType& type);
@@ -1647,10 +1651,11 @@ class Lowering final {
         }
         return false;
     }
-    AstNodeExpr* lowerIntrinsic(const Expr& expr);
+    AstNodeExpr* lowerSameTypeOperand(const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerIntrinsic(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerIntrinsicStdMatch(FileLine* flp, const std::vector<ExprP>& argsp);
     AstNodeExpr* lowerIntrinsicResize(FileLine* flp, const std::string& fn,
-                                      const std::vector<ExprP>& argsp);
+                                      const std::vector<ExprP>& argsp, const VType* contextp);
     //! Fixed-point types of ieee.fixed_pkg (V3VhdlNativeLowerFixed.cpp)
     static bool isFixedName(const std::string& name);
     static bool isFixedType(const VType& type) {
@@ -1729,6 +1734,7 @@ class Lowering final {
     AstNodeExpr* lowerIndexedCall(FileLine* flp, const Expr& expr, const VType* contextp);
     ExprP indexOfNoFormalCall(const Expr& expr) const;
     AstNodeExpr* lowerToString(FileLine* flp, const Expr& expr, const std::string& name);
+    AstNodeExpr* lowerRealElement(const Expr& expr);
     AstNodeExpr* lowerOthersAssociation(FileLine* flp, const Expr& expr, const VType* contextp);
     //! Lowered operands of a binary expression with their resolved VHDL types
     struct BinaryOperands final {
@@ -1880,6 +1886,10 @@ class Lowering final {
                               const char* fallback);
     //! The display type a report or an assert of this severity prints with
     static VDisplayType severityDisplayType(Stmt::Severity severity);
+    //! The predefined type `severity_level`
+    VType severityType(FileLine* flp);
+    AstNodeStmt* reportBody(FileLine* flp, Stmt::Severity severity, const Expr* severityExprp,
+                            const Expr* messagep, const char* fallback);
     AstNodeStmt* lowerReport(const Stmt& stmt);
     //! std.textio (V3VhdlNativeLowerTextio.cpp)
     static bool isTextioProcedure(const std::string& name);
@@ -1889,7 +1899,8 @@ class Lowering final {
     bool appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                           bool left);
     AstNodeStmt* lowerTextioCall(const Stmt& stmt, const std::string& name);
-    AstNodeStmt* lowerTextWrite(const Stmt& stmt, const Expr& call);
+    AstNodeStmt* lowerFileWrite(const Stmt& stmt, const Expr& call);
+    AstNodeStmt* lowerTextWrite(const Stmt& stmt, const Expr& call, const std::string& conversion);
     AstNodeStmt* lowerWriteline(const Stmt& stmt, const Expr& call);
     AstNodeStmt* lowerReadline(const Stmt& stmt, const Expr& call);
     AstNodeStmt* lowerTextRead(const Stmt& stmt, const Expr& call, bool hex);
@@ -1900,7 +1911,7 @@ class Lowering final {
     //! A failing assertion reports, and `severity failure` ends the run
     AstNodeStmt* lowerAssert(const Stmt& stmt);
     AstNodeStmt* assertBody(FileLine* flp, const Expr& condition, const Expr* messagep,
-                            Stmt::Severity severity);
+                            Stmt::Severity severity, const Expr* severityExprp);
     AstNodeStmt* makeDeltaWait(FileLine* flp);
     AstNodeStmt* lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDelta = false);
     //! Hierarchical reads of the process being lowered, which sensitize a process(all)
@@ -1930,6 +1941,7 @@ class Lowering final {
     bool lowerIndexedEventAttr(FileLine* flp, const Expr& expr, AstNodeExpr*& resultp);
     bool isFunctionCall(const Expr& expr) const;
     bool typeOfCall(const Expr& call, VType& out);
+    bool typeOfNamedCall(const Expr& prefix, VType& out) const;
     bool resolveAttrDesignator(FileLine* flp, const Expr& prefix, AttrTypeInfo& info);
     void resolveAttrNameType(FileLine* flp, const Expr& prefix, AttrTypeInfo& info);
     AstNodeExpr* lowerEventAttr(FileLine* flp, const Expr& expr);
@@ -2009,6 +2021,7 @@ class Lowering final {
         AstNodeExpr* lhsp = nullptr;  // Lowered target
         std::vector<AstNodeExpr*> values;  // Lowered value of each alternative
         bool tristate = false;  // A value is high-impedance, so the assignment is tristate
+        bool allSpelled = false;  // See ChoiceCover
 
         void deleteValues(std::size_t from) const {
             for (std::size_t i = from; i < values.size(); ++i) {
@@ -2053,6 +2066,7 @@ class Lowering final {
         std::set<int64_t> values;
         std::set<std::string> longValues;  // Values of more than 32 bits
         WideRanges wide;
+        bool allSpelled = false;  // Every value of a std_logic selector is written
         std::pair<std::set<int64_t>::iterator, bool> insert(int64_t value) {
             return values.insert(value);
         }
@@ -2063,7 +2077,21 @@ class Lowering final {
     //! when it is given, and are refused otherwise.
     bool lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNodeExpr* selectorp,
                            const VType& selType, std::vector<AstConst*>& cops,
-                           WideRanges* wideOut = nullptr);
+                           WideRanges* wideOut = nullptr, bool highZ = false);
+    //! Find the choices of a std_logic case that the two-state model can never select
+    //! (m_deadChoices), over all of its choice lists
+    bool classifyChoices(const std::vector<const std::vector<ExprP>*>& arms,
+                         AstNodeExpr* selectorp, const VType& selType, ChoiceCover& covered);
+    template <typename T_Arms>
+    bool classifyArms(const T_Arms& items, AstNodeExpr* selectorp, const VType& selType,
+                      ChoiceCover& covered) {
+        std::vector<const std::vector<ExprP>*> arms;
+        for (const auto& item : items) arms.push_back(&item.first);
+        return classifyChoices(arms, selectorp, selType, covered);
+    }
+    //! A case alternative none of whose choices can be selected
+    bool deadArm(const std::vector<ExprP>& choices) const;
+    std::set<const Expr*> m_deadChoices;
     VType selectorType(const Expr& selector, AstNodeDType* dtp);
     //! Whether a choice list holds a range wider than can be expanded
     bool choiceListWide(const std::vector<ExprP>& choices);
@@ -2136,6 +2164,8 @@ class Lowering final {
                                        const std::vector<std::pair<ExprP, ExprP>>& alternatives,
                                        const VType& type, AstNodeExpr* targetReadp);
     //! Split `(a, b) <= value` into one assignment per target, leftmost most significant
+    bool aggregateTargetElements(const Expr& target, const Expr& value,
+                                 std::vector<const Expr*>& elements);
     AstNodeStmt* lowerAggregateAssign(FileLine* flp, const Expr& target, const Expr& value,
                                       bool variable, bool concurrentProc);
     void lowerProcess(const Process& process);
@@ -2469,6 +2499,7 @@ std::string stringTextOfConst(AstConst* constp);
 std::string logicTextOfConst(const AstConst* constp);
 bool astHasZ(AstNode* nodep);
 bool hasMetavalues(const VType& type);
+bool scalarValue(const VType& type, int position);
 void errorCaseCoverage(FileLine* flp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);

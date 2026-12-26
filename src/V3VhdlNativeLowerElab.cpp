@@ -204,8 +204,17 @@ void Lowering::importInfo(const PackageInfo& info, const std::string& name,
     // A single-declaration use makes only the declaration it names visible, and none is
     // visible where the package itself declares the name, unless both can be overloaded
     // (IEEE 1076-2008 12.4)
+    // A type brings along its enumeration literals, and the operators the package declares
+    // for it (IEEE 1076-2008 12.4)
+    const auto namedType = only.empty() ? info.types.end() : info.types.find(only);
+    const auto comesWithType = [&](const std::string& key) {
+        if (namedType == info.types.end()) return false;
+        if (namedType->second.kind == VType::ENUM && namedType->second.declares(key)) return true;
+        return !key.empty() && key[0] != '\''
+               && (!std::isalpha(static_cast<unsigned char>(key[0])) || isReservedWord(key));
+    };
     const auto wants = [&](const std::string& key, bool overloadable = false) {
-        if (!only.empty() && key != only) return false;
+        if (!only.empty() && key != only && !comesWithType(key)) return false;
         for (const PackageInfo* infop = ownp; infop; infop = infop->privatep.get()) {
             if (!infop->declared.count(key)) continue;
             return overloadable && (infop->enumConsts.count(key) || m_subprograms.count(key));
@@ -324,8 +333,17 @@ void Lowering::importInfo(const PackageInfo& info, const std::string& name,
         m_components[component.first] = component.second;
         noteImport(component.first, true, false);
     }
+    // Of the operators that come with a type, only the ones on that type
+    const auto onNamedType = [&](const SubprogramDecl& subp) {
+        return std::any_of(
+            subp.formals.begin(), subp.formals.end(), [&](const FormalDecl& formal) {
+                const auto it = info.types.find(formal.type.mark);
+                return it != info.types.end() && it->second.typeName == namedType->second.typeName;
+            });
+    };
     for (const SubprogramDecl* const subp : info.subprograms) {
         if (!wants(subp->name, true)) continue;
+        if (!only.empty() && subp->name != only && !onNamedType(*subp)) continue;
         std::vector<SubprogramRef>& refs = m_subprograms[subp->name];
         const bool known = std::any_of(refs.begin(), refs.end(), [&](const SubprogramRef& ref) {
             return ref.declp == subp && ref.unit == name;
@@ -343,7 +361,7 @@ void Lowering::importInfo(const PackageInfo& info, const std::string& name,
     }
     // A synonym is resolved here, where the subprogram it designates is visible too
     for (const AliasDecl* const aliasp : info.subprogramAliases) {
-        if (!wants(aliasp->name, true)) continue;
+        if ((!only.empty() && aliasp->name != only) || !wants(aliasp->name, true)) continue;
         registerSubprogramAlias(*aliasp);
     }
 }
@@ -812,6 +830,10 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
     // The architecture's own types come after the entity's items, because a constraint may
     // name one of the entity's constants and the loop above emits them. A constraint may
     // call a subprogram of this unit, which reads the generics bound above.
+    // A type may be named by an alias; an alias is only looked at where it is used
+    for (const AliasDecl& alias : arch.aliases) {
+        if (!alias.hasSignature && !alias.mark.flp) registerAlias(alias);
+    }
     m_moduleScope = saveScope();
     registerTypes(arch.types, arch.decls);
     registerComponents(arch.components);
@@ -1246,6 +1268,16 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
         for (const auto& name : decl.names) {
             if (!reserveName(name.first, name.second, decl.flp)) continue;
             AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, name.first, type.dtp};
+            if (decl.kind == Decl::FILE) {
+                m_modp->addStmtsp(varp);
+                m_scope[name.first] = VarInfo{varp, type};
+                m_variables.insert(varp);
+                AstNodeStmt* const openp
+                    = decl.init ? makeFileOpen(decl.flp, varp, *decl.init, decl.fileMode)
+                                : nullptr;
+                if (openp) m_modp->addStmtsp(new AstInitialStatic{decl.flp, openp});
+                continue;
+            }
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
@@ -1296,6 +1328,21 @@ void Lowering::emitModuleConstant(const Decl& decl, const std::string& prefix) {
         }
     }
     discardPendingStmts();
+    // A constant is folded away, so one that an external name may read also gets a variable
+    if (!prefix.empty()) return;
+    for (const auto& name : decl.names) {
+        if (!m_designp->externalConstants.count(name.first) || m_scope.count(name.first)) continue;
+        Expr read{Expr::NAME};
+        read.flp = decl.flp;
+        read.text = read.spelling = name.first;
+        AstNodeExpr* const valuep = lowerExpr(read, nullptr);
+        if (!valuep) continue;
+        AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, name.first, valuep->dtypep()};
+        m_modp->addStmtsp(varp);
+        m_modp->addStmtsp(new AstInitialStatic{
+            decl.flp,
+            new AstAssign{decl.flp, new AstVarRef{decl.flp, varp, VAccess::WRITE}, valuep}});
+    }
 }
 
 bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModule* modp,
@@ -1312,6 +1359,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
                                            return !gen.type.hasRange && it != m_constTypes.end()
                                                   && it->second.isVector();
                                        });
+    for (const AliasDecl& alias : entity.aliases) registerAlias(alias);
     emitArchitectureDecls(arch);
 
     // Subprograms of the declarative part capture the module scope as it stands here
@@ -3067,8 +3115,8 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         // A concurrent assertion reports on every evaluation, and failure ends the run
         const bool savedMaterialize = m_materializeLocals;
         m_materializeLocals = true;
-        AstNodeStmt* const assertp
-            = takePendingFor(assertBody(stmt.flp, *stmt.target, stmt.value.get(), stmt.severity));
+        AstNodeStmt* const assertp = takePendingFor(assertBody(
+            stmt.flp, *stmt.target, stmt.value.get(), stmt.severity, stmt.severityExpr.get()));
         m_materializeLocals = savedMaterialize;
         if (assertp)
             m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, assertp});

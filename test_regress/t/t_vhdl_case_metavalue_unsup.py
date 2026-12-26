@@ -12,8 +12,8 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_case_metavalue_unsup.vhdl'
 
-# A metavalue choice is legal VHDL but has no two-state ordinal; the frontend
-# must refuse it instead of asserting in V3Number::toUInt.
+# A metavalue selector fixed at elaboration has no two-state value; it must be
+# refused, not matched against the wrong alternative.
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

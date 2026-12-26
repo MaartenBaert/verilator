@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cctype>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -202,6 +203,7 @@ struct Expr final {
     // inferring its type reads the nodes that keep their inferred types.
     std::vector<const Expr*> borrowedArgs;
     std::shared_ptr<const TypeSpec> typeSpec;  // EXTERNAL: the subtype; shared by copies
+    bool predefined = false;  // UNARY/BINARY: the predefined operator, not a user's
 
     //! Number of actuals, borrowed or held
     std::size_t actualCount() const {
@@ -232,6 +234,7 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->bits = expr.bits;
     out->formalNames = expr.formalNames;
     out->typeSpec = expr.typeSpec;
+    out->predefined = expr.predefined;
     out->a = expr.a ? cloneExpr(*expr.a) : ExprP{};
     out->b = expr.b ? cloneExpr(*expr.b) : ExprP{};
     out->c = expr.c ? cloneExpr(*expr.c) : ExprP{};
@@ -282,6 +285,7 @@ struct Stmt final {
     // WAIT: `for <delay>`
     ExprP delay;  // WAIT: `for <delay>`; ASSIGN: `after <time>`, only zero is a delta
     ExprP message;  // ASSERT: the `report` text, null for the default
+    ExprP severityExpr;  // REPORT/ASSERT: a severity that is not a level written by name
     //! Severity of a report or an assert, which decides whether the run continues
     enum Severity : uint8_t { SEV_NOTE, SEV_WARNING, SEV_ERROR, SEV_FAILURE } severity = SEV_NOTE;
     // FOR: loop variable over b..c, ascending when rangeAscending
@@ -301,6 +305,8 @@ struct TypeSpec final {
     std::string resolution;  // Folded name of a resolution function written before the mark
     std::string objectName;  // A `name'subtype` indication: the mark above is an object
     bool elementMark = false;  // The indication is `name'element`: an array's element type
+    // The whole prefix of a `'subtype`/`'element` when it is more than the object's name
+    std::shared_ptr<const Expr> objectPrefix;
     FileLine* flp = nullptr;  // Source location
     bool hasRange = false;  // A range constraint is present, bounded by left and right
     bool ascending = false;  // "to", else "downto"
@@ -442,6 +448,12 @@ struct SubprogramDecl final {
         : kind{kind_} {}
 };
 
+struct UseClause final {
+    std::string lib;  // Not modelled beyond the record
+    std::string pkg;  // Folded package name
+    std::string decl;  // The one declaration named; empty for `.all`
+};
+
 struct Process final {
     FileLine* flp = nullptr;  // Source location
     bool hasSensitivity = false;  // Sensitivity list is present, including process(all)
@@ -452,6 +464,7 @@ struct Process final {
     std::vector<ExprP> sensitivityElems;
     std::vector<Decl> decls;  // Variables of the process declarative part
     std::vector<TypeDecl> types;  // Types declared by the process
+    std::vector<UseClause> uses;  // Use clauses of the process declarative part
     std::vector<SubprogramDecl> subprograms;  // Procedures and functions of the process
     std::vector<AliasDecl> aliases;  // Aliases of the process declarative part
     std::vector<StmtP> body;  // Sequential statements of the process
@@ -513,6 +526,7 @@ struct Concurrent final {
     } kind;
     //! Severity of a concurrent assertion, which decides whether the run continues
     Stmt::Severity severity = Stmt::SEV_NOTE;
+    ExprP severityExpr;  // ASSERT: see Stmt
     FileLine* flp = nullptr;  // Source location
     ExprP target;  // ASSIGN/COND_ASSIGN/SEL_ASSIGN
     ExprP value;  // ASSIGN/SEL_ASSIGN
@@ -561,11 +575,6 @@ struct Concurrent final {
 
 //! One use clause: `use [lib.]pkg.all` or `use [lib.]pkg.decl`, which makes one
 //! declaration visible rather than the whole package (IEEE 1076-2008 12.4)
-struct UseClause final {
-    std::string lib;  // Not modelled beyond the record
-    std::string pkg;  // Folded package name
-    std::string decl;  // The one declaration named; empty for `.all`
-};
 
 struct EntityUnit final {
     std::string name;  // Folded
@@ -577,6 +586,7 @@ struct EntityUnit final {
     // Entity declarative items, visible in every architecture of the entity
     std::vector<Decl> decls;
     std::vector<TypeDecl> types;  // Type declarations of the entity
+    std::vector<AliasDecl> aliases;  // Alias declarations of the entity
     // Packages named by the enclosing context clause
     std::vector<UseClause> uses;
     // Context declarations named by the enclosing context clause
@@ -737,6 +747,7 @@ struct DesignLibrary final {
     std::vector<ConfigurationUnit> configurations;  // Configuration units
     std::vector<ContextUnit> contexts;  // Context declarations, in source order
     std::vector<ScopeUnit> scopes;  // Names of all design units, for the name check
+    std::set<std::string> externalConstants;  // Names of `<< constant >>` external names
 };
 
 //! Parse one design file and append its design units to the library
