@@ -1,3 +1,5 @@
 %Error-UNSUPPORTED: t/t_vhdl_fn_return_len_unsup.vhdl:31:5: Unsupported: VHDL function returns values of different lengths.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_fn_return_len_unsup.vhdl:34:8: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

@@ -2,7 +2,6 @@
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_type_conf_bad.vhdl:59:31: VHDL: type conversion 'time' from an unrelated type.
 %Error: t/t_vhdl_type_conf_bad.vhdl:60:34: VHDL: initial value of type 'integer' does not have the target's base type 'std_logic'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:75:12: VHDL: assignment value of type 'std_logic_vector' does not have the target's length.
 %Error: t/t_vhdl_type_conf_bad.vhdl:76:12: VHDL: assignment value uses an enumeration literal of another type.
 %Error: t/t_vhdl_type_conf_bad.vhdl:78:12: VHDL: assignment value of type 'integer' does not have the target's base type 'std_logic'.
 %Error: t/t_vhdl_type_conf_bad.vhdl:79:12: VHDL: assignment value of type 'std_logic_vector' does not have the target's base type 'integer'.
@@ -23,4 +22,5 @@
 %Error: t/t_vhdl_type_conf_bad.vhdl:106:54: VHDL: assignment value of type 'integer' does not have the target's base type 'std_logic_vector'.
 %Error: t/t_vhdl_type_conf_bad.vhdl:107:42: VHDL: selected assignment value of type 'integer' does not have the target's base type 'std_logic'.
 %Error: t/t_vhdl_type_conf_bad.vhdl:109:49: VHDL: generic actual does not have the target's type.
+%Error: t/t_vhdl_type_conf_bad.vhdl:75:12: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
 %Error: Exiting due to

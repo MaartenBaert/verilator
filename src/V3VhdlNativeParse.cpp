@@ -2297,8 +2297,9 @@ void Parser::parseTypeDeclInto(std::vector<TypeDecl>& types) {
         advance();
         if (!parseRange(decl.base)) return;
         if (!isId("units")) {
-            // An integer type definition has integer values; model it as a subtype
+            // A numeric type has the values of integer or real; model it as a subtype
             decl.kind = TypeDecl::SUBTYPE;
+            decl.isNumeric = true;
             decl.base.mark = "integer";
             decl.base.flp = decl.flp;
         } else {

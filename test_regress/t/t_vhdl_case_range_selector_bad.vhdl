@@ -18,7 +18,7 @@ architecture rtl of t is
 begin
   process (s)
   begin
-    case s is
+    case s & '0' is
       when 0 to 100000 => y <= '1';
       when others => y <= '0';
     end case;

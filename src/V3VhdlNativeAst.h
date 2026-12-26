@@ -387,6 +387,7 @@ struct TypeDecl final {
     std::string spelling;  // As written
     std::vector<std::pair<std::string, std::string>> literals;  // ENUM: (folded, spelling)
     TypeSpec base;  // SUBTYPE: base mark and optional constraint; ARRAY: element type
+    bool isNumeric = false;  // SUBTYPE: a new integer or floating-point type, with a range
     TypeSpec index;  // ARRAY: index constraint
     // ARRAY: further index constraints of a multi-dimensional type `array (i1, i2, ...)`,
     // outermost first; `index` holds the first

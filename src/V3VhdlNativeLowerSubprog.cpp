@@ -544,12 +544,23 @@ bool Lowering::actualTypeUncached(const Expr& expr, VType& out) const {
         out = VType{};
         out.kind = VType::INT;
         out.typeName = "integer";
+        out.universal = true;
         return true;
     case Expr::REAL_LIT:
         out = VType{};
         out.kind = VType::REAL;
         out.typeName = "real";
+        out.universal = true;
         return true;
+    case Expr::PHYS_LIT: {
+        // A unit that a type of the design declares does not tell which type it is
+        int64_t factor = 0;
+        if (!predefinedUnit(expr.text, factor) || m_designp->unitFactors.count(expr.text)) {
+            return false;
+        }
+        out = timeType(expr.flp);
+        return true;
+    }
     case Expr::TRUE_LIT:
     case Expr::FALSE_LIT:
         out = VType{};
@@ -683,9 +694,6 @@ bool Lowering::binaryResultType(FileLine* flp, const std::string& op, const VTyp
         out = aType.isVector() ? aType : bType;
         return true;
     }
-    const auto physical = [](const VType& type) {
-        return type.kind == VType::INT && !type.typeName.empty() && type.typeName != "integer";
-    };
     // A fixed-point value with an integer or a real is a fixed-point value
     // (ieee.fixed_pkg); the bounds follow the operator and are fixed at lowering
     if (isFixedType(aType) && (bType.kind == VType::REAL || bType.isInt())) {
@@ -697,35 +705,41 @@ bool Lowering::binaryResultType(FileLine* flp, const std::string& op, const VTyp
         return true;
     }
     if (aType.kind == VType::INT && bType.kind == VType::INT) {
-        // Addition and subtraction keep a physical type; a physical divided or
-        // multiplied by an integer keeps it too, while physical/physical is an
-        // integer (IEEE 1076-2008 9.2.7)
-        const bool aPhysical = physical(aType);
-        const bool bPhysical = physical(bType);
-        if ((op == "+" || op == "-") && aType.typeName == bType.typeName) {
+        // An operator keeps a physical type, also with an integer as the other operand of a
+        // multiplication or division, while physical/physical is an integer (IEEE 1076-2008
+        // 9.2.7). Otherwise a universal operand takes the type of the other one.
+        const bool scaled = op == "*" || op == "/";
+        if (aType.isPhysical() && (!scaled || !bType.isPhysical())) {
             out = aType;
-        } else if ((op == "*" || op == "/") && aPhysical && bType.typeName == "integer") {
-            out = aType;
-        } else if ((op == "*" || op == "/") && bPhysical && aType.typeName == "integer") {
+        } else if (bType.isPhysical() && !aType.isPhysical()) {
             out = bType;
         } else {
             out = intType(flp);
+            out.typeName = (aType.universal ? bType : aType).typeName;
+            out.universal = aType.universal && bType.universal;
+            if (aType.isPhysical()) {  // The ratio of two values
+                out.typeName = "integer";
+                out.universal = true;
+            }
         }
         return true;
     }
     if (aType.kind == VType::REAL || bType.kind == VType::REAL) {
         // A physical value multiplied or divided by a real keeps its type
-        if ((op == "*" || op == "/") && physical(aType) && bType.kind == VType::REAL) {
+        if ((op == "*" || op == "/") && aType.isPhysical() && bType.kind == VType::REAL) {
             out = aType;
             return true;
         }
-        if ((op == "*" || op == "/") && physical(bType) && aType.kind == VType::REAL) {
+        if ((op == "*" || op == "/") && bType.isPhysical() && aType.kind == VType::REAL) {
             out = bType;
             return true;
         }
         out = VType{};
         out.kind = VType::REAL;
-        out.typeName = "real";
+        out.typeName = aType.kind == VType::REAL && !aType.universal ? aType.typeName
+                       : bType.kind == VType::REAL                   ? bType.typeName
+                                                                     : aType.typeName;
+        out.universal = aType.universal && bType.universal;
         return true;
     }
     if (aType.isVector() && bType.isVector()) {
@@ -801,6 +815,7 @@ bool Lowering::actualTypeName(const Expr& expr, VType& out) const {
         out = VType{};
         out.kind = VType::INT;
         out.typeName = "integer";
+        out.universal = true;
         return true;
     }
     // A constant whose value was lowered before its type folded keeps its VHDL type
@@ -814,6 +829,17 @@ bool Lowering::actualTypeName(const Expr& expr, VType& out) const {
         out = VType{};
         out.kind = VType::REAL;
         out.typeName = "real";
+        return true;
+    }
+    if (expr.text == "now" && !activeEnv().count(expr.text) && !m_scope.count(expr.text)
+        && !m_aliases.count(expr.text) && !m_enumConsts.count(expr.text)) {
+        out = timeType(expr.flp);
+        return true;
+    }
+    // A unit without its number, `n * ns`; one of the design does not tell its type here either
+    int64_t unit = 0;
+    if (unitValue(expr, unit) && !m_designp->unitFactors.count(expr.text)) {
+        out = timeType(expr.flp);
         return true;
     }
     return false;
@@ -893,6 +919,7 @@ bool Lowering::actualTypeIndex(const Expr& expr, VType& out) const {
 bool Lowering::actualTypeAttr(const Expr& expr, VType& out) const {
     if (expr.text == "length" || expr.text == "pos" || expr.text == "to_integer") {
         out = intType(expr.flp);
+        out.universal = true;
         return true;
     }
     if (expr.text == "image") {
@@ -927,7 +954,11 @@ bool Lowering::actualTypeAttr(const Expr& expr, VType& out) const {
         }
         if (!known && expr.a) known = typeOfDesignator(*expr.a, prefix);
         if (!known) return false;
-        out = prefix.isVector() ? intType(expr.flp) : prefix;
+        out = prefix;
+        if (prefix.isVector() && prefix.typeName != "character") {
+            out = intType(expr.flp);
+            out.universal = true;  // The index type is not recorded
+        }
         return true;
     }
     return false;
@@ -1154,8 +1185,10 @@ bool Lowering::formalType(const TypeSpec& spec, VType& out, const ScopeSave* sco
 
 //! Whether an actual may be associated with a formal of the given base type
 bool Lowering::typesMatch(const VType& formal, const VType& actual) {
-    // Universal integer literals also fit a real formal
-    if (formal.kind == VType::REAL && actual.kind == VType::INT) return true;
+    if (formal.kind == actual.kind && !formal.isPhysical() && !actual.isPhysical()
+        && (formal.universal || actual.universal)) {
+        return true;
+    }
     if (!formal.typeName.empty() && !actual.typeName.empty()) {
         if (!baseTypesRelated(formal.typeName, actual.typeName)) return false;
         // The same base type under different constraints, which is what an unconstrained
@@ -1178,17 +1211,6 @@ bool Lowering::sameBaseType(const VType& lhs, const VType& rhs) {
     return typesMatch(lhs, rhs) && typesMatch(rhs, lhs);
 }
 
-//! Whether a numeric literal, possibly parenthesized or signed, is a universal value
-bool Lowering::isNumericLiteral(const Expr& expr) {
-    const Expr* ep = &expr;
-    while (ep->kind == Expr::PAREN && ep->a) ep = ep->a.get();
-    if (ep->kind == Expr::UNARY && ep->a && (ep->text == "-" || ep->text == "+")) {
-        ep = ep->a.get();
-        while (ep->kind == Expr::PAREN && ep->a) ep = ep->a.get();
-    }
-    return ep->kind == Expr::INT_LIT || ep->kind == Expr::REAL_LIT;
-}
-
 //! Whether two values of one base type have the same array or record shape. A null or
 //! unconstrained width is left to the later lowering, which reports it if it matters.
 bool Lowering::sameShape(const VType& target, const VType& value) {
@@ -1207,25 +1229,15 @@ bool Lowering::sameShape(const VType& target, const VType& value) {
     return true;
 }
 
-//! A real literal with an integral value, possibly parenthesized or signed
-bool integralRealLiteral(const Expr& expr, double& value) {
-    const Expr* ep = &expr;
-    while (ep->kind == Expr::PAREN && ep->a) ep = ep->a.get();
-    if (ep->kind == Expr::UNARY && ep->a && (ep->text == "-" || ep->text == "+")) {
-        ep = ep->a.get();
-        while (ep->kind == Expr::PAREN && ep->a) ep = ep->a.get();
-    }
-    if (ep->kind != Expr::REAL_LIT) return false;
-    value = ep->realValue;
-    return std::floor(value) == value;
-}
-
 //! Whether a value may be assigned to a target of `target`'s base type. A value that has
 //! no type of its own (an aggregate, a string literal) takes the target's type; a
 //! character literal may only take a character-like one, and only a universal numeric
 //! literal converts implicitly.
 bool Lowering::valueConforms(const VType& target, const Expr& value, const char* what,
                              bool checkShape) const {
+    if (value.kind == Expr::PAREN && value.a) {
+        return valueConforms(target, *value.a, what, checkShape);
+    }
     if (value.kind == Expr::CHAR_LIT) {
         if (!charLiteralFits(target, value.charValue)) {
             value.flp->v3error(std::string{"VHDL: "} + what
@@ -1244,44 +1256,18 @@ bool Lowering::valueConforms(const VType& target, const Expr& value, const char*
         }
         return true;
     }
-    // A fixed-point result has the exact bounds its operator gave it (IEEE 1076-2008
-    // fixed_pkg), unlike the width an operator result is otherwise guessed to have
-    const Expr* resultp = &value;
-    while (resultp->kind == Expr::PAREN && resultp->a) resultp = resultp->a.get();
-    const auto lowered = m_exprTypes.find(resultp);
-    if (checkShape && !m_unfoldedBranch && lowered != m_exprTypes.end()
-        && isFixedType(lowered->second.type) && isFixedType(target)
-        && lowered->second.type.width != target.width) {
-        value.flp->v3error(std::string{"VHDL: "} + what + " of type '"
-                           + lowered->second.type.typeName
-                           + "' does not have the target's length.");
-        return false;
-    }
     VType source;
     if (actualType(value, source) && !source.typeName.empty()) {
-        // A universal integer literal takes any integer type, but not a physical type
+        // A universal value takes any integer or real type, but not a physical type
         // (IEEE 1076-2008 9.3.6)
-        if (source.kind == VType::INT && target.kind == VType::INT && target.typeName == "integer"
-            && isNumericLiteral(value)) {
-            return true;
-        }
-        if (source.kind == VType::INT && target.kind == VType::REAL && isNumericLiteral(value)) {
-            return true;
-        }
-        // A universal real literal with an integral value takes an integer type, but
-        // not a physical type
-        if (source.kind == VType::REAL && target.kind == VType::INT
-            && target.typeName == "integer") {
-            double integral = 0.0;
-            if (integralRealLiteral(value, integral)) return true;
-        }
+        if ((source.universal || target.universal) && typesMatch(target, source)) return true;
         // std_logic_arith declares each arithmetic operator on unsigned and signed operands,
         // unary ones too, with a std_logic_vector result as well, which the target then selects
         const bool arithmetic
-            = (resultp->kind == Expr::BINARY
-               && (resultp->text == "+" || resultp->text == "-" || resultp->text == "*"))
-              || (resultp->kind == Expr::UNARY
-                  && (resultp->text == "+" || resultp->text == "-" || resultp->text == "abs"));
+            = (value.kind == Expr::BINARY
+               && (value.text == "+" || value.text == "-" || value.text == "*"))
+              || (value.kind == Expr::UNARY
+                  && (value.text == "+" || value.text == "-" || value.text == "abs"));
         if (usesStd("std_logic_arith") && arithmetic
             && (source.typeName == "unsigned" || source.typeName == "signed")
             && target.isPredefinedVector() && target.signing == VSigning::NOSIGN
@@ -1300,7 +1286,7 @@ bool Lowering::valueConforms(const VType& target, const Expr& value, const char*
         // declared bounds. A name that is a function called without parentheses is a call.
         const bool bareCall = value.kind == Expr::NAME && !m_scope.count(value.text)
                               && m_subprograms.count(value.text);
-        const bool sized = checkShape && !m_unfoldedBranch && !bareCall
+        const bool sized = checkShape && !m_maybeDead && !bareCall
                            && (value.kind == Expr::NAME || value.kind == Expr::SELECTED
                                || value.kind == Expr::SLICE);
         if (sized && !sameShape(target, source)) {
@@ -1315,16 +1301,224 @@ bool Lowering::valueConforms(const VType& target, const Expr& value, const char*
     // A bare enumeration literal is typed by the target. Reject one that the target
     // type does not declare; a shared literal name stays a valid choice (IEEE 1076-2008
     // 12.5)
-    if (target.kind == VType::ENUM && value.kind == Expr::NAME && !target.declares(value.text)) {
+    if (target.kind == VType::ENUM && value.kind == Expr::NAME && !target.declares(value.text)
+        && (m_enumConsts.count(value.text) || m_ambiguousLiterals.count(value.text))) {
         value.flp->v3error(std::string{"VHDL: "} + what
                            + " uses an enumeration literal of another type.");
         return false;
     }
-    if (!kindAccepts(target.kind, sourceKind)) {
+    // A literal with a unit that the design declares is of some physical type
+    if (!kindAccepts(target.kind, sourceKind)
+        || (value.kind == Expr::PHYS_LIT && !target.isPhysical())) {
         value.flp->v3error(std::string{"VHDL: "} + what + " does not have the target's type.");
         return false;
     }
     return true;
+}
+
+//! Whether an operator that no visible declaration defines takes operands of these types
+bool Lowering::operatorConforms(const Expr& expr) const {
+    const std::string& op = expr.text;
+    // One whose body is not read yet may be the operator that is called
+    for (const SubprogramRef* const refp : visibleSubprograms(op)) {
+        if (!refp->declp->hasBody) return true;
+    }
+    const auto isBit = [](const VType& type) {
+        return type.kind == VType::BIT
+               || (type.kind == VType::LOGIC && type.typeName != "boolean");
+    };
+    VType lhs;
+    if (!actualType(*expr.a, lhs)) return true;
+    if (expr.kind == Expr::UNARY) {
+        if (op != "?\?" || isBit(lhs)) return true;
+        expr.flp->v3error("VHDL: operator '?\?' is not defined for type '" + lhs.typeName
+                          + "' (IEEE 1076-2008 9.2.9).");
+        return false;
+    }
+    VType rhs;
+    if (!actualType(*expr.b, rhs)) return true;
+    const auto isNumber
+        = [](const VType& type) { return type.kind == VType::INT || type.kind == VType::REAL; };
+    bool conforms = true;
+    if (op[0] == '?') {
+        conforms = lhs.isVector() || rhs.isVector() || (isBit(lhs) && isBit(rhs));
+    } else if (op[0] == '<' || op[0] == '>') {
+        conforms = lhs.kind != VType::RECORD;
+    } else if (isNumber(lhs) && isNumber(rhs)) {
+        const bool same = lhs.kind == rhs.kind && sameBaseType(lhs, rhs);
+        const auto scales = [](const VType& type) {
+            return !type.isPhysical() && (type.kind == VType::REAL || type.typeName == "integer");
+        };
+        const bool universal = lhs.universal && rhs.universal;
+        if (op == "+" || op == "-") {
+            conforms = same;
+        } else if (op == "*") {
+            conforms = lhs.isPhysical()   ? scales(rhs)
+                       : rhs.isPhysical() ? scales(lhs)
+                                          : same || universal;
+        } else if (op == "/") {
+            conforms = same || (lhs.isPhysical() ? scales(rhs) : universal);
+        } else if (op == "mod" || op == "rem") {
+            // ieee.math_real declares "mod" for real operands
+            conforms = same && (lhs.isInt() || (op == "mod" && usesStd("math_real")));
+        }
+    }
+    if (!conforms) {
+        expr.flp->v3error("VHDL: operator '" + op + "' is not defined for operands of type '"
+                          + lhs.typeName + "' and '" + rhs.typeName + "' (IEEE 1076-2008 9.2).");
+    }
+    return conforms;
+}
+
+//! Whether an attribute that is a function of a value takes its parameter
+bool Lowering::attributeConforms(const Expr& expr) const {
+    if (!expr.a || expr.a->kind != Expr::NAME || expr.args.size() != 1 || !expr.args[0]) {
+        return true;
+    }
+    VType type;
+    if (expr.text == "val") {
+        type = intType(expr.flp);
+        type.universal = true;
+    } else if (expr.text != "image" && expr.text != "pos" && expr.text != "succ"
+               && expr.text != "pred" && expr.text != "leftof" && expr.text != "rightof") {
+        return true;
+    } else {
+        TypeSpec spec;
+        spec.flp = expr.flp;
+        spec.mark = expr.a->text;
+        if (!formalType(spec, type)) return true;
+    }
+    return valueConforms(type, *expr.args[0], "attribute parameter", false);
+}
+
+//! Whether the operand of a qualified expression has the type of the mark
+bool Lowering::qualifiedConforms(const Expr& expr) const {
+    TypeSpec spec;
+    spec.flp = expr.flp;
+    spec.mark = expr.text;
+    VType type;
+    return !formalType(spec, type) || valueConforms(type, *expr.a, "qualified operand", false);
+}
+
+//! Whether every part of an expression that is folded, not lowered, has a value of the type
+//! it needs
+bool Lowering::partsConform(const Expr& expr) const {
+    const TypeMemo memo{*this, expr};
+    if ((expr.kind == Expr::BINARY || expr.kind == Expr::UNARY)
+        && userOperators(expr, nullptr).empty() && !operatorConforms(expr)) {
+        return false;
+    }
+    if (expr.kind == Expr::ATTR && !attributeConforms(expr)) return false;
+    if (expr.kind == Expr::QUAL && !qualifiedConforms(expr)) return false;
+    const auto conforms = [&](const ExprP& exprp) { return !exprp || partsConform(*exprp); };
+    return conforms(expr.a) && conforms(expr.b)
+           && std::all_of(expr.args.begin(), expr.args.end(), conforms);
+}
+
+//! Check the type of each literal a function returns, as a call lowers only the statements
+//! its actuals reach
+void Lowering::checkReturns(const SubprogramRef& ref) const {
+    if (!m_checkedReturns.insert(ref.declp).second) return;
+    VType type;
+    if (!formalType(ref.declp->returnType, type, &declaredScope(ref))) return;
+    const std::function<void(const std::vector<StmtP>&)> visit
+        = [&](const std::vector<StmtP>& stmts) {
+              for (const StmtP& stmtp : stmts) {
+                  if (stmtp->kind == Stmt::RETURN && stmtp->value) {
+                      switch (stmtp->value->kind) {
+                      case Expr::INT_LIT:
+                      case Expr::REAL_LIT:
+                      case Expr::PHYS_LIT:
+                      case Expr::CHAR_LIT:
+                      case Expr::BITS_LIT:
+                      case Expr::STRING_LIT:
+                      case Expr::TRUE_LIT:
+                      case Expr::FALSE_LIT:
+                          valueConforms(type, *stmtp->value, "return value", false);
+                          break;
+                      default: break;
+                      }
+                  }
+                  visit(stmtp->body);
+                  for (const auto& branch : stmtp->branches) visit(branch.second);
+                  for (const auto& item : stmtp->caseItems) visit(item.second);
+              }
+          };
+    visit(ref.declp->body);
+}
+
+//! Lower a value for a target of the given type: null, with a diagnostic, for one of another
+//! type or length. `dead` tells that the value may never be evaluated.
+AstNodeExpr* Lowering::lowerValue(const Expr& value, const VType& target, const char* what,
+                                  bool dead) {
+    VL_RESTORER(m_maybeDead);
+    m_maybeDead += dead;
+    const TypeMemo memo{*this, value};  // The checks need the types the lowering infers
+    AstNodeExpr* const valuep = lowerExpr(value, &target);
+    if (!valuep) return nullptr;
+    if (!valueConforms(target, value, what, false)) {
+        valuep->deleteTree();
+        return nullptr;
+    }
+    checkLength(target, value, valuep, what);
+    return resizeExpr(valuep, target, value.flp);
+}
+
+//! Check that a lowered value has the length of its target. Its width is the length it has,
+//! whatever expression gives it.
+void Lowering::checkLength(const VType& target, const Expr& value, const AstNodeExpr* valuep,
+                           const char* what) const {
+    if (m_maybeDead || !(target.isVector() || target.kind == VType::RECORD) || !target.dtp
+        || target.width <= 0 || isPaddedString(valuep)) {
+        return;
+    }
+    const bool isNull = isNullArray(valuep);
+    // Arrays of arrays of one width may still differ in shape
+    VType source;
+    if (!isNull && valuep->width() == target.width
+        && (target.kind != VType::ARRAY || !typeOfDesignator(value, source)
+            || sameShape(target, source))) {
+        return;
+    }
+    m_designp->lengthErrors.push_back(
+        {m_modp, value.flp,
+         std::string{"VHDL: "} + what
+             + " does not have the target's length (IEEE 1076-2008 9.3.6)."});
+}
+
+//! Whether the bounds of a range have one type, which is discrete unless the range defines or
+//! constrains a real type (IEEE 1076-2008 5.2.1, 5.3.2.2)
+bool Lowering::rangeConforms(const Expr& left, const Expr& right, bool discrete) const {
+    VType leftType;
+    VType rightType;
+    VType::Kind leftKind;
+    VType::Kind rightKind;
+    bool conforms = true;
+    if (actualType(left, leftType) && actualType(right, rightType)) {
+        conforms
+            = sameBaseType(leftType, rightType) && !(discrete && leftType.kind == VType::REAL);
+    } else if (actualKind(left, leftKind) && actualKind(right, rightKind)) {
+        conforms = kindAccepts(leftKind, rightKind);
+    }
+    if (!conforms) {
+        left.flp->v3error(
+            "VHDL: the bounds of a range do not have one discrete type (IEEE 1076-2008 5.3.2.2).");
+    }
+    return conforms;
+}
+
+//! Whether the choices of a case or selected assignment have the selector's type
+bool Lowering::choicesConform(const VType& selType, const std::vector<ExprP>& choices) const {
+    if (selType.typeName.empty()) return true;  // Only the packed form is known
+    return std::all_of(choices.begin(), choices.end(), [&](const ExprP& choicep) {
+        if (!choicep || (choicep->kind == Expr::NAME && m_types.count(choicep->text))) return true;
+        // A slice without a prefix is a range
+        if (choicep->kind == Expr::SLICE && !choicep->a) {
+            return valueConforms(selType, *choicep->b, "choice", false)
+                   && valueConforms(selType, *choicep->c, "choice", false);
+        }
+        return valueConforms(selType, *choicep, "choice", false);
+    });
 }
 
 //! Whether a type conversion relates its target and operand. Arrays convert to arrays with
@@ -1336,10 +1530,7 @@ bool Lowering::conversionRelated(const VType& target, const VType& source) {
     if (targetNumeric && sourceNumeric) {
         // The predefined numeric types convert among themselves; a physical type only
         // converts to itself (IEEE 1076-2008 9.3.6)
-        const auto builtinNumeric = [](const VType& type) {
-            return type.typeName == "integer" || type.typeName == "real";
-        };
-        if (builtinNumeric(target) && builtinNumeric(source)) return true;
+        if (!target.isPhysical() && !source.isPhysical()) return true;
         return !target.typeName.empty() && target.typeName == source.typeName;
     }
     // An enumeration converts to and from its position number
@@ -1448,8 +1639,7 @@ bool Lowering::relationalOperandsConform(const Expr& a, const Expr& b) const {
             a.flp->v3error("VHDL: relational operator compares a real with an integer.");
             return false;
         }
-        if (aType.kind == VType::INT && !aType.typeName.empty() && !bType.typeName.empty()
-            && aType.typeName != bType.typeName) {
+        if (!sameBaseType(aType, bType)) {
             a.flp->v3error("VHDL: relational operator operands do not have the same base type.");
             return false;
         }
@@ -1540,15 +1730,7 @@ bool Lowering::formalsAccept(const Expr& call, const SubprogramRef& ref) const {
             return false;
         }
         if (formalKnown && actualType(*actualp, aType)) {
-            if (!typesMatch(fType, aType)) {
-                // A universal integer literal takes any integer subtype
-                // (IEEE 1076-2008 9.3.6)
-                if (fType.kind == VType::INT && fType.typeName == "integer"
-                    && aType.kind == VType::INT && isNumericLiteral(*actualp)) {
-                    continue;
-                }
-                return false;
-            }
+            if (!typesMatch(fType, aType)) return false;
             continue;
         }
         VType::Kind aKind;
@@ -1582,10 +1764,6 @@ bool Lowering::formalsExact(const Expr& call, const SubprogramRef& ref) const {
         VType fType;
         if (!actualType(*actualp, aType) || !formalType(formalp->type, fType, &scope))
             return false;
-        // An integer actual does not match a real formal exactly (IEEE 1076-2008 6.5.7.1): a
-        // universal integer literal or an integer object takes the integer overload when
-        // both are visible (IEEE 1076-2008 12.5)
-        if (fType.kind == VType::REAL && aType.kind == VType::INT) return false;
         if (!typesMatch(fType, aType)) return false;
     }
     return true;
@@ -1664,7 +1842,7 @@ std::vector<const Lowering::SubprogramRef*> Lowering::userOperators(const Expr& 
     }
     for (const SubprogramRef* const refp : visible) {
         const SubprogramDecl* const subp = refp->declp;
-        if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody || subp->impure) continue;
+        if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody) continue;
         const std::vector<std::pair<const FormalDecl*, std::string>> slots = formalSlots(*subp);
         if (slots.size() != count) continue;
         const ScopeSave& scope = declaredScope(*refp);
@@ -1840,6 +2018,8 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
             binding.type = typed ? formalType
                            : formal.type.mark == "string"
                                ? stringType(formal.flp, initp->width() / 8)
+                           : isLiteralSizedVector(formal.type, formal.init.get())
+                               ? sizedLiteralType(formal.flp, formal.type.mark, initp->width())
                                : typeOfLowered(*formal.init, initp);
             bindName(defaults, name.first, std::move(binding));
         }
@@ -1975,8 +2155,13 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             }
         }
         // A scalar formal keeps its declared subtype: case coverage and attributes see
-        // the formal's bounds, not the actual's narrower ones.
-        if (haveFormalType && !formalType.isVector()) binding.type = formalType;
+        // the formal's bounds, not the actual's narrower ones. A record formal with
+        // unconstrained elements takes their bounds from the actual.
+        if (haveFormalType && !formalType.isVector()
+            && !(haveActualType && formalType.kind == VType::RECORD
+                 && formalType.width != binding.type.width)) {
+            binding.type = formalType;
+        }
         // A constrained array formal indexes by its own bounds, whatever the actual's are
         // (IEEE 1076-2008 5.3.2.2); an unconstrained one takes the actual's
         if (haveFormalType && formalType.isVector() && binding.type.isVector()
@@ -2445,7 +2630,12 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
             = resolved && decl.type.hasRange && declType.isVector() && declType.length() == 0;
         if (decl.init && !nullRange) {
             initp = relativeIndex(*decl.init);
-            if (!initp) initp = lowerExpr(*decl.init, resolved ? &declType : nullptr);
+            if (!initp && resolved && decl.kind != Decl::FILE && declType.dtp
+                && declType.width > 0) {
+                initp = lowerValue(*decl.init, declType, "initial value", m_runtimeBranchDepth);
+            } else if (!initp) {
+                initp = lowerExpr(*decl.init, resolved ? &declType : nullptr);
+            }
         } else if (resolved && declType.kind == VType::LINE) {
             // A fold prints nothing, so the text the body collects is not kept
             for (const auto& name : decl.names) m_foldedLines.insert(name.first);
@@ -2558,7 +2748,8 @@ AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Expr& cal
             resultp = resizeExpr(resultp, retType, flp);
         }
     }
-    if (contextp && contextp->dtp && resultp->width() == contextp->width) {
+    if (contextp && contextp->dtp && resultp->width() == contextp->width
+        && !isNullArray(resultp)) {
         resultp->dtypep(contextp->dtp);
     }
     // A constrained array return type keeps the element structure that the packed dtype
@@ -2709,6 +2900,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     const SubprogramRef* refp = forcedp;
     if (!refp && !resolveCall(call, true, &refp, contextp)) return nullptr;  // Reported why
     const SubprogramDecl* const subp = refp->declp;
+    checkReturns(*refp);
     // A context without bounds has picked the declaration and has no size to give the result
     if (contextp && !contextp->dtp) contextp = nullptr;
     m_funcWriteCost = 0;  // This call's own fold budget
@@ -2829,8 +3021,11 @@ bool Lowering::evalFuncVarAssign(const Stmt& stmt) {
     }
     // The target constrains the value, e.g. an aggregate's width
     AstNodeExpr* valuep = it->second.materializedp ? nullptr : relativeIndex(*stmt.value);
+    const VType& type = it->second.type;
     if (!valuep) {
-        valuep = lowerExpr(*stmt.value, it->second.type.dtp ? &it->second.type : nullptr);
+        valuep = type.dtp && type.width > 0
+                     ? lowerValue(*stmt.value, type, "assignment value", m_runtimeBranchDepth)
+                     : lowerExpr(*stmt.value, type.dtp ? &type : nullptr);
     }
     if (!valuep) return false;
     if (it->second.materializedp) {
@@ -2913,12 +3108,12 @@ bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
         // the packed vector, which would turn `r(i) := (a, b, c)` into an array
         // aggregate that covers no field
         const VType elemType = typeOfTarget(target, lhsp);
-        AstNodeExpr* const valuep = lowerExpr(*stmt.value, &elemType);
+        AstNodeExpr* const valuep = lowerValue(*stmt.value, elemType, "assignment value");
         if (!valuep) {
             lhsp->deleteTree();
             return false;
         }
-        addPendingStmt(newVariableAssign(flp, lhsp, resizeExpr(valuep, elemType, flp)));
+        addPendingStmt(newVariableAssign(flp, lhsp, valuep));
         return true;
     }
     // Each element write rebuilds the local's whole value, and a body that reads
@@ -2956,8 +3151,12 @@ bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
     // The declared element type keeps a record's fields; the lowered select is the
     // packed vector, which would turn `r(i) := (a, b, c)` into an array aggregate
     VType elemType;
-    if (!typeOfDesignator(target, elemType)) elemType = typeOfDType(selp->dtypep());
-    AstNodeExpr* valuep = lowerExpr(*stmt.value, &elemType);
+    if (!typeOfDesignator(target, elemType)) {
+        elemType = typeOfDType(selp->dtypep());
+        elemType.typeName.clear();  // Only the packed form is known
+    }
+    AstNodeExpr* valuep
+        = lowerValue(*stmt.value, elemType, "assignment value", m_runtimeBranchDepth);
     if (!valuep) {
         readp->deleteTree();
         offsetp->deleteTree();
@@ -3102,10 +3301,12 @@ AstNodeExpr* Lowering::evalFuncReturn(const Stmt& stmt) {
     if (!m_inlineFrames.empty()) {
         noteReturnedType(m_inlineFrames.back(), *stmt.value, valuep);
         VType retType;
-        if (formalType(m_inlineFrames.back().declp->returnType, retType)
-            && !valueConforms(retType, *stmt.value, "return value", false)) {
-            valuep->deleteTree();
-            return nullptr;
+        if (formalType(m_inlineFrames.back().declp->returnType, retType)) {
+            if (!valueConforms(retType, *stmt.value, "return value", false)) {
+                valuep->deleteTree();
+                return nullptr;
+            }
+            if (!m_runtimeBranchDepth) checkLength(retType, *stmt.value, valuep, "return value");
         }
     }
     return valuep;
@@ -3712,6 +3913,8 @@ bool Lowering::funcForBounds(const Stmt& stmt, int64_t& left, int64_t& right, bo
             std::swap(left, right);
             up = !up;
         }
+    } else if (!rangeConforms(*stmt.b, *stmt.c)) {
+        return false;
     } else if (!staticIndexesFold(stmt.b, stmt.c, left, right)) {
         // A bound may be a local constant whose initializer folds only through a call
         unsupportedError(flp, "function loop range that is not static");
@@ -4341,7 +4544,11 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
             m_variables.insert(varp);
             frameRef.liveScope = saveScope();
             AstNodeExpr* rhsp = nullptr;
-            if (decl.init) rhsp = lowerExpr(*decl.init, &ltype);
+            if (decl.init) {
+                // What a file declaration has is the name of the file, not a value
+                rhsp = decl.kind == Decl::FILE ? lowerExpr(*decl.init, &ltype)
+                                               : lowerValue(*decl.init, ltype, "initial value");
+            }
             if (!rhsp) rhsp = makeDefaultValue(decl.flp, ltype);
             AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
             AstNodeStmt* const initp = newVariableAssign(decl.flp, lhsp, rhsp);
@@ -4499,8 +4706,12 @@ AstNodeStmt* Lowering::lowerProcIf(const Stmt& stmt, std::size_t branchIndex,
                        : lowerProcChain(tail, 0, fallsThroughp);
         }
     }
+    VL_RESTORER(m_maybeDead);
+    const int outerDead = m_maybeDead;
+    m_maybeDead = outerDead + maybeFixed(*branch.first, false);
     bool thenFalls = true;
     AstNodeStmt* const thensp = lowerProcChainWithTail(branch.second, tail, thenFalls);
+    m_maybeDead = outerDead + maybeFixed(*branch.first, true);
     bool elseFalls = true;
     AstNodeStmt* elsesp = nullptr;
     if (branchIndex + 1 < stmt.branches.size()) {
@@ -4535,6 +4746,8 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
     bool anyWide = false;
     fallsThroughp = false;
     ChoiceCover covered;
+    VL_RESTORER(m_maybeDead);
+    m_maybeDead += !namesObject(*stmt.selector);
     bool failed = !classifyArms(stmt.caseItems, selectorp, selType, covered);
     for (const auto& item : stmt.caseItems) {
         if (failed) break;
@@ -4628,15 +4841,16 @@ AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
         UASSERT(stmt.value, "Function return without a value passed the rule checks");
         const VType declared = m_retFrames[frameIndex].type;
         VType base;
-        const VType* const contextp
+        AstNodeExpr* const valuep
             = m_retFrames[frameIndex].sized
-                  ? &declared
-                  : baseContext(*stmt.value, m_inlineFrames.back().declp->returnType, base);
-        AstNodeExpr* const valuep = lowerExpr(*stmt.value, contextp);
+                  ? lowerValue(*stmt.value, declared, "return value")
+                  : lowerExpr(
+                        *stmt.value,
+                        baseContext(*stmt.value, m_inlineFrames.back().declp->returnType, base));
         if (!valuep) return nullptr;
         if (!m_retFrames[frameIndex].resultp) {
             VType type = typeOfValue(*stmt.value, valuep);
-            if (!type.dtp) type = typeOfDType(valuep->dtypep());
+            if (!type.dtp || type.width == 0) type = typeOfDType(valuep->dtypep());
             m_retFrames[frameIndex].type = type;
             m_retFrames[frameIndex].resultp = newResultVar(flp, "result", type);
         }

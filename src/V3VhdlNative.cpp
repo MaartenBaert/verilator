@@ -565,6 +565,47 @@ void reportUnboundTop(const vhdlnative::EntityUnit& entity) {
           "under a wrapper entity.");
 }
 
+//! Report the values of a wrong length in the modules that are part of the design
+void reportLengthErrors(const EmitContext& ctx, const std::string& topName) {
+    if (ctx.design.lengthErrors.empty()) return;
+    std::map<std::string, AstNodeModule*> byName;
+    for (AstNodeModule* modp = ctx.m_rootp->modulesp(); modp;
+         modp = VN_AS(modp->nextp(), NodeModule)) {
+        byName[modp->name()] = modp;
+    }
+    std::vector<AstNodeModule*> pending;
+    if (v3Global.opt.topModule().empty()) {
+        for (const auto& entry : ctx.modules) {
+            if (entry.second && !ctx.deletedModules.count(entry.first)
+                && !ctx.design.instantiated.count(entry.first)) {
+                pending.push_back(entry.second);
+            }
+        }
+    } else {
+        // The top may be a SystemVerilog module
+        const auto entityIt = ctx.modules.find(topName);
+        const auto svIt = byName.find(v3Global.opt.topModule());
+        if (entityIt != ctx.modules.end() && entityIt->second) {
+            pending.push_back(entityIt->second);
+        } else if (svIt != byName.end()) {
+            pending.push_back(svIt->second);
+        }
+    }
+    std::set<const AstNode*> live{nullptr};  // A package has no module
+    while (!pending.empty()) {
+        AstNodeModule* const modp = pending.back();
+        pending.pop_back();
+        if (!live.insert(modp).second) continue;
+        modp->foreach([&](const AstCell* cellp) {
+            const auto it = byName.find(cellp->modName());
+            if (it != byName.end()) pending.push_back(it->second);
+        });
+    }
+    for (const vhdlnative::Design::LengthError& error : ctx.design.lengthErrors) {
+        if (live.count(error.modp)) error.flp->v3error(error.message);
+    }
+}
+
 //! Report unelaborated entities and remove the base modules no instance binds to
 void finishElaboration(EmitContext& ctx) {
     for (const vhdlnative::Architecture& arch : ctx.library.archs) {
@@ -610,6 +651,7 @@ void finishElaboration(EmitContext& ctx) {
         if (ctx.design.baseUsed.count(entry.first)) continue;
         ctx.deletedModules.insert(entry.first);
     }
+    reportLengthErrors(ctx, topName);
     for (const std::string& name : ctx.deletedModules) {
         if (AstModule* const modp = ctx.modules[name]) {
             ctx.modules[name] = nullptr;

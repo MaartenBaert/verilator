@@ -643,10 +643,9 @@ class Lowering final {
     bool checkConditionEvent(FileLine* flp, const AstSenItem* itemsp);
     bool mixedEventCondition(const Expr& condition) const;
     AstNodeExpr* waitEvent(FileLine* flp, AstVar* varp);
-    //! Nesting of if branches that a condition over elaboration constants guards but the
-    //! frontend could not fold: such a branch may never run, so a length mismatch in it is
-    //! a run-time matter
-    int m_unfoldedBranch = 0;
+    //! Nesting of branches that elaboration constants may keep from running, so a length
+    //! mismatch in one is a run-time matter
+    int m_maybeDead = 0;
     // Whether a port or generic of the unit takes its index range from the actual
     bool m_actualDirection = false;
     int m_varSeq = 0;  // Disambiguates a process's own variables module-wide
@@ -707,6 +706,7 @@ class Lowering final {
     };
     //! Latest lowering of each aggregate or concatenation; an earlier one does not match
     std::map<const Expr*, LoweredType> m_exprTypes;
+    mutable std::set<const SubprogramDecl*> m_checkedReturns;  // Seen by checkReturns
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
     std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
     std::vector<AstNode*> m_firstRuns;  // What each process does at time zero
@@ -738,6 +738,23 @@ class Lowering final {
         }
         return m_rootp->typeTablep()->findLogicBitDType(
             flp, kwd, VNumRange{left, right, ascending}, width, signing);
+    }
+    //! The data type of an array without elements. A packed value has at least one bit, so only
+    //! this type tells the placeholder from an array of one bit, whatever expression gives it.
+    AstNodeDType* nullDType(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing) const {
+        AstNodeDType*& dtp = m_designp->nullDTypes[std::make_pair(kwd, signing)];
+        if (!dtp) {
+            AstBasicDType* const basicp
+                = new AstBasicDType{flp, kwd, VSigning::UNSIGNED, VNumRange{0, 0, false}, 1};
+            basicp->numeric(signing);
+            m_rootp->typeTablep()->addTypesp(basicp);
+            dtp = basicp;
+        }
+        return dtp;
+    }
+    bool isNullArray(const AstNodeExpr* valuep) const {
+        return std::any_of(m_designp->nullDTypes.begin(), m_designp->nullDTypes.end(),
+                           [&](const auto& entry) { return entry.second == valuep->dtypep(); });
     }
     AstNodeDType* findVectorWidth(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing,
                                   int width) const {
@@ -821,9 +838,11 @@ class Lowering final {
             || basicp->keyword() == VBasicDTypeKwd::LONGINT) {
             type.kind = VType::INT;
             type.typeName = "integer";
+            type.universal = true;
         } else if (basicp->keyword() == VBasicDTypeKwd::DOUBLE) {
             type.kind = VType::REAL;
             type.typeName = "real";
+            type.universal = true;
         } else if (basicp->isRanged()) {
             // A ranged width-1 dtype is a one-element vector, not a scalar
             type.kind = VType::VECTOR;
@@ -960,6 +979,9 @@ class Lowering final {
         constp->dtypep(dtp);
         return constp;
     }
+    AstConst* makeNullArray(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing) const {
+        return makeBitsConst(flp, nullDType(flp, kwd, signing), "0");
+    }
     AstConst* makeRepeatedConst(FileLine* flp, const VType& type, char bit) const {
         return makeBitsConst(flp, type.dtp, std::string(static_cast<size_t>(type.width), bit));
     }
@@ -1014,6 +1036,10 @@ class Lowering final {
         return resultp;
     }
     AstNodeExpr* resizeExpr(AstNodeExpr* exprp, const VType& to, FileLine* flp) const {
+        if (to.isVector() && to.width == 0 && to.dtp) {
+            exprp->deleteTree();
+            return makeNullArray(flp, to.kwd, to.signing);
+        }
         AstNodeExpr* resultp = exprp;
         const int fromWidth = exprp->width();
         if (fromWidth < to.width) {
@@ -1068,6 +1094,7 @@ class Lowering final {
     //! The value of a physical unit used as a name, such as the `ns` of `n * ns`
     bool unitValue(const Expr& expr, int64_t& value) const;
     bool resolveType(const TypeSpec& spec, VType& out);
+    static bool constrainedTwice(const TypeSpec& spec, const VType& type);
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);
     //! Whether a use clause or a qualified name makes a type of a standard package visible
     bool checkStdTypeVisible(const TypeSpec& spec, const std::string& mark);
@@ -1270,6 +1297,7 @@ class Lowering final {
     bool stringConstText(const std::string& name, std::string& out) const;
     //! Evaluate a locally static real-valued expression
     bool evalReal(const Expr& expr, double& value) const;
+    bool evalRealBound(const Expr& attr, double& value) const;
     //! A real constant visible here, with its value when `value` is given
     bool isRealConst(const std::string& name, double* value = nullptr) const;
     //! Evaluate a locally static condition: a literal, a comparison of literals, or a
@@ -1760,6 +1788,7 @@ class Lowering final {
                                 VType& opType, const VType& modelType);
     AstNodeExpr* lowerRelation(FileLine* flp, const Expr& expr, const std::string& cmpOp,
                                BinaryOperands& ops, AstNodeDType* bitDtp);
+    bool isNullAggregate(const Expr& expr);
     bool isNullObject(const Expr& expr) const;
     AstNodeExpr* lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops);
     AstNodeExpr* lowerLogicalBinary(FileLine* flp, const std::string& op, BinaryOperands& ops);
@@ -1780,6 +1809,7 @@ class Lowering final {
     AstNodeExpr* lowerConversion(const Expr& expr, const VType* contextp);
     //! `real(x)`: an integer converted to a double, or a real itself
     AstNodeExpr* lowerRealConversion(const Expr& expr);
+    AstNodeExpr* convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::Kind kind) const;
     //! A call of an ieee.math_real function on doubles, from isMathRealFunction
     AstNodeExpr* lowerMathCall(const Expr& expr);
     //! An operator with a real operand, on doubles
@@ -1919,6 +1949,12 @@ class Lowering final {
     bool m_recordExternals = false;  // A process body is being lowered
     bool stmtsContainEdge(const std::vector<StmtP>& stmts) const;
     static void collectExprNames(const Expr& expr, std::set<std::string>& names);
+    //! Whether an expression has the value of a signal or variable, so constants do not fix it
+    bool namesObject(const Expr& expr) const;
+    static std::vector<const Expr*>
+    conditionsOf(const std::vector<std::pair<ExprP, ExprP>>& alternatives);
+    bool maybeFixed(const Expr& cond, bool value) const;
+    std::vector<bool> maybeDead(const std::vector<const Expr*>& conditions) const;
     static bool usesExitNext(const std::vector<StmtP>& stmts);
     static bool usesBareWait(const std::vector<StmtP>& stmts);
     static bool usesSeverityFailure(const std::vector<StmtP>& stmts);
@@ -2252,7 +2288,18 @@ class Lowering final {
     //! or a generic actual (IEEE 1076-2008 10.5.1, 10.5.2, 12.5)
     bool valueConforms(const VType& target, const Expr& value, const char* what,
                        bool checkShape = true) const;
-    static bool isNumericLiteral(const Expr& expr);
+    AstNodeExpr* lowerValue(const Expr& value, const VType& target, const char* what,
+                            bool dead = false);
+    void checkReturns(const SubprogramRef& ref) const;
+    bool elementConforms(const VType& type, const Expr& value) const;
+    bool operatorConforms(const Expr& expr) const;
+    bool attributeConforms(const Expr& expr) const;
+    bool qualifiedConforms(const Expr& expr) const;
+    bool partsConform(const Expr& expr) const;
+    void checkLength(const VType& target, const Expr& value, const AstNodeExpr* valuep,
+                     const char* what) const;
+    bool rangeConforms(const Expr& left, const Expr& right, bool discrete = true) const;
+    bool choicesConform(const VType& selType, const std::vector<ExprP>& choices) const;
     static bool sameShape(const VType& target, const VType& value);
     //! Whether a type conversion's target and operand types are closely related
     //! (IEEE 1076-2008 9.3.6)
@@ -2506,7 +2553,6 @@ bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);
 bool readsFile(const SubprogramDecl& subp);
 bool isUnconstrainedMark(const std::string& mark);
 bool isVectorKind(const VType::Kind kind);
-bool integralRealLiteral(const Expr& expr, double& value);
 bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);
 bool unconstrainedVectorSpec(const TypeSpec& spec);
 bool isBuiltinGenericMark(const std::string& mark);

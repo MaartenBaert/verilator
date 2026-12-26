@@ -1,0 +1,40 @@
+%Error: t/t_vhdl_type_value_bad.vhdl:56:26: VHDL: the bounds of a range do not have one discrete type (IEEE 1076-2008 5.3.2.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_type_value_bad.vhdl:54:29: VHDL: constant value of type 'integer' does not have the target's base type 'real'.
+%Error: t/t_vhdl_type_value_bad.vhdl:55:46: VHDL: attribute parameter of type 'boolean' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:57:18: VHDL: array type 'nibble_t' already has an index range (IEEE 1076-2008 5.3.2.2).
+%Error: t/t_vhdl_type_value_bad.vhdl:58:9: VHDL: alias 'a_type' does not have the type of its object (IEEE 1076-2008 6.6.2).
+%Error: t/t_vhdl_type_value_bad.vhdl:90:8: VHDL: assignment value of type 'integer' does not have the target's base type 'my_int_t'.
+%Error: t/t_vhdl_type_value_bad.vhdl:91:11: VHDL: operator '+' is not defined for operands of type 'my_int_t' and 'integer' (IEEE 1076-2008 9.2).
+%Error: t/t_vhdl_type_value_bad.vhdl:92:23: VHDL: attribute parameter of type 'integer' does not have the target's base type 'my_int_t'.
+%Error: t/t_vhdl_type_value_bad.vhdl:93:8: VHDL: assignment value of type 'real' does not have the target's base type 'my_real_t'.
+%Error: t/t_vhdl_type_value_bad.vhdl:94:11: VHDL: operator '*' is not defined for operands of type 'my_real_t' and 'real' (IEEE 1076-2008 9.2).
+%Error: t/t_vhdl_type_value_bad.vhdl:95:8: VHDL: assignment value of type 'integer' does not have the target's base type 'real'.
+%Error: t/t_vhdl_type_value_bad.vhdl:96:9: VHDL: arguments to 'half' do not conform to its formal parameters.
+%Error: t/t_vhdl_type_value_bad.vhdl:97:9: VHDL: assignment value of type 'real' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:64:14: VHDL: return value of type 'boolean' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:99:18: VHDL: qualified operand of type 'boolean' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:72:12: VHDL: choice of type 'boolean' does not have the target's base type 'std_logic'.
+%Error: t/t_vhdl_type_value_bad.vhdl:80:10: VHDL: assignment value of type 'boolean' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:102:9: VHDL: assignment value of type 'time' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:103:13: VHDL: assignment value of type 'time' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:104:9: VHDL: assignment value does not have the target's type.
+%Error: t/t_vhdl_type_value_bad.vhdl:105:9: VHDL: assignment value of type 'time' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:106:17: VHDL: attribute parameter of type 'integer' does not have the target's base type 'e_t'.
+%Error: t/t_vhdl_type_value_bad.vhdl:107:24: VHDL: aggregate element of type 'integer' does not have the target's base type 'boolean'.
+%Error: t/t_vhdl_type_value_bad.vhdl:108:15: VHDL: aggregate element of type 'boolean' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:109:23: VHDL: aggregate element character literal does not have the target's type.
+%Error: t/t_vhdl_type_value_bad.vhdl:110:21: VHDL: aggregate element of type 'boolean' does not have the target's base type 'std_logic'.
+%Error: t/t_vhdl_type_value_bad.vhdl:111:11: VHDL: array index is of type 'real' (IEEE 1076-2008 8.4).
+%Error: t/t_vhdl_type_value_bad.vhdl:112:22: VHDL: the bounds of a range do not have one discrete type (IEEE 1076-2008 5.3.2.2).
+%Error: t/t_vhdl_type_value_bad.vhdl:114:33: VHDL: choice uses an enumeration literal of another type.
+%Error: t/t_vhdl_type_value_bad.vhdl:115:49: VHDL: generic actual of type 'integer' does not have the target's base type 'real'.
+%Error: t/t_vhdl_type_value_bad.vhdl:120:12: VHDL: choice of type 'boolean' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:124:12: VHDL: choice uses an enumeration literal of another type.
+%Error: t/t_vhdl_type_value_bad.vhdl:127:14: VHDL: the bounds of a range do not have one discrete type (IEEE 1076-2008 5.3.2.2).
+%Error: t/t_vhdl_type_value_bad.vhdl:130:12: VHDL: message of type 'integer' does not have the target's base type 'string'.
+%Error: t/t_vhdl_type_value_bad.vhdl:131:21: VHDL: message of type 'std_logic_vector' does not have the target's base type 'string'.
+%Error: t/t_vhdl_type_value_bad.vhdl:132:26: VHDL: attribute parameter of type 'boolean' does not have the target's base type 'integer'.
+%Error: t/t_vhdl_type_value_bad.vhdl:133:14: VHDL: delay of type 'integer' does not have the target's base type 'time'.
+%Error: t/t_vhdl_type_value_bad.vhdl:59:9: VHDL: alias 'a_len' does not have the length of its object (IEEE 1076-2008 6.6.2).
+%Error: Exiting due to

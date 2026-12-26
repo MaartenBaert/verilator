@@ -1531,6 +1531,10 @@ bool Lowering::bindRealGeneric(const PortAssoc& assoc, const std::string& folded
                                GenericBindings& bindings) {
     // A real generic is an elaboration-time value, like a real constant
     GenericBinding binding;
+    VType type;
+    type.kind = VType::REAL;
+    type.typeName = "real";
+    if (!valueConforms(type, *assoc.actual, "generic actual")) return false;
     if (!evalReal(*assoc.actual, binding.realValue)) {
         unsupportedError(assoc.flp, "real generic actual");
         return false;
@@ -2758,6 +2762,12 @@ bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t por
         && declaredIt->second->elemp && declaredIt->second->elemp->isVector()) {
         declaredArrayType = *declaredIt->second;
     }
+    // Neither does the data type of a number tell which numeric type the port has
+    if (declaredIt != m_designp->portTypes.end()
+        && (portType.kind == VType::INT || portType.kind == VType::REAL)) {
+        portType.typeName = declaredIt->second->typeName;
+        portType.universal = false;
+    }
     const VType& aggType = recPortType.kind == VType::RECORD        ? recPortType
                            : declaredArrayType.kind == VType::ARRAY ? declaredArrayType
                                                                     : portType;
@@ -3246,6 +3256,8 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
     } else if (!stmt.hi && stmt.lo && stmt.lo->kind == Expr::NAME) {
         unsupportedError(stmt.flp, "generate over a name that is not a subtype");
         return;
+    } else if (stmt.lo && stmt.hi && !rangeConforms(*stmt.lo, *stmt.hi)) {
+        return;
     } else if (!staticInt(stmt.lo, left) || !staticInt(stmt.hi, right)) {
         unsupportedError(stmt.flp, "generate range that is not static");
         return;
@@ -3356,12 +3368,7 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     if (stmt.kind == Concurrent::COND_ASSIGN) {
         rhsp = lowerAlternatives(stmt, ltype);
     } else {
-        rhsp = lowerExpr(*stmt.value, &ltype);
-        if (rhsp && stmt.value && !valueConforms(ltype, *stmt.value, "assignment value")) {
-            rhsp->deleteTree();
-            rhsp = nullptr;
-        }
-        if (rhsp) rhsp = resizeExpr(rhsp, ltype, stmt.flp);
+        rhsp = lowerValue(*stmt.value, ltype, "assignment value");
     }
     if (!rhsp) {
         lhsp->deleteTree();
@@ -3469,6 +3476,7 @@ void Lowering::emitDelayedConditional(const Concurrent& stmt, const VType& ltype
     };
 
     m_edges.clear();
+    const std::vector<bool> dead = maybeDead(conditionsOf(stmt.alternatives));
     AstNodeStmt* armsp = nullptr;
     bool ok = true;
     for (size_t i = stmt.alternatives.size(); ok && i-- > 0;) {
@@ -3478,16 +3486,12 @@ void Lowering::emitDelayedConditional(const Concurrent& stmt, const VType& ltype
         if (alt.first->kind == Expr::UNAFFECTED) {
             thenp = new AstComment{flp, "unaffected"};
         } else {
-            AstNodeExpr* exprp = lowerExpr(*alt.first, &ltype);
-            if (exprp && !valueConforms(ltype, *alt.first, "assignment value")) {
-                exprp->deleteTree();
-                exprp = nullptr;
-            }
+            AstNodeExpr* const exprp = lowerValue(*alt.first, ltype, "assignment value", dead[i]);
             if (!exprp) {
                 ok = false;
                 break;
             }
-            add(thenp, newVariableAssign(flp, write(nextp), resizeExpr(exprp, ltype, flp)));
+            add(thenp, newVariableAssign(flp, write(nextp), exprp));
             AstNodeStmt* waitp = nullptr;  // Null for no delay
             AstNodeExpr* atp = makeNow(flp);
             if (delayp && !staticZeroDelay(delayp)) {
@@ -3624,10 +3628,15 @@ void Lowering::emitDelayedOnce(const Concurrent& stmt, const VType& ltype, AstNo
     int64_t now = 0;
     const auto add = [&](const ExprP& delayp, AstNodeExpr* valuep) {
         int64_t fs = 0;
+        if (delayp && !valueConforms(timeType(stmt.flp), *delayp, "delay")) {
+            valuep->deleteTree();
+            return false;
+        }
         if (delayp) staticIntFold(delayp, fs);
         if (fs > now) {
-            Expr step{Expr::INT_LIT};
-            step.intValue = fs - now;
+            Expr step{Expr::PHYS_LIT};  // Without a unit it counts femtoseconds
+            step.flp = stmt.flp;
+            step.realValue = static_cast<double>(fs - now);
             AstNodeStmt* const delaystmtp = lowerDelay(step, stmt.flp);
             if (!delaystmtp) {
                 valuep->deleteTree();
@@ -3644,12 +3653,8 @@ void Lowering::emitDelayedOnce(const Concurrent& stmt, const VType& ltype, AstNo
     bool ok = add(stmt.delay, rhsp);
     for (const auto& element : stmt.waveform) {
         if (!ok) break;
-        AstNodeExpr* const elementp = lowerExpr(*element.first, &ltype);
-        if (!elementp) {
-            ok = false;
-            break;
-        }
-        ok = add(element.second, resizeExpr(elementp, ltype, stmt.flp));
+        AstNodeExpr* const elementp = lowerValue(*element.first, ltype, "assignment value");
+        ok = elementp && add(element.second, elementp);
     }
     lhsp->deleteTree();
     if (!ok) {
@@ -3693,14 +3698,13 @@ void Lowering::emitConcurrentWaveform(const Concurrent& stmt, const VType& ltype
             bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, delayp);
             lastDelayp = element.second.get();
         }
-        AstNodeExpr* const elementp = lowerExpr(*element.first, &ltype);
+        AstNodeExpr* const elementp = lowerValue(*element.first, ltype, "assignment value");
         if (!elementp) {
             bodyp->deleteTree();
             return;
         }
         bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-            bodyp, new AstAssign{stmt.flp, lhsp->cloneTree(false),
-                                 resizeExpr(elementp, ltype, stmt.flp)});
+            bodyp, new AstAssign{stmt.flp, lhsp->cloneTree(false), elementp});
     }
     if (lastDelayp) {
         AstNodeStmt* const delayp = lowerDelay(*lastDelayp, stmt.flp);

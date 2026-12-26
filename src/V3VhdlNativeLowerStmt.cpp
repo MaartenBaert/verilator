@@ -65,21 +65,15 @@ AstNodeStmt* Lowering::lowerClockedAlternatives(const Concurrent& conc, const VT
             break;
         }
     }
+    const std::vector<bool> dead = maybeDead(conditionsOf(conc.alternatives));
     AstNodeStmt* restp = nullptr;
     for (std::size_t i = conc.alternatives.size(); i-- > 0;) {
         const auto& alt = conc.alternatives[i];
-        AstNodeExpr* valuep = lowerExpr(*alt.first, &type);
+        AstNodeExpr* const valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
         if (!valuep) {
             if (restp) restp->deleteTree();
             return nullptr;
         }
-        if (alt.first->kind != Expr::UNAFFECTED
-            && !valueConforms(type, *alt.first, "assignment value")) {
-            valuep->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        valuep = resizeExpr(valuep, type, flp);
         const bool level = i < firstEdged;
         AstNodeStmt* const assignp
             = level ? static_cast<AstNodeStmt*>(new AstAssign{flp, lhsp->cloneTree(false), valuep})
@@ -107,6 +101,7 @@ AstNodeStmt* Lowering::lowerClockedAlternatives(const Concurrent& conc, const VT
 AstNodeStmt* Lowering::lowerLatchedAlternatives(const Concurrent& conc, const VType& type,
                                                 AstNodeExpr* lhsp) {
     FileLine* const flp = conc.flp;
+    const std::vector<bool> dead = maybeDead(conditionsOf(conc.alternatives));
     AstNodeStmt* restp = nullptr;
     for (std::size_t i = conc.alternatives.size(); i-- > 0;) {
         const auto& alt = conc.alternatives[i];
@@ -127,17 +122,11 @@ AstNodeStmt* Lowering::lowerLatchedAlternatives(const Concurrent& conc, const VT
             restp = new AstIf{flp, condp, holdp, restp};
             continue;
         }
-        AstNodeExpr* valuep = lowerExpr(*alt.first, &type);
+        AstNodeExpr* const valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
         if (!valuep) {
             if (restp) restp->deleteTree();
             return nullptr;
         }
-        if (!valueConforms(type, *alt.first, "assignment value")) {
-            valuep->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        valuep = resizeExpr(valuep, type, flp);
         AstNodeStmt* const assignp = new AstAssign{flp, lhsp->cloneTree(false), valuep};
         if (!alt.second) {
             if (restp) restp->deleteTree();
@@ -162,6 +151,7 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
         unsupportedError(flp, "conditional signal assignment gated by a clock edge");
         return nullptr;
     }
+    const std::vector<bool> dead = maybeDead(conditionsOf(conc.alternatives));
     AstNodeExpr* restp = nullptr;  // Value when no alternative is taken
     for (std::size_t i = conc.alternatives.size(); i-- > 0;) {
         const auto& alt = conc.alternatives[i];
@@ -170,18 +160,11 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
             if (restp) restp->deleteTree();
             return nullptr;
         }
-        AstNodeExpr* valuep = lowerExpr(*alt.first, &type);
+        AstNodeExpr* const valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
         if (!valuep) {
             if (restp) restp->deleteTree();
             return nullptr;
         }
-        if (alt.first->kind != Expr::UNAFFECTED
-            && !valueConforms(type, *alt.first, "assignment value")) {
-            valuep->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        valuep = resizeExpr(valuep, type, flp);
         if (!alt.second) {
             // The final else: it decides the value when no condition holds
             if (restp) restp->deleteTree();
@@ -347,6 +330,7 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
 bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNodeExpr* selectorp,
                                  const VType& selType, std::vector<AstConst*>& cops,
                                  WideRanges* wideOut, bool highZ) {
+    if (!choicesConform(selType, choices)) return false;
     AstNodeDType* const dtp = selectorp->dtypep();
     const bool stringSelector = isCharacterArray(selType);
     if (stringSelector && !choices.empty() && isPaddedString(selectorp)) {
@@ -1223,26 +1207,20 @@ bool Lowering::lowerSelectedValues(SelectedLowering& ctx) {
     // Lower every value once. Checking the lowered value also catches a high-impedance
     // constant produced by a folded call, not only a literal in the source.
     ctx.values.reserve(conc.choices.size());
+    const bool constantSelector = !namesObject(*conc.selector);
     for (const auto& alternative : conc.choices) {
         if (alternative.second->kind == Expr::UNAFFECTED) {  // Holds the target: no value
             ctx.values.push_back(nullptr);
             continue;
         }
-        AstNodeExpr* valuep = lowerExpr(*alternative.second, &ctx.targetType);
+        AstNodeExpr* const valuep = lowerValue(*alternative.second, ctx.targetType,
+                                               "selected assignment value", constantSelector);
         if (!valuep) {
             ctx.deleteValues(0);
             ctx.lhsp->deleteTree();
             ctx.selectorp->deleteTree();
             return false;
         }
-        if (!valueConforms(ctx.targetType, *alternative.second, "selected assignment value")) {
-            valuep->deleteTree();
-            ctx.deleteValues(0);
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return false;
-        }
-        valuep = resizeExpr(valuep, ctx.targetType, ctx.flp);
         if (astHasZ(valuep)) ctx.tristate = true;
         ctx.values.push_back(valuep);
     }
@@ -1618,12 +1596,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
         rhsp = lowerConditionalChain(stmt.flp, stmt.alternatives, ltype, targetReadp);
         if (targetReadp) targetReadp->deleteTree();
     } else {
-        rhsp = lowerExpr(*stmt.value, &ltype);
-        if (rhsp && stmt.value && !valueConforms(ltype, *stmt.value, "assignment value")) {
-            rhsp->deleteTree();
-            rhsp = nullptr;
-        }
-        if (rhsp) rhsp = resizeExpr(rhsp, ltype, stmt.flp);
+        rhsp = lowerValue(*stmt.value, ltype, "assignment value");
     }
     if (!rhsp) {
         lhsp->deleteTree();
@@ -1659,6 +1632,7 @@ AstNodeExpr*
 Lowering::lowerConditionalChain(FileLine* flp,
                                 const std::vector<std::pair<ExprP, ExprP>>& alternatives,
                                 const VType& type, AstNodeExpr* targetReadp) {
+    const std::vector<bool> dead = maybeDead(conditionsOf(alternatives));
     AstNodeExpr* restp = nullptr;  // Value when no condition holds
     for (std::size_t i = alternatives.size(); i-- > 0;) {
         const auto& alt = alternatives[i];
@@ -1671,17 +1645,11 @@ Lowering::lowerConditionalChain(FileLine* flp,
             }
             valuep = static_cast<AstNodeExpr*>(targetReadp->cloneTree(false));
         } else {
-            valuep = lowerExpr(*alt.first, &type);
+            valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
             if (!valuep) {
                 if (restp) restp->deleteTree();
                 return nullptr;
             }
-            if (!valueConforms(type, *alt.first, "assignment value")) {
-                valuep->deleteTree();
-                if (restp) restp->deleteTree();
-                return nullptr;
-            }
-            valuep = resizeExpr(valuep, type, flp);
         }
         if (!alt.second) {
             if (restp) restp->deleteTree();
@@ -1708,28 +1676,62 @@ Lowering::lowerConditionalChain(FileLine* flp,
     return restp;
 }
 
+bool Lowering::namesObject(const Expr& expr) const {
+    if (expr.kind == Expr::ATTR && isIndexRangeAttribute(expr.text)) return false;
+    if (expr.kind == Expr::NAME) {
+        const InlineEnv& bindings = activeEnv();
+        const auto it = bindings.find(expr.text);
+        return it != bindings.end() ? !VN_IS(it->second.exprp, Const) : m_scope.count(expr.text);
+    }
+    const auto names = [&](const ExprP& exprp) { return exprp && namesObject(*exprp); };
+    return names(expr.a) || names(expr.b) || names(expr.c)
+           || std::any_of(expr.args.begin(), expr.args.end(), names);
+}
+
+//! The condition of each alternative of a conditional assignment
+std::vector<const Expr*>
+Lowering::conditionsOf(const std::vector<std::pair<ExprP, ExprP>>& alternatives) {
+    std::vector<const Expr*> conditions;
+    for (const auto& alternative : alternatives) conditions.push_back(alternative.second.get());
+    return conditions;
+}
+
+//! Whether elaboration constants give a condition this value, or may do so where the frontend
+//! cannot fold them
+bool Lowering::maybeFixed(const Expr& cond, bool value) const {
+    bool folded = false;
+    if (evalCond(cond, folded)) return folded == value;
+    if (cond.kind == Expr::PAREN) return maybeFixed(*cond.a, value);
+    if (cond.kind == Expr::UNARY && cond.text == "not") return maybeFixed(*cond.a, !value);
+    if (cond.kind == Expr::BINARY && (cond.text == "and" || cond.text == "or")) {
+        const bool lhs = maybeFixed(*cond.a, value);
+        const bool rhs = maybeFixed(*cond.b, value);
+        return (cond.text == "and") == value ? lhs && rhs : lhs || rhs;
+    }
+    return !namesObject(cond);
+}
+
+//! For each branch of a list of conditions, null for a final else: whether elaboration
+//! constants may keep it from running
+std::vector<bool> Lowering::maybeDead(const std::vector<const Expr*>& conditions) const {
+    std::vector<bool> dead(conditions.size(), false);
+    bool decided = false;  // An earlier branch always runs, or may
+    for (std::size_t i = 0; i < conditions.size(); ++i) {
+        const Expr* const condp = conditions[i];
+        dead[i] = decided || (condp && maybeFixed(*condp, false));
+        decided = decided || (condp && maybeFixed(*condp, true));
+    }
+    return dead;
+}
+
 AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
     AstNodeStmt* elsesp = nullptr;
     // A value tracked before the statement still holds inside each branch, which are
     // lowered in reverse, so each one starts from the same values
     const auto entryVals = saveVarVals();
-    // A branch runs only if no earlier condition held, so an earlier condition over
-    // constants that did not fold leaves it undecided as well
-    std::vector<bool> unfolded(stmt.branches.size(), false);
-    bool undecided = false;
-    for (std::size_t i = 0; i < stmt.branches.size(); ++i) {
-        const auto& cond = stmt.branches[i].first;
-        bool staticValue = false;
-        if (cond && !evalCond(*cond, staticValue)) {
-            std::set<std::string> names;
-            collectExprNames(*cond, names);
-            undecided = undecided
-                        || std::none_of(names.begin(), names.end(), [&](const std::string& name) {
-                               return m_scope.count(name);
-                           });
-        }
-        unfolded[i] = undecided;
-    }
+    std::vector<const Expr*> conditions;
+    for (const auto& branch : stmt.branches) conditions.push_back(branch.first.get());
+    const std::vector<bool> dead = maybeDead(conditions);
     for (std::size_t i = stmt.branches.size(); i-- > 0;) {
         const auto& branch = stmt.branches[i];
         // A static condition decides its branch before it is lowered: a branch that cannot
@@ -1738,9 +1740,9 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
         bool staticValue = false;
         const bool isStatic = branch.first && evalCond(*branch.first, staticValue);
         restoreVarVals(entryVals);
-        m_unfoldedBranch += unfolded[i];
+        m_maybeDead += dead[i];
         AstNodeStmt* bodyp = (isStatic && !staticValue) ? nullptr : lowerStmtList(branch.second);
-        m_unfoldedBranch -= unfolded[i];
+        m_maybeDead -= dead[i];
         if (!branch.first) {
             elsesp = bodyp;
             continue;
@@ -1843,11 +1845,14 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
     std::vector<std::pair<int64_t, int64_t>> intervals;
     bool hasOthers = false;
     bool bad = false;
+    const bool constantSelector = !namesObject(*stmt.selector);
     const auto logic = [this, flp] { return findBasic(flp, VBasicDTypeKwd::LOGIC); };
     for (const auto& item : stmt.caseItems) {
         restoreVarVals(entryVals);
         Alternative alt;
+        m_maybeDead += constantSelector;
         alt.bodyp = lowerStmtList(item.second);
+        m_maybeDead -= constantSelector;
         const bool others
             = item.first.empty()
               || std::any_of(item.first.begin(), item.first.end(), [](const ExprP& c) {
@@ -1860,6 +1865,7 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
             }
             hasOthers = true;
         }
+        if (!choicesConform(selType, item.first)) bad = true;
         for (const ExprP& choicep : item.first) {
             if (!choicep || (choicep->kind == Expr::NAME && choicep->text == "others")) continue;
             int64_t low = 0;
@@ -1973,10 +1979,13 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     }
     std::vector<std::pair<AstNodeExpr*, AstNodeStmt*>> highZArms;  // Tested before the case
     bool bad = false;
+    const bool constantSelector = !namesObject(*stmt.selector);
     for (const auto& item : stmt.caseItems) {
         if (deadArm(item.first)) continue;
         restoreVarVals(entryVals);
+        m_maybeDead += constantSelector;
         AstNodeStmt* bodyp = lowerStmtList(item.second);
+        m_maybeDead -= constantSelector;
         for (const ExprP& choicep : item.first) {
             if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
                 checkLiteralElements(choicep->flp, *choicep, &selType);
@@ -2937,6 +2946,8 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
                 up = !up;
             }
         }
+    } else if (!rangeConforms(*stmt.b, *stmt.c)) {
+        return nullptr;
     } else if (!staticIndexes(stmt.b, stmt.c, left, right)) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
         // signal: run the loop at run time instead of unrolling it
@@ -3028,6 +3039,7 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     const bool up = stmt.rangeAscending;
     VType intT = intType(flp);
+    intT.universal = true;  // The bounds may have another integer type
     int64_t left = 0;
     int64_t right = 0;
     AstNodeExpr* const initp
@@ -3426,7 +3438,10 @@ static bool isReportConcat(const Expr& expr) {
 AstDisplay* Lowering::reportDisplay(FileLine* flp, VDisplayType type, const Expr* messagep,
                                     const char* fallback) {
     // A report or assertion with no message prints the default text
-    if (!messagep) return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'};
+    if (!messagep || !partsConform(*messagep)
+        || !valueConforms(stringType(flp, 0), *messagep, "message", false)) {
+        return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'};
+    }
     std::string fmt;
     AstNodeExpr* argsp = nullptr;
     FileLine* failp = nullptr;
@@ -3571,6 +3586,7 @@ AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDe
     int64_t fs = 0;
     AstNodeExpr* secondsp = nullptr;
     AstNodeExpr* zerop = nullptr;  // Whether a run-time delay is zero
+    if (!valueConforms(timeType(flp), expr, "delay")) return nullptr;
     if (evalInt(expr, fs)) {
         if (zeroIsDelta && fs == 0) return makeDeltaWait(flp);
         secondsp = new AstConst{flp, AstConst::RealDouble{}, static_cast<double>(fs) * 1e-15};

@@ -52,7 +52,7 @@ entity t is
     vadd_o : out unsigned(7 downto 0);
     vmul_o : out unsigned(11 downto 0);
     vdiv_o : out unsigned(3 downto 0);
-    vmod_o : out unsigned(3 downto 0);
+    vmod_o : out unsigned(7 downto 0);
     vlt_o  : out std_logic;
     slt_w_o : out std_logic;
     sadd_o : out signed(7 downto 0);

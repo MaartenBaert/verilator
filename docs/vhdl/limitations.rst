@@ -460,6 +460,11 @@ Known limitations
   ``to_stdulogicvector`` and their ``to_slv``/``to_sulv`` aliases take a
   ``std_logic_vector`` or a natural.
 - PSL directives are skipped rather than checked.
+- The length of a value is checked against its target when the module is elaborated, for every
+  assignment that may run: one under a condition over signals that never holds is refused too,
+  where a simulator fails only when it runs.
+- The index type of an array is not recorded, so an index, a loop parameter and ``a'low`` fit
+  every integer type, and the argument of a function of the IEEE packages may be of any.
 - Not every rule of the language is checked, so some illegal VHDL is accepted: a ``case?``
   statement on ``std_logic`` that leaves out metavalues, a ``case?`` statement
   on a string, a choice that is not locally static or, unless the selector of a ``case`` is a

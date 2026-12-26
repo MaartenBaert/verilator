@@ -1,0 +1,27 @@
+%Error: t/t_vhdl_value_len_bad.vhdl:54:49: VHDL: initial value does not have the target's length (IEEE 1076-2008 9.3.6).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_value_len_bad.vhdl:41:50: VHDL: initial value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:43:10: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:44:22: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:49:12: VHDL: return value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:60:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:61:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:62:25: VHDL: selected assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:63:23: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:64:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:65:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:66:28: VHDL: qualified operand does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:67:23: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:68:11: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:69:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:70:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:71:16: VHDL: aggregate element does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:72:11: VHDL: aggregate element does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:73:22: VHDL: aggregate element does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:84:10: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:77:52: VHDL: initial value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:79:12: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:86:10: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:88:13: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:22:8: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: Exiting due to

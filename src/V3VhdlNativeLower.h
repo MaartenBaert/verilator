@@ -37,7 +37,9 @@ class AstInitialStatic;
 class AstModule;
 class AstNetlist;
 class AstNode;
+class AstNodeDType;
 class AstVar;
+class FileLine;
 
 namespace vhdlnative {
 
@@ -127,6 +129,16 @@ struct Design final {
     std::map<const AstVar*, AstConst*> packageSignalValues;
     // The declared type of every entity port, whose AST data type is a flat vector
     std::unordered_map<const AstVar*, std::shared_ptr<VType>> portTypes;
+    // Data types of the one-bit placeholder that stands for an array without elements
+    std::map<std::pair<VBasicDTypeKwd, VSigning>, AstNodeDType*> nullDTypes;
+    // A value without the length of its target. It is an error only in a module that is part
+    // of the design: a module lowered with the defaults of its generics may not be.
+    struct LengthError final {
+        const AstNode* modp;  // Module of the value, null in a package
+        FileLine* flp;  // Source location
+        std::string message;  // What to report
+    };
+    std::vector<LengthError> lengthErrors;  // Reported once all instances are known
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
     UnconstrainedRecordMap unconstrainedRecordMembers;  // Unconstrained record elements
     // Physical unit name -> multiple of its type's step unit, and the names two physical

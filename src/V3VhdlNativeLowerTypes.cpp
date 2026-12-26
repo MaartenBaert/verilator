@@ -295,6 +295,7 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
             return false;
         }
     }
+    if (typep->kind == VType::REAL) return false;
     const std::string& attribute = expr.text;
     // Fold to the index range the attribute names, which a bracketed index selects
     typep = indexRangeLevel(expr, *typep);
@@ -612,6 +613,7 @@ bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& ret
     }
     if (candidates.size() != 1) return false;
     const SubprogramDecl* const candidatep = candidates.front()->declp;
+    checkReturns(*candidates.front());
     // Only a body that is a single return folds, and not from within its own evaluation
     if (candidatep->impure || candidatep->body.size() != 1 || !candidatep->body[0]
         || candidatep->body[0]->kind != Stmt::RETURN || !candidatep->body[0]->value
@@ -736,6 +738,34 @@ bool Lowering::isRealConst(const std::string& name, double* value) const {
     return true;
 }
 
+//! A bound of a real type or subtype, as `real'high`
+bool Lowering::evalRealBound(const Expr& attr, double& value) const {
+    if (!attr.a || attr.a->kind != Expr::NAME || !attr.args.empty()) return false;
+    TypeSpec real;
+    real.flp = attr.flp;
+    real.mark = "real";
+    VType type;
+    const auto declared = m_types.find(attr.a->text);
+    if (declared) {
+        type = declared->second;
+    } else if (attr.a->text != "real" || !const_cast<Lowering*>(this)->resolveType(real, type)) {
+        return false;
+    }
+    if (type.kind != VType::REAL) return false;
+    if (attr.text == "left") {
+        value = type.leftValue;
+    } else if (attr.text == "right") {
+        value = type.rightValue;
+    } else if (attr.text == "low") {
+        value = std::min(type.leftValue, type.rightValue);
+    } else if (attr.text == "high") {
+        value = std::max(type.leftValue, type.rightValue);
+    } else {
+        return false;
+    }
+    return true;
+}
+
 bool Lowering::evalReal(const Expr& expr, double& value) const {
     switch (expr.kind) {
     case Expr::SELECTED: {
@@ -778,6 +808,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         return true;
     }
     case Expr::ATTR: {
+        if (evalRealBound(expr, value)) return true;
         // An attribute of a discrete type or name is an integer
         int64_t intValue = 0;
         if (!evalInt(expr, intValue)) return false;
@@ -1285,14 +1316,9 @@ AstVar* Lowering::newInternalVar(FileLine* flp, const std::string& name, AstNode
 
 AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const Expr& init) {
     FileLine* const flp = varp->fileline();
-    AstNodeExpr* const rhsp = lowerExpr(init, &type);
-    if (!rhsp) return nullptr;
-    if (!valueConforms(type, init, "initial value")) {
-        rhsp->deleteTree();
-        return nullptr;
-    }
+    AstNodeExpr* const valuep = lowerValue(init, type, "initial value");
+    if (!valuep) return nullptr;
     AstNodeExpr* const lhsp = new AstVarRef{flp, varp, VAccess::WRITE};
-    AstNodeExpr* const valuep = resizeExpr(rhsp, type, flp);
     if (m_variables.count(varp)) return newVariableAssign(flp, lhsp, valuep);
     return new AstAssign{flp, lhsp, valuep};
 }
@@ -1437,9 +1463,16 @@ void Lowering::registerType(const TypeDecl& decl) {
     FileLine* const flp = decl.flp;
     VType type;
     switch (decl.kind) {
-    case TypeDecl::SUBTYPE:
-        if (!resolveType(decl.base, type)) return;
+    case TypeDecl::SUBTYPE: {
+        TypeSpec base = copySpec(decl.base);
+        VType bound;
+        if (decl.isNumeric && base.left && actualType(*base.left, bound)
+            && bound.kind == VType::REAL) {
+            base.mark = "real";
+        }
+        if (!resolveType(base, type)) return;
         break;
+    }
     case TypeDecl::PHYSICAL:
         // Like the predefined `time', a physical value is a count of the step unit, so the
         // type is a plain 64-bit integer and only the literals carry the units
@@ -1457,7 +1490,7 @@ void Lowering::registerType(const TypeDecl& decl) {
         if (!registerViewType(decl, type)) return;
         break;
     }
-    if (decl.kind == TypeDecl::PHYSICAL) {
+    if (decl.kind == TypeDecl::PHYSICAL || decl.isNumeric) {
         type.typeName = m_unitName.empty() ? decl.name : m_unitName + "." + decl.name;
     } else if (decl.kind != TypeDecl::SUBTYPE && type.typeName.empty()) {
         type.typeName = m_unitName.empty() ? decl.name : m_unitName + "." + decl.name;
@@ -2046,6 +2079,7 @@ bool Lowering::loopEnumType(const Stmt& loop, VType& out) const {
 bool Lowering::constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right,
                                 bool& ascending) {
     if (spec.right) {
+        rangeConforms(*spec.left, *spec.right, false);
         if (!staticIndexesFold(spec.left, spec.right, left, right)) return false;
         ascending = spec.ascending;
         return true;
@@ -2172,6 +2206,14 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         type.leftValue = scalarValue(type, type.scalarLeft);
         return true;
     }
+    if (type.kind == VType::REAL) {
+        // Only for the default value and the attributes; the range is not checked
+        if (!spec.left || !spec.right) return true;
+        rangeConforms(*spec.left, *spec.right, false);
+        if (!evalReal(*spec.left, type.leftValue)) type.leftValue = 0;
+        if (!evalReal(*spec.right, type.rightValue)) type.rightValue = 0;
+        return true;
+    }
     if (spec.hasRange) {
         int64_t left = 0;
         int64_t right = 0;
@@ -2195,7 +2237,8 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         if (type.isVector()) {
             if (!arrayWidthFits(flp, type)) return false;
             type.width = type.elemWidth * type.length();
-            type.dtp = type.kind == VType::ARRAY || originOf(left) >= 0
+            type.dtp = type.length() == 0 ? nullDType(flp, type.kwd, type.signing)
+                       : type.kind == VType::ARRAY || originOf(left) >= 0
                            ? findVectorWidth(flp, type.kwd, type.signing, type.width)
                            : findVector(flp, type.kwd, type.signing, type.left, type.right,
                                         type.ascending);
@@ -2230,7 +2273,8 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         } else if (type.isVector()) {
             if (!arrayWidthFits(flp, type)) return false;
             type.width = type.elemWidth * type.length();
-            type.dtp = type.kind == VType::ARRAY
+            type.dtp = type.length() == 0 ? nullDType(flp, type.kwd, type.signing)
+                       : type.kind == VType::ARRAY
                            ? findVectorWidth(flp, type.kwd, type.signing, type.width)
                            : findVector(flp, type.kwd, type.signing, type.left, type.right,
                                         type.ascending);
@@ -2495,6 +2539,15 @@ bool Lowering::typeOfObject(const TypeSpec& spec, VType& out) {
     return typeOfDesignator(prefix, out);
 }
 
+//! Whether an indication gives an array type that has its index range another one
+bool Lowering::constrainedTwice(const TypeSpec& spec, const VType& type) {
+    const bool constraint = spec.hasRange || !spec.constraintMark.empty();
+    if (!constraint || !type.isVector() || !type.dtp) return false;
+    spec.flp->v3error("VHDL: array type '" + spec.mark
+                      + "' already has an index range (IEEE 1076-2008 5.3.2.2).");
+    return true;
+}
+
 bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
     FileLine* const flp = spec.flp;
     if (!flp) return false;
@@ -2535,6 +2588,7 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
                 if (typeIt->second.viewp) return notATypeView(flp, mark);
                 out = typeIt->second;
                 if (out.typeName.empty()) out.typeName = spec.pkg + "." + mark;
+                if (constrainedTwice(spec, out)) return false;
                 if (!spec.memberConstraints.empty() && !applyMemberConstraints(spec, out)) {
                     return false;
                 }
@@ -2569,6 +2623,7 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
         if (declared->second.viewp) return notATypeView(flp, mark);
         out = declared->second;
         if (out.typeName.empty()) out.typeName = mark;
+        if (constrainedTwice(spec, out)) return false;
         if (!spec.memberConstraints.empty() && !applyMemberConstraints(spec, out)) return false;
         if (!spec.indexConstraints.empty()) return applyIndexConstraints(spec, out);
         return applyRange(spec, out);
@@ -2698,9 +2753,8 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         out.kwd = VBasicDTypeKwd::DOUBLE;
         out.typeName = "real";
         out.leftValue = std::numeric_limits<double>::lowest();
-        // Only the left bound is kept; the range is not checked
-        if (spec.left && !evalReal(*spec.left, out.leftValue)) out.leftValue = 0;
-        return true;
+        out.rightValue = std::numeric_limits<double>::max();
+        return applyRange(spec, out);
     }
     if (mark == "text" || mark == "line") {
         // A textio type has no width. A line is a run-time string and a file the integer

@@ -15,8 +15,8 @@ entity t is
     a : in std_logic_vector(3 downto 0);
     b : in std_logic_vector(3 downto 0);
     y : out std_logic_vector(3 downto 0);
-    z : out std_logic_vector(3 downto 0);
-    w : out std_logic_vector(3 downto 0);
+    z : out std_logic_vector(1 downto 0);
+    w : out std_logic_vector(1 downto 0);
     qc : out std_logic;
     qn : out std_logic_vector(3 downto 0);
     qe : out integer

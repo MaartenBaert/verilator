@@ -197,6 +197,25 @@ range names a constant the part declares later, and retried when that constant
 is elaborated. ``resolveType`` retries a first use the same way, so a type is
 never resolved against a half-built part.
 
+**Type checks.** ``valueConforms`` decides whether a value has the base type its place needs:
+the target of an assignment, an element of an aggregate, a qualified operand, a choice, an
+attribute parameter, a message or a delay. ``operatorConforms`` does the same for the operands
+of an operator that no visible declaration defines, and ``rangeConforms`` for the bounds of a
+range. All three ask ``actualType`` for the type of an expression and accept one it cannot
+tell. A type declared by a range has a name of its own, so it does not mix with ``integer`` or
+``real``. ``VType::universal`` marks a literal, and any number whose type is not recorded, such
+as a loop parameter: it fits every type of its kind.
+
+``lowerValue`` lowers a value for a target and checks both type and length. The width of the
+lowered value is its length, whatever expression gives it. A wrong length is an error only when
+the value is assigned, so ``maybeDead`` leaves out the branches that constants may keep from
+running, and the errors are collected in ``Design::lengthErrors`` until every instance is known:
+an entity is also lowered with the defaults of its generics, which no instance may use.
+
+An array without elements has no packed form, so a placeholder of one bit stands for it.
+``nullDType`` gives the placeholder a data type of its own, which conversions, element-wise
+operators and calls keep, so a concatenation can leave it out.
+
 **Constants.** A constant is folded at elaboration time. Integer constants go
 through ``evalInt``, reals through ``evalReal``, and a constant declared in a
 package specification but initialized by a subprogram whose body is in the

@@ -128,11 +128,15 @@ struct VType final {
     // when unconstrained
     int scalarLeft = -1;
     int scalarRight = -1;
+    // INT, REAL: a literal or attribute, which converts to any such type, or a value whose
+    // type is not known
+    bool universal = false;
     int intLow = 0;  // INTEGER subtype bounds
     int intHigh = 0;  // Upper bound of the INTEGER subtype
     // Scalar T'left as the model encodes it, where an object with no initializer starts
     // (IEEE 1076-2008 6.4.2.3, 6.4.2.4). A double holds every 32-bit integer exactly.
     double leftValue = 0;
+    double rightValue = 0;  // REAL: T'right
     VTypeP elemp;  // ARRAY: element type
     int elemWidth = 1;  // ARRAY: width of one element
     VSharedList<VField> fields;  // RECORD: most significant element first
@@ -151,6 +155,8 @@ struct VType final {
 
     bool isVector() const { return kind == VECTOR || kind == ARRAY; }
     bool isInt() const { return kind == INT; }
+    //! A physical type, which is modelled as a 64-bit count of its step unit
+    bool isPhysical() const { return kind == INT && kwd == VBasicDTypeKwd::LONGINT; }
     bool isSigned() const { return signing == VSigning::SIGNED; }
     //! A VHDL array type, as opposed to a numeric_std unsigned/signed vector
     bool isVhdlArray() const {

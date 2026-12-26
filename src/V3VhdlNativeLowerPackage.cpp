@@ -88,7 +88,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
     ConstantTypeInfo info;
     if (!resolveConstantType(type, *initp, flp, info)) return;
     VType& constType = info.type;
-    if (!valueConforms(constType, *initp, "constant value")) return;
+    if (!partsConform(*initp) || !valueConforms(constType, *initp, "constant value")) return;
     // A packed constant of that many bits is copied once per write into it, so a memory
     // image is reported rather than folded
     if (constType.width > MAX_FOLD_CONST_WIDTH) {
@@ -106,6 +106,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         for (const auto& name : names) {
             if (!reserveName(name.first, name.second, flp)) continue;
             m_realConsts[name.first] = realVal;
+            m_constTypes[name.first] = constType;
         }
         return;
     }
@@ -125,7 +126,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         valuep->deleteTree();
         valuep = foldedp;
     }
-    AstConst* const constp = VN_CAST(valuep, Const);
+    AstConst* constp = VN_CAST(valuep, Const);
     if (!constp) {
         if (runtimeOut) {
             runtimeOut->push_back(RuntimeConst{names, constType, valuep, flp});
@@ -142,9 +143,10 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
                        || initp->kind == Expr::NAME || initp->kind == Expr::SELECTED
                        || initp->kind == Expr::SLICE;
     if (sized && constType.width > 0 && valuep->width() != constType.width) {
-        flp->v3error("VHDL: constant value does not have the type's length.");
+        m_designp->lengthErrors.push_back(
+            {m_modp, flp, "VHDL: constant value does not have the type's length."});
         valuep->deleteTree();
-        return;
+        constp = VN_AS(makeDefaultValue(flp, constType), Const);
     }
     constp->dtypep(constType.dtp);
     for (size_t i = 0; i < names.size(); ++i) {
@@ -376,7 +378,7 @@ bool Lowering::storeIntConstant(const std::vector<std::pair<std::string, std::st
     // (a physical type is modelled as an integer too, without them).
     const auto subtypeIt = m_types.find(type.mark);
     const bool integerSubtype = subtypeIt != m_types.end() && subtypeIt->second.kind == VType::INT
-                                && isPredefinedIntegerMark(subtypeIt->second.typeName);
+                                && !subtypeIt->second.isPhysical();
     if (integerSubtype
         && (value < subtypeIt->second.intLow || value > subtypeIt->second.intHigh)) {
         flp->v3error("VHDL: constant value is out of the range of subtype '" + type.mark
