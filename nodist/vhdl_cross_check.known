@@ -30,3 +30,8 @@ ACCEPTS_ILLEGAL :: ^own/t_vhdl_port_open_element step 0: .*individual associatio
 # Two-state model
 RUN_DIVERGE :: ^nvc/synopsys2 .*in an arithmetic operand :: It compares with metavalues, which a two-state model cannot hold
 RUN_DIVERGE :: ^ghdl/bug16287 .*ref='a32 = 0' :: A concurrently driven signal has its value at time zero, as documented
+RUN_DIVERGE :: ^nvc/case8 :: Its choices and selectors hold metavalues, which a two-state model cannot
+RUN_DIVERGE :: ^nvc/record31 :: Two drivers of different values give 'X', here '1'
+RUN_DIVERGE :: ^ghdl/issue1224 .*ref='2d \[0,0\]: 'u'' :: 'U' prints as 'X'
+RUN_DIVERGE :: ^nvc/issue1272 :: It reads a concurrently driven signal at time zero, as documented
+RUN_DIVERGE :: ^nvc/ename1 :: It counts the delta cycles of combinational logic, as documented

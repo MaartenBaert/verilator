@@ -136,6 +136,7 @@ struct Design final {
     std::unordered_set<std::string> ambiguousUnits;
     // Names some external name reads as a constant, which then needs a variable to be found
     std::set<std::string> externalConstants;
+    std::set<std::string> forcedExternals;  // Names of the signals that external names force
     std::set<std::string> readAttributes;  // See DesignLibrary
     std::set<std::string> subEntities;  // Entities that some architecture instantiates
     // The always of each process with a sensitivity list that tests no edge or event -> its

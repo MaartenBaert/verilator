@@ -1707,11 +1707,13 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
         cmpp->dtypep(bitDtp);
         return cmpp;
     }
-    // VHDL record equality is elementwise, so two records whose unconstrained array
-    // elements have different lengths are unequal whatever their packed values
-    // (IEEE 1076-2008 9.2.3)
-    if ((cmpOp == "=" || cmpOp == "/=") && lt.kind == VType::RECORD && rt.kind == VType::RECORD
-        && !recordLengthsMatch(lt, rt)) {
+    // Equality is elementwise, so two records or arrays with elements of different lengths
+    // are unequal whatever their packed values (IEEE 1076-2008 9.2.3)
+    const bool differ = (lt.kind == VType::RECORD && rt.kind == VType::RECORD)
+                            ? !recordLengthsMatch(lt, rt)
+                            : lt.kind == VType::ARRAY && rt.kind == VType::ARRAY
+                                  && lt.width == rt.width && !sameShape(lt, rt);
+    if ((cmpOp == "=" || cmpOp == "/=") && differ) {
         lp->deleteTree();
         rp->deleteTree();
         AstConst* const resultp

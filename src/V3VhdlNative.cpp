@@ -2020,6 +2020,10 @@ public:
 
 void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& files) {
     const int errorsBefore = V3Error::errorCount();
+    std::set<const AstNodeModule*> otherModules;  // Of SystemVerilog sources
+    for (AstNodeModule* modp = rootp->modulesp(); modp; modp = VN_AS(modp->nextp(), NodeModule)) {
+        otherModules.insert(modp);
+    }
     EmitContext ctx{rootp};
     for (const V3VhdlNativeFile& file : files) vhdlnative::parseFile(file, ctx.library);
     // A parse error may have dropped design units, so elaboration would report spurious
@@ -2038,15 +2042,21 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     orderEntities(ctx);
     elaborateEntities(ctx);
     finishElaboration(ctx);
+    std::vector<AstNodeModule*> vhdlModules;
+    for (AstNodeModule* modp = rootp->modulesp(); modp; modp = VN_AS(modp->nextp(), NodeModule)) {
+        if (!otherModules.count(modp)) vhdlModules.push_back(modp);
+    }
+    for (AstNodeModule* const modp : vhdlModules) {
+        if (ctx.design.forcedExternals.empty()) break;
+        // The name alone, as the path is not resolved here; it only prepares for a force
+        for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && ctx.design.forcedExternals.count(varp->name())) varp->isContinuously(true);
+        }
+    }
     vhdlnative::packRealTargets(rootp, ctx.design);
     vhdlnative::checkDrivers(rootp, ctx.design);
     vhdlnative::checkDrivingValues(rootp, ctx.design);
-    std::vector<AstNodeModule*> vhdlModules;
-    for (const auto& entry : ctx.modules) {
-        if (entry.second && !ctx.deletedModules.count(entry.first)) {
-            vhdlModules.push_back(entry.second);
-        }
-    }
     vhdlnative::removeSelfAssigns(rootp, vhdlModules);
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
     vhdlnative::foldHighZCompares(rootp);

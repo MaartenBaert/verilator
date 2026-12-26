@@ -1780,10 +1780,21 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
         v3Global.setHasForceableSignals();
         // The force overlays the signal, so its drivers keep writing the variable, which
         // then holds their effective value; a release exposes that value rather than the
-        // forced one (IEEE 1076-2008 10.5.2.1). An external name is not linked yet here,
-        // so its release keeps the forced value
+        // forced one (IEEE 1076-2008 10.5.2.1). An external name is not linked yet here, so
+        // its signal is looked for once all modules are lowered
         if (AstVarRef* const refp = VN_CAST(lhsp->baseFromp(true), VarRef)) {
             refp->varp()->isContinuously(true);
+        } else {
+            const Expr* basep = stmt.target.get();
+            std::set<std::string> seen;
+            while (basep->kind != Expr::EXTERNAL) {
+                const auto aliasIt = basep->kind == Expr::NAME && seen.insert(basep->text).second
+                                         ? m_aliases.find(basep->text)
+                                         : m_aliases.end();
+                basep = aliasIt != m_aliases.end() ? aliasIt->second.designatorp : basep->a.get();
+                if (!basep) break;
+            }
+            if (basep) m_designp->forcedExternals.insert(basep->a->text);
         }
         return new AstAssignForce{stmt.flp, lhsp, rhsp};
     }

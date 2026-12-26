@@ -86,6 +86,11 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     AstNodeExpr* const valuep
         = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, nullptr);
     if (!valuep) return false;
+    if (isNullDType(valuep->dtypep())) {  // No characters, only the field
+        valuep->deleteTree();
+        fmt += std::string(static_cast<std::size_t>(std::max(field, 0)), ' ');
+        return true;
+    }
     VType type;
     if (!actualType(expr, type)) type = typeOfLowered(expr, valuep);
     const auto take = [&](char conv, AstNodeExpr* argp) {
