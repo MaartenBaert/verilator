@@ -3302,6 +3302,148 @@ AstNodeStmt* Lowering::makeWaitActivationBody(const WaitProcessLowering& ctx, As
     return bodyp;
 }
 
+//! Whether an expression mentions one of the names
+bool Lowering::dependsOn(const Expr& expr, const std::set<std::string>& names) {
+    std::set<std::string> used;
+    collectExprNames(expr, used);
+    return std::any_of(used.begin(), used.end(),
+                       [&](const std::string& name) { return names.count(name) != 0; });
+}
+
+//! Whether an expression can only be lowered with static values of `names`. A form that is not
+//! known to work with run-time values counts as one.
+bool Lowering::needsStatic(const Expr& expr, const std::set<std::string>& names, bool inReport,
+                           std::set<const SubprogramDecl*>& seen) const {
+    if (!dependsOn(expr, names)) return false;
+    const auto needs = [&](const Expr& sub) { return needsStatic(sub, names, inReport, seen); };
+    switch (expr.kind) {
+    case Expr::NAME: return false;
+    case Expr::PAREN:
+    case Expr::UNARY:
+    case Expr::BINARY:
+    case Expr::QUAL:
+    case Expr::SELECTED:
+    case Expr::AGG_OTHERS: return needs(*expr.a) || (expr.b && needs(*expr.b));
+    case Expr::ATTR:  // The image of a run-time value is only modelled in a message
+        return !inReport || expr.text != "image" || expr.args.size() != 1 || needs(*expr.args[0]);
+    case Expr::SLICE:  // Its length has to be static
+        return dependsOn(*expr.b, names) || dependsOn(*expr.c, names) || needs(*expr.a);
+    case Expr::INDEX:
+    case Expr::CALL: break;
+    default: return true;
+    }
+    for (std::size_t i = 0; i < expr.actualCount(); ++i) {
+        if (expr.actualp(i) && needs(*expr.actualp(i))) return true;
+    }
+    if (expr.kind == Expr::INDEX && expr.a->kind != Expr::NAME) return needs(*expr.a);
+    const std::string& name = expr.kind == Expr::INDEX ? expr.a->text : expr.text;
+    const auto it = m_subprograms.find(name);
+    if (it != m_subprograms.end()) {
+        return std::any_of(it->second.begin(), it->second.end(), [&](const SubprogramRef& ref) {
+            return !ref.declp || needsStatic(*ref.declp, seen);
+        });
+    }
+    if (expr.kind == Expr::INDEX && typeOfName(*expr.a)) return false;  // An element
+    if (name == "to_unsigned" || name == "to_signed" || name == "resize") {
+        return expr.actualCount() != 2 || dependsOn(*expr.actualp(1), names);
+    }
+    if (name == "to_string") return !inReport;
+    static const std::set<std::string> s_runTime{
+        "integer",           "natural",    "positive",   "real",     "signed", "std_logic_vector",
+        "std_ulogic_vector", "to_hstring", "to_integer", "unsigned", "write",  "writeline"};
+    return !s_runTime.count(name);
+}
+
+//! Whether a subprogram needs static values of its actuals
+bool Lowering::needsStatic(const SubprogramDecl& decl,
+                           std::set<const SubprogramDecl*>& seen) const {
+    if (!decl.hasBody || !seen.insert(&decl).second) return true;
+    // Any formal may take the value, which spares matching named actuals
+    std::set<std::string> inner;
+    for (const FormalDecl& formal : decl.formals) {
+        for (const auto& name : formal.names) inner.insert(name.first);
+    }
+    const bool local = !decl.types.empty() || !decl.aliases.empty() || !decl.subprograms.empty();
+    const auto bounded = [&](const TypeSpec& type) {
+        return (type.left && dependsOn(*type.left, inner))
+               || (type.right && dependsOn(*type.right, inner)) || type.objectPrefix;
+    };
+    bool needs = local || bounded(decl.returnType);
+    for (const Decl& object : decl.decls) {
+        needs = needs || bounded(object.type) || object.kind == Decl::FILE
+                || (object.init && needsStatic(*object.init, inner, false, seen));
+        if (object.init && dependsOn(*object.init, inner)) {
+            for (const auto& name : object.names) inner.insert(name.first);
+        }
+    }
+    // A function unrolls its loops, so one over a formal would be expanded for every value
+    needs = needs || needsStatic(decl.body, inner, decl.kind == SubprogramDecl::FUNCTION, seen);
+    seen.erase(&decl);
+    return needs;
+}
+
+//! Whether statements need static values of `names`. A variable assigned from one joins them.
+bool Lowering::needsStatic(const std::vector<StmtP>& stmts, std::set<std::string>& names,
+                           bool inFunction, std::set<const SubprogramDecl*>& seen) const {
+    for (const StmtP& stmtp : stmts) {
+        const auto needs = [&](const ExprP& exprp, bool inReport = false) {
+            return exprp && needsStatic(*exprp, names, inReport, seen);
+        };
+        const bool report = stmtp->kind == Stmt::REPORT || stmtp->kind == Stmt::ASSERT;
+        if (needs(stmtp->target) || needs(stmtp->value, stmtp->kind == Stmt::REPORT)
+            || needs(stmtp->selector) || needs(stmtp->delay) || needs(stmtp->message, report)
+            || needs(stmtp->severityExpr) || needs(stmtp->b) || needs(stmtp->c)
+            || needs(stmtp->delays.reject)) {
+            return true;
+        }
+        for (const Waveform& waveform : stmtp->delays.waveforms) {
+            if (needs(waveform.after)) return true;
+            for (const auto& element : waveform.more) {
+                if (needs(element.first) || needs(element.second)) return true;
+            }
+        }
+        for (const ExprP& itemp : stmtp->waitItems) {
+            if (needs(itemp)) return true;
+        }
+        if (stmtp->kind == Stmt::VAR_ASSIGN && dependsOn(*stmtp->value, names)) {
+            collectExprNames(*stmtp->target, names);
+        }
+        if (stmtp->kind == Stmt::CALL && dependsOn(*stmtp->value, names)) {
+            collectExprNames(*stmtp->value, names);  // An out parameter may return it
+        }
+        if (stmtp->kind == Stmt::FOR
+            && ((stmtp->b && dependsOn(*stmtp->b, names))
+                || (stmtp->c && dependsOn(*stmtp->c, names)))) {
+            if (inFunction) return true;
+            names.insert(stmtp->loopVar);
+        }
+        if (inFunction && (stmtp->kind == Stmt::WHILE || stmtp->kind == Stmt::LOOP)) return true;
+        for (const auto& branch : stmtp->branches) {
+            if (needs(branch.first) || needsStatic(branch.second, names, inFunction, seen))
+                return true;
+        }
+        for (const auto& item : stmtp->caseItems) {
+            for (const ExprP& choicep : item.first) {
+                if (choicep && dependsOn(*choicep, names)) return true;
+            }
+            if (needsStatic(item.second, names, inFunction, seen)) return true;
+        }
+        if (needsStatic(stmtp->body, names, inFunction, seen)) return true;
+    }
+    return false;
+}
+
+//! Whether a `for` loop of a static range waits, and works with a run-time parameter
+bool Lowering::suspendsAtRunTime(const Stmt& stmt) const {
+    TimedStmts timed;
+    findTimedStmts(stmt.body, timed);
+    VType enumType;
+    if (!timed.waits || loopEnumType(stmt, enumType)) return false;
+    std::set<std::string> names{stmt.loopVar};
+    std::set<const SubprogramDecl*> seen;
+    return !needsStatic(stmt.body, names, false, seen);
+}
+
 AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     m_varVals.clear();
     FileLine* const flp = stmt.flp;
@@ -3346,15 +3488,24 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     } else if (!loopBounds(stmt.b, stmt.c, left, right)) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
         // signal: run the loop at run time instead of unrolling it
-        return lowerForRuntime(stmt);
+        VType intT = intType(flp);
+        intT.universal = true;  // The bounds may have another integer type
+        AstNodeExpr* const initp
+            = staticInt(stmt.b, left) ? makeIntConst(flp, left) : lowerExpr(*stmt.b, &intT);
+        AstNodeExpr* const boundp
+            = staticInt(stmt.c, right) ? makeIntConst(flp, right) : lowerExpr(*stmt.c, &intT);
+        return lowerForRuntime(stmt, up, initp, boundp);
     }
     if (up ? right < left : right > left) {
         // An empty range: the loop body never runs
         return nullptr;
     }
-    if (std::llabs(right - left) > MAX_FOLD_ITERATIONS) {
-        // Unrolling a long range would bloat the netlist, so it runs as a loop
-        if (stmt.c) return lowerForRuntime(stmt);
+    const bool wide = std::llabs(right - left) > MAX_FOLD_ITERATIONS;
+    if ((wide && stmt.c) || suspendsAtRunTime(stmt)) {
+        // Unrolling a long range, or a body that waits, would bloat the netlist
+        return lowerForRuntime(stmt, up, makeIntConst(flp, left), makeIntConst(flp, right));
+    }
+    if (wide) {
         unsupportedError(flp, "loop range with more than " + std::to_string(MAX_FOLD_ITERATIONS)
                                   + " iterations");
         return nullptr;
@@ -3430,18 +3581,12 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     return headp;
 }
 
-AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
-    FileLine* const flp = stmt.flp;
-    const bool up = stmt.rangeAscending;
-    VType intT = intType(flp);
-    intT.universal = true;  // The bounds may have another integer type
-    int64_t left = 0;
-    int64_t right = 0;
-    AstNodeExpr* const initp
-        = staticInt(stmt.b, left) ? makeIntConst(flp, left) : lowerExpr(*stmt.b, &intT);
-    AstNodeExpr* boundp
-        = staticInt(stmt.c, right) ? makeIntConst(flp, right) : lowerExpr(*stmt.c, &intT);
+AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* initp,
+                                       AstNodeExpr* boundp) {
     if (!initp || !boundp) return nullptr;
+    FileLine* const flp = stmt.flp;
+    VType intT = intType(flp);
+    intT.universal = true;  // The parameter may have another integer type
     // The loop variable is an ordinary variable: the body reads and writes it through the
     // scope, so its references lower to variable references rather than to constants
     AstVar* const varp
@@ -3461,6 +3606,9 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
     // The discrete range is evaluated once, at loop entry (IEEE 1076-2008 10.10), so a
     // bound the body writes must not re-read on every test: capture it first
     AstNodeStmt* capturep = nullptr;
+    // A static range is not empty here. Its test is after the body, which tells the analysis
+    // of 'event that the body runs.
+    const bool testLast = VN_IS(initp, Const) && VN_IS(boundp, Const);
     if (!VN_CAST(boundp, Const)) {
         AstVar* const boundVarp
             = new AstVar{flp, VVarType::VAR, "__Vbound_" + std::to_string(++m_loopSeq), intT.dtp};
@@ -3488,7 +3636,8 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
     exitNotp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
     AstNodeExpr* const testp = new AstAnd{flp, rangep, exitNotp};
     testp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    loopp->addStmtsp(new AstLoopTest{flp, loopp, testp});
+    AstLoopTest* const loopTestp = new AstLoopTest{flp, loopp, testp};
+    if (!testLast) loopp->addStmtsp(loopTestp);
     // The next flag only skips the rest of one iteration
     if (frame.guard) loopp->addStmtsp(clearLoopFlag(flp, frame.nextp));
     AstNodeStmt* const bodyp = lowerStmtList(stmt.body);
@@ -3501,6 +3650,7 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
                    new AstSub{flp, new AstVarRef{flp, varp, VAccess::READ}, new AstConst{flp, 1}});
     stepp->dtypep(intT.dtp);
     loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, stepp});
+    if (testLast) loopp->addStmtsp(loopTestp);
     restoreScope(savedScope);
     if (hidden.exprp) activeEnv()[stmt.loopVar] = hidden;
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(

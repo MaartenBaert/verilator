@@ -284,10 +284,12 @@ repeated body. A process with several waits, or a wait inside a compound
 statement or a called procedure, is instead one timed block that repeats the
 whole body. A bare ``wait;`` reached at run time sets a flag that gates every
 later activation, so the process suspends for good. A ``for`` loop whose range
-folds is unrolled with the index as a compile-time constant; a range that does
-not fold becomes a runtime loop over a fresh integer variable that the body
-reads and writes through the scope, with the bound captured into a temporary at
-entry so the trip count cannot change. A ``wait for`` becomes an ``AstDelay``
+folds is unrolled with the index as a compile-time constant, unless its body
+waits and ``needsStatic`` finds no use of the index that has to be static. That
+loop, and one whose range does not fold, becomes a runtime loop over a fresh
+integer variable that the body reads and writes through the scope, with the
+bound captured into a temporary at entry so the trip count cannot change. A
+``wait for`` becomes an ``AstDelay``
 scaled to the module's time unit, defaulting to one picosecond when the design
 has no timescale. A ``wait for`` of zero is instead a toggle of a one-bit
 helper variable of the process with an ``AstAssignDly``, and an

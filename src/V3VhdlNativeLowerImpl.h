@@ -2032,7 +2032,15 @@ class Lowering final {
     };
     void emitProcessDecls(LocalPart& part, const Process& process);
     AstNodeStmt* lowerFor(const Stmt& stmt);
-    AstNodeStmt* lowerForRuntime(const Stmt& stmt);
+    AstNodeStmt* lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* initp,
+                                 AstNodeExpr* boundp);
+    static bool dependsOn(const Expr& expr, const std::set<std::string>& names);
+    bool needsStatic(const Expr& expr, const std::set<std::string>& names, bool inReport,
+                     std::set<const SubprogramDecl*>& seen) const;
+    bool needsStatic(const SubprogramDecl& decl, std::set<const SubprogramDecl*>& seen) const;
+    bool needsStatic(const std::vector<StmtP>& stmts, std::set<std::string>& names,
+                     bool inFunction, std::set<const SubprogramDecl*>& seen) const;
+    bool suspendsAtRunTime(const Stmt& stmt) const;
     //! Append the format text of one part of a report message; false when the part has
     //! no modelled text, with `failp` set to where the refusal points
     bool appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
