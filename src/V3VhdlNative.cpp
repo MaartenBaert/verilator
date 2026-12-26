@@ -1479,10 +1479,6 @@ class RuleChecker final {
               stmt.severityExpr.get(), stmt.b.get(), stmt.c.get()}) {
             if (exprp) read(*exprp);
         }
-        for (const auto& alternative : stmt.alternatives) {
-            if (alternative.first) read(*alternative.first);
-            if (alternative.second) read(*alternative.second);
-        }
         for (const auto& branch : stmt.branches) {
             if (branch.first) read(*branch.first);
             statements(branch.second);

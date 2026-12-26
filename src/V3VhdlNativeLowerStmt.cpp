@@ -1697,12 +1697,11 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
         return new AstRelease{stmt.flp, releasep};
     }
     // A bare `x <= unaffected;` leaves the target unchanged, so emit nothing
-    if (stmt.alternatives.empty() && stmt.value && stmt.value->kind == Expr::UNAFFECTED) {
+    if (stmt.value->kind == Expr::UNAFFECTED) {
         return nullptr;
     }
     // A slice whose width is only known at run time cannot be one selection node
-    if (stmt.target->kind == Expr::SLICE && stmt.target->a && stmt.target->b && stmt.target->c
-        && stmt.alternatives.empty()) {
+    if (stmt.target->kind == Expr::SLICE && stmt.target->a && stmt.target->b && stmt.target->c) {
         int64_t count = 0;
         if (!sliceWidth(*stmt.target->b, *stmt.target->c, stmt.target->text != "downto", count)) {
             return lowerDynamicSliceAssign(stmt, variable);
@@ -1711,15 +1710,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
     AstNodeExpr* lhsp = lowerDesignator(*stmt.target, true);
     if (!lhsp) return nullptr;
     const VType ltype = typeOfTarget(*stmt.target, lhsp);
-    AstNodeExpr* rhsp = nullptr;
-    if (!stmt.alternatives.empty()) {
-        // `unaffected` means the target's current value, so offer a read of the target
-        AstNodeExpr* const targetReadp = lowerDesignator(*stmt.target, false);
-        rhsp = lowerConditionalChain(stmt.flp, stmt.alternatives, ltype, targetReadp);
-        if (targetReadp) targetReadp->deleteTree();
-    } else {
-        rhsp = lowerValue(*stmt.value, ltype, "assignment value");
-    }
+    AstNodeExpr* const rhsp = lowerValue(*stmt.value, ltype, "assignment value");
     if (!rhsp) {
         lhsp->deleteTree();
         return nullptr;
@@ -1748,54 +1739,6 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
     // A concurrent procedure call drives its signal actuals as continuous assignments
     if (m_concurrentProc) return new AstAssignW{stmt.flp, lhsp, rhsp};
     return new AstAssignDly{stmt.flp, lhsp, rhsp};
-}
-
-AstNodeExpr*
-Lowering::lowerConditionalChain(FileLine* flp,
-                                const std::vector<std::pair<ExprP, ExprP>>& alternatives,
-                                const VType& type, AstNodeExpr* targetReadp) {
-    const std::vector<bool> dead = maybeDead(conditionsOf(alternatives));
-    AstNodeExpr* restp = nullptr;  // Value when no condition holds
-    for (std::size_t i = alternatives.size(); i-- > 0;) {
-        const auto& alt = alternatives[i];
-        AstNodeExpr* valuep = nullptr;
-        if (alt.first->kind == Expr::UNAFFECTED) {
-            if (!targetReadp) {
-                unsupportedError(flp, "'unaffected' assignment to a variable");
-                if (restp) restp->deleteTree();
-                return nullptr;
-            }
-            valuep = static_cast<AstNodeExpr*>(targetReadp->cloneTree(false));
-        } else {
-            valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
-            if (!valuep) {
-                if (restp) restp->deleteTree();
-                return nullptr;
-            }
-        }
-        if (!alt.second) {
-            if (restp) restp->deleteTree();
-            restp = valuep;
-            continue;
-        }
-        AstNodeExpr* const condp = lowerExpr(*alt.second, nullptr);
-        if (!condp) {
-            valuep->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        if (condp->width() != 1) {
-            condp->v3error("VHDL: condition is not a 1-bit value.");
-            condp->deleteTree();
-            valuep->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        AstCond* const condexprp = new AstCond{flp, condp, valuep, restp};
-        condexprp->dtypep(type.dtp);
-        restp = condexprp;
-    }
-    return restp;
 }
 
 bool Lowering::namesObject(const Expr& expr) const {
@@ -1895,7 +1838,8 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
             }
             continue;
         }
-        elsesp = new AstIf{stmt.flp, condp, bodyp, elsesp};
+        // What the condition's calls execute runs only if no earlier branch was taken
+        elsesp = takePendingFor(new AstIf{stmt.flp, condp, bodyp, elsesp});
     }
     return elsesp;
 }
@@ -2229,20 +2173,14 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
             if (stmtp->value && !fixed) {
                 condp = lowerCond(*stmtp->value);
                 if (!condp) continue;
-                // The condition's temporaries are assigned where it is evaluated
-                if (AstNodeStmt* const pendingp = takePendingStmts()) {
-                    headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, pendingp)
-                                  : pendingp;
-                }
             }
-            AstNodeStmt* setp = setLoopFlag(stmtp->flp, flagp, condp);
-            // Not after an earlier exit or next was taken
+            AstNodeStmt* setp = takePendingFor(setLoopFlag(stmtp->flp, flagp, condp));
+            // It does not run once an earlier exit or next of the loop was taken
             if (runCondp) setp = new AstIf{stmtp->flp, runCondp->cloneTree(false), setp, nullptr};
-            if (AstNodeExpr* const guardp = loopGuard(stmtp->flp)) {
+            if (AstNodeExpr* const guardp = headp ? loopGuard(stmtp->flp) : nullptr) {
                 setp = new AstIf{stmtp->flp, guardp, setp, nullptr};
             }
-            if (setp)
-                headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, setp) : setp;
+            headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, setp) : setp;
             if (!condp) break;  // Unconditional: the rest of this body is unreachable
             AstNodeExpr* const clearp
                 = new AstNot{stmtp->flp, new AstVarRef{stmtp->flp, flagp, VAccess::READ}};
@@ -2256,6 +2194,7 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
             }
             continue;
         }
+        const int impureCalls = m_impureCalls;
         AstNodeStmt* const stmtNodep = lowerStmt(*stmtp);
         // Statements the call's materialized locals produced run before this statement
         AstNodeStmt* const pendingp = takePendingStmts();
@@ -2264,7 +2203,11 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
             nodep = stmtNodep ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, stmtNodep)
                               : pendingp;
         }
-        updateVarVals(*stmtp);
+        if (m_impureCalls == impureCalls) {
+            updateVarVals(*stmtp);
+        } else {
+            m_varVals.clear();
+        }
         if (!nodep) continue;
         // A failing assert latches a flag: the statements after it run only when it did not
         // fail, and its condition must not be read again after they change what it reads

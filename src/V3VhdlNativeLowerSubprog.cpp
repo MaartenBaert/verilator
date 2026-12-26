@@ -2036,6 +2036,30 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
     return true;
 }
 
+//! Whether a procedure may assign a variable of its caller
+static bool changesVariables(const SubprogramDecl& sub) {
+    std::set<std::string> own;
+    for (const Decl& decl : sub.decls) {
+        for (const auto& name : decl.names) own.insert(name.first);
+    }
+    const std::function<bool(const std::vector<StmtP>&)> changes
+        = [&](const std::vector<StmtP>& stmts) {
+              return std::any_of(stmts.begin(), stmts.end(), [&](const StmtP& stmtp) {
+                  if (stmtp->kind == Stmt::CALL) return true;
+                  const Expr* targetp = stmtp->kind == Stmt::VAR_ASSIGN ? stmtp->target.get()
+                                                                        : nullptr;
+                  while (targetp && targetp->a) targetp = targetp->a.get();
+                  if (targetp && !own.count(targetp->text)) return true;
+                  return changes(stmtp->body)
+                         || std::any_of(stmtp->branches.begin(), stmtp->branches.end(),
+                                        [&](const auto& item) { return changes(item.second); })
+                         || std::any_of(stmtp->caseItems.begin(), stmtp->caseItems.end(),
+                                        [&](const auto& item) { return changes(item.second); });
+              });
+          };
+    return changes(sub.body);
+}
+
 //! Bind the actuals of a call, or the defaults of the formals without one, over the bindings
 //! the callee captures; `base` is the scope its declaration is written in
 bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub,
@@ -2211,6 +2235,22 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
                 epilogsp,
                 newVariableAssign(pflp, actualp, new AstVarRef{pflp, copyp, VAccess::READ}));
             binding.exprp = new AstVarRef{pflp, copyp, VAccess::WRITE};
+        }
+        // The body may change a variable that a scalar actual reads, which has been evaluated
+        // before that (IEEE 1076-2008 4.2.2.2)
+        if (lvalueFormals && !asLvalue && !concurrent && !binding.type.isVector()
+            && binding.type.kind != VType::RECORD && changesVariables(sub)
+            && actualp->exists(
+                [&](const AstVarRef* refp) { return m_variables.count(refp->varp()); })) {
+            AstVar* const copyp = newInternalVar(
+                actual.flp, "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + formalName,
+                actualp->dtypep());
+            m_modp->addStmtsp(copyp);
+            prologsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                prologsp,
+                newVariableAssign(actual.flp,
+                                  new AstVarRef{actual.flp, copyp, VAccess::WRITE}, actualp));
+            binding.exprp = new AstVarRef{actual.flp, copyp, VAccess::READ};
         }
         bindName(env, formalName, std::move(binding));
     }
@@ -2798,22 +2838,34 @@ bool Lowering::isLineOutput(const Stmt& stmt) const {
     return (name == "write" || name == "writeline") && !m_subprograms.count(name);
 }
 
-Lowering::StatementBody Lowering::statementBody(const SubprogramDecl& subp) const {
+Lowering::StatementBody Lowering::statementBody(const SubprogramDecl& subp,
+                                                const ScopeSave& base) const {
     StatementBody needs;
+    needs.effects = subp.impure && m_inProcess;
+    // A local array is a variable, which a fold cannot assign on one of several paths
+    std::set<std::string> arrays;
+    for (const Decl& decl : subp.decls) {
+        VType type;
+        if (decl.kind == Decl::VARIABLE && formalType(decl.type, type, &base)
+            && type.kind == VType::ARRAY) {
+            for (const auto& name : decl.names) arrays.insert(name.first);
+        }
+    }
     const std::function<void(const std::vector<StmtP>&, bool)> scan =
         [&](const std::vector<StmtP>& stmts, bool conditional) {
             for (const StmtP& stmtp : stmts) {
                 if (!stmtp) continue;
                 const Stmt& stmt = *stmtp;
                 if (stmt.kind == Stmt::REPORT || stmt.kind == Stmt::ASSERT || isLineOutput(stmt)) {
-                    needs.reports = true;
+                    needs.effects = true;
                     continue;
                 }
                 if (stmt.kind == Stmt::FOR || stmt.kind == Stmt::WHILE
                     || stmt.kind == Stmt::LOOP) {
                     needs.bulky = true;
                 } else if (conditional && stmt.kind == Stmt::VAR_ASSIGN && stmt.target
-                           && stmt.target->kind != Expr::NAME) {
+                           && (stmt.target->kind != Expr::NAME
+                               || arrays.count(stmt.target->text))) {
                     needs.bulky = true;
                 }
                 for (const auto& branch : stmt.branches) scan(branch.second, true);
@@ -2929,10 +2981,11 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     // that whatever its actuals are; a loop or conditional element write needs it only when
     // its run-time actuals would otherwise be copied into every read
     if (m_materializeLocals && !m_inlineBodies.count(subp) && m_functionDepth[subp] == 0) {
-        const StatementBody needs = statementBody(*subp);
+        const StatementBody needs = statementBody(*subp, base);
         AstNodeStmt* prologsp = nullptr;
-        if (needs.reports || (needs.bulky && materializeActuals(*subp, env, prologsp))) {
+        if (needs.effects || (needs.bulky && materializeActuals(*subp, env, prologsp))) {
             if (m_inlineFrames.empty()) m_execIterations = 0;
+            m_impureCalls += subp->impure;
             FnExpansion fn;
             if (!expandSubprogram(call, *subp, env, base, prologsp, &fn)) return nullptr;
             return fn.valuep;
@@ -3324,11 +3377,6 @@ AstNodeExpr* Lowering::evalFuncBlockBody(const std::vector<StmtP>& stmts, std::s
     for (std::size_t i = index; i < stmts.size(); ++i) {
         const Stmt& stmt = *stmts[i];
         FileLine* const flp = stmt.flp;
-        // A conditional waveform cannot be folded to a single value here; lower it at run time
-        if ((stmt.kind == Stmt::ASSIGN || stmt.kind == Stmt::VAR_ASSIGN)
-            && !stmt.alternatives.empty()) {
-            return nullptr;
-        }
         if (stmt.kind == Stmt::VAR_ASSIGN) {
             if (!evalFuncVarAssign(stmt)) return nullptr;
             continue;
@@ -3431,7 +3479,7 @@ bool Lowering::evalStraightLine(const std::vector<StmtP>& stmts, InlineEnv& env,
     bool ok = true;
     for (const StmtP& stmtp : stmts) {
         if (stmtp->kind == Stmt::VAR_ASSIGN) {
-            if (!stmtp->alternatives.empty() || !evalFuncVarAssign(*stmtp)) ok = false;
+            ok = evalFuncVarAssign(*stmtp);
         } else if (stmtp->kind == Stmt::IF) {
             ok = evalMergedBranches(*stmtp, 0, env, depth + 1);
         } else if (stmtp->kind == Stmt::CASE) {
@@ -4093,7 +4141,7 @@ Lowering::FuncExec Lowering::execFuncStmts(const std::vector<StmtP>& stmts, int 
         FuncExec status = FuncExec::NORMAL;
         switch (stmt.kind) {
         case Stmt::VAR_ASSIGN:
-            if (!stmt.alternatives.empty() || !evalFuncVarAssign(stmt)) return FuncExec::ABORT;
+            if (!evalFuncVarAssign(stmt)) return FuncExec::ABORT;
             break;
         case Stmt::REPORT:
         case Stmt::ASSERT: break;
@@ -4391,6 +4439,8 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr, bool concurrent)
     }
     m_funcWriteCost = 0;  // This call's own fold budget
     if (m_inlineFrames.empty()) m_execIterations = 0;
+    VL_RESTORER(m_order);
+    if (m_inProcess && callsImpure(callExpr)) m_order = Order::FIXED;
     InlineEnv env;
     AstNodeStmt* prologsp = nullptr;  // Out-parameter initializations
     AstNodeStmt* epilogsp = nullptr;  // Copies of the out parameters to their actuals
@@ -4426,6 +4476,8 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
         unsupportedError(callExpr.flp, "recursive call of procedure '" + subp->spelling + "'");
         return nullptr;
     }
+    VL_RESTORER(m_order);
+    m_order = Order::UNKNOWN;
     // The statements of the enclosing expression's earlier calls stay out of this body
     AstNodeStmt* const outerPendingp = takePendingStmts();
     const ScopeSave outer = saveScope();
@@ -4529,8 +4581,8 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
                     frameRef.liveScope = saveScope();
                     AstNodeExpr* const valuep
                         = i + 1 == rc.names.size() ? rc.valuep : rc.valuep->cloneTree(false);
-                    AstNodeStmt* const initp = newVariableAssign(
-                        rc.flp, new AstVarRef{rc.flp, varp, VAccess::WRITE}, valuep);
+                    AstNodeStmt* const initp = takePendingFor(newVariableAssign(
+                        rc.flp, new AstVarRef{rc.flp, varp, VAccess::WRITE}, valuep));
                     initsp = initsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(initsp, initp)
                                     : initp;
                 }
@@ -4557,7 +4609,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
             }
             if (!rhsp) rhsp = makeDefaultValue(decl.flp, ltype);
             AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
-            AstNodeStmt* const initp = newVariableAssign(decl.flp, lhsp, rhsp);
+            AstNodeStmt* const initp = takePendingFor(newVariableAssign(decl.flp, lhsp, rhsp));
             initsp = initsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(initsp, initp) : initp;
         }
     }
@@ -4689,11 +4741,14 @@ AstNodeStmt* Lowering::lowerProcIf(const Stmt& stmt, std::size_t branchIndex,
     m_varVals.clear();
     FileLine* const flp = stmt.flp;
     const auto& branch = stmt.branches[branchIndex];
+    VL_RESTORER(m_materializeLocals);
+    m_materializeLocals = true;
     AstNodeExpr* const condp = branch.first ? lowerCond(*branch.first) : nullptr;
     if (branch.first && !condp) {
         fallsThroughp = false;
         return nullptr;
     }
+    AstNodeStmt* const condPendingp = takePendingStmts();
     if (!condp) {
         // The final else has no condition, so its statements are appended as they are
         return lowerProcChainWithTail(branch.second, tail, fallsThroughp);
@@ -4706,6 +4761,7 @@ AstNodeStmt* Lowering::lowerProcIf(const Stmt& stmt, std::size_t branchIndex,
         foldedp->deleteTree();
         if (decided) {
             condp->deleteTree();
+            if (condPendingp) condPendingp->deleteTree();
             if (taken) return lowerProcChainWithTail(branch.second, tail, fallsThroughp);
             return branchIndex + 1 < stmt.branches.size()
                        ? lowerProcIf(stmt, branchIndex + 1, tail, fallsThroughp)
@@ -4727,7 +4783,8 @@ AstNodeStmt* Lowering::lowerProcIf(const Stmt& stmt, std::size_t branchIndex,
         elsesp = lowerProcChain(tail, 0, elseFalls);
     }
     fallsThroughp = thenFalls || elseFalls;
-    return new AstIf{flp, condp, thensp, elsesp};
+    m_pendingStmtp = condPendingp;
+    return takePendingFor(new AstIf{flp, condp, thensp, elsesp});
 }
 
 //! Lower a case statement, appending the following statements to each alternative
@@ -4735,11 +4792,14 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
                                      bool& fallsThroughp) {
     m_varVals.clear();
     FileLine* const flp = stmt.flp;
+    VL_RESTORER(m_materializeLocals);
+    m_materializeLocals = true;
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     if (!selectorp) {
         fallsThroughp = false;
         return nullptr;
     }
+    AstNodeStmt* const selPendingp = takePendingStmts();
     const VType selType = selectorType(*stmt.selector, selectorp->dtypep());
     // The alternatives, as case items, or as a chain of conditions when a choice range is
     // too wide to expand
@@ -4794,8 +4854,10 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
             if (alt.bodyp) alt.bodyp->deleteTree();
         }
         selectorp->deleteTree();
+        if (selPendingp) selPendingp->deleteTree();
         return nullptr;
     }
+    m_pendingStmtp = selPendingp;
     if (anyWide) {
         AstNodeStmt* chainp = nullptr;
         for (std::size_t i = alternatives.size(); i-- > 0;) {
@@ -4809,7 +4871,7 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
             chainp = new AstIf{flp, condp, alt.bodyp, chainp};
         }
         selectorp->deleteTree();
-        return chainp;
+        return takePendingFor(chainp);
     }
     AstCaseItem* itemsp = nullptr;
     for (Alternative& alt : alternatives) {
@@ -4819,7 +4881,7 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
         for (std::size_t i = 1; i < alt.cops.size(); ++i) itemp->addCondsp(alt.cops[i]);
         itemsp = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, itemp) : itemp;
     }
-    return makeCase(flp, selectorp, itemsp);
+    return takePendingFor(makeCase(flp, selectorp, itemsp));
 }
 
 //! Whether a statement list (recursively) contains a return

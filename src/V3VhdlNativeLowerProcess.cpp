@@ -49,6 +49,8 @@
 namespace vhdlnative {
 
 void Lowering::lowerProcess(const Process& process) {
+    VL_RESTORER(m_inProcess);
+    m_inProcess = true;
     m_edgeAsLevel = false;
     m_edgeAsPrev = false;
     m_edgePrevVars.clear();

@@ -816,6 +816,13 @@ AstNodeExpr* Lowering::lowerOthersAssociation(FileLine* flp, const Expr& expr,
         unsupportedError(flp, "aggregate value for a non-array type");
         return nullptr;
     }
+    if (hasEffects(*expr.a)) {
+        Expr elements{Expr::AGG_POSITIONAL};
+        elements.flp = flp;
+        for (int i = 0; i < contextp->length(); ++i) elements.args.push_back(cloneExpr(*expr.a));
+        elements.choices.resize(elements.args.size());
+        return lowerExpr(elements, contextp);
+    }
     VType elemType = elementType(*contextp, flp);
     AstNodeExpr* const valuep = elemType.kind == VType::REAL
                                     ? lowerRealElement(*expr.a)
@@ -850,8 +857,32 @@ AstNodeExpr* Lowering::lowerExternalName(const Expr& expr) {
     return refp;
 }
 
+//! Whether an expression calls an impure function
+bool Lowering::callsImpure(const Expr& expr) const {
+    if (expr.kind == Expr::NAME || expr.kind == Expr::CALL || expr.kind == Expr::SELECTED) {
+        for (const SubprogramRef* const refp : visibleSubprograms(expr.text)) {
+            if (refp->declp->impure) return true;
+        }
+    }
+    const auto calls = [&](const ExprP& exprp) { return exprp && callsImpure(*exprp); };
+    return calls(expr.a) || calls(expr.b) || calls(expr.c)
+           || std::any_of(expr.args.begin(), expr.args.end(), calls);
+}
+
 AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
+    VL_RESTORER(m_order);
+    if (m_order == Order::UNKNOWN) {
+        const bool fixed = m_inProcess && m_materializeLocals && callsImpure(expr);
+        m_order = fixed ? Order::FIXED : Order::FREE;
+    }
     AstNodeExpr* resultp = lowerExprKind(expr, contextp);
+    // What a later call in this expression changes was read before it
+    if (resultp && m_order == Order::FIXED && m_materializeLocals
+        && (expr.kind == Expr::NAME || expr.kind == Expr::INDEX || expr.kind == Expr::SLICE
+            || expr.kind == Expr::SELECTED)
+        && resultp->exists([&](const AstVarRef* refp) { return m_variables.count(refp->varp()); })) {
+        resultp = holdInTemp(expr.flp, "read", resultp);
+    }
     // An index folded relative to an origin gets its value
     AstConst* const constp = VN_CAST(resultp, Const);
     if (constp && !m_origins.empty() && expr.kind != Expr::INT_LIT && constp->width() == 32
@@ -1870,9 +1901,7 @@ AstNodeExpr* Lowering::lowerLogicalBinary(FileLine* flp, const std::string& op,
         AstNodeExpr*& scalarp = lhsVector ? rp : lp;
         VType& scalarType = lhsVector ? rt : lt;
         const VType& vecT = lhsVector ? lt : rt;
-        const bool scalarBit = scalarType.kind == VType::BIT;
-        const bool vectorBit = vecT.kwd == VBasicDTypeKwd::BIT;
-        if (scalarType.width == 1 && scalarBit == vectorBit) {
+        if (scalarType.kind == VType::LOGIC || scalarType.kind == VType::BIT) {
             if (vecT.isNull()) {
                 scalarp = resizeExpr(scalarp, vecT, flp);
             } else {
@@ -1882,6 +1911,9 @@ AstNodeExpr* Lowering::lowerLogicalBinary(FileLine* flp, const std::string& op,
             scalarType = vecT;
         }
     }
+    // A character literal lowers as a logic value, also beside a bit
+    if (lt.kind == VType::BIT && rt.kind == VType::LOGIC) rt = lt;
+    if (rt.kind == VType::BIT && lt.kind == VType::LOGIC) lt = rt;
     if (lt.width != rt.width || lt.kind != rt.kind) {
         unsupportedError(flp, "logical operation on operands of different types");
         lp->deleteTree();
@@ -2405,6 +2437,35 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
     return resultp;
 }
 
+//! A logical operator whose right operand has effects, which happen only if the left operand
+//! does not give the result (IEEE 1076-2008 9.2.2)
+AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr) {
+    FileLine* const flp = expr.flp;
+    const bool conjunction = expr.text == "and" || expr.text == "nand";
+    AstNodeExpr* const lhsp = lowerExpr(*expr.a, nullptr);
+    if (!lhsp) return nullptr;
+    AstVarRef* const resultp = VN_AS(holdInTemp(flp, expr.text, lhsp), VarRef);
+    AstNodeStmt* const outerPendingp = takePendingStmts();
+    AstNodeExpr* const rhsp = lowerExpr(*expr.b, nullptr);
+    AstNodeStmt* const assignp
+        = rhsp ? takePendingFor(newVariableAssign(
+              flp, new AstVarRef{flp, resultp->varp(), VAccess::WRITE}, rhsp))
+               : nullptr;
+    m_pendingStmtp = outerPendingp;
+    if (!rhsp) {
+        resultp->deleteTree();
+        return nullptr;
+    }
+    const auto inverted = [&](AstNodeExpr* nodep) {
+        AstNodeExpr* const notp = new AstNot{flp, nodep};
+        notp->dtypep(resultp->dtypep());
+        return notp;
+    };
+    AstNodeExpr* const testp = resultp->cloneTree(false);
+    addPendingStmt(new AstIf{flp, conjunction ? testp : inverted(testp), assignp, nullptr});
+    return expr.text[0] == 'n' ? inverted(resultp) : resultp;
+}
+
 AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     FileLine* const flp = expr.flp;
     const std::string& op = expr.text;
@@ -2432,6 +2493,12 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     // never takes the character-code path an 8-bit operand context would give it.
     const bool logicalOp
         = op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor" || op == "xnor";
+    if (logicalOp && op != "xor" && op != "xnor" && hasEffects(*expr.b)) {
+        VType type;
+        if (actualType(expr, type) && (type.typeName == "boolean" || type.kind == VType::BIT)) {
+            return lowerShortCircuit(expr);
+        }
+    }
     BinaryOperands ops;
     if (!lowerBinaryOperands(expr, op, logicalOp, contextp, ops)) return nullptr;
     AstNodeExpr*& lp = ops.lp;
@@ -4258,11 +4325,7 @@ bool Lowering::typeOfNamedCall(const Expr& prefix, VType& out) const {
 //! The type a function call returns, whose bounds only the call itself fixes
 bool Lowering::typeOfCall(const Expr& call, VType& out) {
     if (!isFunctionCall(call)) return false;
-    AstNodeExpr* const callp = lowerExpr(call, nullptr);
-    if (!callp) return false;
-    out = typeOfLowered(call, callp);
-    callp->deleteTree();
-    return true;
+    return typeOfOperand(call, nullptr, out);
 }
 
 bool Lowering::resolveAttrDesignator(FileLine* flp, const Expr& prefix, AttrTypeInfo& info) {
@@ -5335,6 +5398,16 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
         };
         auto addRange = [&](int64_t left, int64_t right, const Expr* valuep, bool ascending) {
             if (ascending ? left > right : left < right) return;  // A null range
+            // An expression of the element type is evaluated for each element (IEEE 1076-2008
+            // 9.3.3.3)
+            VType valueType;
+            if (hasEffects(*valuep)
+                && !(actualType(*valuep, valueType) && sameBaseType(valueType, type))) {
+                for (int64_t index = left;; index += ascending ? 1 : -1) {
+                    addIndex(index, valuep);
+                    if (index == right) return;
+                }
+            }
             const int offsetLeft = type.indexOffset(static_cast<int>(left));
             const int offsetRight = type.indexOffset(static_cast<int>(right));
             AggregateSegment segment;
@@ -5361,10 +5434,8 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                            || (elemWidth == 1 && (kind == Expr::BINARY || kind == Expr::UNARY))) {
                     // Only the lowered value knows the width of a conversion of a slice with a
                     // run-time position; an aggregate element has no type to lower with yet
-                    AstNodeExpr* const valuep = lowerExpr(*expr.args[i], nullptr);
-                    if (!valuep) return false;
-                    count = std::max(1, valuep->width() / elemWidth);
-                    valuep->deleteTree();
+                    if (!typeOfOperand(*expr.args[i], nullptr, valueType)) return false;
+                    count = std::max(1, valueType.width / elemWidth);
                 }
             }
             const int64_t step = type.ascending ? 1 : -1;
@@ -5555,7 +5626,7 @@ AstNodeExpr* Lowering::assembleAggregate(FileLine* flp, const VType& type,
     // `(others => value)` gives every uncovered element the same value: lower it once
     // and replicate. Expanding it into one concatenation per element made a large
     // memory image quadratic in the array size.
-    bool uniform = segments.size() > 1;
+    bool uniform = segments.size() > 1 && !hasEffects(*segments.front().exprp);
     for (std::size_t i = 1; uniform && i < segments.size(); ++i) {
         uniform = segments[i].exprp == segments.front().exprp
                   && segments[i].width == segments.front().width
@@ -5566,18 +5637,18 @@ AstNodeExpr* Lowering::assembleAggregate(FileLine* flp, const VType& type,
         if (!valuep) return nullptr;
         return repeatValue(flp, valuep, static_cast<int>(segments.size()), type.dtp);
     }
-    // Assemble from the least significant segment up
+    // Assemble from the leftmost segment, which is the most significant one
     AstNodeExpr* resultp = nullptr;
     bool allConst = true;
-    for (const AggregateSegment& segment : segments) {
-        AstNodeExpr* valuep = lowerAggregateSegment(flp, type, segment);
+    for (std::size_t i = segments.size(); i-- > 0;) {
+        AstNodeExpr* const valuep = lowerAggregateSegment(flp, type, segments[i]);
         if (!valuep) {
             if (resultp) resultp->deleteTree();
             return nullptr;
         }
         if (!VN_IS(valuep, Const)) allConst = false;
         resultp
-            = resultp ? static_cast<AstNodeExpr*>(new AstConcat{flp, valuep, resultp}) : valuep;
+            = resultp ? static_cast<AstNodeExpr*>(new AstConcat{flp, resultp, valuep}) : valuep;
     }
     if (allConst) {
         // Fold an aggregate of constants down to a single constant

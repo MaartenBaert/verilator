@@ -669,7 +669,8 @@ class Parser final {
         return true;
     }
     ExprP parseWaveformValue();
-    bool parseConditionalTail(Stmt& stmt, bool allowUnaffected);
+    bool parseWaveformElement(Stmt& stmt);
+    StmtP parseConditionalTail(Stmt& stmt);
     StmtP parseIf(FileLine* flp, const std::string& label);
     StmtP parseCase(FileLine* flp, const std::string& label);
     static StmtP matchingCaseToIf(Stmt& caseStmt);
@@ -3995,13 +3996,14 @@ StmtP Parser::parseSequentialAssignOrCall(FileLine* flp) {
         stmt->target = std::move(target);
         stmt->value = parseExpr();
         if (!stmt->value) return nullptr;
-        if (isId("when") && !parseConditionalTail(*stmt, false)) return nullptr;
+        StmtP conditionalp = parseConditionalTail(*stmt);
+        if (m_failed) return nullptr;
         if (isId("after")) {
             error("'after' is not allowed in a variable assignment (IEEE 1076-2008 10.6.2.1)");
             return nullptr;
         }
         expectSym(";");
-        return stmt;
+        return conditionalp ? std::move(conditionalp) : std::move(stmt);
     }
     // A designator that is not an assignment target is a procedure call
     if (!acceptSym("<=")) {
@@ -4033,28 +4035,23 @@ StmtP Parser::parseSequentialAssignOrCall(FileLine* flp) {
         expectSym(";");
         return stmt;
     }
-    stmt->value = parseWaveformValue();
-    if (!stmt->value) return nullptr;
-    if (acceptId("after")) {  // The first value's delay precedes its condition
-        stmt->delay = parseExpr();
-        if (!stmt->delay) return nullptr;
-    }
-    if (isId("when") && !parseConditionalTail(*stmt, true)) return nullptr;
-    if (isId("after")) {  // A zero delay is a delta; anything else needs a timed update
-        if (stmt->delay) {
-            unsupported("different delays in one conditional assignment");
-            return nullptr;
-        }
-        advance();
-        stmt->delay = parseExpr();
-        if (!stmt->delay) return nullptr;
-    }
+    if (!parseWaveformElement(*stmt)) return nullptr;
+    StmtP conditionalp = parseConditionalTail(*stmt);
+    if (m_failed) return nullptr;
     if (isSym(",")) {
         unsupported("signal assignment with several waveform elements");
         return nullptr;
     }
     expectSym(";");
-    return stmt;
+    return conditionalp ? std::move(conditionalp) : std::move(stmt);
+}
+
+//! The value of a signal assignment and its `after` delay
+bool Parser::parseWaveformElement(Stmt& stmt) {
+    stmt.value = parseWaveformValue();
+    if (!stmt.value) return false;
+    if (acceptId("after")) stmt.delay = parseExpr();
+    return !m_failed;
 }
 
 ExprP Parser::parseWaveformValue() {
@@ -4067,30 +4064,37 @@ ExprP Parser::parseWaveformValue() {
     return parseExpr();
 }
 
-bool Parser::parseConditionalTail(Stmt& stmt, bool allowUnaffected) {
-    // stmt.value holds the first waveform value and m_cur is the following 'when'.
-    ExprP value = std::move(stmt.value);
-    std::vector<std::pair<ExprP, ExprP>> alternatives;
-    while (isId("when")) {
-        advance();
-        ExprP cond = parseExpr();
-        if (!cond) return false;
-        alternatives.emplace_back(std::move(value), std::move(cond));
-        if (acceptId("else")) {
-            value = allowUnaffected ? parseWaveformValue() : parseExpr();
-            if (!value) return false;
-            continue;
+//! The rest of a conditional assignment, whose first value `stmt` holds, as the if statement it
+//! is equivalent to (IEEE 1076-2008 10.5.3, 10.6.3); null when no condition follows
+StmtP Parser::parseConditionalTail(Stmt& stmt) {
+    if (!isId("when")) return nullptr;
+    auto conditionalp = std::make_unique<Stmt>(Stmt::IF);
+    conditionalp->flp = stmt.flp;
+    const auto addBranch = [&](ExprP condp) {
+        auto assignp = std::make_unique<Stmt>(stmt.kind);
+        assignp->flp = stmt.flp;
+        assignp->target = cloneExpr(*stmt.target);
+        assignp->value = std::move(stmt.value);
+        assignp->delay = std::move(stmt.delay);
+        std::vector<StmtP> body;
+        body.push_back(std::move(assignp));
+        conditionalp->branches.emplace_back(std::move(condp), std::move(body));
+    };
+    while (acceptId("when")) {
+        ExprP condp = parseExpr();
+        if (!condp) return nullptr;
+        addBranch(std::move(condp));
+        // With no trailing 'else', the target keeps its value
+        if (!acceptId("else")) return conditionalp;
+        if (stmt.kind == Stmt::ASSIGN) {
+            if (!parseWaveformElement(stmt)) return nullptr;
+        } else {
+            stmt.value = parseExpr();
+            if (!stmt.value) return nullptr;
         }
-        // With no trailing 'else', the target keeps its current value (`unaffected`)
-        auto keep = std::make_unique<Expr>(Expr::UNAFFECTED);
-        keep->flp = m_cur.flp;
-        value = std::move(keep);
-        break;
     }
-    alternatives.emplace_back(std::move(value), nullptr);
-    stmt.alternatives = std::move(alternatives);
-    stmt.value = nullptr;
-    return true;
+    addBranch(nullptr);
+    return conditionalp;
 }
 
 StmtP Parser::parseIf(FileLine* flp, const std::string& label) {

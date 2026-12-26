@@ -512,6 +512,11 @@ class Lowering final {
         if (!pendingp) return bodyp;
         return bodyp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, bodyp) : pendingp;
     }
+    //! Whether the expression being lowered calls an impure function in a process, which may
+    //! change a variable that an operand before the call reads
+    enum class Order : uint8_t { UNKNOWN, FREE, FIXED } m_order = Order::UNKNOWN;
+    bool m_inProcess = false;  // Lowering the statements of a process
+    int m_impureCalls = 0;  // Impure calls expanded so far
     void discardPendingStmts() {
         if (m_pendingStmtp) m_pendingStmtp->deleteTree();
         m_pendingStmtp = nullptr;
@@ -1814,6 +1819,12 @@ class Lowering final {
     AstNodeExpr* lowerVectorArithmetic(FileLine* flp, const Expr& expr, const std::string& op,
                                        BinaryOperands& ops);
     AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);
+    bool callsImpure(const Expr& expr) const;
+    //! Whether evaluating a part of the expression being lowered may change a variable
+    bool hasEffects(const Expr& part) const {
+        return m_order == Order::FIXED && callsImpure(part);
+    }
+    AstNodeExpr* lowerShortCircuit(const Expr& expr);
     //! Lexicographic ordering of two VHDL arrays; consumes the operands
     AstNodeExpr* lowerArrayRelation(FileLine* flp, const std::string& cmpOp, const VType& lt,
                                     const VType& rt, AstNodeExpr*& lp, AstNodeExpr*& rp,
@@ -2211,11 +2222,6 @@ class Lowering final {
     //! An assignment to a slice whose width is a run-time value: one guarded write per
     //! possible width, since a selection node needs a static width
     AstNodeStmt* lowerDynamicSliceAssign(const Stmt& stmt, bool variable);
-    //! A sequential conditional assignment `v1 when c1 else ... vN` as a value expression;
-    //! targetReadp supplies the value for an `unaffected` waveform (a read of the target)
-    AstNodeExpr* lowerConditionalChain(FileLine* flp,
-                                       const std::vector<std::pair<ExprP, ExprP>>& alternatives,
-                                       const VType& type, AstNodeExpr* targetReadp);
     //! Split `(a, b) <= value` into one assignment per target, leftmost most significant
     bool aggregateTargetElements(const Expr& target, const Expr& value,
                                  std::vector<const Expr*>& elements);
@@ -2411,14 +2417,14 @@ class Lowering final {
                                   ScopeSave& base, AstNodeStmt* prologsp, FnExpansion* fnp);
     AstNodeStmt* lowerReturn(const Stmt& stmt);
     static bool containsReturn(const Stmt& stmt);
-    //! What a function body needs the statement form for: a report or assert only runs when
-    //! the call does, and a loop or conditional element write only stays small that way
+    //! What a function body needs the statement form for: a report, an assert or what an impure
+    //! function changes only happens when the call does, and a loop or conditional element write only stays small that way
     struct StatementBody final {
-        bool reports = false;  // A report or assert, which a fold has nowhere to place
-        bool bulky = false;  // A loop or conditional element write, which a fold enlarges
+        bool effects = false;  // What a fold has nowhere to place
+        bool bulky = false;  // A loop or conditional write, which a fold enlarges or cannot do
     };
     bool isLineOutput(const Stmt& stmt) const;
-    StatementBody statementBody(const SubprogramDecl& subp) const;
+    StatementBody statementBody(const SubprogramDecl& subp, const ScopeSave& base) const;
     //! Bind the non-trivial actuals of a function call to variables; false if all fold
     bool materializeActuals(const SubprogramDecl& subp, InlineEnv& env, AstNodeStmt*& prologsp);
     //! `uniform` of ieee.math_real: its seed steps and the real result
