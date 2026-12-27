@@ -291,6 +291,10 @@ not examined, so an output port it uses as a clock may lack the delta. ``postpon
 a process or an assertion is accepted and ignored: the statement runs with the others,
 not at the end of the time step.
 
+:vlopt:`--vhdl-synth-timing` simulates the synthesized logic where it differs from this: it
+completes sensitivity lists, lets a clock pass a combinational process without a delta, and
+reports code whose VHDL simulation may differ from the synthesized logic.
+
 ``wait for 0 ns`` is a delta cycle: the process resumes after the signal updates
 that are due (IEEE 1076-2008 14.7.5.3), so after ``s <= 7; wait for 0 ns;`` it
 reads 7. The same holds for a delay computed at run time while it is zero. A

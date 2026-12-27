@@ -3242,6 +3242,23 @@ void Lowering::emitAsProcess(const Concurrent& conc) {
     lowerProcess(process);
 }
 
+//! Every name a concurrent assignment holds, whose signals it is sensitive to
+std::set<std::string> Lowering::concurrentNames(const Concurrent& stmt) const {
+    std::set<std::string> names;
+    const auto add = [&](const ExprP& exprp) {
+        if (exprp) collectExprNames(*exprp, names);
+    };
+    add(stmt.target);
+    add(stmt.value);
+    add(stmt.selector);
+    for (const auto& alternative : stmt.alternatives) {
+        add(alternative.first);
+        add(alternative.second);
+    }
+    for (const auto& choice : stmt.choices) add(choice.second);
+    return names;
+}
+
 void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     // The assignment body is a statement list, so an inlined function's array local can
     // be a real variable here; a failure leaves statements behind, so they are dropped
@@ -3269,6 +3286,7 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         const VAlwaysKwd kwd
             = selectedHolds(stmt) ? VAlwaysKwd::ALWAYS_LATCH : VAlwaysKwd::CONT_ASSIGN;
         if (AstNodeStmt* const allp = takePendingFor(casep)) {
+            auditConcurrent(stmt.flp, allp, concurrentNames(stmt));
             m_modp->addStmtsp(new AstAlways{stmt.flp, kwd, nullptr, allp});
         }
         return;
@@ -3281,6 +3299,7 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         AstNodeStmt* const bodyp
             = lowerAggregateAssign(stmt.flp, *stmt.target, *stmt.value, false, true);
         if (AstNodeStmt* const allp = takePendingFor(bodyp)) {
+            auditConcurrent(stmt.flp, allp, concurrentNames(stmt));
             m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, allp});
         }
         return;
@@ -3314,6 +3333,7 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         AstNodeStmt* const bodyp = lowerLatchedAlternatives(stmt, ltype, lhsp);
         lhsp->deleteTree();
         if (AstNodeStmt* const allp = takePendingFor(bodyp)) {
+            auditConcurrent(stmt.flp, allp, concurrentNames(stmt));
             m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::ALWAYS_LATCH, nullptr, allp});
         }
         return;
@@ -3337,8 +3357,9 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
             [](const std::pair<ExprP, ExprP>& alt) { return !weakLevels(*alt.first).empty(); })) {
         m_designp->weakDrivers.emplace(assignp, levels);
     }
-    m_modp->addStmtsp(
-        new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, takePendingFor(assignp)});
+    AstNodeStmt* const allp = takePendingFor(assignp);
+    auditConcurrent(stmt.flp, allp, concurrentNames(stmt));
+    m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, allp});
 }
 
 void Lowering::emitClockedConcurrentAssign(const Concurrent& stmt, const VType& ltype,

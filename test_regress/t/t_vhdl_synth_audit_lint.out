@@ -1,0 +1,14 @@
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:42:3: Synthesis ignores the delay of an assignment
+                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
+                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:42:3: The simulation time has no hardware
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:44:3: Process suspends in a way that has no single clocked or combinational form
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:51:3: Process waits for a time, which has no hardware
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:57:8: Attribute 'stable' of a signal has no hardware
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:64:3: Process tests an event that is no clock edge
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:24:3: Process without a clock reads variable 'v' before assigning it, so it keeps a value
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:83:3: Process without a clock holds statements that the audit cannot follow
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:20:19: Shared variable 'sv' is used by several processes, whose order VHDL does not define
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:16:5: Signal 'resolved' has several drivers
+%Warning-VHDLAUDIT: t/t_vhdl_synth_audit_lint.vhdl:21:10: Signal 'loop2' may depend on itself without a clock between
+%Error: Exiting due to

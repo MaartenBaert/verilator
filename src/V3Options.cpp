@@ -2002,6 +2002,13 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
         v3Global.vlExit(0);
     });
     DECL_OPTION("-vhdl-comb-inputs", OnOff, &m_vhdlCombInputs);
+    DECL_OPTION("-vhdl-synth-timing", CbOnOff, [this](bool flag) {
+        m_vhdlSynthTiming = flag;
+        for (const V3ErrorCode code :
+             {V3ErrorCode::VHDLAUDIT, V3ErrorCode::VHDLCLOCK, V3ErrorCode::VHDLSENS}) {
+            FileLine::globalWarnOff(code, !flag);
+        }
+    });
     DECL_OPTION("-vpi", OnOff, &m_vpi);
 
     DECL_OPTION("-Wall", CbCall, []() { FileLine::globalWarnOff(V3ErrorCode::I_LINT, false); });

@@ -143,6 +143,21 @@ struct Design final {
     // The always of each process with a sensitivity list that tests no edge or event -> its
     // time-zero run
     std::unordered_map<const AstNode*, AstInitialStatic*> levelProcesses;
+    //! What the timing audit has to know of a process that tests a clock edge
+    struct ClockedProcess final {
+        std::vector<AstVar*> clockps;  // Signals whose edges it tests
+        bool readsClock = false;  // It also reads the level of one
+    };
+    std::unordered_map<const AstNode*, ClockedProcess> clockedProcesses;
+    //! A place whose simulation may differ from the synthesized logic. Reported once all
+    //! instances are known, as lengthErrors.
+    struct AuditNote final {
+        const AstNode* modp;  // Module of the place, null in a package
+        bool sensitivity;  // Report as VHDLSENS, else as VHDLAUDIT
+        FileLine* flp;  // Source location
+        std::string message;  // What to report
+    };
+    std::vector<AuditNote> auditNotes;
     // Concurrent assignments of only 'H' and 'L' -> their levels, one for all or one a bit. None
     // where they are given under a condition, which no pull can model.
     std::unordered_map<const AstNode*, std::string> weakDrivers;
@@ -218,6 +233,11 @@ void removeSelfAssigns(AstNetlist* rootp,
 
 //! Decide each comparison with 'Z' of a value that is never 'Z'
 void foldHighZCompares(AstNetlist* rootp) VL_MT_DISABLED;
+
+//! Report the registers whose value may depend on the order of delta cycles, and processes that
+//! are not provably a function or a register
+void auditTiming(AstNetlist* rootp, const Design& design,
+                 const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
 //! Turn each process that is provably combinational into a combinational block
 void makeCombProcesses(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;

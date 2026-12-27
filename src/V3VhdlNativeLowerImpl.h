@@ -2355,6 +2355,20 @@ class Lowering final {
     AstNodeStmt* lowerAggregateAssign(FileLine* flp, const Expr& target, const Expr& value,
                                       bool variable, bool concurrentProc);
     void lowerProcess(const Process& process);
+    //! Lower a process with a sensitivity list, to which the given signals are added
+    void lowerSensitiveProcess(const Process& process, const std::vector<AstVar*>& addedps);
+    //! Note a construct of the module that may simulate unlike the synthesized logic
+    void auditNote(FileLine* flp, const std::string& message, bool sensitivity = false) {
+        m_designp->auditNotes.push_back({m_modp, sensitivity, flp, message});
+    }
+    //! Note the signals a process reads outside its clocked branches without being sensitive to
+    //! them. Returns those the process can be made sensitive to.
+    std::vector<AstVar*> auditSensitivity(const Process& process, AstNodeStmt* initp,
+                                          const std::vector<AstVar*>& sensVars,
+                                          const AstSenItem* itemsp);
+    //! Note the signals a concurrent statement reads without naming them, as in a function
+    std::set<std::string> concurrentNames(const Concurrent& stmt) const;
+    void auditConcurrent(FileLine* flp, AstNodeStmt* stmtp, const std::set<std::string>& names);
     bool resolveProcessSensitivity(const Process& process, std::vector<AstVar*>& sensVars);
     //! The signals a lowered process body reads, calls included, which sensitize a process(all)
     //! (IEEE 1076-2008 11.3)
@@ -2365,7 +2379,7 @@ class Lowering final {
                                  const std::vector<Edge>& edges, AstSenItem*& itemsp);
     //! Emit the asynchronous-reset flip-flop idiom as an edge-triggered always, whose
     //! sensitivity then carries the clock. False when the process is not that idiom.
-    bool lowerFlopIdiom(const Process& process);
+    bool lowerFlopIdiom(const Process& process, const std::vector<AstVar*>& sensVars);
     void registerSubprograms(const std::vector<SubprogramDecl>& decls, int frame, int part = -1);
     void registerComponents(const std::vector<ComponentDecl>& components);
     bool subprogramMatches(const Expr& call, const SubprogramDecl& sub, std::string& why) const;

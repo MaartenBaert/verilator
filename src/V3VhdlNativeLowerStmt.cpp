@@ -2484,6 +2484,7 @@ void Lowering::lowerWaitProcess(const Process& process) {
     m_suspendFlagp = nullptr;
     ctx.bareWaitInBody = !ctx.waitp->waitForever && usesBareWait(bodyStmts);
     if (ctx.waitp->delay) {
+        auditNote(flp, "Process waits for a time, which has no hardware");
         lowerTimedWaitProcess(ctx);
         if (!events.flags.empty()) unsupportedError(flp, "'event after 'wait for'");
         return;
@@ -2666,6 +2667,10 @@ bool Lowering::needsSequentialWaits(const Process& process) {
 //! Lower a process with several waits as one timed block that repeats its whole body
 void Lowering::lowerSequentialWaitProcess(const Process& process) {
     FileLine* const flp = process.flp;
+    if (!process.hasSensitivity) {
+        auditNote(flp,
+                  "Process suspends in a way that has no single clocked or combinational form");
+    }
     m_suspendFlagp = nullptr;
     m_seqWait = true;
     AstNodeStmt* const bodyp = lowerStmtList(process.body);

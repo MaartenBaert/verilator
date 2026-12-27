@@ -211,6 +211,7 @@ using ArchByEntity = std::map<std::string, const vhdlnative::Architecture*>;
 
 //! State shared by the elaboration steps of one frontend run
 struct EmitContext final {
+    std::vector<AstNodeModule*> topps;  // Modules no other instantiates, or the one asked for
     explicit EmitContext(AstNetlist* netlistp)
         : m_rootp{netlistp} {}
     AstNetlist* const m_rootp;  // Netlist the frontend emits into
@@ -609,9 +610,9 @@ void reportUnboundTop(const vhdlnative::EntityUnit& entity) {
           "under a wrapper entity.");
 }
 
-//! Report the values of a wrong length in the modules that are part of the design
-void reportLengthErrors(const EmitContext& ctx, const std::string& topName) {
-    if (ctx.design.lengthErrors.empty()) return;
+//! Report the values of a wrong length, and what may simulate unlike the synthesized logic, in
+//! the modules that are part of the design
+void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
     std::map<std::string, AstNodeModule*> byName;
     for (AstNodeModule* modp = ctx.m_rootp->modulesp(); modp;
          modp = VN_AS(modp->nextp(), NodeModule)) {
@@ -635,6 +636,7 @@ void reportLengthErrors(const EmitContext& ctx, const std::string& topName) {
             pending.push_back(svIt->second);
         }
     }
+    ctx.topps = pending;
     std::set<const AstNode*> live{nullptr};  // A package has no module
     while (!pending.empty()) {
         AstNodeModule* const modp = pending.back();
@@ -647,6 +649,14 @@ void reportLengthErrors(const EmitContext& ctx, const std::string& topName) {
     }
     for (const vhdlnative::Design::LengthError& error : ctx.design.lengthErrors) {
         if (live.count(error.modp)) error.flp->v3error(error.message);
+    }
+    for (const vhdlnative::Design::AuditNote& note : ctx.design.auditNotes) {
+        if (!live.count(note.modp)) continue;
+        if (note.sensitivity) {
+            note.flp->v3warn(VHDLSENS, note.message);
+        } else {
+            note.flp->v3warn(VHDLAUDIT, note.message);
+        }
     }
 }
 
@@ -697,7 +707,7 @@ void finishElaboration(EmitContext& ctx) {
         if (ctx.design.baseUsed.count(entry.first) || entry.first == topName) continue;
         ctx.deletedModules.insert(entry.first);
     }
-    reportLengthErrors(ctx, topName);
+    reportLiveNotes(ctx, topName);
     for (const std::string& name : ctx.deletedModules) {
         if (AstModule* const modp = ctx.modules[name]) {
             ctx.modules[name] = nullptr;
@@ -2098,6 +2108,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
     vhdlnative::foldHighZCompares(rootp);
     vhdlnative::resolveHighZDrivers(rootp, ctx.design);
+    vhdlnative::auditTiming(rootp, ctx.design, ctx.topps);
     vhdlnative::makeCombProcesses(rootp, ctx.design);
     vhdlnative::replaceTimeZeroRuns(rootp, ctx.design);
     vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);

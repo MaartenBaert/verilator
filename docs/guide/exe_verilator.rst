@@ -2469,6 +2469,25 @@ Summary:
    the logic between an input and the register, where VHDL samples the old
    one. Defaults to off.
 
+.. option:: --vhdl-synth-timing
+
+   Simulate VHDL as the logic that synthesis builds from it, where that
+   differs from the simulation VHDL defines, and enable the warnings
+   :option:`VHDLSENS`, :option:`VHDLCLOCK` and :option:`VHDLAUDIT`, which
+   report code where the two may differ:
+
+   * A process that only computes runs on every signal it reads outside a
+     clock edge, also on one its sensitivity list leaves out.
+   * A clock passes through a combinational process without a delta cycle, as
+     it always does through a concurrent assignment.
+
+   A design without any of these warnings simulates alike in Verilator and in
+   an event-driven VHDL simulator, as far as delta cycles and sensitivity
+   lists go, if its inputs do not change in the same time step as a clock
+   edge that samples them. The warnings are thus also a check of designs whose
+   waveforms from another simulator are to be compared with. They say nothing
+   about values other than '0' and '1'. Defaults to off.
+
 .. option:: --vpi
 
    Enable the use of VPI and linking against the :file:`verilated_vpi.cpp` files.

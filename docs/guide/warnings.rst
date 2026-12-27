@@ -2877,6 +2877,57 @@ List Of Warnings
    To resolve this, rename the inner or outer variable to an unique name.
 
 
+.. option:: VHDLAUDIT
+
+   Warns that a VHDL statement is neither provably a function of what it reads
+   nor a register, so that a VHDL simulator may show something else than the
+   synthesized logic. The message gives the reason: a latch, a variable that
+   keeps its value in a process without a clock, combinational logic that may
+   depend on itself, a shared variable of several processes, a signal with
+   several drivers, a delay or a wait for time, or an attribute such as
+   ``'stable``. Some of these, such as a latch, may be intended and synthesize
+   well.
+
+   Disabled by default; enabled by :vlopt:`--vhdl-synth-timing`.
+
+
+.. option:: VHDLCLOCK
+
+   Warns that delta cycles may decide what a VHDL register samples. In
+
+   .. code-block:: vhdl
+
+      clk2 <= clk;
+      process(clk) begin if rising_edge(clk) then q <= d; end if; end process;
+      process(clk2) begin if rising_edge(clk2) then r <= q; end if; end process;
+
+   ``clk2`` rises one delta after ``clk``, along with the new value of ``q``,
+   so in a VHDL simulator ``r`` gets the new value of ``q``. In hardware with
+   balanced clocks it gets the old one.
+
+   A register on a clock that is derived from another signal is reported unless
+   all it samples comes from registers on the same clock signal. Also reported
+   are a clock or an asynchronous reset that logic computes from several
+   signals, which may pulse between delta cycles, and a clock whose level a
+   register samples.
+
+   To resolve, use one clock signal with an enable, or check that the crossing
+   is meant. Disabled by default; enabled by :vlopt:`--vhdl-synth-timing`.
+
+
+.. option:: VHDLSENS
+
+   Warns that a VHDL process reads a signal, outside the statements a clock
+   edge guards, that its sensitivity list does not name. A VHDL simulator does
+   not run the process when that signal changes, whereas synthesis ignores the
+   sensitivity list. The message tells which of the two Verilator simulates; see
+   :vlopt:`--vhdl-synth-timing`. A concurrent statement that reads a signal only
+   inside a subprogram is reported as well.
+
+   To resolve, add the signal to the list, or use ``process (all)``. Disabled by
+   default; enabled by :vlopt:`--vhdl-synth-timing`.
+
+
 .. option:: WAITCONST
 
    Warns that a `wait` statement awaits a constant condition, which means it

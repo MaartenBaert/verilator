@@ -198,6 +198,9 @@ public:
         USERINFO,       // Elaboration time $info
         USERWARN,       // Elaboration time $warning
         VARHIDDEN,      // Hiding variable
+        VHDLAUDIT,      // VHDL construct that may simulate unlike the synthesized logic
+        VHDLCLOCK,      // VHDL register whose sampling may depend on delta cycles
+        VHDLSENS,       // VHDL process reads a signal its sensitivity list does not name
         WAITCONST,      // Wait condition is constant
         WIDTH,          // Width mismatch
         WIDTHCONCAT,    // Unsized numbers/parameters in concatenations
@@ -254,9 +257,9 @@ public:
             "SYNCASYNCNET", "TICKCOUNT", "TIMEPRECTRUNC", "TIMESCALEMOD", "UNDRIVEN", "UNOPT",
             "UNOPTFLAT", "UNOPTPUBLIC", "UNOPTTHREADS", "UNPACKED", "UNSATCONSTR", "UNSIGNED",
             "UNUSED", "UNUSEDGENVAR", "UNUSEDLOOP", "UNUSEDPARAM", "UNUSEDSIGNAL", "USEBEFOREDECL",
-            "USERERROR", "USERFATAL", "USERINFO", "USERWARN", "VARHIDDEN", "WAITCONST", "WIDTH",
-            "WIDTHCONCAT", "WIDTHDIGITS", "WIDTHEXPAND", "WIDTHTRUNC", "WIDTHXZEXPAND", "ZERODLY",
-            "ZEROREPL", " MAX"};
+            "USERERROR", "USERFATAL", "USERINFO", "USERWARN", "VARHIDDEN", "VHDLAUDIT",
+            "VHDLCLOCK", "VHDLSENS", "WAITCONST", "WIDTH", "WIDTHCONCAT", "WIDTHDIGITS",
+            "WIDTHEXPAND", "WIDTHTRUNC", "WIDTHXZEXPAND", "ZERODLY", "ZEROREPL", " MAX"};
         return names[m_e];
     }
     // Warnings that default to off
@@ -312,7 +315,8 @@ public:
                 || m_e == MULTIDRIVENPROC || m_e == PINCONNECTEMPTY || m_e == PINNOCONNECT
                 || m_e == PROCASSINIT || m_e == SIMILARNAME || m_e == SYNCASYNCNET
                 || m_e == UNDRIVEN || m_e == UNUSEDGENVAR || m_e == UNUSEDLOOP
-                || m_e == UNUSEDPARAM || m_e == UNUSEDSIGNAL || m_e == VARHIDDEN);
+                || m_e == UNUSEDPARAM || m_e == UNUSEDSIGNAL || m_e == VARHIDDEN
+                || m_e == VHDLAUDIT || m_e == VHDLCLOCK || m_e == VHDLSENS);
     }
     bool isNamed() const { return m_e >= EC_FIRST_NAMED; }
 

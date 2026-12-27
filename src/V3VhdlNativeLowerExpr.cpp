@@ -271,6 +271,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
 
 //! `std.standard.now`, the current time as a count of femtoseconds
 AstNodeExpr* Lowering::makeNow(FileLine* flp) {
+    auditNote(flp, "The simulation time has no hardware");
     // The time is only known in the module's timeunit, and one second imported into that unit
     // says how long it is, both filled in after this frontend
     AstTimeImport* const secondp
@@ -327,7 +328,12 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
     const bool aggregateOperand
         = expr.a->kind == Expr::AGG_POSITIONAL || expr.a->kind == Expr::AGG_NAMED;
     AstNodeExpr* valuep = nullptr;
-    if (aggregateOperand && declared != m_types.end()) {
+    if (expr.a->kind == Expr::AGG_OTHERS && declared != m_types.end()
+        && declared->second.isConstrained()) {
+        // The mark gives the operand its bounds, whatever stands around the qualified
+        // expression: `a and byte_t'(others => b)` (IEEE 1076-2008 9.3.5)
+        valuep = lowerExpr(*expr.a, &declared->second);
+    } else if (aggregateOperand && declared != m_types.end()) {
         if (!declared->second.isConstrained()) {
             // An unconstrained mark takes the bounds of its operand (IEEE 1076-2008 9.3.6)
             valuep = lowerExpr(*expr.a, &declared->second);
@@ -3261,6 +3267,15 @@ AstNodeExpr* Lowering::lowerIntrinsicMinMax(FileLine* flp, const std::string& fn
         return nullptr;
     }
     if (lhsType.isVector() && (int0 || int1)) rhsp = resizeExpr(rhsp, lhsType, flp);
+    // Of two vectors of different lengths, numeric_std gives a result as long as the longer
+    const VType rhsType = typeOfDType(rhsp->dtypep());
+    if (lhsType.isVector() && rhsType.isVector() && lhsType.width != rhsType.width
+        && lhsType.signing == rhsType.signing && lhsType.signing != VSigning::NOSIGN) {
+        if (lhsType.width < rhsType.width) {
+            return makeMinMax(flp, resizeExpr(lhsp, rhsType, flp), rhsp, fn == "maximum");
+        }
+        rhsp = resizeExpr(rhsp, lhsType, flp);
+    }
     return makeMinMax(flp, lhsp, rhsp, fn == "maximum");
 }
 
@@ -5035,6 +5050,7 @@ AstNodeExpr* Lowering::lowerHistoryAttr(const Expr& expr) {
             return nullptr;
         }
     }
+    auditNote(flp, "Attribute '" + attribute + "' of a signal has no hardware");
     const auto read = [&](AstVar* readp) { return new AstVarRef{flp, readp, VAccess::READ}; };
     const bool transaction = attribute == "transaction" || attribute == "quiet"
                              || attribute == "active" || attribute == "last_active";
