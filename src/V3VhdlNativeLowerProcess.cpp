@@ -145,11 +145,12 @@ class BodyVisitor final : public VNVisitorConst {
         VarBits assigned;  // Bits assigned
         std::unordered_map<const AstVar*, int> values;  // New values of variables, -1 if unknown
     };
-    //! The paths that leave a loop or a jump block
-    struct Exits final {
-        std::size_t level = 0;  // Number of entries of m_paths outside of it
-        std::vector<Path> paths;  // What happened on each since the start of the statement
-        std::unordered_set<AstVar*> heldps;  // Value of m_heldps, of any of the paths
+    //! The paths that meet after a statement
+    struct Meeting final {
+        std::size_t level;  // Number of entries of m_paths outside of the statement
+        bool reached = false;  // There is one
+        Path path;  // What happened on all of them since the start of the statement
+        std::unordered_set<AstVar*> heldps;  // Value of m_heldps, of any of them
     };
 
     // STATE
@@ -160,7 +161,7 @@ class BodyVisitor final : public VNVisitorConst {
     bool m_live = true;  // Some run gets here
     std::vector<AstVarRef*> m_targetps;  // References the current assignment writes
     std::vector<Path> m_paths;  // The current path, by enclosing branch
-    std::unordered_map<const AstNode*, Exits> m_exits;  // Of the enclosing loops and jump blocks
+    std::unordered_map<const AstNode*, Meeting> m_exits;  // Of the enclosing loops and jump blocks
     const AstLoop* m_loopp = nullptr;  // The innermost enclosing loop
     std::unordered_set<AstVar*> m_heldps;  // Read before being assigned on the current path
     std::unordered_set<AstVar*> m_signalps;  // Signals the body drives
@@ -169,12 +170,14 @@ class BodyVisitor final : public VNVisitorConst {
     VarBits m_written;  // Bits the body may assign
     VarBits m_early;  // Bits the body may read before assigning them
     std::unordered_set<const AstNode*> m_liveps;  // Statements that some run gets to
-    std::unordered_map<const AstIf*, int> m_conditions;  // -1 if it varies
+    std::unordered_map<const AstNode*, int> m_takens;  // Index of the branch, -1 if it varies
 
     // METHODS
-    //! Value of a one-bit variable on the current path, -1 if it is not known
-    int valueOf(const AstVar* varp) const {
-        for (auto it = m_paths.rbegin(); it != m_paths.rend(); ++it) {
+    //! Value of a one-bit variable on the current path, -1 if it is not known. Ignores what
+    //! happened in the entries of m_paths from `levels` on.
+    int valueOf(const AstVar* varp, std::size_t levels = std::string::npos) const {
+        const std::size_t skipped = m_paths.size() - std::min(levels, m_paths.size());
+        for (auto it = m_paths.rbegin() + skipped; it != m_paths.rend(); ++it) {
             const auto valueIt = it->values.find(varp);
             if (valueIt != it->values.end()) return valueIt->second;
         }
@@ -182,7 +185,8 @@ class BodyVisitor final : public VNVisitorConst {
     }
     //! Keep the value that a variable gets
     void setValue(const AstVarRef* refp, int value) {
-        if (refp->width() == 1) m_paths.back().values[refp->varp()] = value;
+        if (refp->width() != 1 || (value < 0 && valueOf(refp->varp()) < 0)) return;
+        m_paths.back().values[refp->varp()] = value;
     }
     int condition(const AstNodeExpr* exprp) const {
         if (!m_auditing) return -1;
@@ -200,77 +204,121 @@ class BodyVisitor final : public VNVisitorConst {
             iterateConst(stmtsp);
         }
     }
-    //! Continue where these paths meet, which nothing gets to if there are none
-    void join(const std::vector<Path>& paths) {
-        m_live = !paths.empty();
-        if (!m_live) return;
-        for (const auto& entry : paths.front().assigned) {
-            VIntervalSet<uint64_t> common = entry.second;
-            for (std::size_t i = 1; i < paths.size(); ++i) {
-                const auto it = paths[i].assigned.find(entry.first);
-                if (it == paths[i].assigned.end()) {
-                    common = {};
-                    break;
-                }
-                common = common.minus(common.minus(it->second));
+    //! The current path is one of these. Only what all of them do is kept, so this takes no
+    //! memory for each.
+    void addPath(Meeting& meeting) {
+        meeting.heldps.insert(m_heldps.begin(), m_heldps.end());
+        VarBits& assigned = meeting.path.assigned;
+        std::unordered_map<const AstVar*, int>& values = meeting.path.values;
+        const auto beginIt = m_paths.begin() + meeting.level;
+        if (!meeting.reached) {
+            meeting.reached = true;
+            for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
+                for (const auto& entry : pathIt->assigned) assigned[entry.first].add(entry.second);
+                for (const auto& entry : pathIt->values) values[entry.first] = entry.second;
             }
-            if (!common.empty()) m_paths.back().assigned[entry.first].add(common);
+            return;
         }
-        std::unordered_map<const AstVar*, int> values;
-        for (const Path& path : paths) {
-            for (const auto& entry : path.values) values.emplace(entry.first, entry.second);
+        for (auto it = assigned.begin(); it != assigned.end();) {
+            VIntervalSet<uint64_t> missing = it->second;
+            for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
+                const auto bitsIt = pathIt->assigned.find(it->first);
+                if (bitsIt != pathIt->assigned.end()) missing = missing.minus(bitsIt->second);
+            }
+            if (!missing.empty()) it->second = it->second.minus(missing);
+            it = it->second.empty() ? assigned.erase(it) : std::next(it);
+        }
+        // What the other paths left alone has the value from before the statement
+        for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
+            for (const auto& entry : pathIt->values) {
+                values.emplace(entry.first, valueOf(entry.first, meeting.level));
+            }
         }
         for (auto& entry : values) {
-            for (const Path& path : paths) {
-                const auto it = path.values.find(entry.first);
-                const int value = it == path.values.end() ? valueOf(entry.first) : it->second;
-                if (value != entry.second) entry.second = -1;
+            if (valueOf(entry.first) != entry.second) entry.second = -1;
+        }
+    }
+    //! Continue where these paths meet, which nothing gets to if there are none
+    void join(Meeting meeting) {
+        m_live = meeting.reached;
+        m_heldps = std::move(meeting.heldps);
+        for (const auto& entry : meeting.path.assigned) {
+            m_paths.back().assigned[entry.first].add(entry.second);
+        }
+        for (const auto& entry : meeting.path.values) {
+            m_paths.back().values[entry.first] = entry.second;
+        }
+    }
+    static AstNode* selectorOf(const AstNode* nodep) {
+        if (const AstIf* const ifp = VN_CAST(nodep, If)) return ifp->condp();
+        return VN_AS(nodep, Case)->exprp();
+    }
+    //! The statements of the branches of an `if` or `case`, or none for another statement
+    static std::vector<AstNode*> branchesOf(const AstNode* nodep) {
+        if (const AstIf* const ifp = VN_CAST(nodep, If)) return {ifp->elsesp(), ifp->thensp()};
+        std::vector<AstNode*> stmtps;
+        if (const AstCase* const casep = VN_CAST(nodep, Case)) {
+            for (const AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                stmtps.push_back(itemp->stmtsp());
             }
         }
-        for (const auto& entry : values) m_paths.back().values[entry.first] = entry.second;
+        return stmtps;
     }
-    //! Follow each of the branches from the present state
-    void iterateBranches(const std::vector<AstNode*>& stmtps) {
+    //! The branch that runs, as an index into branchesOf, or -1 if this is not known
+    int takenBranch(const AstNode* nodep) const {
+        const AstNodeExpr* const selectorp = VN_AS(selectorOf(nodep), NodeExpr);
+        const int value = condition(selectorp);
+        if (value < 0 || VN_IS(nodep, If)) return value;
+        if (selectorp->width() != 1) return -1;
+        int taken = -1;
+        int index = 0;
+        for (const AstCaseItem* itemp = VN_AS(nodep, Case)->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), CaseItem), ++index) {
+            if (itemp->isDefault()) taken = index;
+            for (const AstNode* choicep = itemp->condsp(); choicep; choicep = choicep->nextp()) {
+                const int choice = condition(VN_AS(choicep, NodeExpr));
+                if (choice < 0) return -1;
+                if (choice == value) return index;
+            }
+        }
+        return taken;
+    }
+    //! Follow the branches of an `if` or `case` that may run from the present state
+    void iterateBranches(const AstNode* nodep) {
+        const int taken = takenBranch(nodep);
+        const auto pair = m_takens.emplace(nodep, taken);
+        if (pair.first->second != taken) pair.first->second = -1;
+        const std::vector<AstNode*> stmtps = branchesOf(nodep);
+        if (taken >= 0) {
+            statements(stmtps[taken]);
+            return;
+        }
+        iterateConst(selectorOf(nodep));
+        // The choices of a case cover every value of the selector (IEEE 1076-2008 10.9)
+        if (stmtps.empty()) return;
         const std::unordered_set<AstVar*> before = m_heldps;
-        std::unordered_set<AstVar*> after;
-        std::vector<Path> paths;
+        Meeting meeting{m_paths.size()};
         for (AstNode* const stmtp : stmtps) {
             m_live = true;
             m_heldps = before;
             m_paths.emplace_back();
             statements(stmtp);
-            if (m_live) {
-                paths.push_back(std::move(m_paths.back()));
-                after.insert(m_heldps.begin(), m_heldps.end());
-            }
+            if (m_live) addPath(meeting);
             m_paths.pop_back();
         }
-        m_heldps = std::move(after);
-        join(paths);
-    }
-    //! The current path may leave a loop or jump block here
-    void addExit(const AstNode* nodep) {
-        Exits& exits = m_exits.at(nodep);
-        Path path;
-        for (std::size_t i = exits.level; i < m_paths.size(); ++i) {
-            for (const auto& entry : m_paths[i].assigned) {
-                path.assigned[entry.first].add(entry.second);
-            }
-            for (const auto& entry : m_paths[i].values) path.values[entry.first] = entry.second;
-        }
-        exits.paths.push_back(std::move(path));
-        exits.heldps.insert(m_heldps.begin(), m_heldps.end());
+        join(std::move(meeting));
     }
     void startExits(const AstNode* nodep) {
-        m_exits[nodep].level = m_paths.size();
+        m_exits.emplace(nodep, Meeting{m_paths.size()});
         m_paths.emplace_back();
     }
     void joinExits(const AstNode* nodep) {
         m_paths.pop_back();
-        const Exits exits = std::move(m_exits.at(nodep));
-        m_exits.erase(nodep);
-        m_heldps = exits.heldps;
-        join(exits.paths);
+        const auto it = m_exits.find(nodep);
+        Meeting meeting = std::move(it->second);
+        m_exits.erase(it);
+        join(std::move(meeting));
     }
 
     // VISITORS
@@ -323,27 +371,8 @@ class BodyVisitor final : public VNVisitorConst {
         }
         m_targetps.clear();
     }
-    void visit(AstIf* nodep) override {
-        const int value = condition(nodep->condp());
-        const auto pair = m_conditions.emplace(nodep, value);
-        if (pair.first->second != value) pair.first->second = -1;
-        if (value >= 0) {
-            statements(value ? nodep->thensp() : nodep->elsesp());
-            return;
-        }
-        iterateConst(nodep->condp());
-        iterateBranches({nodep->thensp(), nodep->elsesp()});
-    }
-    void visit(AstCase* nodep) override {
-        iterateConst(nodep->exprp());
-        // The choices cover every value of the selector (IEEE 1076-2008 10.9)
-        std::vector<AstNode*> stmtps;
-        for (AstCaseItem* itemp = nodep->itemsp(); itemp;
-             itemp = VN_AS(itemp->nextp(), CaseItem)) {
-            stmtps.push_back(itemp->stmtsp());
-        }
-        if (!stmtps.empty()) iterateBranches(stmtps);
-    }
+    void visit(AstIf* nodep) override { iterateBranches(nodep); }
+    void visit(AstCase* nodep) override { iterateBranches(nodep); }
     void visit(AstLoop* nodep) override {
         VL_RESTORER(m_loopp);
         m_loopp = nodep;
@@ -357,17 +386,17 @@ class BodyVisitor final : public VNVisitorConst {
     void visit(AstLoopTest* nodep) override {
         const int value = condition(nodep->condp());
         if (value < 0) iterateConst(nodep->condp());
-        if (value <= 0) addExit(m_loopp);
+        if (value <= 0) addPath(m_exits.at(m_loopp));
         if (value == 0) m_live = false;
     }
     void visit(AstJumpBlock* nodep) override {
         startExits(nodep);
         statements(nodep->stmtsp());
-        if (m_live) addExit(nodep);
+        if (m_live) addPath(m_exits.at(nodep));
         joinExits(nodep);
     }
     void visit(AstJumpGo* nodep) override {
-        addExit(nodep->blockp());
+        addPath(m_exits.at(nodep->blockp()));
         m_live = false;
     }
     void visit(AstComment*) override {}
@@ -391,10 +420,10 @@ class BodyVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
     }
 
-    //! Value of the condition of a statement in these runs, -1 if it varies
-    int conditionOf(const AstIf* ifp) const {
-        const auto it = m_conditions.find(ifp);
-        return it == m_conditions.end() ? -1 : it->second;
+    //! The branch of a statement that all of these runs take, -1 if it varies
+    int takenOf(const AstNode* nodep) const {
+        const auto it = m_takens.find(nodep);
+        return it == m_takens.end() ? -1 : it->second;
     }
 
 public:
@@ -450,11 +479,9 @@ public:
     void foreachLive(AstNode* nodep, const std::function<void(AstNode*)>& f) const {
         for (; nodep; nodep = nodep->nextp()) {
             if (VN_IS(nodep, NodeStmt) && !m_liveps.count(nodep)) continue;
-            if (AstIf* const ifp = VN_CAST(nodep, If)) {
-                const int value = conditionOf(ifp);
-                if (value < 0) foreachLive(ifp->condp(), f);
-                if (value != 0) foreachLive(ifp->thensp(), f);
-                if (value != 1) foreachLive(ifp->elsesp(), f);
+            const int taken = takenOf(nodep);
+            if (taken >= 0) {
+                foreachLive(branchesOf(nodep)[taken], f);
                 continue;
             }
             if (VN_IS(nodep, VarRef) || isExternalName(nodep)) {
@@ -514,17 +541,15 @@ public:
     void removeDead(AstNode* nodep) const {
         while (nodep) {
             AstNode* nextp = nodep->nextp();
-            AstIf* const ifp = VN_CAST(nodep, If);
-            const int value = ifp ? conditionOf(ifp) : -1;
+            const int taken = takenOf(nodep);
             if (!m_liveps.count(nodep)) {
                 nodep->unlinkFrBack()->deleteTree();
-            } else if (value >= 0) {
-                AstNode* const keptp = value ? ifp->thensp() : ifp->elsesp();
-                if (keptp) {
-                    ifp->addNextHere(keptp->unlinkFrBackWithNext());
+            } else if (taken >= 0) {
+                if (AstNode* const keptp = branchesOf(nodep)[taken]) {
+                    nodep->addNextHere(keptp->unlinkFrBackWithNext());
                     nextp = keptp;
                 }
-                ifp->unlinkFrBack()->deleteTree();
+                nodep->unlinkFrBack()->deleteTree();
             } else {
                 anyBranch(nodep, [&](AstNode* stmtsp) {
                     removeDead(stmtsp);
@@ -539,16 +564,11 @@ private:
     //! Call a function with each list of statements in a statement, as far as it runs, until one
     //! is accepted
     bool anyBranch(AstNode* nodep, const std::function<bool(AstNode*)>& f) const {
-        if (AstIf* const ifp = VN_CAST(nodep, If)) {
-            const int value = conditionOf(ifp);
-            return (value != 0 && f(ifp->thensp())) || (value != 1 && f(ifp->elsesp()));
-        }
-        if (AstCase* const casep = VN_CAST(nodep, Case)) {
-            for (AstCaseItem* itemp = casep->itemsp(); itemp;
-                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
-                if (f(itemp->stmtsp())) return true;
-            }
-            return false;
+        const int taken = takenOf(nodep);
+        const std::vector<AstNode*> stmtps = branchesOf(nodep);
+        if (taken >= 0) return f(stmtps[taken]);
+        for (AstNode* const stmtsp : stmtps) {
+            if (f(stmtsp)) return true;
         }
         if (AstLoop* const loopp = VN_CAST(nodep, Loop)) return f(loopp->stmtsp());
         if (AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) return f(blockp->stmtsp());
