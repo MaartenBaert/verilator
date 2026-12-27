@@ -19,7 +19,7 @@ entity t is
 end entity;
 
 architecture test of t is
-  constant count : natural := 13;
+  constant count : natural := 21;
   type ints is array (0 to 7) of integer;
 
   function add(a, b : integer; c : integer := 7) return integer is
@@ -37,6 +37,7 @@ architecture test of t is
     variable u : unsigned(7 downto 0) := x"5a";
     variable u1, u2 : unsigned(7 downto 0);
     variable s : std_logic;
+    variable j : bit := '0';
 
     impure function nx return natural is
     begin
@@ -62,6 +63,37 @@ architecture test of t is
       return to_unsigned(nx * 3, 8);
     end function;
 
+    impure function nj return bit is
+    begin
+      return to_bit(nt);
+    end function;
+
+    impure function over return bit is
+    begin
+      return nj;
+    end function;
+
+    impure function over return boolean is
+    begin
+      return nb;
+    end function;
+
+    -- It changes what its result selects from
+    impure function nw return natural is
+    begin
+      n := (n * 5 + 3) mod 64;
+      for i in v'range loop
+        v(i) := (v(i) * 3 + n + i) mod 128;
+      end loop;
+      return n;
+    end function;
+
+    impure function message return string is
+    begin
+      n := (n * 5 + 3) mod 64;
+      return "a message";
+    end function;
+
     procedure bump(a : inout integer; q : in integer) is
     begin
       a := a + 2 * q;
@@ -82,7 +114,15 @@ architecture test of t is
         when 9 => bump(v(nx mod 8), nx);
         when 10 => u := resize(nv, 8) - nv;
         when 11 => u := (0 to 1 => nt, 2 to 7 => '1') + nv;
-        when others => v := (nx, n, nx, others => nx);
+        when 12 => v := (nx, n, nx, others => nx);
+        when 13 => j := '0' and nj;
+        when 14 => j := not (('1' and nj) or '0');
+        when 15 => s := '0' and nt;
+        when 16 => b := over or over;
+        when 17 => r := v(v(nw mod 8) mod 8);
+        when 18 => bump(v(nw mod 8), 3);
+        when 19 => assert n > 30 report message severity note;
+        when others => report message severity note;
       end case;
     else
       case form is
@@ -160,7 +200,7 @@ architecture test of t is
           u1(6) := s;
           u2 := nv;
           u := u1 + u2;
-        when others =>
+        when 12 =>
           i1 := nx;
           v(0) := i1;
           v(1) := n;
@@ -168,12 +208,37 @@ architecture test of t is
             i1 := nx;
             v(i) := i1;
           end loop;
+        when 13 =>
+          j := '0';
+        when 14 =>
+          j := nj;
+          j := not j;
+        when 15 =>
+          s := nt;
+          s := '0';
+        when 16 =>
+          b := nb;
+          if not b then
+            b := nb;
+          end if;
+        when 17 =>
+          i1 := nw;
+          r := v(v(i1 mod 8) mod 8);
+        when 18 =>
+          i1 := nw mod 8;
+          bump(v(i1), 3);
+        when 19 =>
+          if n <= 30 then
+            i1 := nx;
+          end if;
+        when others =>
+          i1 := nx;
       end case;
     end if;
     for i in v'range loop
       r := (r * 3 + v(i)) mod 4096;
     end loop;
-    r := (r + to_integer(u)) mod 4096;
+    r := (r + to_integer(u) + bit'pos(j)) mod 4096;
     result := (r * 2 + boolean'pos(b)) * 64 + n;
   end procedure;
 

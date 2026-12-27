@@ -272,12 +272,16 @@ knowing whether it is static, and reports nothing. The operands of an expression
 body run in order, wherever the call is and whichever way it runs: ``orderOf`` decides this, and
 ``m_order`` marks an expression that calls an impure function. Every variable it reads is then
 copied to a temporary where it is read, so that the pending statements have the order of the
-source, and ``lowerShortCircuit`` puts those of a right operand under an ``if``. While a body is
-evaluated, the variables are constants and lowering an operand computes it. So each operand is
-lowered once and in order, and code that lowers one only for its type does so under a
-``TypeProbe``, which undoes its effects in both ways. Selection among several declarations of the same name is by the types of the
-actuals and then by the type the context expects, and only to choose: a candidate is excluded only
-when more than one is visible, so a single candidate is never validated by the filter.
+source, and ``lowerShortCircuit`` puts those of a right operand under an ``if``. ``skipsOperand``
+says which operators have one that may not run, from the types of the operands and the context, and
+one with an effect is refused where these do not tell. While a body is evaluated, the variables are
+constants and lowering an operand computes it. So each operand is lowered once and in order, and
+code that lowers one only for its type does so under a ``TypeProbe``, which undoes its effects in
+both ways. The value of a name is read after its indices have run, which ``findPlace`` does there.
+
+Selection among several declarations of the same name is by the types of the actuals and then by
+the type the context expects, and only to choose: a candidate is excluded only when more than one
+is visible, so a single candidate is never validated by the filter.
 
 **Real elements.** An array or record is a packed vector, so it holds a real element as the 64
 bits of its double. ``packedElementValue`` reads one through ``AstBitsToRealD``, also as a target,

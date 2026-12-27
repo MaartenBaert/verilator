@@ -128,9 +128,12 @@ refused where it is called.
 
 An impure function may change the variables of the process or the subprogram that declares it. It
 runs once per call. The operands of an expression are evaluated from left to right, and the actuals
-in the order of the formals; VHDL leaves both open, and other tools may differ. The right operand of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and
-``boolean`` is only evaluated if it decides the result. A function that changes a signal or a
-shared variable is refused outside a process.
+in the order of the formals; VHDL leaves both open, and other tools may differ. The right operand
+of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and ``boolean`` is only evaluated if it decides
+the result. If it has an effect and the type of the operands is not known, for example because the
+design has an operator of that name too, it is refused. The message and the severity of an assertion
+are only evaluated if it fails. A function that changes a signal or a shared variable is refused
+outside a process.
 
 An entity may instantiate itself, or two entities may instantiate each other, under a generate
 condition that stops the recursion. Each distinct set of generics is one specialized module, and

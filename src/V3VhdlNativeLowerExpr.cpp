@@ -174,8 +174,8 @@ AstNodeExpr* Lowering::unknownName(const Expr& expr) const {
 AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* contextp) {
     if (activeEnv().count(expr.text)) return readKnown(inlineBinding(flp, expr.text, false));
     // An expected enumeration type picks its own literal, even when another visible
-    // enumeration declares the same name (IEEE 1076-2008 12.5)
-    if (contextp && contextp->kind == VType::ENUM) {
+    // enumeration declares the same name (IEEE 1076-2008 12.5). An object hides them all.
+    if (contextp && contextp->kind == VType::ENUM && !isObject(expr.text)) {
         const int position = contextp->indexOf(expr.text);
         if (position >= 0) {
             AstConst* const constp = new AstConst{
@@ -890,13 +890,22 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     VL_RESTORER(m_order);
     if (m_order == Order::UNKNOWN) m_order = orderOf(expr);
     AstNodeExpr* resultp = lowerExprKind(expr, contextp);
-    // What a later call in this expression changes was read before it
-    if (resultp && m_order == Order::FIXED && m_materializeLocals
+    // The value of a name is that after the calls in its indices, and before any later one
+    if (resultp && m_order == Order::FIXED
         && (expr.kind == Expr::NAME || expr.kind == Expr::INDEX || expr.kind == Expr::SLICE
-            || expr.kind == Expr::SELECTED)
-        && resultp->exists(
-            [&](const AstVarRef* refp) { return m_variables.count(refp->varp()); })) {
-        resultp = holdInTemp(expr.flp, "read", resultp);
+            || expr.kind == Expr::SELECTED)) {
+        if (m_materializeLocals) {
+            if (resultp->exists(
+                    [&](const AstVarRef* refp) { return m_variables.count(refp->varp()); })) {
+                resultp = holdInTemp(expr.flp, "read", resultp);
+            }
+        } else if (m_evaluating && callsImpure(expr)) {
+            EvalPlace place;
+            const Expr* const basep = evalBase(expr, place);
+            if (basep && !findPlace(expr, resultp, place)) {
+                VL_DO_CLEAR(resultp->deleteTree(), resultp = nullptr);
+            }
+        }
     }
     // Whatever gave a null array, such as a node over its placeholder bit, its value is one
     if (resultp && isNullDType(resultp->dtypep()) && !VN_IS(resultp, Const)) {
@@ -2528,16 +2537,16 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
 
 //! A logical operator whose right operand has effects or may fail, which happens only if the left
 //! operand does not give the result (IEEE 1076-2008 9.2.2)
-AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr) {
+AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr, const VType& type) {
     FileLine* const flp = expr.flp;
     const bool conjunction = expr.text == "and" || expr.text == "nand";
-    AstNodeExpr* const lhsp = lowerExpr(*expr.a, nullptr);
+    AstNodeExpr* const lhsp = lowerTypedOperand(*expr.a, &type);
     if (!lhsp) return nullptr;
     if (m_evaluating) {
         AstConst* valuep = evalConst(flp, lhsp);
         if (valuep && valuep->num().isTrue() == conjunction) {
             valuep->deleteTree();
-            valuep = evalConst(flp, lowerExpr(*expr.b, nullptr));
+            valuep = evalConst(flp, lowerTypedOperand(*expr.b, &type));
         }
         if (!valuep) return nullptr;
         const bool value = valuep->num().isTrue() != (expr.text[0] == 'n');
@@ -2546,7 +2555,7 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr) {
     }
     AstVarRef* const resultp = VN_AS(holdInTemp(flp, expr.text, lhsp), VarRef);
     AstNodeStmt* const outerPendingp = takePendingStmts();
-    AstNodeExpr* const rhsp = lowerExpr(*expr.b, nullptr);
+    AstNodeExpr* const rhsp = lowerTypedOperand(*expr.b, &type);
     AstNodeStmt* const assignp
         = rhsp ? takePendingFor(newVariableAssign(
                      flp, new AstVarRef{flp, resultp->varp(), VAccess::WRITE}, rhsp))
@@ -2597,10 +2606,21 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     // never takes the character-code path an 8-bit operand context would give it.
     const bool logicalOp
         = op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor" || op == "xnor";
-    if (logicalOp && op != "xor" && op != "xnor" && (m_evaluating || hasEffects(*expr.b))) {
+    if (logicalOp) {
         VType type;
-        if (actualType(expr, type) && (type.typeName == "boolean" || type.kind == VType::BIT)) {
-            return lowerShortCircuit(expr);
+        const Skips skips = skipsOperand(expr, contextp, type);
+        bool value = false;
+        if (skips == Skips::DECIDED && evalCond(expr, value)) {
+            return bitConst(flp, value ? '1' : '0');
+        }
+        if (skips == Skips::DECIDED && (m_evaluating || hasEffects(*expr.b))) {
+            return lowerShortCircuit(expr, type);
+        }
+        if (skips == Skips::UNKNOWN && hasEffects(*expr.b)) {
+            unsupportedError(flp, "operator '" + op
+                                      + "' on operands of an unknown type, of which the right one "
+                                        "has an effect");
+            return nullptr;
         }
     }
     BinaryOperands ops;

@@ -1264,6 +1264,7 @@ class Lowering final {
     }
 
     bool typeOfObject(const TypeSpec& spec, VType& out);
+    bool isObject(const std::string& name) const;
     //! The value of a physical unit used as a name, such as the `ns` of `n * ns`
     bool unitValue(const Expr& expr, int64_t& value) const;
     bool resolveType(const TypeSpec& spec, VType& out);
@@ -1825,7 +1826,10 @@ class Lowering final {
     bool hasEffects(const Expr& part) const {
         return m_order == Order::FIXED && callsImpure(part);
     }
-    AstNodeExpr* lowerShortCircuit(const Expr& expr);
+    //! Whether an operator does without its right operand if the left one gives the result
+    enum class Skips : uint8_t { NEVER, DECIDED, UNKNOWN };
+    Skips skipsOperand(const Expr& expr, const VType* contextp, VType& type) const;
+    AstNodeExpr* lowerShortCircuit(const Expr& expr, const VType& type);
     //! Lexicographic ordering of two VHDL arrays; consumes the operands
     AstNodeExpr* lowerArrayRelation(FileLine* flp, const std::string& cmpOp, const VType& lt,
                                     const VType& rt, AstNodeExpr*& lp, AstNodeExpr*& rp,
@@ -1862,8 +1866,8 @@ class Lowering final {
         return casep;
     }
     void lowerWaitProcess(const Process& process);
-    //! Trigger of a wait for any change of a signal. That of a bit is either edge, which a constant
-    //! does not have, while ET_CHANGED of a constant fires at the start.
+    //! Trigger of a wait for any change of a signal. That of a bit is either edge, which a
+    //! constant does not have, while ET_CHANGED of a constant fires at the start.
     static AstSenItem* newChangeItem(FileLine* flp, AstNodeExpr* signalp) {
         return new AstSenItem{
             flp, signalp->width() == 1 ? VEdgeType::ET_BOTHEDGE : VEdgeType::ET_CHANGED, signalp};
@@ -2406,6 +2410,7 @@ class Lowering final {
     void hideFormals(const SubprogramDecl& subp);
     void captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env);
     AstNodeExpr* inlineBinding(FileLine* flp, const std::string& name, bool write) const;
+    static bool takeFormalType(const VType& formalType, bool named, VType& type);
     bool evalFormalDecls(const SubprogramDecl& sub, const std::set<std::string>& given,
                          const ScopeSave& base, InlineEnv& env,
                          std::map<const FormalDecl*, VType>& types, InlineEnv& defaults);
@@ -2450,11 +2455,14 @@ class Lowering final {
     bool evalTest(const Expr& cond, bool& value);
     bool evalFormal(const Expr& actual, InlineBinding& binding, PortMode mode, EvalPlace&& place,
                     EvalBacks& backs);
+    const Expr* evalBase(const Expr& name, EvalPlace& place) const;
+    bool findPlace(const Expr& name, AstNodeExpr*& readp, EvalPlace& place);
     AstNodeExpr* evalPlace(const Expr& target, EvalPlace& place);
     void evalStore(const EvalPlace& place, AstConst* valuep);
     bool evalAssign(const Stmt& stmt);
     bool evalProcedure(const Stmt& stmt, int depth);
     bool evalReport(const Stmt& stmt);
+    bool evalUnseen(const Expr& expr);
     EvalEnd evalReturn(const Stmt& stmt);
     EvalEnd evalCase(const Stmt& stmt, int depth);
     EvalEnd evalLoop(const Stmt& stmt, int depth);

@@ -2833,8 +2833,7 @@ AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue) {
             signalp->deleteTree();
             continue;
         }
-        itemsp = AstNode::addNextNull(
-            itemsp, newChangeItem(waitValue.flp, signalp));
+        itemsp = AstNode::addNextNull(itemsp, newChangeItem(waitValue.flp, signalp));
     }
     return itemsp;
 }
@@ -2953,9 +2952,7 @@ void Lowering::addWaitSignals(const Expr& expr, std::vector<AstNodeExpr*>& signa
 AstSenItem* Lowering::makeSensitivityItem(const Expr& name) {
     std::vector<AstNodeExpr*> signalps;
     addWaitSignals(name, signalps);
-    if (signalps.size() == 1) {
-        return newChangeItem(name.flp, signalps[0]);
-    }
+    if (signalps.size() == 1) { return newChangeItem(name.flp, signalps[0]); }
     for (AstNodeExpr* const signalp : signalps) signalp->deleteTree();
     name.flp->v3error("VHDL: a wait on a name that is not a static signal name"
                       " (IEEE 1076-2008 10.2).");
@@ -3774,6 +3771,8 @@ AstDisplay* Lowering::reportDisplay(FileLine* flp, VDisplayType type, const Expr
     // falls back to the default text, and the statement still executes (IEEE 1076-2008 10.4)
     if (isReportConcat(*messagep)) {
         unsupportedError(failp ? failp : flp, "run-time text in a report message");
+    } else if (callsImpure(*messagep)) {  // What it does still happens
+        if (AstNodeExpr* const valuep = lowerExpr(*messagep, nullptr)) valuep->deleteTree();
     }
     return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'};
 }

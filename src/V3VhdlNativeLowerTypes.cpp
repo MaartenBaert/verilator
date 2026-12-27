@@ -187,13 +187,18 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     return unitValue(expr, value);
 }
 
+//! Whether a name denotes an object outside the bodies that are being lowered
+bool Lowering::isObject(const std::string& name) const {
+    return m_scope.count(name) || m_aliases.count(name) || m_consts.count(name)
+           || m_preConsts.count(name) || m_constValues.count(name) || m_constTypes.count(name)
+           || m_realConsts.count(name);
+}
+
 //! Only for a name nothing declares, which a unit is visible behind (IEEE 1076-2008 5.2.4.1)
 bool Lowering::unitValue(const Expr& expr, int64_t& value) const {
     const std::string& name = expr.text;
-    if (activeEnv().count(name) || m_scope.count(name) || m_subprograms.count(name)
-        || m_aliases.count(name) || m_types.count(name) || m_consts.count(name)
-        || m_preConsts.count(name) || m_constValues.count(name) || m_constTypes.count(name)
-        || m_realConsts.count(name) || m_enumConsts.count(name)) {
+    if (activeEnv().count(name) || isObject(name) || m_subprograms.count(name)
+        || m_types.count(name) || m_enumConsts.count(name)) {
         return false;
     }
     int64_t factor = 0;
@@ -1462,20 +1467,13 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         if (op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor") {
             bool lhs = false;
             bool rhs = false;
-            if (!evalCond(*expr.a, lhs) || !evalCond(*expr.b, rhs)
-                || !isPredefinedOperation(expr)) {
-                return false;
-            }
-            if (op == "and")
-                value = lhs && rhs;
-            else if (op == "or")
-                value = lhs || rhs;
-            else if (op == "xor")
-                value = lhs != rhs;
-            else if (op == "nand")
-                value = !(lhs && rhs);
-            else
-                value = !(lhs || rhs);
+            if (!evalCond(*expr.a, lhs) || !isPredefinedOperation(expr)) return false;
+            // The right operand may fail where the left one gives the result
+            const bool conjunction = op == "and" || op == "nand";
+            const bool decides = op != "xor" && lhs != conjunction;
+            if (!decides && !evalCond(*expr.b, rhs)) return false;
+            value = decides ? lhs : op == "xor" ? lhs != rhs : rhs;
+            if (op[0] == 'n') value = !value;
             return true;
         }
         if (op != "=" && op != "/=" && op != "<" && op != "<=" && op != ">" && op != ">=") {
