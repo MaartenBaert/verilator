@@ -2186,6 +2186,10 @@ bool Lowering::takeFormalType(const VType& formalType, bool named, VType& type) 
     // (IEEE 1076-2008 5.3.2.2); an unconstrained one takes the actual's
     if (!type.isVector() || formalType.length() != type.length()) return false;
     type.takeBounds(formalType);
+    if (type.elemp && formalType.elemp && formalType.elemp->isConstrained()
+        && formalType.elemWidth == type.elemWidth) {
+        type.elemp = formalType.elemp;  // Which may be an array with bounds of its own
+    }
     return true;
 }
 
