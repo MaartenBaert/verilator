@@ -212,6 +212,7 @@ set(HEADERS
     V3VhdlLink.h
     V3VhdlNative.h
     V3VhdlNativeAst.h
+    V3VhdlNativeBind.h
     V3VhdlNativeLower.h
     V3VhdlNativeLowerImpl.h
     V3VhdlNativeStd.h
@@ -410,8 +411,10 @@ set(COMMON_SOURCES
     V3VariableOrder.cpp
     V3VhdlLink.cpp
     V3VhdlNative.cpp
+    V3VhdlNativeBind.cpp
     V3VhdlNativeLexer.cpp
     V3VhdlNativeLower.cpp
+    V3VhdlNativeLowerCompare.cpp
     V3VhdlNativeLowerElab.cpp
     V3VhdlNativeLowerExpr.cpp
     V3VhdlNativeLowerFixed.cpp

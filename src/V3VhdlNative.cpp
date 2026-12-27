@@ -467,6 +467,7 @@ void prepareModules(EmitContext& ctx) {
     // A physical literal names its unit but not its type, and a generic default lowers
     // before the declarations around it, so the unit names are read from the library first
     vhdlnative::collectPhysicalUnits(ctx.library, ctx.design);
+    ctx.design.declarations = ctx.library.declarations;
     ctx.design.externalConstants = ctx.library.externalConstants;
     ctx.design.readAttributes = ctx.library.readAttributes;
     ctx.design.timedUpdates = ctx.library.timedUpdates;
@@ -2087,6 +2088,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     if (V3Error::errorCount() != errorsBefore) return;
     RuleChecker{}.check(ctx.library);
     if (V3Error::errorCount() != errorsBefore) return;
+    vhdlnative::bindDesign(ctx.library);
     expandContexts(ctx.library);
 
     ctx.topConfigp = findTopConfiguration(ctx.library);
@@ -2110,6 +2112,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
             if (varp && ctx.design.forcedExternals.count(varp->name())) varp->isContinuously(true);
         }
     }
+    vhdlnative::reportComparison(ctx.library);
     vhdlnative::packRealTargets(rootp, ctx.design);
     vhdlnative::checkDrivers(rootp, ctx.design);
     vhdlnative::checkDrivingValues(rootp, ctx.design);

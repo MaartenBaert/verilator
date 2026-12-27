@@ -2447,6 +2447,7 @@ void Parser::parseTypeDeclInto(std::vector<TypeDecl>& types) {
                 TypeDecl::Unit unit;
                 Token unitTok;
                 if (!takeId(unitTok)) return;
+                unit.flp = unitTok.flp;
                 unit.name = unitTok.text;
                 unit.spelling = unitTok.spelling;
                 if (acceptSym("=")) {
@@ -3235,6 +3236,7 @@ StmtP Parser::selectedAsCase(FileLine* flp, ExprP selector, const Expr& target, 
                              DelayClause& delays) {
     auto stmt = std::make_unique<Stmt>(Stmt::CASE);
     stmt->flp = flp;
+    stmt->alternatives = true;
     stmt->selector = std::move(selector);
     for (std::size_t i = 0; i < arms.size(); ++i) {
         auto& arm = arms[i];
@@ -4219,6 +4221,7 @@ StmtP Parser::parseConditionalTail(Stmt& stmt) {
     if (!isId("when")) return nullptr;
     auto conditionalp = std::make_unique<Stmt>(Stmt::IF);
     conditionalp->flp = stmt.flp;
+    conditionalp->alternatives = true;
     const auto addBranch = [&](ExprP condp) {
         auto assignp = std::make_unique<Stmt>(stmt.kind);
         assignp->flp = stmt.flp;
@@ -4563,6 +4566,7 @@ StmtP Parser::matchingCaseToIf(Stmt& caseStmt) {
     auto stmt = std::make_unique<Stmt>(Stmt::IF);
     stmt->flp = caseStmt.flp;
     caseStmt.selector->shared = true;
+    stmt->alternatives = caseStmt.alternatives;
     for (auto& item : caseStmt.caseItems) {
         ExprP cond;
         for (ExprP& choice : item.first) {

@@ -237,6 +237,9 @@ enum class PortMode : uint8_t { IN, OUT, INOUT };
 
 struct Expr;
 struct TypeSpec;
+struct Declaration;  // V3VhdlNativeBind.h, as the next two
+struct TypeDef;
+class Declarations;
 using ExprP = std::unique_ptr<Expr>;
 
 struct Expr final {
@@ -289,11 +292,29 @@ struct Expr final {
     std::vector<const Expr*> borrowedArgs;
     std::shared_ptr<const TypeSpec> typeSpec;  // EXTERNAL: the subtype; shared by copies
     bool predefined = false;  // UNARY/BINARY: the predefined operator, not a user's
-    bool implied = false;  // UNARY/BINARY: the parser made it for a choice; always the predefined one
+    bool implied = false;  // UNARY/BINARY: made for a choice, which has the predefined operator
     // The names before the type mark of a QUAL, before an operator called as a function, and those
     // of the whole mark in a SLICE `v(mark range 3 downto 0)`
     std::vector<std::string> prefix;
     SourcePlace place;
+    // What the binder found
+    enum Role : uint8_t {
+        ROLE_NONE,
+        ROLE_VALUE,  // An object, a literal, a predefined operation or attribute
+        ROLE_TYPE,  // A type, or a range
+        ROLE_FIELD,  // A record element, or the object of an access value
+        ROLE_CALL,
+        ROLE_CONVERSION,
+        ROLE_QUALIFIED,
+        ROLE_INDEX,
+        ROLE_SLICE,
+        ROLE_CALL_INDEX,  // An element or a slice of the result of a call without actuals
+        ROLE_CALL_SLICE,
+        ROLE_PART  // Several elements of the array aggregate around it
+    } role = ROLE_NONE;
+    const Declaration* declp = nullptr;  // The object, literal, subprogram or type
+    const TypeDef* basep = nullptr;  // The base type of the value
+    const Declaration* conditionp = nullptr;  // The operator `??` that makes it a condition
     //! Names this expression in tables. Its address does not, as an expression that is made
     //! later can have the same one.
     uint64_t serial = nextSerial();
@@ -340,6 +361,10 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->implied = expr.implied;
     out->prefix = expr.prefix;
     out->place = expr.place;
+    out->role = expr.role;
+    out->declp = expr.declp;
+    out->basep = expr.basep;
+    out->conditionp = expr.conditionp;
     out->a = expr.a ? cloneExpr(*expr.a) : ExprP{};
     out->b = expr.b ? cloneExpr(*expr.b) : ExprP{};
     out->c = expr.c ? cloneExpr(*expr.c) : ExprP{};
@@ -428,6 +453,8 @@ struct Stmt final {
     ExprP b, c;  // FOR: range bounds b..c, in written order
     std::vector<StmtP> body;  // Loop body statements
 
+    bool alternatives = false;  // IF, CASE: one assignment to a target, with several values
+
     explicit Stmt(Kind kind_)
         : kind{kind_} {}
     std::string label;  // Folded, empty when unlabeled
@@ -443,6 +470,7 @@ struct TypeSpec final {
     std::vector<std::string> prefix, resolutionPrefix;
     std::vector<std::string> rangeMark;  // The mark in `mark range left to right`
     SourcePlace place;
+    const TypeDef* basep = nullptr;  // What the binder found
     std::string objectName;  // A `name'subtype` indication: the mark above is an object
     bool elementMark = false;  // The indication is `name'element`: an array's element type
     // The whole prefix of a `'subtype`/`'element` when it is more than the object's name
@@ -554,6 +582,7 @@ struct TypeDecl final {
     // PHYSICAL: one `unit_name [= <numeric> <unit_name>]` line; the value names an earlier
     // unit of the same type, or a predefined unit of `time'
     struct Unit final {
+        FileLine* flp = nullptr;  // Source location
         std::string name;  // Folded
         std::string spelling;  // As written
         ExprP value;  // Scale: a physical literal in an earlier unit; null for the base unit
@@ -619,6 +648,7 @@ struct SubprogramDecl final {
     mutable Behaviour behaviour = UNKNOWN;
     std::vector<Decl> files;  // As in LocalDecls
     DeclPlace place;  // That of its specification
+    const Declaration* declp = nullptr;  // What the binder made of it, one for a body too
 
     explicit SubprogramDecl(Kind kind_)
         : kind{kind_} {}
@@ -935,10 +965,16 @@ struct DesignLibrary final {
     // Something other than a process that waits changes a signal after a time: a delayed
     // assignment, a timeout, or an attribute like 'delayed(5 ns)
     bool timedUpdates = false;
+    std::shared_ptr<Declarations> declarations;  // What the names denote, once they are bound
 };
 
 //! Parse one design file and append its design units to the library
 void parseFile(const V3VhdlNativeFile& file, DesignLibrary& library) VL_MT_DISABLED;
+
+//! Give every name, operator, literal and call of the design its declaration and base type
+void bindDesign(DesignLibrary& library) VL_MT_DISABLED;
+//! Say how often the lowering was compared with it, with --debugi-V3VhdlNativeBind 1
+void reportComparison(const DesignLibrary& library) VL_MT_DISABLED;
 
 }  // namespace vhdlnative
 

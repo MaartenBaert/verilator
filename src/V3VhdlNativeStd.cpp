@@ -53,7 +53,7 @@ const StdPackageTable* StdPackageTable::findPackage(const std::string& package) 
 
 //! The words of an entry. A character literal may be a blank or a bar.
 class EntryReader final {
-    const char* m_cp;
+    const char* m_cp;  // The rest of the entry
 
 public:
     explicit EntryReader(const char* textp)
@@ -202,8 +202,7 @@ void Region::declareStandard(const std::string& entry) {
                 if (defp->kind == TypeDef::ENUM) {
                     defp->literals.push_back(word);
                 } else if (defp->kind == TypeDef::RECORD) {
-                    defp->fields.emplace_back(word.substr(0, colon),
-                                              standardTypep(word.substr(colon + 1)));
+                    defp->addField(word.substr(0, colon), standardTypep(word.substr(colon + 1)));
                 } else if (defp->kind == TypeDef::ARRAY && defp->indexes.empty()) {
                     defp->indexes.push_back(standardTypep(word));
                 } else if (defp->kind != TypeDef::PHYSICAL) {

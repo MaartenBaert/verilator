@@ -221,6 +221,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
             call.spelling = expr.spelling;
             call.serial = expr.serial;  // Under which the type of the result is noted
             call.source = expr.source;
+            bindLike(call, expr);
             return lowerFunctionCall(call, contextp);
         }
         // A control character such as NUL is a literal of the character type, which a
@@ -251,6 +252,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
         }
         return unknownName(expr);
     }
+    compareName(expr, it->second.varp);
     return readKnown(new AstVarRef{flp, it->second.varp, VAccess::READ});
 }
 
@@ -525,6 +527,11 @@ ExprP Lowering::indexOfNoFormalCall(const Expr& expr) const {
     indexed->a->text = expr.a->text;
     indexed->a->spelling = expr.a->spelling;
     indexed->a->source = expr.a->source;
+    bindLike(*indexed, expr);
+    bindLike(*indexed->a, *expr.a);
+    if (expr.role == Expr::ROLE_CALL_INDEX) indexed->role = Expr::ROLE_INDEX;
+    if (expr.role == Expr::ROLE_CALL_SLICE) indexed->role = Expr::ROLE_SLICE;
+    indexed->declp = nullptr;
     for (const ExprP& argp : expr.args) indexed->args.push_back(argp ? cloneExpr(*argp) : ExprP{});
     return indexed;
 }
@@ -937,6 +944,7 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
         resultp = nullp;
         m_exprTypes[expr.serial] = LoweredType{resultp, type};
     }
+    compareExpr(expr, resultp);
     if (resultp && expr.shared && hasToRun(expr)) return shareValue(expr, resultp);
     // Without a value the caller drops its statement, which must not go unnoticed
     if (!resultp && !Speculation::errorCount()) {
@@ -3707,6 +3715,7 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             return unknownName(expr);
         }
         AstVar* const varp = it->second.varp;
+        compareName(expr, varp);
         if (write && it->second.constant) {
             flp->v3error("VHDL: cannot assign to constant '" + expr.spelling + "'.");
             return nullptr;
@@ -5526,6 +5535,8 @@ AstNodeExpr* Lowering::lowerPackageMember(const Expr& expr, const std::string& p
         call.text = expr.text;
         call.spelling = expr.spelling;
         call.a = cloneExpr(expr);
+        call.serial = expr.serial;
+        bindLike(call, expr);
         return lowerFunctionCall(call, nullptr);
     }
     if (info.aliases.count(expr.text)) {

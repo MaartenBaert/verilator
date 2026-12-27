@@ -68,11 +68,22 @@ struct TypeDef final {
     Region* regionp = nullptr;  // Where it is declared
     std::vector<const TypeDef*> indexes;  // ARRAY
     const TypeDef* elementp = nullptr;  // ARRAY: element, ACCESS, FILE: what it designates
-    std::vector<std::pair<std::string, const TypeDef*>> fields;  // RECORD
+    std::vector<std::pair<std::string, const TypeDef*>> fields;  // RECORD, see addField()
+    std::unordered_map<std::string, std::size_t> fieldIndexes;  // The place of each by its name
     std::vector<std::string> literals;  // ENUM: names as declared, `'c'` for a character
 
     explicit TypeDef(Kind kind_)
         : kind{kind_} {}
+    //! Add a record element. Whether its name is new.
+    bool addField(const std::string& fieldName, const TypeDef* const typep) {
+        fields.emplace_back(fieldName, typep);
+        return fieldIndexes.emplace(fieldName, fields.size() - 1).second;
+    }
+    //! The place of a record element, or the number of them if there is none of this name
+    std::size_t fieldIndex(const std::string& fieldName) const {
+        const auto it = fieldIndexes.find(fieldName);
+        return it == fieldIndexes.end() ? fields.size() : it->second;
+    }
     bool isVector() const { return kind == ARRAY && indexes.size() == 1; }
     bool isComposite() const { return kind == ARRAY || kind == RECORD; }
     bool isInteger() const { return kind == INTEGER || kind == UNIVERSAL_INTEGER; }
@@ -147,9 +158,9 @@ using DeclarationList = std::vector<const Declaration*>;
 
 //! Owns the declarations, types and regions of a design
 class Declarations final {
-    std::deque<TypeDef> m_types;
-    std::deque<Declaration> m_decls;
-    std::deque<std::unique_ptr<Region>> m_regions;
+    std::deque<TypeDef> m_types;  // Those of all regions
+    std::deque<Declaration> m_decls;  // Those of all regions
+    std::deque<std::unique_ptr<Region>> m_regions;  // All, in the order of their creation
     std::map<std::string, Region*> m_standard;  // Regions of the standard packages
 
 public:
@@ -181,7 +192,7 @@ public:
 //! A declarative region: the declarations of each name, those of a standard package as they are
 //! asked for, and the operations that its types have implicitly
 class Region final {
-    Declarations& m_all;
+    Declarations& m_all;  // Owns this region
     const StdPackageTable* m_tablep = nullptr;  // A standard package, declared as it is used
     std::unordered_map<std::string, DeclarationList> m_decls;
     // The types it declares, and for each name the number of them whose operations are declared

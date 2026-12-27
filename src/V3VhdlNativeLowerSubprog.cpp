@@ -2111,6 +2111,7 @@ AstNodeExpr* Lowering::lowerUserOperator(const Expr& expr, const VType* contextp
     call.source = expr.source;
     call.args.push_back(cloneExpr(*expr.a));
     if (expr.b) call.args.push_back(cloneExpr(*expr.b));
+    call.serial = expr.serial;
     return lowerFunctionCall(call, contextp, matches.front());
 }
 
@@ -2872,6 +2873,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     const SubprogramRef* refp = forcedp;
     if (!refp && !resolveCall(call, true, &refp, contextp)) return nullptr;  // Reported why
     const SubprogramDecl& subp = *refp->declp;
+    if (comparing()) m_comparedCalls[call.serial] = &subp;
     checkReturns(*refp);
     InlineEnv env;
     // The captured environment supplies enclosing names; formals bind on top of them
@@ -3526,6 +3528,7 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr) {
         }
         return nullptr;  // resolveCall reported the reason for a known subprogram
     }
+    compareCall(callExpr, subp);
     VL_RESTORER(m_order);
     m_order = orderOf(callExpr) == Order::FIXED ? Order::FIXED : m_order;
     InlineEnv env;

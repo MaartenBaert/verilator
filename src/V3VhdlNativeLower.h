@@ -97,6 +97,7 @@ void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
 //! Design context shared by every lowering of one run. Entities whose generics lack
 //! a default get a module per generic binding; the specializations are cached by key.
 struct Design final {
+    std::shared_ptr<const Declarations> declarations;  // Of the binder, to compare with
     std::unordered_map<std::string, const EntityUnit*> entities;  // Folded entity name -> entity
     // Folded entity name -> default architecture
     std::unordered_map<std::string, const Architecture*> archs;

@@ -2471,6 +2471,18 @@ class Lowering final {
     }
     mutable bool m_universalOperands = false;  // An operand of such a relation is folded
     bool userOperatorType(const Expr& expr, VType& out, bool& decided) const;
+    // Compare with what the binder found (V3VhdlNativeLowerCompare.cpp)
+    std::unordered_map<uint64_t, const SubprogramDecl*> m_comparedCalls;  // By Expr::serial
+    const Declarations* comparing() const;
+    void compareName(const Expr& expr, const AstVar* varp) const;
+    void compareCall(const Expr& expr, const SubprogramDecl* subp) const;
+    void compareExpr(const Expr& expr, AstNodeExpr* resultp) const;
+    //! Give an expression that stands for another one its binding
+    static void bindLike(Expr& expr, const Expr& other) {
+        expr.role = other.role;
+        expr.declp = other.declp;
+        expr.basep = other.basep;
+    }
     AstNodeExpr* lowerUserOperator(const Expr& expr, const VType* contextp, bool& found);
     //! Bind a name of the callee, over an enclosing name of the same spelling it hides
     static void bindName(InlineEnv& env, const std::string& name, InlineBinding&& binding);
