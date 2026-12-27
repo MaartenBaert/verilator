@@ -1580,7 +1580,7 @@ bool Lowering::namesObject(const Expr& expr) const {
         if (m_readsKnown && evalIntName(expr, value)) return false;
         const InlineEnv& bindings = activeEnv();
         const auto it = bindings.find(expr.text);
-        return it != bindings.end() ? !VN_IS(it->second.exprp, Const) : m_scope.count(expr.text);
+        return it != bindings.end() ? !VN_IS(it->second.nodep(), Const) : m_scope.count(expr.text);
     }
     const auto names = [&](const ExprP& exprp) { return exprp && namesObject(*exprp); };
     return names(expr.a) || names(expr.b) || names(expr.c)
@@ -1710,9 +1710,9 @@ AstNodeStmt* Lowering::lowerStmt(const Stmt& stmt) {
         // A bare wait reached at run time suspends the process for good (IEEE
         // 1076-2008 10.2); any other wait inside a body has no model here
         if (stmt.waitForever && m_suspendFlagp) {
-            AstNodeStmt* const stopp = new AstAssign{
-                stmt.flp, new AstVarRef{stmt.flp, m_suspendFlagp, VAccess::WRITE},
-                bitConst(stmt.flp, '1')};
+            AstNodeStmt* const stopp
+                = new AstAssign{stmt.flp, new AstVarRef{stmt.flp, m_suspendFlagp, VAccess::WRITE},
+                                bitConst(stmt.flp, '1')};
             return AstNode::addNextNull(stopp, endRun(stmt.flp));
         }
         if (m_seqWait) return lowerSequentialWait(stmt);
@@ -2014,10 +2014,7 @@ AstNodeStmt* Lowering::lowerNoted(const Stmt& stmt, AstNodeStmt*& pendingp) {
 AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size_t begin,
                                       std::size_t end) {
     const KnownScope scope{*this};
-    // A statement list is a sink, so a local array of an inlined function becomes a
-    // variable here rather than a rebuilt expression
-    const bool savedMaterialize = m_materializeLocals;
-    m_materializeLocals = true;
+    const StatementSink sink{*this};
     // Statements the enclosing statement's condition produced run before that statement,
     // not inside this list
     AstNodeStmt* const outerPendingp = takePendingStmts();
@@ -2040,7 +2037,6 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
         if (stmt.kind == Stmt::WAIT && !m_seqWait) break;
     }
     if (endp) headp = closeBlock(endp, headp);
-    m_materializeLocals = savedMaterialize;
     if (AstNodeStmt* const leftp = takePendingStmts()) {
         headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(leftp, headp) : leftp;
     }
@@ -2127,7 +2123,8 @@ void Lowering::nestBranches(const AstJumpBlock* blockp, AstNode* stmtsp, int dep
         } else if (AstJumpBlock* const innerp = VN_CAST(nodep, JumpBlock)) {
             nestBranches(blockp, innerp->stmtsp(), depth);
         } else if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
-            if (gop->blockp() == blockp) VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+            if (gop->blockp() == blockp)
+                VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
         }
         return;
     }
@@ -2295,8 +2292,12 @@ void Lowering::lowerWaitActivation(const WaitProcessLowering& ctx) {
         emitActivation(activation);
         return;
     }
-    AstNodeExpr* condp = lowerCond(*ctx.waitp->value);
-    AstNodeStmt* const pendingp = takePendingStmts();  // Temporaries of the condition
+    AstNodeExpr* condp = nullptr;
+    {
+        const StatementSink sink{*this};
+        condp = lowerCond(*ctx.waitp->value);
+    }
+    AstNodeStmt* const pendingp = takePendingStmts();  // What it calls, and temporaries
     if (condp && activation.signalps.empty() && activation.tests.empty()) {
         unsupportedError(flp, "wait statement without a sensitivity item");
         VL_DO_CLEAR(condp->deleteTree(), condp = nullptr);
@@ -2965,7 +2966,7 @@ AstVar* Lowering::visibleVar(const std::string& name) const {
     const InlineEnv& env = activeEnv();
     const auto bindingIt = env.find(name);
     if (bindingIt != env.end()) {
-        const AstVarRef* const refp = VN_CAST(bindingIt->second.exprp, VarRef);
+        const AstVarRef* const refp = VN_CAST(bindingIt->second.nodep(), VarRef);
         return refp ? refp->varp() : nullptr;
     }
     const auto it = m_scope.find(name);
@@ -3114,57 +3115,63 @@ bool Lowering::suspendsAtRunTime(const Stmt& stmt) const {
     return !needsStatic(stmt.body, names, false, seen);
 }
 
+//! The range of a for loop, without bounds if it is only known at run time. False after an error.
+bool Lowering::loopRange(const Stmt& stmt, VType& range) {
+    FileLine* const flp = stmt.flp;
+    if (stmt.c) {
+        if (!rangeConforms(*stmt.b, *stmt.c)) return false;
+        int64_t left = 0;
+        int64_t right = 0;
+        if (loopBounds(stmt.b, stmt.c, left, right)
+            || staticIndexesFold(stmt.b, stmt.c, left, right)) {
+            range.setBounds(left, right, stmt.rangeAscending);
+        } else if (!relativeRange(*stmt.b, *stmt.c, stmt.rangeAscending, range)) {
+            range.setLength(0, stmt.rangeAscending);
+        }
+        return true;
+    }
+    // `for i in subtype loop`: a discrete subtype is its own range
+    if (stmt.b && discreteTypeRange(*stmt.b, range)) return true;
+    // `for i in name'range loop`: the bounds come from the prefix's type
+    if (!stmt.b || stmt.b->kind != Expr::ATTR
+        || (stmt.b->text != "range" && stmt.b->text != "reverse_range") || !stmt.b->a) {
+        unsupportedError(flp, "loop range without 'to' or 'downto'");
+        return false;
+    }
+    VType prefix;
+    if (const VType* const typep = typeOfName(*stmt.b->a)) {
+        prefix = *typep;
+    } else if (!typeOfDesignator(*stmt.b->a, prefix)) {
+        unsupportedError(flp, "loop range of an unresolved name");
+        return false;
+    }
+    const VType* const levelp = indexRangeLevel(*stmt.b, prefix);
+    if (!levelp) {
+        unsupportedError(flp, "loop range of an unknown index");
+        return false;
+    }
+    range.takeBounds(*levelp);
+    if (stmt.b->text == "reverse_range") range.reverseBounds();
+    if (range.hasBounds()) return true;
+    unsupportedError(flp, "loop range of a value whose bounds are not static");
+    return false;
+}
+
 AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     VType range;
-    int64_t left = 0;
-    int64_t right = 0;
-    if (!stmt.c) {
-        // `for i in subtype loop`: a discrete subtype is its own range
-        if (stmt.b && discreteTypeRange(*stmt.b, range)) {
-            // The bounds of the type mark
-        } else {
-            // `for i in name'range loop`: the bounds come from the prefix's type
-            if (!stmt.b || stmt.b->kind != Expr::ATTR
-                || (stmt.b->text != "range" && stmt.b->text != "reverse_range") || !stmt.b->a
-                || (stmt.b->a->kind != Expr::NAME && stmt.b->a->kind != Expr::SELECTED
-                    && stmt.b->a->kind != Expr::INDEX)) {
-                unsupportedError(flp, "loop range without 'to' or 'downto'");
-                return nullptr;
-            }
-            VType designatorType;
-            const VType* typep = typeOfName(*stmt.b->a);
-            if (!typep && typeOfDesignator(*stmt.b->a, designatorType)) typep = &designatorType;
-            if (!typep) {
-                unsupportedError(flp, "loop range of an unresolved name");
-                return nullptr;
-            }
-            const VType* const levelp = indexRangeLevel(*stmt.b, *typep);
-            if (!levelp) {
-                unsupportedError(flp, "loop range of an unknown index");
-                return nullptr;
-            }
-            range.takeBounds(*levelp);
-            if (stmt.b->text == "reverse_range") range.reverseBounds();
-            if (!range.hasBounds()) {
-                unsupportedError(flp, "loop range of a value whose bounds are not static");
-                return nullptr;
-            }
-        }
-    } else if (!rangeConforms(*stmt.b, *stmt.c)) {
-        return nullptr;
-    } else if (loopBounds(stmt.b, stmt.c, left, right)) {
-        range.setBounds(left, right, stmt.rangeAscending);
-    } else if (!relativeRange(*stmt.b, *stmt.c, stmt.rangeAscending, range)) {
+    if (!loopRange(stmt, range)) return nullptr;
+    if (!range.hasBounds()) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
         // signal: run the loop at run time instead of unrolling it
         VType intT = intType(flp);
         intT.universal = true;  // The bounds may have another integer type
-        AstNodeExpr* const initp
-            = staticInt(stmt.b, left) ? makeIntConst(flp, left) : lowerExpr(*stmt.b, &intT);
-        AstNodeExpr* const boundp
-            = staticInt(stmt.c, right) ? makeIntConst(flp, right) : lowerExpr(*stmt.c, &intT);
-        return lowerForRuntime(stmt, stmt.rangeAscending, initp, boundp);
+        const auto boundOf = [&](const ExprP& boundp) {
+            int64_t value = 0;
+            return staticInt(boundp, value) ? makeIntConst(flp, value) : lowerExpr(*boundp, &intT);
+        };
+        AstNodeExpr* const initp = boundOf(stmt.b);
+        return lowerForRuntime(stmt, stmt.rangeAscending, initp, boundOf(stmt.c));
     }
     if (!range.rangeLength()) return nullptr;  // The loop body never runs
     const bool wide = range.rangeLength() > MAX_FOLD_ITERATIONS + 1;
@@ -3308,7 +3315,7 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, stepp});
     if (testLast) loopp->addStmtsp(loopTestp);
     restoreScope(savedScope);
-    if (hidden.exprp) activeEnv()[stmt.loopVar] = hidden;
+    if (hidden.nodep()) activeEnv()[stmt.loopVar] = hidden;
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
         new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initp},
         closeBlock(frame.exitp, loopp));

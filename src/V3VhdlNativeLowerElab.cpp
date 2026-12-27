@@ -1312,14 +1312,12 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
 //! 14.4.2.5): the declarations before it are initialized by then, and no process has run.
 //! `prefix` keeps the variables of two regions apart; the architecture's have none.
 void Lowering::emitModuleConstant(const Decl& decl, const std::string& prefix) {
-    // The initializer's body is a statement list, so an inlined function can run a loop at
-    // run time; a failure leaves statements behind, so they are dropped
-    // A value that reads no object folds as before, so only a run-time one gets the sink
-    const bool savedMaterialize = m_materializeLocals;
-    if (decl.init && readsObject(*decl.init)) m_materializeLocals = true;
+    // A call that elaboration cannot evaluate runs as statements before the first process. What a
+    // static one reports is not shown.
+    VL_RESTORER(m_materializeLocals);
+    m_materializeLocals = true;
     std::vector<RuntimeConst> runtimeConsts;
     emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, false, &runtimeConsts);
-    m_materializeLocals = savedMaterialize;
     for (RuntimeConst& rc : runtimeConsts) {
         for (size_t i = 0; i < rc.names.size(); ++i) {
             const auto& name = rc.names[i];
@@ -1335,7 +1333,7 @@ void Lowering::emitModuleConstant(const Decl& decl, const std::string& prefix) {
             AstVar* const varp = new AstVar{rc.flp, VVarType::VAR, varName, rc.type.dtp};
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
-            m_scope[name.first] = VarInfo{varp, rc.type, true};
+            m_scope[name.first] = VarInfo{varp, rc.type, true, decl.init.get()};
             AstNodeExpr* const lhsp = new AstVarRef{rc.flp, varp, VAccess::WRITE};
             AstNodeStmt* const assignp
                 = newVariableAssign(rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp));
@@ -2377,9 +2375,8 @@ AstNodeExpr* Lowering::lowerInput(const Expr& actual, const VType& type) {
     activation.flp = actual.flp;
     activation.concurrent = true;
     VL_RESTORER(m_eventTestsp);
-    VL_RESTORER(m_materializeLocals);
+    const StatementSink sink{*this};
     m_eventTestsp = &activation.tests;
-    m_materializeLocals = true;
     // The lowered form cannot tell, as a name may be all that is left of an expression
     const bool converted = isConvertedName(actual);
     const bool named = converted || isObjectName(actual);
@@ -3343,11 +3340,9 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     EventTests tests;
     AstNodeStmt* stmtsp = nullptr;
     {
-        // The statements are a list, so an inlined function's array local can be a real
-        // variable here; a failure leaves statements behind, so they are dropped
-        VL_RESTORER(m_materializeLocals);
+        // A failure leaves statements behind, so they are dropped
+        const StatementSink sink{*this};
         VL_RESTORER(m_eventTestsp);
-        m_materializeLocals = true;
         m_eventTestsp = &tests;
         stmtsp = lowerWire(stmt);
         if (stmtsp) stmtsp = takePendingFor(stmtsp);

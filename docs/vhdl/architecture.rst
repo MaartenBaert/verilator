@@ -244,13 +244,24 @@ the type of their value checked.
 
 **Subprograms.** ``registerSubprograms`` records each declaration with the frame or the nested
 part it belongs to; ``visibleSubprograms`` leaves out a declaration that a homograph in an inner
-region hides. A pure function with a body is inlined by ``pushPureCall``: its formals are bound to
-the actuals and the body is folded by the statement evaluator, which is how a function call ends
-up in a constant, a range or a generate condition. A body holding a ``report`` or ``assert``, or
-writing a line, is not folded, since its statement has to run once per call: a call from a process
-or a concurrent statement expands it as statements instead. An impure function called in a process
-runs as statements too, as it may change the variables it sees. The statements of a call are
-pending until the statement around it is complete. ``m_order`` marks an expression with such a
+region hides. There are two ways to run a body, and ``lowerFunctionCall`` decides which one before
+it tries. A call whose actuals are constants, or variables that ``knowsValue`` finds a value for, of
+a function that ``varies`` does not tell to depend on anything else, is static: ``evaluate``
+computes its value during elaboration. It holds each variable of the body as an ``EvalVar`` with a
+constant, lowers one statement after the other as it gets to it, and folds what that gives. It has
+no second meaning for any expression, as the lowering is the one of the statement form. Whatever it
+cannot do is an error. If the call can also run as statements, ``Trying`` hides that error and the
+call does; where elaboration needs the value the error is shown. The same holds for a report or a
+failing assertion, which has to print once per call.
+
+Every other call, and every procedure, is a copy of the body as statements, made by
+``expandSubprogram``. They are pending until the statement around the call is complete, so there has
+to be a ``StatementSink``. ``bindSubprogramFormals`` binds each formal to a variable with the value of
+the actual, and a formal of mode ``out`` or ``inout`` is copied back at the end. ``settleCopies`` then
+removes each copy that the generated statements show to be unnecessary, and ``settleResult`` the
+result variable. A ``return`` is a jump to the end of the body. ``declareLocals``, ``loopRange`` and
+``returnValue`` are shared by both ways. ``foldLowered`` asks for the value of an expression without
+knowing whether it is static, and reports nothing. ``m_order`` marks an expression with such a
 call: every variable it reads is then copied to a temporary where it is read, so that the pending
 statements have the order of the source, and ``lowerShortCircuit`` puts those of a right operand
 under an ``if``. Selection among several declarations of the same name is by the types of the
@@ -266,13 +277,14 @@ is lowered.
 bounds are then positions in it, which ``indexPosition`` gives for a bound, a choice or a static
 index.
 
-**Run-time bounds.** The body of a subprogram folds the bounds of its formals, unrolls loops
-over them and sizes its locals by them, but those of the actual ``v(i to i + 3)`` are not
-static. ``takeOrigin`` therefore records the low bound as an origin and gives the formal
-bounds near a large placeholder of that origin. ``evalIndex`` folds sums and differences of
-such integers, so an index relative to the formal's own bounds selects a static element, and
-two indexes of one origin compare. ``evalInt``, which everything else uses, does not fold a
-value that is relative to an origin: ``lowerExpr`` then adds the origin's run-time value.
+**Run-time bounds.** The body of a subprogram uses the bounds of its formals in slices, loops and
+the declarations of its locals, but those of the actual ``v(i to i + 3)`` are not static, only
+their distance is. ``takeOrigin`` therefore gives the formal bounds that count from the low one,
+its origin, an expression that ``keepOrigin`` holds in a temporary where the variables in it may
+change. ``indexIn`` and ``relativeRange`` subtract an origin symbolically with ``valueOf``, so an
+index relative to the bounds of the formal selects a static element, and a range between two such
+indexes has a static length. ``evalInt``, which everything else uses, knows no origins: a bound
+that is needed as a value is lowered as the sum of its origin and its distance.
 
 **Statements.** ``lowerStmt`` dispatches to the lowering for each form. A
 process with several waits, a wait inside a compound statement or a called

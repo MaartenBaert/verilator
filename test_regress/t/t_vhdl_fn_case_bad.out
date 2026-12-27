@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_fn_case_bad.vhdl:17:12: Unsupported: VHDL function does not return a value on all paths.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_fn_case_bad.vhdl:19:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

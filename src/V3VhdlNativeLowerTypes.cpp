@@ -175,7 +175,7 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     const InlineEnv& bindings = activeEnv();
     const auto bindIt = bindings.find(expr.text);
     if (bindIt != bindings.end()) {
-        const AstConst* const boundp = VN_CAST(bindIt->second.exprp, Const);
+        const AstConst* const boundp = VN_CAST(bindIt->second.nodep(), Const);
         if (isAggregateType(bindIt->second.type)) return false;
         if (!boundp) return m_readsKnown && valueOfName(expr, true).isConstant(value);
         return constValue(*boundp, value);
@@ -464,14 +464,37 @@ bool Lowering::staticIntFold(const ExprP& exprp, int64_t& value) {
     return foldLowered(*exprp, value);
 }
 
-//! Value of an expression from the code that is made for it. A pure function call is static too.
+//! Report why the value of an integer expression is not static, which a failed attempt does not
+//! tell: a call in it, or in the value of a constant, may do what elaboration cannot
+void Lowering::explainNotStatic(const Expr* exprp) {
+    if (Speculation::active() || !exprp) return;
+    VL_RESTORER(m_materializeLocals);
+    m_materializeLocals = false;
+    if (AstNodeExpr* const valuep = lowerIntExpr(*exprp)) valuep->deleteTree();
+    std::set<std::string> names;
+    collectExprNames(*exprp, names);
+    for (const std::string& name : names) {
+        const auto it = m_scope.find(name);
+        if (it != m_scope.end() && it->second.type.isInt()) explainNotStatic(it->second.initp);
+    }
+}
+
+//! Value of an expression from the code that is made for it, if elaboration can compute it. A call
+//! of a pure function is static too.
 bool Lowering::foldLowered(const Expr& expr, int64_t& value) {
     if (m_inProcess && callsImpure(expr)) return false;
+    const Trying trying{*this};
+    VL_RESTORER(m_materializeLocals);
+    VL_RESTORER(m_evalReports);
+    m_materializeLocals = m_evalReports = false;
     AstNodeExpr* const valuep = lowerIntExpr(expr);
     if (!valuep) return false;
     AstConst* const constp = foldStatic(valuep);
     valuep->deleteTree();
-    if (!constp) return false;
+    if (!constp || trying.failed()) {
+        if (constp) constp->deleteTree();
+        return false;
+    }
     const bool integer = constValue(*constp, value);
     constp->deleteTree();
     return integer;
@@ -483,26 +506,6 @@ AstNodeExpr* Lowering::makeIndex(FileLine* flp, const VBound& index) const {
     AstNodeExpr* const addp = new AstAdd{flp, index.originp()->cloneTree(false), offsetp};
     addp->dtypep(findBasic(flp, VBasicDTypeKwd::INT));
     return addp;
-}
-
-//! Join the constants of `(x + 3) - 1`, so a local that counts from a run-time value, one step
-//! per iteration, does not grow
-AstNodeExpr* Lowering::foldSum(AstNodeExpr* sump) const {
-    const bool minus = VN_IS(sump, Sub);
-    AstNodeBiop* const outerp = minus || VN_IS(sump, Add) ? VN_AS(sump, NodeBiop) : nullptr;
-    AstAdd* const innerp = outerp ? VN_CAST(outerp->lhsp(), Add) : nullptr;
-    const AstConst* const outerConstp = innerp ? VN_CAST(outerp->rhsp(), Const) : nullptr;
-    const AstConst* const innerConstp = innerp ? VN_CAST(innerp->rhsp(), Const) : nullptr;
-    if (!outerConstp || !innerConstp || !typeOfDType(sump->dtypep()).isInt()
-        || sump->width() != 32) {
-        return sump;
-    }
-    const int64_t step = outerConstp->num().toSInt();
-    AstNodeExpr* const resultp
-        = makeIndex(sump->fileline(),
-                    VBound{innerConstp->num().toSInt() + (minus ? -step : step), innerp->lhsp()});
-    sump->deleteTree();
-    return resultp;
 }
 
 //! A real in a key: a decimal one may stand for several values
@@ -591,6 +594,38 @@ KnownValue Lowering::valueOfNode(AstNodeExpr* nodep, bool recorded) const {
         }
     }
     return unknownOf(key);
+}
+
+//! Whether the variables in a lowered value have known values
+bool Lowering::knowsValue(AstNodeExpr* exprp) const {
+    if (VN_IS(exprp, Const)) return true;
+    return exprp->isPure() && !exprp->exists([&](const AstVarRef* refp) {
+        int64_t value = 0;
+        return refp->width() > 64 || !valueOfVar(refp->varp(), true).isConstant(value);
+    });
+}
+
+//! The constant that such a value is, or what is left of it if it cannot be folded. Takes it.
+AstNodeExpr* Lowering::useKnownValues(AstNodeExpr* exprp) const {
+    if (VN_IS(exprp, Const)) return exprp;
+    // A node to hold it, as it may be a variable itself
+    AstNodeExpr* const holderp = new AstSigned{exprp->fileline(), exprp};
+    holderp->foreach([&](AstVarRef* refp) {
+        int64_t value = 0;
+        valueOfVar(refp->varp(), true).isConstant(value);
+        V3Number num{refp, refp->width()};
+        num.setQuad(static_cast<uint64_t>(value));
+        AstConst* const constp = new AstConst{refp->fileline(), num};
+        constp->dtypep(refp->dtypep());
+        refp->replaceWith(signedConst(constp));
+        VL_DO_DANGLING(refp->deleteTree(), refp);
+    });
+    AstNodeExpr* const knownp = VN_AS(holderp->op1p()->unlinkFrBack(), NodeExpr);
+    holderp->deleteTree();
+    AstConst* const constp = foldStatic(knownp);
+    if (!constp) return knownp;
+    knownp->deleteTree();
+    return constp;
 }
 
 KnownValue Lowering::valueOfBound(const VBound& bound, bool recorded) const {
@@ -688,20 +723,16 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
     if (discrete && m_pureCalls.empty() && !m_values.count(key) && !namesObject(expr)) {
         // All that the lowering leaves behind is dropped, so this stays const
         Lowering& self = const_cast<Lowering&>(*this);
-        const Speculation speculation;
         const KnownScope scope{self};
         AstNodeStmt* const pendingp = self.takePendingStmts();
         // The limits on these are for the code that is made
         const int recursiveCalls = m_recursiveCalls;
-        const int64_t execIterations = m_execIterations;
-        const int64_t writeCost = m_funcWriteCost;
-        const bool folded = self.foldLowered(expr, constant);
-        if (folded && !speculation.failed()) m_values.emplace(key, KnownValue{constant});
+        const int64_t evalIterations = m_evalIterations;
+        if (self.foldLowered(expr, constant)) m_values.emplace(key, KnownValue{constant});
         self.discardPendingStmts();
         self.m_pendingStmtp = pendingp;
         self.m_recursiveCalls = recursiveCalls;
-        self.m_execIterations = execIterations;
-        self.m_funcWriteCost = writeCost;
+        self.m_evalIterations = evalIterations;
     }
     return unknownOf(key);
 }
@@ -712,10 +743,8 @@ KnownValue Lowering::valueOfName(const Expr& name, bool recorded) const {
     const InlineEnv& bindings = activeEnv();
     const auto bindingIt = bindings.find(name.text);
     if (bindingIt != bindings.end()) {
-        const InlineBinding& binding = bindingIt->second;
-        if (recorded && binding.hasKnown) return binding.known;
-        return binding.exprp ? valueOfNode(binding.exprp, recorded)
-                             : KnownValue::unknown(++m_unknownSeq);
+        AstNodeExpr* const nodep = bindingIt->second.nodep();
+        return nodep ? valueOfNode(nodep, recorded) : KnownValue::unknown(++m_unknownSeq);
     }
     const auto objectIt = m_scope.find(name.text);
     if (objectIt != m_scope.end()) return valueOfVar(objectIt->second.varp, recorded);
@@ -841,8 +870,8 @@ bool Lowering::relativeRange(const Expr& left, const Expr& right, bool ascending
     if (m_inlineFrames.empty()) return false;
     const Expr& low = ascending ? left : right;
     int64_t span = 0;
-    if (!valueOf(ascending ? right : left, false, true)
-             .minus(valueOf(low, false, true))
+    if (!valueOf(ascending ? right : left, true, true)
+             .minus(valueOf(low, true, true))
              .isConstant(span)) {
         return false;
     }
@@ -859,8 +888,8 @@ bool Lowering::indexIn(const VType& type, const Expr& index, VBound& position) c
     int64_t offset = 0;
     if (type.hasStaticBounds() ? !evalInt(index, offset)
                                : !type.originp()
-                                     || !valueOf(index, false, true)
-                                             .minus(valueOfNode(type.originp(), false))
+                                     || !valueOf(index, true, true)
+                                             .minus(valueOfNode(type.originp(), true))
                                              .isConstant(offset)) {
         return false;
     }
@@ -893,8 +922,8 @@ bool Lowering::rebaseRange(const VType& type, VType& range) const {
     if (!type.hasBounds() || !range.hasBounds()) return false;
     if (type.originp() == range.originp()) return true;
     int64_t shift = 0;
-    if (!valueOfBound(VBound{0, range.originp()}, false)
-             .minus(valueOfBound(VBound{0, type.originp()}, false))
+    if (!valueOfBound(VBound{0, range.originp()}, true)
+             .minus(valueOfBound(VBound{0, type.originp()}, true))
              .isConstant(shift)) {
         return false;
     }
@@ -1208,7 +1237,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         const auto bindIt = bindings.find(expr.text);
         if (bindIt != bindings.end()) {
             // A real local bound to a constant holds that value
-            const AstConst* const boundp = VN_CAST(bindIt->second.exprp, Const);
+            const AstConst* const boundp = VN_CAST(bindIt->second.nodep(), Const);
             if (boundp && boundp->num().isDouble()) {
                 value = boundp->num().toDouble();
                 return true;
@@ -2783,6 +2812,8 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
     if (spec.hasRange) {
         VType range;
         if (!constraintBounds(spec, range, type.indexp.get()) || !range.hasBounds()) {
+            if (spec.right) explainNotStatic(spec.left.get());
+            explainNotStatic(spec.right.get());
             unsupportedError(flp, "non-static range constraint");
             return false;
         }
@@ -3070,6 +3101,8 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
             int64_t lo = 0;
             int64_t hi = 0;
             if (!staticIntFold(member.lo, lo) || !staticIntFold(member.hi, hi)) {
+                explainNotStatic(member.lo.get());
+                explainNotStatic(member.hi.get());
                 unsupportedError(flp, "non-static record element constraint");
                 return false;
             }

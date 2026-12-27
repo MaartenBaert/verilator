@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_fn_nonlocal_elem_unsup.vhdl:24:5: Unsupported: VHDL assignment to an element outside the inlined subprogram.
+%Error-UNSUPPORTED: t/t_vhdl_fn_nonlocal_elem_unsup.vhdl:28:11: Unsupported: VHDL function that changes a signal or a shared variable outside a process.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: Exiting due to

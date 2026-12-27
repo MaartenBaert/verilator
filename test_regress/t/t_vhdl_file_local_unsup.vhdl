@@ -17,11 +17,12 @@ entity t is
 end entity t;
 
 architecture rtl of t is
-  impure function f(name : string) return std_logic is
+  impure function f(name : string) return natural is
     file data_file : text;
   begin
-    return '1';
+    return 1;
   end function f;
+  constant c : bit_vector(f("data") downto 0) := (others => '0');
 begin
-  y <= f("data");
+  y <= '1' when f("data") = 1 else '0';
 end architecture rtl;

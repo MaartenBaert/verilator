@@ -169,7 +169,7 @@ class BodyVisitor final : public VNVisitorConst {
     VarBits m_written;  // Bits the body may assign
     VarBits m_early;  // Bits the body may read before assigning them
     std::unordered_set<const AstNode*> m_liveps;  // Statements that some run gets to
-    std::unordered_map<const AstIf*, int> m_conditions;  // Value of each condition, -1 if it varies
+    std::unordered_map<const AstIf*, int> m_conditions;  // -1 if it varies
 
     // METHODS
     //! Value of a one-bit variable on the current path, -1 if it is not known
@@ -420,8 +420,7 @@ public:
     //! Whether every path assigns all bits of the signal that any path does
     bool assigns(AstVar* varp) const {
         const auto it = m_paths.back().assigned.find(varp);
-        return it != m_paths.back().assigned.end()
-               && m_written.at(varp).minus(it->second).empty();
+        return it != m_paths.back().assigned.end() && m_written.at(varp).minus(it->second).empty();
     }
     //! A signal that some path leaves as it is, null if none
     AstVar* latchp() const {
@@ -476,7 +475,8 @@ public:
             if (AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
                 found = f(assignp);
             } else {
-                found = anyBranch(nodep, [&](AstNode* stmtsp) { return anyLiveAssign(stmtsp, f); });
+                found
+                    = anyBranch(nodep, [&](AstNode* stmtsp) { return anyLiveAssign(stmtsp, f); });
             }
         }
         return found;

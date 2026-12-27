@@ -40,11 +40,11 @@ namespace vhdlnative {
 
 //! Maximum iterations folded out of a static loop or generate
 static constexpr int64_t MAX_FOLD_ITERATIONS = 4096;
-//! Maximum loop iterations one function call runs in place (Lowering::execFuncStatic)
-static constexpr int64_t MAX_EXEC_ITERATIONS = 1 << 20;
+//! Maximum loop iterations of a call that is evaluated (Lowering::evaluate)
+static constexpr int64_t MAX_EVAL_ITERATIONS = 1 << 20;
 static constexpr int MAX_RECURSION_DEPTH = 64;  // Nested inlinings of one function
-//! Largest value of a function local kept as an expression where its call has a statement
-//! sink; a larger one is held in a temporary
+//! Largest value that is copied into each place that reads it; a larger one is held in a
+//! temporary where statements can run
 static constexpr int MAX_LOCAL_VALUE_NODES = 32;
 //! Largest number of unknowns in the recorded value of a variable. Each iteration of an unrolled
 //! loop that sums elements would otherwise add one.
@@ -58,8 +58,6 @@ static constexpr int64_t MAX_TYPE_WIDTH = 1 << 28;
 static constexpr int64_t MAX_EXPANDED_RANGE_VALUES = 16;
 //! Maximum number of case items one choice range expands to on any other selector
 static constexpr int64_t MAX_CHOICE_RANGE_VALUES = 1 << 16;
-//! Maximum AST cost of the element writes folded into one function body
-static constexpr int64_t MAX_FOLD_WRITE_COST = 1 << 18;
 
 struct AliasInfo final {
     const Expr* designatorp = nullptr;  // Aliased object, slice or subprogram
@@ -423,6 +421,7 @@ class Lowering final {
         AstVar* varp = nullptr;  // Signal or variable this name denotes
         VType type;  // Resolved type of the name
         bool constant = false;  // A constant with a value only elaboration gives
+        const Expr* initp = nullptr;  // The value of a constant that is a variable here
     };
     struct ScopeSave;
     //! A visible subprogram: its declaration and whether a process declared it
@@ -467,43 +466,29 @@ class Lowering final {
         size_t serial = 0;  // Exports serial of the package table when it was built
         ScopeSave scope;  // The declarations a body of the package sees
     };
+    //! A variable of a body that `evaluate` runs
+    struct EvalVar final {
+        AstConst* valuep;
+        explicit EvalVar(AstConst* initp)
+            : valuep{initp} {}
+        ~EvalVar() { valuep->deleteTree(); }
+        VL_UNCOPYABLE(EvalVar);
+    };
     //! One name bound during subprogram inlining: an expression value, or an lvalue
     struct InlineBinding final {
-        AstNodeExpr* exprp = nullptr;  // Bound expression; cloned at each use; see rebind
+        AstNodeExpr* exprp = nullptr;  // Bound expression, cloned at each use; null for a variable
         bool lvalue = false;  // exprp denotes a writable location (an out/inout parameter)
         bool readable = true;  // False for an out signal parameter, whose reads are rejected
         VType type;  // Resolved type of the bound value, for attributes of the name
-        AstVar* materializedp = nullptr;  // A local held by a real variable, not an expression
-        bool constant = false;  // An in parameter, which the body may not assign
-        bool hasKnown = false;  // known is set
-        KnownValue known = KnownValue{};  // What the source of an integer exprp tells of it
-        //! Bind another expression, of which only the nodes tell the value
-        void rebind(AstNodeExpr* newp) {
-            exprp = newp;
-            hasKnown = false;
-        }
-        void setKnown(const KnownValue& value) {
-            known = value;
-            hasKnown = value.size() <= MAX_KNOWN_TERMS;
-        }
+        std::shared_ptr<EvalVar> evalp;  // Variable, which the bodies in its scope share
+        AstNodeExpr* nodep() const { return evalp ? evalp->valuep : exprp; }
     };
     using InlineEnv = std::map<std::string, InlineBinding>;  // Bindings while inlining
-    using InlineCont = std::function<AstNodeExpr*(InlineEnv&)>;  // Continuation for inlining
-    //! Continuations of active static function loops, for labeled exit/next
-    struct FuncLoopTarget final {
-        std::string label;  // Loop label, empty when unlabeled
-        const InlineCont* nextp = nullptr;  // Continue with the following iteration
-        const InlineCont* exitp = nullptr;  // Continue after the loop
-    };
     //! An active inlining: the body, the scope its callee captures, and its bindings
     struct InlineFrame final {
         const SubprogramDecl* declp = nullptr;  // The subprogram body being inlined
         ScopeSave liveScope;  // Grows with procedure locals
         InlineEnv* envp = nullptr;  // Bindings of this inlining
-        //! Structure of the array the body returns, when every return agrees on it
-        VType returnedType = VType{};
-        bool hasReturnedType = false;
-        bool returnedTypeMixed = false;  // Two returns gave arrays of different shape
         int serial = 0;  // Tells the inlinings of a subprogram apart
     };
     //! Active bindings, referenced before the scope tables: a callee owns its map while
@@ -518,19 +503,32 @@ class Lowering final {
         m_inlineFrames.push_back(InlineFrame{subp, ScopeSave{}, &env});
         m_inlineFrames.back().serial = ++m_inlineSeq;
     }
-    // Loops of the active static function inlinings, innermost last
-    std::vector<FuncLoopTarget> m_funcLoopTargets;
-    std::set<const SubprogramDecl*> m_inlineBodies;  // Recursion guard of procedures in a fold
     std::map<const SubprogramDecl*, int> m_functionDepth;  // Active inlinings of a subprogram
-    std::set<std::string> m_foldedLines;  // Names of the line locals of folded functions
+    std::set<std::string> m_foldedLines;  // Names of the line variables of evaluated bodies
     int m_recursiveCalls = 0;  // Recursive inlinings under the outermost call
-    //! Cost of the element writes folded into one inlined body; each rebuilds the local value
-    int64_t m_funcWriteCost = 0;
-    //! How a statement run in place by execFuncStatic ended
-    enum class FuncExec : uint8_t { NORMAL, EXIT, NEXT, RETURN, ABORT };
-    int64_t m_execIterations = 0;  // Loop iterations run in place under the outermost call
-    std::string m_execLabel;  // Loop label of the EXIT/NEXT being taken, empty for innermost
-    AstNodeExpr* m_execResultp = nullptr;  // Value of the RETURN being taken
+    //! How a statement that `evaluate` runs ended
+    enum class EvalEnd : uint8_t { NORMAL, EXIT, NEXT, RETURN, ERROR };
+    int64_t m_evalIterations = 0;  // Loop iterations run under the outermost evaluated call
+    std::string m_evalLabel;  // Loop label of the EXIT or NEXT being taken, empty for innermost
+    AstConst* m_evalResultp = nullptr;  // Value of the RETURN being taken
+    VType m_evalResultType;  // Its type
+    bool m_evaluating = false;  // Within `evaluate`
+    bool m_evalReports = false;  // A report or a failing assert prevents evaluating its call
+    //! What is tried need not work: nothing is reported, and what needs the result tells why there
+    //! is none
+    class Trying final {
+        std::vector<Design::LengthError>& m_errors;  // Of the design
+        const std::size_t m_found;  // Those found before
+        const Speculation m_speculation;
+
+    public:
+        explicit Trying(Lowering& lowering)
+            : m_errors{lowering.m_designp->lengthErrors}
+            , m_found{m_errors.size()} {}
+        ~Trying() { m_errors.resize(m_found); }
+        bool failed() const { return m_speculation.failed() || m_errors.size() != m_found; }
+        VL_UNCOPYABLE(Trying);
+    };
     // Visible subprograms by folded name
     LayeredMap<std::map<std::string, std::vector<SubprogramRef>>> m_subprograms;
     // Visible components by folded name
@@ -543,25 +541,33 @@ class Lowering final {
     //! Subprograms bound to this unit's generics, by the folded name of the generic
     std::map<std::string, SubprogramRef> m_genericActuals;
     int m_procVarSeq = 0;  // Disambiguates procedure local variables
-    const VType* m_funcRetp = nullptr;  // Return-type context for function bodies
     // Signals and ports by folded name
     LayeredMap<std::map<std::string, VarInfo>> m_scope;
     //! Statements produced while lowering an expression, emitted before the statement
     AstNodeStmt* m_pendingStmtp = nullptr;
-    //! Whether this point has a statement sink, so a local array can become a variable
+    //! Whether statements can run here, before the one being lowered. Otherwise the value of each
+    //! call is needed during elaboration.
     bool m_materializeLocals = false;
-    int m_localVarSeq = 0;  // Distinguishes materialized locals of separate calls
-    //! Non-zero while the evaluator lowers several continuations of one statement
-    int m_runtimeBranchDepth = 0;
-    int m_unusedDepth = 0;  // For a scope that has to exist unconditionally
-    struct RuntimeBranchScope final {
-        int& depth;  // Counter incremented while this scope is alive
-        explicit RuntimeBranchScope(int& d)
-            : depth(d) {
-            ++depth;
+    //! While one exists, statements can run here
+    class StatementSink final {
+        Lowering& m_lowering;
+        const bool m_outer;  // Whether they could before
+        const bool m_outerReports;
+
+    public:
+        explicit StatementSink(Lowering& lowering)
+            : m_lowering{lowering}
+            , m_outer{lowering.m_materializeLocals}
+            , m_outerReports{lowering.m_evalReports} {
+            m_lowering.m_materializeLocals = m_lowering.m_evalReports = true;
         }
-        ~RuntimeBranchScope() { --depth; }
+        ~StatementSink() {
+            m_lowering.m_materializeLocals = m_outer;
+            m_lowering.m_evalReports = m_outerReports;
+        }
+        VL_UNCOPYABLE(StatementSink);
     };
+    int m_localVarSeq = 0;  // Distinguishes materialized locals of separate calls
     //! `sourcep` is what it assigns, as for noteWrites
     void addPendingStmt(AstNodeStmt* nodep, const Expr* sourcep = nullptr) {
         noteWrites(nodep, sourcep);
@@ -629,6 +635,8 @@ class Lowering final {
     KnownValue valueOfVar(const AstVar* varp, bool recorded) const;
     KnownValue valueOfNode(AstNodeExpr* nodep, bool recorded) const;
     KnownValue valueOfName(const Expr& name, bool recorded) const;
+    bool knowsValue(AstNodeExpr* exprp) const;
+    AstNodeExpr* useKnownValues(AstNodeExpr* exprp) const;
     KnownValue valueOf(const Expr& expr, bool recorded, bool discrete) const;
     KnownValue valueOfPart(const Expr& expr, bool recorded, bool discrete) const;
     LayeredMap<std::map<std::string, int64_t>> m_consts;  // Integer constants by name
@@ -1416,7 +1424,6 @@ class Lowering final {
     bool rebaseRange(const VType& type, VType& range) const;
     bool relativeRange(const Expr& left, const Expr& right, bool ascending, VType& range);
     AstNodeExpr* keepOrigin(AstNodeExpr* originp, bool hold);
-    AstNodeExpr* foldSum(AstNodeExpr* sump) const;
     //! Two static bounds
     bool staticIndexes(const ExprP& leftp, const ExprP& rightp, int64_t& left,
                        int64_t& right) const {
@@ -1470,6 +1477,7 @@ class Lowering final {
     }
     //! Static integer value, also folding a call to a pure function
     bool staticIntFold(const ExprP& exprp, int64_t& value);
+    void explainNotStatic(const Expr* exprp);
     bool foldLowered(const Expr& expr, int64_t& value);
     //! Whether a delay expression is a static zero, which a cycle model already has
     bool staticZeroDelay(const ExprP& delayp) {
@@ -1917,6 +1925,7 @@ class Lowering final {
         void declared() { m_lowering.m_localParts.back() = m_lowering.saveScope(); }
     };
     void emitProcessDecls(LocalPart& part, const Process& process);
+    bool loopRange(const Stmt& stmt, VType& range);
     AstNodeStmt* lowerFor(const Stmt& stmt);
     AstNodeStmt* lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* initp,
                                  AstNodeExpr* boundp);
@@ -2391,58 +2400,38 @@ class Lowering final {
                     const Expr* sourcep, Copies& copies);
     static void dropCopies(Copies& copies);
     void settleCopies(Copies& copies, AstNodeStmt*& stmtsp);
+    //! Part of a variable of an evaluated body
+    struct EvalPlace final {
+        std::shared_ptr<EvalVar> evalp;  // The variable
+        int lsb = 0;
+        int width = 0;
+        VType type;  // Type of the part
+        bool real = false;  // It holds the bits of a real
+    };
+    //! The variables that the formals of mode out and inout of an evaluated procedure stand for
+    using EvalBacks = std::vector<std::pair<std::shared_ptr<EvalVar>, EvalPlace>>;
     bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, const ScopeSave& base,
-                               InlineEnv& env, Copies* copiesp);
+                               InlineEnv& env, Copies* copiesp, EvalBacks* backsp);
     AstNodeExpr* lowerFunctionCall(const Expr& call, const VType* contextp,
                                    const SubprogramRef* forcedp = nullptr);
-    bool bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env);
-    void noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep);
     void noteCallType(const Expr& call, AstNodeExpr* resultp, const VType& type);
-    AstNodeExpr* adoptCallResultType(AstNodeExpr* resultp, const Expr& call,
-                                     const SubprogramDecl& subp, const VType& retType,
-                                     const VType* contextp);
-    AstNodeExpr* evalFuncBlock(const std::vector<StmtP>& stmts, std::size_t index, InlineEnv& env,
-                               const InlineCont& cont, const InlineCont* exitContp, int depth);
-    const AliasInfo* localAlias(const Expr& name) const;
-    bool evalFuncVarAssign(const Stmt& stmt);
-    bool evalFuncElementAssign(const Stmt& stmt);
-    AstNodeExpr* joinReturned(FileLine* flp, AstNodeExpr* condp, AstNodeExpr* thenp,
-                              AstNodeExpr* elsep);
-    AstNodeExpr* evalFuncExitNext(const std::vector<StmtP>& stmts, std::size_t i,
-                                  const InlineCont& cont, const InlineCont* exitContp, int depth);
-    AstNodeExpr* evalFuncBlockBody(const std::vector<StmtP>& stmts, std::size_t index,
-                                   const InlineCont& cont, const InlineCont* exitContp, int depth);
-    static bool isStraightLine(const std::vector<StmtP>& stmts);
-    static bool isStraightIf(const Stmt& stmt);
-    static bool isStraightCase(const Stmt& stmt);
-    bool evalProcedureCall(const Stmt& stmt, int depth);
-    bool evalStraightLine(const std::vector<StmtP>& stmts, InlineEnv& env, int depth);
-    bool evalMergedBranches(const Stmt& stmt, std::size_t branchIndex, InlineEnv& env, int depth);
-    bool evalMergedCase(const Stmt& stmt, InlineEnv& env, int depth);
-    void mergeBranchEnvs(FileLine* flp, AstNodeExpr* condp, InlineEnv& thenEnv, InlineEnv& elseEnv,
-                         InlineEnv& outEnv, std::set<std::string>& merged);
     AstNodeExpr* holdInTemp(FileLine* flp, const std::string& name, AstNodeExpr* valuep);
-    void holdLargeActuals(const SubprogramDecl& subp, InlineEnv& env);
-    void materializeEntries(FileLine* flp, InlineEnv& env, const std::set<std::string>& names);
-    AstNodeExpr* evalFuncBranches(const Stmt& stmt, std::size_t branchIndex,
-                                  const InlineCont& cont, const InlineCont* exitContp, int depth);
-    AstNodeExpr* evalFuncCase(const Stmt& stmt, const InlineCont& cont,
-                              const InlineCont* exitContp, int depth);
     AstNodeExpr* lowerExternalName(const Expr& expr);
-    AstNodeExpr* evalFuncReturn(const Stmt& stmt);
-    bool funcForBounds(const Stmt& stmt, VType& range);
-    bool foldFuncCond(const Expr& cond, bool& taken);
-    bool execFuncStatic(const Stmt& loop, const InlineCont& postCont, int depth,
-                        AstNodeExpr*& resultp);
-    FuncExec execFuncLoop(const Stmt& stmt, int depth);
-    FuncExec execFuncIterations(const Stmt& stmt, const VType& range, int depth);
-    FuncExec execFuncStmts(const std::vector<StmtP>& stmts, int depth);
-    bool execFuncCaseArm(const Stmt& stmt, const std::vector<StmtP>*& armp);
-    AstNodeExpr* evalFuncFor(const Stmt& stmt, const InlineCont& postCont, int depth);
-    bool conjunctFolds(const Expr& cond, bool value);
-    AstNodeExpr* evalFuncWhile(const Stmt& stmt, const InlineCont& postCont, int depth);
-    AstNodeExpr* updateLocalElement(FileLine* flp, AstNodeExpr* oldp, AstNodeExpr* valuep,
-                                    AstNodeDType* elemDtp, AstNodeExpr* lsbp, int width);
+    const AliasInfo* localAlias(const Expr& name) const;
+    AstNodeExpr* evaluate(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
+                          const ScopeSave& base);
+    AstConst* evalConst(FileLine* flp, AstNodeExpr* valuep);
+    bool evalTest(const Expr& cond, bool& value);
+    bool evalFormal(const Expr& actual, InlineBinding& binding, PortMode mode, EvalBacks& backs);
+    bool evalPlace(const Expr& target, EvalPlace& place);
+    void evalStore(const EvalPlace& place, AstConst* valuep);
+    bool evalAssign(const Stmt& stmt);
+    bool evalProcedure(const Stmt& stmt, int depth);
+    bool evalReport(const Stmt& stmt);
+    EvalEnd evalReturn(const Stmt& stmt);
+    EvalEnd evalCase(const Stmt& stmt, int depth);
+    EvalEnd evalLoop(const Stmt& stmt, int depth);
+    EvalEnd evalStmts(const std::vector<StmtP>& stmts, int depth);
     AstNodeStmt* lowerProcedureCall(const Expr& callExpr);
     //! Result of a function expanded as statements
     struct FnExpansion final {
@@ -2451,20 +2440,33 @@ class Lowering final {
     };
     AstNodeStmt* expandSubprogram(const Expr& callExpr, const SubprogramDecl& subp, InlineEnv& env,
                                   ScopeSave& base, FnExpansion* fnp);
+    bool changesObjects(const AstNodeStmt* stmtsp) const;
     AstNodeStmt* runBody(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
-                         ScopeSave& base, AstNodeStmt* prologsp, Copies& copies,
-                         FnExpansion* fnp);
+                         ScopeSave& base, AstNodeStmt* prologsp, Copies& copies, FnExpansion* fnp);
     void settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stmtsp);
+    AstNodeExpr* returnValue(const Stmt& stmt, VType& type);
     AstNodeStmt* lowerReturn(const Stmt& stmt);
-    //! What a function body needs the statement form for: a report, an assert or what an impure
-    //! function changes only happens when the call does, and a loop or conditional element write
-    //! only stays small that way
-    struct StatementBody final {
-        bool effects = false;  // What a fold has nowhere to place
-        bool bulky = false;  // A loop or conditional write, which a fold enlarges or cannot do
+    //! A body being run or expanded: its scope and its bindings, which are deleted at the end
+    class BodyScope final {
+        Lowering& m_lowering;
+        const SubprogramDecl& m_subp;
+        InlineEnv& m_env;
+        InlineEnv* const m_outerEnvp;
+        const ScopeSave m_outer;
+        bool m_entered = false;
+
+    public:
+        BodyScope(Lowering& lowering, FileLine* flp, const SubprogramDecl& subp, InlineEnv& env,
+                  const ScopeSave& base);
+        ~BodyScope();
+        //! False if the recursion does not end, which is reported
+        bool entered() const { return m_entered; }
+        VL_UNCOPYABLE(BodyScope);
     };
+    bool sizedReturn(const SubprogramDecl& subp, VType& type);
+    bool declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool evaluated,
+                       AstNodeStmt*& initsp);
     bool isLineOutput(const Stmt& stmt) const;
-    StatementBody statementBody(const SubprogramDecl& subp, const ScopeSave& base) const;
     //! `uniform` of ieee.math_real: its seed steps and the real result
     AstNodeStmt* lowerUniform(const Expr& callExpr);
     static void deleteInlineEnv(InlineEnv& env);

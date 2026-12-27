@@ -129,6 +129,7 @@ class VType final {
     int m_left = 0;  // Index range left bound, counted from m_originp unless that is null
     int m_right = 0;  // Index range right bound
     bool m_runtimeBounds = false;  // The bounds are only known at run time
+    bool m_eitherDirection = false;  // `ascending` is only known at run time too
     AstNodeExpr* m_originp = nullptr;
 
 public:
@@ -175,16 +176,18 @@ public:
         ascending = newAscending;
         m_originp = originp;
         m_runtimeBounds = originp != nullptr;
+        m_eitherDirection = false;
     }
     //! The index range of so many elements from a left bound on
     void setBounds(const VBound& left, bool newAscending, int64_t count) {
         setBounds(left.offset(), left.offset() + (newAscending ? count - 1 : 1 - count),
                   newAscending, left.originp());
     }
-    //! An index range of which only the length is known
-    void setLength(int64_t count, bool newAscending) {
+    //! An index range of which only the length is known, and the direction unless `either`
+    void setLength(int64_t count, bool newAscending, bool either = false) {
         setBounds(VBound{newAscending ? 0 : count - 1}, newAscending, count);
         m_runtimeBounds = true;
+        m_eitherDirection = either;
     }
     void takeBounds(const VType& other) {
         m_left = other.m_left;
@@ -192,6 +195,7 @@ public:
         ascending = other.ascending;
         m_originp = other.m_originp;
         m_runtimeBounds = other.m_runtimeBounds;
+        m_eitherDirection = other.m_eitherDirection;
     }
     //! The same bounds, which are `shift` more if they count from `originp`
     void rebase(AstNodeExpr* originp, int64_t shift) {
@@ -206,6 +210,8 @@ public:
     bool hasStaticBounds() const { return !m_runtimeBounds; }
     //! Whether every bound is a number, or a number from a known origin
     bool hasBounds() const { return !m_runtimeBounds || m_originp; }
+    //! Whether elaboration fixes the direction
+    bool hasDirection() const { return !m_eitherDirection; }
     //! Whether the bounds of the type or of a part of it count from a run-time value
     bool countsFromOrigin() const {
         const std::vector<VField>& elements = fields.data();
@@ -291,12 +297,37 @@ public:
         if (isVector()) {
             out = std::to_string(m_left) + (ascending ? "to" : "downto") + std::to_string(m_right);
             if (m_runtimeBounds) out += "@" + cvtToHex(m_originp);
+            if (m_eitherDirection) out += "?";
             if (elemp) out += "," + elemp->shapeText();
         } else if (m_runtimeBounds) {
             out = std::to_string(m_left) + "@" + cvtToHex(m_originp);
         }
         for (const VField& field : fields.data()) out += "(" + field.type->shapeText() + ")";
         return out;
+    }
+    //! Only keep the bounds, at any depth, that another type of the same base has too. False if a
+    //! length is not the same.
+    bool joinBounds(const VType& other) {
+        if (width != other.width || fields.size() != other.fields.size()) return false;
+        const auto join = [](VTypeP& partp, const VTypeP& otherp) {
+            if (!partp || !otherp || partp->shapeText() == otherp->shapeText()) return true;
+            VType part = *partp;
+            if (!part.joinBounds(*otherp)) return false;
+            partp = std::make_shared<VType>(part);
+            return true;
+        };
+        if (!join(elemp, other.elemp)) return false;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            if (!join(fields.mutate()[i].type, other.fields[i].type)) return false;
+        }
+        if (isVector()
+            && (m_left != other.m_left || m_right != other.m_right || m_originp != other.m_originp
+                || ascending != other.ascending || m_runtimeBounds != other.m_runtimeBounds)) {
+            setLength(length(), ascending,
+                      ascending != other.ascending || m_eitherDirection
+                          || other.m_eitherDirection);
+        }
+        return true;
     }
     //! Bit offset of a declared array index from the least significant element;
     //! the right bound is the least significant element in either direction

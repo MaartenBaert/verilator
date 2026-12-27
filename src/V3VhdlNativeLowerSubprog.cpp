@@ -177,8 +177,9 @@ bool Lowering::callsImpure(const Expr& expr) const {
            || std::any_of(expr.args.begin(), expr.args.end(), calls);
 }
 
-//! Whether a call with the same actuals may give another value later. A pure function only reads
-//! what changes in the default of a formal: its own, or that of a function that it calls.
+//! Whether a call with the same actuals may give another value later, or has an effect. A pure
+//! function only reads what changes in the default of a formal: its own, or that of a function
+//! that it calls. An impure one may do so anywhere.
 bool Lowering::varies(const SubprogramRef& ref) const {
     if (ref.declp->varies != SubprogramDecl::UNKNOWN) {
         return ref.declp->varies == SubprogramDecl::VARIES;
@@ -195,25 +196,27 @@ bool Lowering::varies(const SubprogramRef& ref) const {
         }
         const InlineEnv* const envp = used.frame >= 0 ? m_inlineFrames[used.frame].envp : nullptr;
         for (const std::string& name : subp.mentions) {
-            const bool byDefault = subp.defaultMentions.count(name) != 0;
-            if (byDefault && (name == "now" || name == "<<" || (envp && envp->count(name)))) {
+            const bool changing = subp.impure || subp.defaultMentions.count(name) != 0;
+            if (changing
+                && (name == "now" || name == "<<" || name == "input"
+                    || (envp && envp->count(name)))) {
                 return true;
             }
             for (const ScopeSave* const scopep : scopes) {
-                if (byDefault && (scopep->scope.count(name) || scopep->aliases.count(name))) {
+                if (changing && (scopep->scope.count(name) || scopep->aliases.count(name))) {
                     return true;
                 }
                 const auto it = scopep->subprograms.find(name);
                 if (!it) continue;
                 // The body cannot call an impure one, only name another of the same name
                 for (const SubprogramRef& called : it->second) {
-                    if (called.declp->impure ? byDefault : reads(called)) return true;
+                    if ((changing || !called.declp->impure) && reads(called)) return true;
                 }
             }
         }
         return false;
     };
-    const bool found = ref.declp->impure || reads(ref);
+    const bool found = reads(ref);
     ref.declp->varies = found ? SubprogramDecl::VARIES : SubprogramDecl::FIXED;
     return found;
 }
@@ -2027,13 +2030,15 @@ Lowering::InlineEnv Lowering::cloneInlineEnv(const InlineEnv& env) {
     InlineEnv out;
     for (const auto& entry : env) {
         out[entry.first] = entry.second;
-        out[entry.first].exprp = entry.second.exprp->cloneTree(false);
+        if (entry.second.exprp) out[entry.first].exprp = entry.second.exprp->cloneTree(false);
     }
     return out;
 }
 
 void Lowering::deleteInlineEnv(InlineEnv& env) {
-    for (auto& entry : env) entry.second.exprp->deleteTree();
+    for (auto& entry : env) {
+        if (entry.second.exprp) entry.second.exprp->deleteTree();
+    }
     env.clear();
 }
 
@@ -2052,7 +2057,7 @@ AstNodeExpr* Lowering::inlineBinding(FileLine* flp, const std::string& name, boo
                      + "' may not be read before the procedure returns.");
         return nullptr;
     }
-    AstNodeExpr* const clonep = binding.exprp->cloneTree(false);
+    AstNodeExpr* const clonep = binding.nodep()->cloneTree(false);
     if (binding.lvalue || m_forcing) {
         // Only the designated object is read or written; an index or slice expression
         // inside the designator is read whichever way the designator goes
@@ -2120,7 +2125,7 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
                            : formal.type.mark == "string"
                                ? stringType(formal.flp, initp->width() / 8)
                            : isLiteralSizedVector(formal.type, formal.init.get())
-                               ? sizedLiteralType(formal.flp, formal.type.mark, initp->width())
+                               ? sizedLiteralType(formal.flp, formal.type.mark, valueWidth(initp))
                                : typeOfLowered(*formal.init, initp);
             bindName(defaults, name.first, std::move(binding));
         }
@@ -2131,10 +2136,12 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
 //! Bind the actuals of a call, or the defaults of the formals without one, over the bindings
 //! the callee captures; `base` is the scope its declaration is written in. For a body that runs as
 //! statements, `copiesp` takes the variables that stand for the actuals, and their first values
-//! become pending statements. Otherwise only formals of mode in are possible.
+//! become pending statements. For one that is evaluated, each has a constant as its value, and
+//! `backsp` takes where those of the modes out and inout go.
 bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub,
-                                     const ScopeSave& base, InlineEnv& env, Copies* copiesp) {
-    const bool lvalueFormals = copiesp && sub.kind == SubprogramDecl::PROCEDURE;
+                                     const ScopeSave& base, InlineEnv& env, Copies* copiesp,
+                                     EvalBacks* backsp) {
+    const bool lvalueFormals = sub.kind == SubprogramDecl::PROCEDURE;
     std::vector<std::pair<const FormalDecl*, std::string>> slots;
     for (const FormalDecl& formal : sub.formals)
         for (const auto& name : formal.names) slots.emplace_back(&formal, name.first);
@@ -2157,8 +2164,15 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         return false;
     }
     for (auto& entry : defaults) {
-        if (copiesp) copyActual(entry.first, entry.second, PortMode::IN, nullptr, *copiesp);
+        if (copiesp) {
+            copyActual(entry.first, entry.second, PortMode::IN, nullptr, *copiesp);
+        } else if (!evalFormal(call, entry.second, PortMode::IN, *backsp)) {
+            entry.second.exprp = nullptr;
+            deleteInlineEnv(defaults);
+            return false;
+        }
         bindName(env, entry.first, std::move(entry.second));
+        entry.second.exprp = nullptr;
     }
     // The actuals are evaluated in the order of the formals, as GHDL and NVC do
     std::vector<std::size_t> order(call.args.size());
@@ -2240,11 +2254,10 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         VL_RESTORER(m_order);
         if (copiesp) m_order = Order::UNKNOWN;
         AstNodeExpr* actualp = nullString ? makeStringConst(actual.flp, "")
-                               : asLvalue ? lowerDesignator(actual, true)
+                               : asLvalue ? lowerDesignator(actual, copiesp != nullptr)
                                           : lowerExpr(actual, pickp);
         if (!actualp) return false;
         InlineBinding binding{actualp, asLvalue, true, VType{}, nullptr};
-        binding.constant = !asLvalue;
         // The actual's VHDL type first: an array's element width and index bounds are gone
         // from its data type, and a formal indexing the actual needs both
         const bool haveActualType = typeOfDesignator(actual, binding.type);
@@ -2295,12 +2308,13 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             return false;
         }
         if (copiesp) holdOrigins(binding.type);
-        if (formalp->cls == FormalDecl::SIGNAL) {
+        if (backsp) {
+            if (!evalFormal(actual, binding, formalp->mode, *backsp)) return false;
+        } else if (formalp->cls == FormalDecl::SIGNAL) {
             // The actual itself, so the elements the body leaves alone keep their values (IEEE
             // 1076-2008 4.2.2.3). Reading an out signal formal would see the actual's old value.
             binding.readable = !asLvalue || formalp->mode != PortMode::OUT;
-        } else if (copiesp && binding.type.kind != VType::FILE
-                   && binding.type.kind != VType::LINE) {
+        } else if (binding.type.kind != VType::FILE && binding.type.kind != VType::LINE) {
             copyActual(formalName, binding, formalp->mode, &actual, *copiesp);
         }
         bindName(env, formalName, std::move(binding));
@@ -2665,150 +2679,6 @@ AstNodeExpr* Lowering::evalFileInit(const SubprogramDecl& subp, const Expr& call
     return makeBitsConst(call.flp, retType.dtp, result.bits);
 }
 
-//! Bind an inlined function's aliases, local types and local variables into its
-//! environment; false if one of them could not be lowered
-bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
-    // A local type may name a constant of the same declarative part, so the types register
-    // in source order here, once the constants before them are bound
-    std::vector<const TypeDecl*> pendingTypes;
-    for (const TypeDecl& typeDecl : subp.types) pendingTypes.push_back(&typeDecl);
-    const auto registerTypesBefore = [&](int lineno) {
-        for (auto it = pendingTypes.begin(); it != pendingTypes.end();) {
-            if ((*it)->flp->lineno() > lineno) {
-                ++it;
-                continue;
-            }
-            registerType(**it);
-            it = pendingTypes.erase(it);
-        }
-    };
-    registerSubprograms(subp.subprograms, static_cast<int>(m_inlineFrames.size() - 1));
-    // An alias denotes its designator; its subtype mark gives it bounds of its own. An
-    // alias with a signature renames a subprogram, so it is registered as one. It is
-    // registered where it is declared, after the locals before it, which it may name.
-    std::size_t nextAlias = 0;
-    const auto bindAliasesBefore = [&](int lineno) {
-        for (; nextAlias < subp.aliases.size() && subp.aliases[nextAlias].flp->lineno() < lineno;
-             ++nextAlias) {
-            const AliasDecl& alias = subp.aliases[nextAlias];
-            if (!alias.designator) continue;
-            if (alias.hasSignature) {
-                registerSubprogramAlias(alias);
-                continue;
-            }
-            hideOuterName(alias.name);
-            const auto captured = env.find(alias.name);
-            if (captured != env.end()) {
-                captured->second.exprp->deleteTree();
-                env.erase(captured);
-            }
-            registerAlias(alias);
-        }
-    };
-    // Locals are bound to values; assignments rebuild the whole bound expression
-    for (const Decl& decl : subp.decls) {
-        if (isUnreadAttribute(decl.names.front().first)) continue;
-        bindAliasesBefore(decl.flp->lineno());
-        registerTypesBefore(decl.flp->lineno());
-        VType declType;
-        // A constant without bounds of its own takes those of its value
-        const bool open = decl.init && unconstrainedVectorSpec(decl.type);
-        const bool resolved = !open && resolveType(decl.type, declType);
-        AstNodeExpr* initp = nullptr;
-        // A local whose range is null holds no elements, so its value needs no evaluating:
-        // `lower : v(mid - 1 downto 0) := v(mid - 1 downto 0)` with `mid = 0`
-        const bool nullRange
-            = resolved && decl.type.hasRange && declType.isVector() && declType.length() == 0;
-        if (decl.init && !nullRange) {
-            if (resolved && decl.kind != Decl::FILE && declType.dtp && declType.width > 0) {
-                initp = lowerValue(*decl.init, declType, "initial value", m_runtimeBranchDepth);
-            } else {
-                initp = lowerExpr(*decl.init, resolved ? &declType : nullptr);
-            }
-        } else if (resolved && declType.kind == VType::LINE) {
-            // A fold prints nothing, so the text the body collects is not kept
-            for (const auto& name : decl.names) m_foldedLines.insert(name.first);
-            continue;
-        } else if (resolved && (declType.kind == VType::FILE)) {
-            // A function is inlined as an expression, which has no place for a textio object
-            unsupportedError(
-                decl.flp,
-                "textio object in a subprogram whose file is not opened in its declaration");
-            return false;
-        } else if (resolved) {
-            initp = makeDefaultValue(decl.flp, declType);
-        }
-        if (!initp) return false;
-        VType localType = open       ? typeOfValue(*decl.init, initp)
-                          : resolved ? declType
-                                     : typeOfDType(initp->dtypep());
-        if (decl.init && !localType.isConstrained()) {
-            constrainType(decl.flp, localType, typeOfValue(*decl.init, initp));
-        }
-        holdOrigins(localType);
-        // An element write rebuilds an array local's whole value, and each read of the
-        // local copies that value into the rebuild, so its expression can grow by a
-        // factor per write (open-logic's ppcOr). Where the call has a statement sink the
-        // local becomes a real variable and its writes are statements.
-        const bool materialize = m_materializeLocals && decl.kind == Decl::VARIABLE && resolved
-                                 && declType.kind == VType::ARRAY && declType.dtp;
-        bool first = true;
-        for (const auto& name : decl.names) {
-            hideOuterName(name.first);
-            if (materialize) {
-                AstVar* const varp = new AstVar{
-                    decl.flp, VVarType::VAR,
-                    "__Vfn_" + std::to_string(++m_localVarSeq) + "__" + name.first, declType.dtp};
-                m_modp->addStmtsp(varp);
-                addPendingStmt(
-                    newVariableAssign(decl.flp, new AstVarRef{decl.flp, varp, VAccess::WRITE},
-                                      resizeExpr(initp->cloneTree(false), declType, decl.flp)));
-                InlineBinding binding{new AstVarRef{decl.flp, varp, VAccess::READ}, true, true,
-                                      VType{}, nullptr};
-                binding.type = localType;
-                binding.materializedp = varp;
-                bindName(env, name.first, std::move(binding));
-                continue;
-            }
-            InlineBinding binding{first ? initp : initp->cloneTree(false), false, true, VType{},
-                                  nullptr};
-            binding.type = localType;
-            if (decl.init && localType.isInt()) binding.setKnown(valueOf(*decl.init, true, true));
-            bindName(env, name.first, std::move(binding));
-            first = false;
-        }
-        if (materialize) initp->deleteTree();
-    }
-    bindAliasesBefore(INT_MAX);
-    // A type no declaration follows still belongs to the part
-    for (const TypeDecl* const typeDeclp : pendingTypes) registerType(*typeDeclp);
-    return true;
-}
-
-//! Keep the array structure of a returned value, so an unconstrained return type can take
-//! its bounds from the body: `return ret` of a constrained local
-void Lowering::noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep) {
-    if (frame.returnedTypeMixed) return;
-    const VType type = typeOfValue(value, valuep);
-    if ((!type.isVector() && type.kind != VType::RECORD) || !type.dtp
-        || type.width != valueWidth(valuep)) {
-        return;
-    }
-    if (frame.hasReturnedType && frame.returnedType.shapeText() != type.shapeText()) {
-        // Which one is returned is only known at run time
-        if (type.isVector() && frame.returnedType.isVector()
-            && type.length() == frame.returnedType.length()
-            && (!type.elemp || type.elemp->shapeText() == frame.returnedType.elemp->shapeText())) {
-            frame.returnedType.setLength(type.length(), type.ascending);
-        } else {
-            frame.returnedTypeMixed = true;
-        }
-        return;
-    }
-    if (!frame.hasReturnedType) frame.returnedType = type;
-    frame.hasReturnedType = true;
-}
-
 //! Keep the type of the value a call returned
 void Lowering::noteCallType(const Expr& call, AstNodeExpr* resultp, const VType& type) {
     m_exprTypes[call.serial] = LoweredType{resultp, type};
@@ -2817,62 +2687,9 @@ void Lowering::noteCallType(const Expr& call, AstNodeExpr* resultp, const VType&
     if (type.kind != VType::ARRAY) return;
     VType& shared = m_arrayDtypes[resultp->dtypep()];
     shared = type;
-    if (!type.hasStaticBounds()) shared.setLength(type.length(), type.ascending);
-}
-
-//! Give an inlined call's result the declared return type, or the caller's type when the
-//! widths agree, and record the element structure of an array result
-AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Expr& call,
-                                           const SubprogramDecl& subp, const VType& retType,
-                                           const VType* contextp) {
-    FileLine* const flp = call.flp;
-    if (retType.dtp && retType.isConstrained()) {
-        // The return expression was lowered without the return type; normalize it so an
-        // enum-backed std_ulogic adopts the one-bit logic type and vice versa
-        if (valueWidth(resultp) == retType.width) {
-            resultp->dtypep(retType.dtp);
-        } else {
-            resultp = resizeExpr(resultp, retType, flp);
-        }
+    if (!type.hasStaticBounds()) {
+        shared.setLength(type.length(), type.ascending, !type.hasDirection());
     }
-    if (contextp && contextp->dtp && valueWidth(resultp) == contextp->width) {
-        resultp->dtypep(contextp->dtp);
-    }
-    // A constrained return type gives the result its bounds, whatever the body returned
-    if (retType.isVector() && retType.dtp && retType.elemWidth > 0) {
-        noteCallType(call, resultp, retType);
-        return resultp;
-    }
-    // An unconstrained one takes the element type from the declaration and the bounds from the
-    // body. Where the packed dtype loses them, comparisons of a direct call need them.
-    VType structType;
-    bool haveStruct = retType.kind == VType::ARRAY && retType.elemWidth > 0;
-    const InlineFrame& frame = m_inlineFrames.back();
-    if (frame.hasReturnedType && !frame.returnedTypeMixed
-        && frame.returnedType.width == valueWidth(resultp)) {
-        noteCallType(call, resultp, frame.returnedType);
-        return resultp;
-    }
-    if (haveStruct) {
-        structType = retType;
-    } else {
-        const auto typeIt = m_types.find(subp.returnType.mark);
-        if (typeIt != m_types.end() && typeIt->second.kind == VType::ARRAY
-            && typeIt->second.elemWidth > 0) {
-            structType = typeIt->second;
-            haveStruct = true;
-        }
-    }
-    if (haveStruct && valueWidth(resultp) % structType.elemWidth == 0) {
-        structType.width = valueWidth(resultp);
-        const int elements = structType.width / structType.elemWidth;
-        if (elements > 0 && structType.length() != elements) {
-            // Packed order: the first element is the most significant one
-            structType.setBounds(elements - 1, 0, false);
-        }
-        m_arrayDtypes[resultp->dtypep()] = structType;
-    }
-    return resultp;
 }
 
 //! Whether a statement writes to a line or prints one
@@ -2881,46 +2698,6 @@ bool Lowering::isLineOutput(const Stmt& stmt) const {
     const Expr& call = *stmt.value;
     const std::string& name = call.kind == Expr::INDEX && call.a ? call.a->text : call.text;
     return (name == "write" || name == "writeline") && !m_subprograms.count(name);
-}
-
-Lowering::StatementBody Lowering::statementBody(const SubprogramDecl& subp,
-                                                const ScopeSave& base) const {
-    StatementBody needs;
-    needs.effects = subp.impure && m_inProcess;
-    // A local array is a variable, which a fold cannot assign on one of several paths
-    std::set<std::string> arrays;
-    for (const Decl& decl : subp.decls) {
-        VType type;
-        if (decl.kind == Decl::VARIABLE && formalType(decl.type, type, &base)
-            && type.kind == VType::ARRAY) {
-            for (const auto& name : decl.names) arrays.insert(name.first);
-        }
-    }
-    // An alias may name one, or a part of it
-    for (const AliasDecl& alias : subp.aliases) arrays.insert(alias.name);
-    const std::function<void(const std::vector<StmtP>&, bool)> scan =
-        [&](const std::vector<StmtP>& stmts, bool conditional) {
-            for (const StmtP& stmtp : stmts) {
-                if (!stmtp) continue;
-                const Stmt& stmt = *stmtp;
-                if (stmt.kind == Stmt::REPORT || stmt.kind == Stmt::ASSERT || isLineOutput(stmt)) {
-                    needs.effects = true;
-                    continue;
-                }
-                if (stmt.kind == Stmt::FOR || stmt.kind == Stmt::WHILE
-                    || stmt.kind == Stmt::LOOP) {
-                    needs.bulky = true;
-                } else if (conditional && stmt.kind == Stmt::VAR_ASSIGN && stmt.target
-                           && (stmt.target->kind != Expr::NAME
-                               || arrays.count(stmt.target->text))) {
-                    needs.bulky = true;
-                }
-                for (const auto& branch : stmt.branches) scan(branch.second, true);
-                for (const auto& item : stmt.caseItems) scan(item.second, true);
-            }
-        };
-    scan(subp.body, false);
-    return needs;
 }
 
 //! Assign valuep to a new variable ahead of the statement being lowered, and read that
@@ -2934,1459 +2711,451 @@ AstNodeExpr* Lowering::holdInTemp(FileLine* flp, const std::string& name, AstNod
     return new AstVarRef{flp, varp, VAccess::READ};
 }
 
-//! Hold each large actual of a function call in a temporary: the body may read the formal
-//! more than once, and an actual that is itself such a call would be copied into every read
-void Lowering::holdLargeActuals(const SubprogramDecl& subp, InlineEnv& env) {
-    for (const FormalDecl& formal : subp.formals) {
-        for (const auto& name : formal.names) {
-            const auto it = env.find(name.first);
-            if (it == env.end()) continue;
-            InlineBinding& binding = it->second;
-            if (binding.lvalue || binding.materializedp || VN_IS(binding.exprp, Const)
-                || binding.exprp->nodeCount() <= MAX_LOCAL_VALUE_NODES) {
-                continue;
-            }
-            if (AstConst* const foldedp = foldStatic(binding.exprp)) {
-                binding.exprp->deleteTree();
-                binding.exprp = foldedp;
-                continue;
-            }
-            binding.exprp = holdInTemp(formal.flp, name.first, binding.exprp);
-        }
-    }
+static std::string tooManyIterations() {
+    return "function that runs more than " + std::to_string(MAX_EVAL_ITERATIONS)
+           + " iterations of loops for constant actuals";
 }
 
+//! Lower a call of a function. A static one, of a function that only depends on its actuals, which
+//! are constants or variables with a known value, is evaluated. Any other one runs as statements
+//! before the statement around it, and so does one that cannot be evaluated or prints something.
 AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp,
                                          const SubprogramRef* forcedp) {
     const SubprogramRef* refp = forcedp;
     if (!refp && !resolveCall(call, true, &refp, contextp)) return nullptr;  // Reported why
-    const SubprogramDecl* const subp = refp->declp;
+    const SubprogramDecl& subp = *refp->declp;
     checkReturns(*refp);
-    // A context without bounds has picked the declaration and has no size to give the result
-    if (contextp && !contextp->dtp) contextp = nullptr;
-    m_funcWriteCost = 0;  // This call's own fold budget
     InlineEnv env;
     // The captured environment supplies enclosing names; formals bind on top of them
     ScopeSave base;
     captureBaseFor(*refp, base, env);
     // A subprogram that reads a file builds its result at elaboration
-    if (readsFile(*subp)) {
+    if (readsFile(subp)) {
         deleteInlineEnv(env);
-        return evalFileInit(*subp, call, base);
+        return evalFileInit(subp, call, base);
     }
-    // Where the call has a statement sink it runs its body as statements. A report or assert
-    // runs once per call, which a folded expression has no place for, so such a body needs
-    // that whatever its actuals are; a loop or conditional element write needs it only when
-    // its run-time actuals would otherwise be copied into every read
-    StatementBody needs;
-    if (m_materializeLocals && !m_inlineBodies.count(subp) && m_functionDepth[subp] == 0) {
-        needs = statementBody(*subp, base);
-    }
-    if (needs.effects || needs.bulky) {
-        Copies copies;
-        AstNodeStmt* const outerPendingp = takePendingStmts();
-        const bool bound = bindSubprogramFormals(call, *subp, base, env, &copies);
-        AstNodeStmt* const prologsp = takePendingStmts();
-        m_pendingStmtp = outerPendingp;
-        if (!bound) {
-            deleteInlineEnv(env);
-            dropCopies(copies);
-            if (prologsp) prologsp->deleteTree();
-            return nullptr;
-        }
-        const auto isConstant = [&](const std::pair<std::string, std::string>& name) {
-            return VN_IS(env.at(name.first).exprp, Const);
-        };
-        if (needs.effects
-            || !std::all_of(subp->formals.begin(), subp->formals.end(),
-                            [&](const FormalDecl& formal) {
-                                return std::all_of(formal.names.begin(), formal.names.end(),
-                                                   isConstant);
-                            })) {
-            if (m_inlineFrames.empty()) m_execIterations = 0;
-            FnExpansion fn;
-            AstNodeStmt* const stmtsp = runBody(call, *subp, env, base, prologsp, copies, &fn);
-            if (stmtsp) addPendingStmt(stmtsp);
-            return fn.valuep;
-        }
-        m_pendingStmtp = AstNode::addNextNull(m_pendingStmtp, prologsp);
-    } else {
-        if (!bindSubprogramFormals(call, *subp, base, env, nullptr)) {
-            deleteInlineEnv(env);
-            return nullptr;
-        }
-        if (m_materializeLocals) holdLargeActuals(*subp, env);
-    }
-    // An actual may call this same subprogram again: nesting is not recursion, so the body
-    // is marked only once its actuals are bound
-    // A recursive call is inlined again, so the recursion has to end at elaboration: on a
-    // condition that folds, such as a length. One that does not never reaches its end.
-    if (m_inlineFrames.empty()) {
-        m_recursiveCalls = 0;
-        m_execIterations = 0;
-    }
-    int& depth = m_functionDepth[subp];
-    if (depth >= MAX_RECURSION_DEPTH || (depth > 0 && ++m_recursiveCalls > MAX_FOLD_ITERATIONS)) {
+    const bool canRun = m_materializeLocals;
+    Copies copies;
+    EvalBacks backs;
+    AstNodeStmt* const outerPendingp = takePendingStmts();
+    const bool bound = bindSubprogramFormals(call, subp, base, env, canRun ? &copies : nullptr,
+                                             canRun ? nullptr : &backs);
+    AstNodeStmt* const prologsp = takePendingStmts();
+    m_pendingStmtp = outerPendingp;
+    if (!bound) {
         deleteInlineEnv(env);
-        unsupportedError(call.flp, "recursive call of function '" + subp->spelling
-                                       + "' that does not end on a static condition");
+        dropCopies(copies);
+        if (prologsp) prologsp->deleteTree();
         return nullptr;
     }
-    ++depth;
-    const ScopeSave outer = saveScope();
-    InlineEnv* const savedInlinep = m_inlinep;
-    pushInlineFrame(subp, env);
-    restoreScope(base);
-    hideFormals(*subp);
-    importUses(subp->uses);
-    m_inlinep = &env;
-    const auto finish = [&](AstNodeExpr* nullp) -> AstNodeExpr* {
-        deleteInlineEnv(env);
-        m_inlineFrames.pop_back();
-        m_inlinep = savedInlinep;
-        restoreScope(outer);
-        --m_functionDepth[subp];
-        return nullp;
+    if (!canRun) return evaluate(call, subp, env, base);
+    const auto isKnown = [&](const FormalDecl& formal) {
+        return std::all_of(formal.names.begin(), formal.names.end(),
+                           [&](const auto& name) { return knowsValue(env.at(name.first).exprp); });
     };
-
-    if (!bindFunctionLocals(*subp, env)) return finish(nullptr);
-    // A function declared in this body sees the types and names of the body
-    m_inlineFrames.back().liveScope = saveScope();
-    VType retType;
-    const VType* const outerRetp = m_funcRetp;
-    // An unconstrained array return type takes its width from the body and the context
-    const bool retSized = !isUnconstrainedMark(subp->returnType.mark) || subp->returnType.hasRange
-                          || !subp->returnType.constraintMark.empty();
-    // An unconstrained return type takes its width from the body, and a body that needs
-    // one (a conversion whose width is a run-time value) takes the caller's type
-    m_funcRetp = retSized && resolveType(subp->returnType, retType) ? &retType : contextp;
-    const InlineCont noCont = [](InlineEnv&) -> AstNodeExpr* { return nullptr; };
-    AstNodeExpr* resultp = evalFuncBlock(subp->body, 0, env, noCont, nullptr, 0);
-    m_funcRetp = outerRetp;
-    if (resultp) resultp = adoptCallResultType(resultp, call, *subp, retType, contextp);
-    return finish(resultp);
+    if (std::all_of(subp.formals.begin(), subp.formals.end(), isKnown) && !varies(*refp)) {
+        InlineEnv evalEnv = cloneInlineEnv(env);
+        for (const FormalDecl& formal : subp.formals) {
+            for (const auto& name : formal.names) {
+                InlineBinding& binding = evalEnv.at(name.first);
+                binding.exprp = useKnownValues(binding.exprp);
+            }
+        }
+        AstNodeExpr* valuep = nullptr;
+        {
+            const Trying trying{*this};
+            valuep = evaluate(call, subp, evalEnv, base);
+            if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
+        }
+        const bool endless = !valuep && m_evalIterations > MAX_EVAL_ITERATIONS;
+        if (endless) unsupportedError(call.flp, tooManyIterations());
+        if (valuep || endless) {
+            deleteInlineEnv(env);
+            m_pendingStmtp = AstNode::addNextNull(m_pendingStmtp, prologsp);
+            return valuep;
+        }
+        m_exprTypes.erase(call.serial);
+    }
+    FnExpansion fn;
+    AstNodeStmt* const stmtsp = runBody(call, subp, env, base, prologsp, copies, &fn);
+    if (stmtsp) addPendingStmt(stmtsp);
+    return fn.valuep;
 }
 
-AstNodeExpr* Lowering::evalFuncBlock(const std::vector<StmtP>& stmts, std::size_t index,
-                                     InlineEnv& env, const InlineCont& cont,
-                                     const InlineCont* exitContp, int depth) {
-    InlineEnv* const savedInlinep = m_inlinep;
-    m_inlinep = &env;
-    if (depth > 64) {
-        unsupportedError(m_inlineFrames.back().declp->flp,
-                         "VHDL function statement nesting is too deep");
-        m_inlinep = savedInlinep;
+//######################################################################
+// Evaluation of a call during elaboration. The variables have constants as values, and every
+// condition is one, so each statement that runs is lowered on its own and the next one follows.
+// Whatever this cannot do is an error, which the caller hides if the call can run as statements.
+
+//! The value of a call whose formals are bound to constants in `env`, which is deleted here. Null
+//! after an error.
+AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
+                                const ScopeSave& base) {
+    VL_RESTORER(m_evaluating);
+    if (!m_evaluating) m_evalIterations = 0;
+    m_evaluating = true;
+    VL_RESTORER(m_order);
+    m_order = Order::UNKNOWN;
+    VL_RESTORER(m_materializeLocals);
+    m_materializeLocals = false;
+    // Those of the expression around the call stay
+    AstNodeStmt* const outerPendingp = takePendingStmts();
+    EvalEnd end = EvalEnd::ERROR;
+    {
+        const BodyScope body{*this, call.flp, subp, env, base};
+        m_retFrames.emplace_back();
+        ReturnFrame& frame = m_retFrames.back();
+        frame.function = true;
+        frame.sized = sizedReturn(subp, frame.type);
+        AstNodeStmt* initsp = nullptr;
+        if (body.entered() && declareLocals(subp, env, true, initsp)) {
+            end = evalStmts(subp.body, 0);
+        }
+        m_retFrames.pop_back();
+    }
+    discardPendingStmts();
+    m_pendingStmtp = outerPendingp;
+    if (end == EvalEnd::ERROR) return nullptr;
+    if (end != EvalEnd::RETURN) {
+        unsupportedError(subp.flp, "function does not return a value on all paths");
         return nullptr;
     }
-    AstNodeExpr* const resultp = evalFuncBlockBody(stmts, index, cont, exitContp, depth);
-    m_inlinep = savedInlinep;
+    AstConst* const resultp = m_evalResultp;
+    m_evalResultp = nullptr;
+    const VType& type = m_evalResultType;
+    if ((type.isVector() && type.elemWidth > 0) || type.kind == VType::RECORD) {
+        noteCallType(call, resultp, type);
+    }
     return resultp;
 }
 
-//! The alias of an object that a name denotes in an inlined function body, or null
+//! The constant that an expression is, which this takes
+AstConst* Lowering::evalConst(FileLine* flp, AstNodeExpr* valuep) {
+    if (!valuep) return nullptr;
+    if (AstConst* const constp = VN_CAST(valuep, Const)) return constp;
+    AstConst* const constp = foldStatic(valuep);
+    valuep->deleteTree();
+    if (!constp) unsupportedError(flp, "value that is not static, where elaboration needs it");
+    return constp;
+}
+
+//! Value of a condition. The right operand of `and` and `or` is only evaluated if the left one
+//! does not decide (IEEE 1076-2008 9.2.2), as in `idx < 4 and x(idx) = '0'`.
+bool Lowering::evalTest(const Expr& cond, bool& value) {
+    if (cond.kind == Expr::PAREN) return evalTest(*cond.a, value);
+    const bool conjunction = cond.text == "and" || cond.text == "nand";
+    if (cond.kind == Expr::BINARY && (conjunction || cond.text == "or" || cond.text == "nor")
+        && isPredefinedOperation(cond)) {
+        if (!evalTest(*cond.a, value)) return false;
+        if (value == conjunction && !evalTest(*cond.b, value)) return false;
+        if (cond.text == "nand" || cond.text == "nor") value = !value;
+        return true;
+    }
+    AstConst* const constp = evalConst(cond.flp, lowerCond(cond));
+    if (!constp) return false;
+    value = constp->num().isTrue();
+    constp->deleteTree();
+    return true;
+}
+
+//! Give a formal the value of its actual, which `binding` has. One of mode out or inout is a
+//! variable, and `backs` takes where its last value goes.
+bool Lowering::evalFormal(const Expr& actual, InlineBinding& binding, PortMode mode,
+                          EvalBacks& backs) {
+    AstConst* const constp = evalConst(actual.flp, binding.exprp);
+    binding.exprp = constp;
+    binding.lvalue = false;
+    if (!constp) return false;
+    if (mode == PortMode::IN) return true;
+    EvalPlace place;
+    if (!evalPlace(actual, place)) return false;
+    binding.exprp = nullptr;
+    binding.evalp = std::make_shared<EvalVar>(constp);
+    // As copyActual does
+    if (mode == PortMode::OUT && !binding.type.isVector() && binding.type.kind != VType::RECORD) {
+        AstConst* const startp
+            = evalConst(actual.flp, resizeExpr(makeDefaultValue(actual.flp, binding.type),
+                                               binding.type, actual.flp));
+        if (!startp) return false;
+        binding.evalp = std::make_shared<EvalVar>(startp);
+    }
+    backs.emplace_back(binding.evalp, std::move(place));
+    return true;
+}
+
+//! The alias of an object that a name denotes in a body, or null
 const AliasInfo* Lowering::localAlias(const Expr& name) const {
     if (name.kind != Expr::NAME || activeEnv().count(name.text)) return nullptr;
     const auto it = m_aliases.find(name.text);
     return it == m_aliases.end() ? nullptr : &it->second;
 }
 
-//! Assign a local of an inlined function body: a whole local takes the new value, an
-//! element rebuilds the local's value around it; false if the assignment cannot fold
-bool Lowering::evalFuncVarAssign(const Stmt& stmt) {
-    FileLine* const flp = stmt.flp;
-    InlineEnv& bindings = activeEnv();
-    const Expr* targetp = stmt.target.get();
-    VType aliasType;  // Of an alias of the whole object
-    while (const AliasInfo* const aliasp = localAlias(*targetp)) {
-        if (aliasp->hasType && !aliasType.dtp) aliasType = aliasp->type;
-        targetp = aliasp->designatorp;
-    }
-    if (targetp->kind != Expr::NAME) return evalFuncElementAssign(stmt);
-    const Expr& target = *targetp;
-    const auto it = bindings.find(target.text);
-    if (it == bindings.end()) {
-        unsupportedError(flp, "assignment to a name that is not local to the inlined subprogram");
-        return false;
-    }
-    if (it->second.constant) {
-        flp->v3error("VHDL: cannot assign to '" + target.text
-                     + "', an in parameter (IEEE 1076-2008 10.6.2.1).");
-        return false;
-    }
-    // The target constrains the value, e.g. an aggregate's width
-    const VType& type = aliasType.dtp ? aliasType : it->second.type;
-    AstNodeExpr* const valuep
-        = type.dtp && type.width > 0
-              ? lowerValue(*stmt.value, type, "assignment value", m_runtimeBranchDepth)
-              : lowerExpr(*stmt.value, type.dtp ? &type : nullptr);
-    if (!valuep) return false;
-    if (aliasType.dtp && it->second.type.dtp) valuep->dtypep(it->second.type.dtp);
-    if (it->second.materializedp) {
-        // The evaluator lowers both sides of a run-time branch, so a
-        // statement here would run on both paths
-        if (m_runtimeBranchDepth > 0) {
-            unsupportedError(flp, "array local assigned under a run-time condition");
+//! The variable, or a part of one, that the target of an assignment names now
+bool Lowering::evalPlace(const Expr& target, EvalPlace& place) {
+    FileLine* const flp = target.flp;
+    const Expr* basep = &target;
+    while (basep->kind != Expr::NAME || localAlias(*basep)) {
+        if (const AliasInfo* const aliasp = localAlias(*basep)) {
+            basep = aliasp->designatorp;
+        } else if ((basep->kind == Expr::INDEX || basep->kind == Expr::SLICE
+                    || basep->kind == Expr::SELECTED)
+                   && basep->a) {
+            basep = basep->a.get();
+        } else {
+            unsupportedError(flp, "assignment target form, where elaboration needs the value");
             return false;
         }
-        // A real variable takes the assignment as a statement
-        addPendingStmt(
-            newVariableAssign(flp, new AstVarRef{flp, it->second.materializedp, VAccess::WRITE},
-                              resizeExpr(valuep, it->second.type, flp)));
-        return true;
     }
-    // Computed before the target changes. A constant needs no record.
-    const KnownValue known = type.isInt() ? valueOf(*stmt.value, true, true) : KnownValue{};
-    // A value that folds is bound as a constant, so a loop that updates a local from its
-    // previous value does not nest one more tree around it per iteration
-    AstNodeExpr* boundp = foldSum(valuep);
-    if (AstConst* const foldedp = foldStatic(boundp)) {
-        boundp->deleteTree();
-        boundp = foldedp;
-    }
-    // A tree this large that a later statement reads twice would be copied into each read,
-    // doubling per statement. The temporary is assigned once, in the sink of the call.
-    if (m_materializeLocals && !VN_IS(boundp, Const)
-        && boundp->nodeCount() > MAX_LOCAL_VALUE_NODES) {
-        boundp = holdInTemp(flp, target.text, boundp);
-    }
-    it->second.exprp->deleteTree();
-    it->second.rebind(boundp);
-    if (known.size()) it->second.setKnown(known);
-    return true;
-}
-
-//! Assign one element of a local of an inlined function body
-bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
-    FileLine* const flp = stmt.flp;
-    const Expr& target = *stmt.target;
-    // Locals are bound to values: rebuild the whole value around the element update
-    const Expr* basep = nullptr;
-    for (const Expr* prefixp = &target;;) {
-        if (const AliasInfo* const aliasp = localAlias(*prefixp)) {
-            prefixp = aliasp->designatorp;
-            continue;
-        }
-        if (prefixp->kind == Expr::NAME) {
-            basep = prefixp;
-            break;
-        }
-        // A designator's own parts nest the same way the lowered selects do
-        if ((prefixp->kind != Expr::INDEX && prefixp->kind != Expr::SLICE
-             && prefixp->kind != Expr::SELECTED)
-            || !prefixp->a) {
-            break;
-        }
-        prefixp = prefixp->a.get();
-    }
-    if (!basep) {
-        unsupportedError(flp, "assignment target form in an inlined function body");
+    const auto it = activeEnv().find(basep->text);
+    if (it == activeEnv().end() || !it->second.evalp) {
+        unsupportedError(flp, "assignment to '" + basep->spelling
+                                  + "', where elaboration needs the value of the call");
         return false;
     }
-    InlineEnv& bindings = activeEnv();
-    const auto it = bindings.find(basep->text);
-    if (it == bindings.end()) {
-        unsupportedError(flp, "assignment to an element outside the inlined subprogram");
-        return false;
-    }
-    if (it->second.constant) {
-        flp->v3error("VHDL: cannot assign to an element of '" + basep->text
-                     + "', an in parameter (IEEE 1076-2008 10.6.2.1).");
-        return false;
-    }
-    if (it->second.materializedp) {
-        // The evaluator lowers both sides of a run-time branch, so a statement
-        // here would run on both paths
-        if (m_runtimeBranchDepth > 0) {
-            unsupportedError(flp, "array local assigned under a run-time condition");
-            return false;
-        }
-        // A real variable takes one element assignment as one statement, with no
-        // rebuild of the value around it
-        AstNodeExpr* const lhsp = lowerDesignator(target, true);
-        if (!lhsp) return false;
-        // The declared type keeps a record element's fields; the lowered lvalue is
-        // the packed vector, which would turn `r(i) := (a, b, c)` into an array
-        // aggregate that covers no field
-        const VType elemType = typeOfTarget(target, lhsp);
-        AstNodeExpr* const valuep = lowerValue(*stmt.value, elemType, "assignment value");
-        if (!valuep) {
-            lhsp->deleteTree();
-            return false;
-        }
-        addPendingStmt(newVariableAssign(flp, lhsp, valuep));
-        return true;
-    }
-    // Each element write rebuilds the local's whole value, and a body that reads
-    // the local back grows the rebuilt tree by that read too. The budget follows
-    // the value's size, which is what every write copies
-    // A constant local is updated in place below when the write folds, which adds no nodes
-    AstConst* const constLocalp = VN_CAST(it->second.exprp, Const);
-    const auto chargeWrite = [&]() {
-        m_funcWriteCost += 64 + it->second.exprp->width() / 64 + it->second.exprp->nodeCount();
-        if (m_funcWriteCost <= MAX_FOLD_WRITE_COST) return true;
-        unsupportedError(flp, "function body with too many element assignments");
-        return false;
-    };
-    if (!constLocalp && !chargeWrite()) return false;
+    place.evalp = it->second.evalp;
     AstNodeExpr* const readp = lowerDesignator(target, false);
-    if (readp && isNullDType(readp->dtypep())) {
-        readp->deleteTree();
-        return true;
-    }
+    if (!readp) return false;
+    place.type = typeOfTarget(target, readp);
+    place.width = isNullDType(readp->dtypep()) ? 0 : readp->width();
     const AstBitsToRealD* const realp = VN_CAST(readp, BitsToRealD);
-    AstSel* const selp = VN_CAST(realp ? realp->lhsp() : readp, Sel);
-    if (!selp) {
-        if (readp) readp->deleteTree();
-        unsupportedError(flp, "assignment to an element of a non-vector value");
-        return false;
+    place.real = realp;
+    const AstNode* nodep = realp ? realp->lhsp() : readp;
+    bool known = true;
+    while (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+        AstConst* const lsbp = foldStatic(selp->lsbp());
+        known &= lsbp != nullptr;
+        if (lsbp) place.lsb += lsbp->toSInt();
+        if (lsbp) lsbp->deleteTree();
+        nodep = selp->fromp();
     }
-    // A nested target selects inside a select, so its offset in the local's value
-    // is the sum of the levels: `v(i)(j)` lands inside `v`. The selects that came
-    // from binding the local to its actual are not part of the target -- the
-    // local's own value is what is rebuilt -- so summing stops at the level whose
-    // width is the local's
-    const int localWidth = it->second.exprp->width();
-    AstNodeExpr* offsetp = selp->lsbp()->cloneTree(false);
-    for (AstSel* subjectp = VN_CAST(selp->fromp(), Sel);
-         subjectp && subjectp->width() != localWidth; subjectp = VN_CAST(subjectp->fromp(), Sel)) {
-        AstNodeExpr* const summed = new AstAdd{flp, offsetp, subjectp->lsbp()->cloneTree(false)};
-        summed->dtypep(findBasic(flp, VBasicDTypeKwd::INT));
-        offsetp = summed;
-    }
-    // The declared element type keeps a record's fields; the lowered select is the
-    // packed vector, which would turn `r(i) := (a, b, c)` into an array aggregate
-    VType elemType;
-    if (!typeOfDesignator(target, elemType)) {
-        elemType = typeOfDType(selp->dtypep());
-        elemType.typeName.clear();  // Only the packed form is known
-    }
-    AstNodeExpr* valuep
-        = lowerValue(*stmt.value, elemType, "assignment value", m_runtimeBranchDepth);
-    if (valuep && realp) valuep = new AstRealToBits{flp, valuep};
-    if (!valuep) {
-        readp->deleteTree();
-        offsetp->deleteTree();
-        return false;
-    }
-    if (constLocalp) {
-        // Both the position and the value are constants: overwrite the bits of the local
-        AstNodeExpr* const sizedp = valuep->width() == selp->widthConst()
-                                        ? valuep
-                                        : resizeExpr(valuep, typeOfDType(selp->dtypep()), flp);
-        AstConst* const posp = foldStatic(offsetp);
-        AstConst* const bitsp = foldStatic(sizedp);
-        if (posp && bitsp && posp->num().isFourState() == false && posp->toSInt() >= 0
-            && posp->toSInt() + bitsp->width() <= constLocalp->width()) {
-            const int lsb = posp->toSInt();
-            for (int bit = 0; bit < bitsp->width(); ++bit) {
-                const V3Number& value = bitsp->num();
-                constLocalp->num().setBit(lsb + bit, value.bitIs1(bit)   ? '1'
-                                                     : value.bitIsX(bit) ? 'x'
-                                                     : value.bitIsZ(bit) ? 'z'
-                                                                         : '0');
-            }
-            posp->deleteTree();
-            bitsp->deleteTree();
-            sizedp->deleteTree();
-            offsetp->deleteTree();
-            readp->deleteTree();
-            return true;
-        }
-        if (posp) posp->deleteTree();
-        if (bitsp) bitsp->deleteTree();
-        valuep = sizedp;
-        if (!chargeWrite()) {
-            valuep->deleteTree();
-            offsetp->deleteTree();
-            readp->deleteTree();
-            return false;
-        }
-    }
-    AstNodeExpr* const updatedp
-        = updateLocalElement(flp, it->second.exprp->cloneTree(false), valuep, selp->dtypep(),
-                             offsetp, selp->widthConst());
+    // The width tells that no part was folded, which would not tell its place
+    const int whole = place.evalp->valuep->width();
+    known = !place.width  // Nothing to assign
+            || (known && VN_IS(nodep, Const) && nodep->width() == whole && place.lsb >= 0
+                && place.lsb + place.width <= whole);
     readp->deleteTree();
-    it->second.exprp->deleteTree();
-    it->second.rebind(updatedp);
-    return true;
+    if (!known) unsupportedError(flp, "assignment to a part that elaboration cannot find");
+    return known;
 }
 
-//! Select between the values two run-time paths of an inlined function body return; takes
-//! ownership of all three trees, and is null when the paths cannot share one value
-AstNodeExpr* Lowering::joinReturned(FileLine* flp, AstNodeExpr* condp, AstNodeExpr* thenp,
-                                    AstNodeExpr* elsep) {
-    if (valueWidth(thenp) != valueWidth(elsep)) {
-        // Widening the null string would give it characters
-        if (m_inlineFrames.back().declp->returnType.mark == "string"
-            && std::min(valueWidth(thenp), valueWidth(elsep)) < 8) {
-            unsupportedError(flp, "function returns values of different lengths");
-            condp->deleteTree();
-            thenp->deleteTree();
-            elsep->deleteTree();
-            return nullptr;
-        }
-        if (valueWidth(thenp) > valueWidth(elsep)) {
-            elsep = resizeExpr(elsep, typeOfDType(thenp->dtypep()), flp);
-        } else {
-            thenp = resizeExpr(thenp, typeOfDType(elsep->dtypep()), flp);
-        }
-    }
-    AstCond* const resultp = new AstCond{flp, condp, thenp, elsep};
-    resultp->dtypep(thenp->dtypep());
-    return resultp;
-}
-
-//! An exit or next statement of an inlined function body; a conditional one selects
-//! between its target and the rest of the body
-AstNodeExpr* Lowering::evalFuncExitNext(const std::vector<StmtP>& stmts, std::size_t i,
-                                        const InlineCont& cont, const InlineCont* exitContp,
-                                        int depth) {
-    const Stmt& stmt = *stmts[i];
-    FileLine* const flp = stmt.flp;
-    AstNodeExpr* const condExprp = stmt.value ? lowerCond(*stmt.value) : nullptr;
-    if (stmt.value && !condExprp) return nullptr;
-    AstNodeExpr* targetp = nullptr;
-    // A conditional exit lowers the rest of the body as well, and only one of
-    // the two paths runs
-    const RuntimeBranchScope exitScope{stmt.value ? m_runtimeBranchDepth : m_unusedDepth};
-    if (!stmt.loopLabel.empty()) {
-        // A label selects that active loop; the innermost match wins
-        const InlineCont* foundp = nullptr;
-        for (std::size_t t = m_funcLoopTargets.size(); t-- > 0;) {
-            if (m_funcLoopTargets[t].label != stmt.loopLabel) continue;
-            foundp = stmt.kind == Stmt::EXIT ? m_funcLoopTargets[t].exitp
-                                             : m_funcLoopTargets[t].nextp;
-            break;
-        }
-        if (!foundp) {
-            unsupportedError(flp, "exit/next to a loop that is not visible here");
-            if (condExprp) condExprp->deleteTree();
-            return nullptr;
-        }
-        targetp = (*foundp)(activeEnv());
-    } else if (stmt.kind == Stmt::EXIT) {
-        if (!exitContp) {
-            unsupportedError(flp, "exit statement outside a static loop in a function");
-            if (condExprp) condExprp->deleteTree();
-            return nullptr;
-        }
-        targetp = (*exitContp)(activeEnv());
+//! Give a variable or a part of one a value, which this takes
+void Lowering::evalStore(const EvalPlace& place, AstConst* valuep) {
+    AstConst*& varp = place.evalp->valuep;
+    if (place.width == varp->width()) {
+        valuep->dtypep(varp->dtypep());
+        std::swap(varp, valuep);
     } else {
-        targetp = cont(activeEnv());
-    }
-    if (!condExprp) return targetp;
-    // A condition that folds takes one path only, so a loop ending on a static exit
-    // condition ends where it unrolls
-    if (AstConst* const foldedp = foldStatic(condExprp)) {
-        const bool taken = foldedp->num().isTrue();
-        foldedp->deleteTree();
-        condExprp->deleteTree();
-        if (taken) return targetp;
-        if (targetp) targetp->deleteTree();
-        return evalFuncBlockBody(stmts, i + 1, cont, exitContp, depth);
-    }
-    // The statements after a conditional exit/next only run when it is not taken
-    AstNodeExpr* restp = evalFuncBlockBody(stmts, i + 1, cont, exitContp, depth);
-    if (!targetp || !restp) {
-        if (targetp) targetp->deleteTree();
-        if (restp) restp->deleteTree();
-        return nullptr;
-    }
-    return joinReturned(flp, condExprp, targetp, restp);
-}
-
-//! The value a return statement of an inlined function body gives the call
-AstNodeExpr* Lowering::evalFuncReturn(const Stmt& stmt) {
-    UASSERT(stmt.value, "Function return without a value passed the rule checks");
-    VType base;
-    const VType* const contextp
-        = m_funcRetp ? m_funcRetp
-                     : baseContext(*stmt.value, m_inlineFrames.back().declp->returnType, base);
-    AstNodeExpr* const valuep = lowerExpr(*stmt.value, contextp);
-    if (!valuep) return nullptr;
-    if (!m_inlineFrames.empty()) {
-        noteReturnedType(m_inlineFrames.back(), *stmt.value, valuep);
-        VType retType;
-        if (formalType(m_inlineFrames.back().declp->returnType, retType)) {
-            if (!valueConforms(retType, *stmt.value, "return value", false)) {
-                valuep->deleteTree();
-                return nullptr;
-            }
-            if (!m_runtimeBranchDepth) checkLength(retType, *stmt.value, valuep, "return value");
+        for (int bit = 0; bit < place.width; ++bit) {
+            const V3Number& from = valuep->num();
+            varp->num().setBit(place.lsb + bit, from.bitIs1(bit)   ? '1'
+                                                : from.bitIsX(bit) ? 'x'
+                                                : from.bitIsZ(bit) ? 'z'
+                                                                   : '0');
         }
     }
-    return valuep;
+    valuep->deleteTree();
+    m_actualTypes.clear();  // The width of a slice may depend on it
 }
 
-AstNodeExpr* Lowering::evalFuncBlockBody(const std::vector<StmtP>& stmts, std::size_t index,
-                                         const InlineCont& cont, const InlineCont* exitContp,
-                                         int depth) {
-    for (std::size_t i = index; i < stmts.size(); ++i) {
-        const Stmt& stmt = *stmts[i];
-        FileLine* const flp = stmt.flp;
-        if (stmt.kind == Stmt::VAR_ASSIGN) {
-            if (!evalFuncVarAssign(stmt)) return nullptr;
-            continue;
-        }
-        if (stmt.kind == Stmt::REPORT || stmt.kind == Stmt::ASSERT) continue;
-        if (stmt.kind == Stmt::CALL) {
-            if (!evalProcedureCall(stmt, depth + 1)) return nullptr;
-            continue;
-        }
-        if (stmt.kind == Stmt::RETURN) return evalFuncReturn(stmt);
-        if (stmt.kind == Stmt::IF || stmt.kind == Stmt::CASE || stmt.kind == Stmt::FOR
-            || stmt.kind == Stmt::WHILE || stmt.kind == Stmt::LOOP) {
-            // Control statements continue with the rest of this statement list
-            const InlineCont restCont = [&](InlineEnv& restEnv) -> AstNodeExpr* {
-                return evalFuncBlock(stmts, i + 1, restEnv, cont, exitContp, depth);
-            };
-            if (stmt.kind == Stmt::IF ? isStraightIf(stmt)
-                                      : stmt.kind == Stmt::CASE && isStraightCase(stmt)) {
-                // No arm leaves the function or loop, so the rest of the body is
-                // lowered once, after the arms merge, rather than once per arm
-                InlineEnv mergedEnv = cloneInlineEnv(activeEnv());
-                AstNodeExpr* resultp = nullptr;
-                if (stmt.kind == Stmt::IF ? evalMergedBranches(stmt, 0, mergedEnv, depth + 1)
-                                          : evalMergedCase(stmt, mergedEnv, depth + 1)) {
-                    resultp = restCont(mergedEnv);
-                }
-                deleteInlineEnv(mergedEnv);
-                return resultp;
-            }
-            if (stmt.kind == Stmt::IF) {
-                return evalFuncBranches(stmt, 0, restCont, exitContp, depth + 1);
-            }
-            if (stmt.kind == Stmt::CASE) return evalFuncCase(stmt, restCont, exitContp, depth + 1);
-            if (stmt.kind == Stmt::WHILE || stmt.kind == Stmt::LOOP) {
-                return evalFuncWhile(stmt, restCont, depth + 1);
-            }
-            return evalFuncFor(stmt, restCont, depth + 1);
-        }
-        if (stmt.kind == Stmt::EXIT || stmt.kind == Stmt::NEXT) {
-            return evalFuncExitNext(stmts, i, cont, exitContp, depth);
-        }
-        unsupportedError(flp, "this statement form in an inlined VHDL function body");
-        return nullptr;
-    }
-    AstNodeExpr* const resultp = cont(activeEnv());
-    // Only a body that really has no value on some path is a missing return; a null from a
-    // nested fold already has its own diagnostic
-    if (!resultp && !Speculation::errorCount()) {
-        unsupportedError(m_inlineFrames.back().declp->flp,
-                         "function does not return a value on all paths");
-    }
-    return resultp;
-}
-
-//! True when every arm only assigns variables, so the arms' effects can be merged
-bool Lowering::isStraightLine(const std::vector<StmtP>& stmts) {
-    for (const StmtP& stmtp : stmts) {
-        switch (stmtp->kind) {
-        case Stmt::CALL:
-        case Stmt::VAR_ASSIGN:
-        case Stmt::REPORT:
-        case Stmt::ASSERT: break;
-        case Stmt::IF:
-            if (!isStraightIf(*stmtp)) return false;
-            break;
-        case Stmt::CASE:
-            if (!isStraightCase(*stmtp)) return false;
-            break;
-        case Stmt::FOR:
-            if (!isStraightLine(stmtp->body)) return false;
-            break;
-        default: return false;
-        }
-    }
-    return true;
-}
-
-bool Lowering::isStraightCase(const Stmt& stmt) {
-    for (const auto& item : stmt.caseItems) {
-        if (!isStraightLine(item.second)) return false;
-    }
-    return true;
-}
-
-bool Lowering::isStraightIf(const Stmt& stmt) {
-    for (const auto& branch : stmt.branches) {
-        if (!isStraightLine(branch.second)) return false;
-    }
-    return true;
-}
-
-bool Lowering::evalStraightLine(const std::vector<StmtP>& stmts, InlineEnv& env, int depth) {
-    if (depth > 64) {
-        unsupportedError(m_inlineFrames.back().declp->flp,
-                         "VHDL function statement nesting is too deep");
+bool Lowering::evalAssign(const Stmt& stmt) {
+    FileLine* const flp = stmt.flp;
+    EvalPlace place;
+    if (!evalPlace(*stmt.target, place)) return false;
+    // The target constrains the value, e.g. an aggregate's width
+    const VType* const typep = place.type.dtp ? &place.type : nullptr;
+    AstNodeExpr* valuep = typep && place.type.width > 0
+                              ? lowerValue(*stmt.value, place.type, "assignment value")
+                              : lowerExpr(*stmt.value, typep);
+    if (valuep && place.real) valuep = new AstRealToBits{flp, valuep};
+    AstConst* const constp = evalConst(flp, valuep);
+    if (!constp) return false;
+    if (place.width && constp->width() != place.width) {
+        unsupportedError(flp, "assignment of a value of another width");
+        constp->deleteTree();
         return false;
     }
-    InlineEnv* const savedInlinep = m_inlinep;
-    m_inlinep = &env;
-    bool ok = true;
-    for (const StmtP& stmtp : stmts) {
-        if (stmtp->kind == Stmt::VAR_ASSIGN) {
-            ok = evalFuncVarAssign(*stmtp);
-        } else if (stmtp->kind == Stmt::IF) {
-            ok = evalMergedBranches(*stmtp, 0, env, depth + 1);
-        } else if (stmtp->kind == Stmt::CASE) {
-            ok = evalMergedCase(*stmtp, env, depth + 1);
-        } else if (stmtp->kind == Stmt::CALL) {
-            ok = evalProcedureCall(*stmtp, depth + 1);
-        } else if (stmtp->kind == Stmt::FOR) {
-            // The body is straight-line, so the loop ends in one continuation: it carries
-            // the bindings of the last iteration back into env
-            const InlineCont endCont = [&](InlineEnv& endEnv) -> AstNodeExpr* {
-                InlineEnv copy = cloneInlineEnv(endEnv);
-                deleteInlineEnv(env);
-                env = std::move(copy);
-                return makeIntConst(stmtp->flp, 0);
-            };
-            AstNodeExpr* const donep = evalFuncFor(*stmtp, endCont, depth + 1);
-            ok = donep != nullptr;
-            if (donep) donep->deleteTree();
-        }
-        if (!ok) break;
-    }
-    m_inlinep = savedInlinep;
-    return ok;
+    evalStore(place, constp);
+    return true;
 }
 
-//! A call of a procedure the function declares: its body runs on a copy of the function's
-//! bindings, and what it leaves in the names it does not declare itself goes back
-bool Lowering::evalProcedureCall(const Stmt& stmt, int depth) {
-    if (isLineOutput(stmt)) return true;  // A fold prints nothing, as for a report
+bool Lowering::evalProcedure(const Stmt& stmt, int depth) {
+    if (isLineOutput(stmt)) return evalReport(stmt);
+    const Expr& call = *stmt.value;
     const SubprogramRef* refp = nullptr;
-    const SubprogramDecl* const subp = resolveCall(*stmt.value, false, &refp);
-    if (!subp) return false;
-    if (!refp || refp->frame != static_cast<int>(m_inlineFrames.size()) - 1
-        || !isStraightLine(subp->body) || !m_inlineBodies.insert(subp).second) {
-        unsupportedError(stmt.flp, "this statement form in an inlined VHDL function body");
+    const SubprogramDecl* const subp = resolveCall(call, false, &refp);
+    if (!subp) {
+        unsupportedError(stmt.flp, "call of this procedure, where elaboration needs the value");
         return false;
     }
-    InlineEnv& callerEnv = activeEnv();
-    InlineEnv env = cloneInlineEnv(callerEnv);
-    bool ok = bindSubprogramFormals(*stmt.value, *subp, declaredScope(*refp), env, nullptr);
-    const ScopeSave outer = saveScope();
-    InlineEnv* const savedInlinep = m_inlinep;
-    hideFormals(*subp);
-    importUses(subp->uses);
-    pushInlineFrame(subp, env);
-    m_inlinep = &env;
-    ok = ok && bindFunctionLocals(*subp, env);
-    m_inlineFrames.back().liveScope = saveScope();
-    ok = ok && evalStraightLine(subp->body, env, depth);
-    m_inlineFrames.pop_back();
-    m_inlinep = savedInlinep;
-    restoreScope(outer);
-    m_inlineBodies.erase(subp);
-    if (ok) {
-        std::set<std::string> own;
-        for (const FormalDecl& formal : subp->formals) {
-            for (const auto& name : formal.names) own.insert(name.first);
-        }
-        for (const Decl& decl : subp->decls) {
-            for (const auto& name : decl.names) own.insert(name.first);
-        }
-        for (auto& entry : callerEnv) {
-            const auto it = env.find(entry.first);
-            if (own.count(entry.first) || it == env.end()) continue;
-            entry.second.exprp->deleteTree();
-            entry.second.rebind(it->second.exprp->cloneTree(false));
-        }
-    }
-    deleteInlineEnv(env);
-    return ok;
-}
-
-//! Evaluate the if arms from branchIndex on into env: each variable an arm changes
-//! becomes a conditional between the arms' values
-bool Lowering::evalMergedBranches(const Stmt& stmt, std::size_t branchIndex, InlineEnv& env,
-                                  int depth) {
-    const auto& branch = stmt.branches[branchIndex];
-    if (!branch.first) return evalStraightLine(branch.second, env, depth);
-    InlineEnv* const savedInlinep = m_inlinep;
-    m_inlinep = &env;
-    AstNodeExpr* const condp = lowerCond(*branch.first);
-    m_inlinep = savedInlinep;
-    if (!condp) return false;
-    const bool hasNext = branchIndex + 1 < stmt.branches.size();
-    // A condition that folds takes one arm only
-    if (AstConst* const foldedp = foldStatic(condp)) {
-        const bool taken = foldedp->num().isTrue();
-        foldedp->deleteTree();
-        condp->deleteTree();
-        if (taken) return evalStraightLine(branch.second, env, depth);
-        return hasNext ? evalMergedBranches(stmt, branchIndex + 1, env, depth) : true;
-    }
-    InlineEnv thenEnv = cloneInlineEnv(env);
-    InlineEnv elseEnv = cloneInlineEnv(env);
-    bool ok = false;
-    {
-        // Both arms are lowered here, so a statement one of them emits would run on both
-        const RuntimeBranchScope scope{m_runtimeBranchDepth};
-        ok = evalStraightLine(branch.second, thenEnv, depth)
-             && (!hasNext || evalMergedBranches(stmt, branchIndex + 1, elseEnv, depth));
-    }
-    if (ok) {
-        std::set<std::string> merged;
-        mergeBranchEnvs(stmt.flp, condp, thenEnv, elseEnv, env, merged);
-        if (m_materializeLocals) materializeEntries(stmt.flp, env, merged);
-    }
-    deleteInlineEnv(thenEnv);
-    deleteInlineEnv(elseEnv);
-    condp->deleteTree();
-    return ok;
-}
-
-//! Evaluate the arms of a case into env as evalMergedBranches does for an if
-bool Lowering::evalMergedCase(const Stmt& stmt, InlineEnv& env, int depth) {
-    InlineEnv* const savedInlinep = m_inlinep;
-    m_inlinep = &env;
-    AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
-    VType selType;
-    if (selectorp) selType = selectorType(*stmt.selector, selectorp->dtypep());
-    m_inlinep = savedInlinep;
-    if (!selectorp) return false;
-    AstConst* const selConstp = foldStatic(selectorp);
-    const bool known = selConstp && !selConstp->num().isFourState();
-    struct Arm final {
-        AstNodeExpr* condp;  // Null for the "others" alternative
-        const std::vector<StmtP>* bodyp;
-        InlineEnv env;  // Bindings after the arm
-    };
-    std::vector<Arm> arms;
-    const std::vector<StmtP>* othersp = nullptr;
-    ChoiceCover covered;
-    bool ok = classifyArms(stmt.caseItems, selectorp, selType, covered);
-    for (const auto& item : stmt.caseItems) {
-        if (!ok) break;
-        if (deadArm(item.first)) continue;
-        std::vector<AstConst*> cops;
-        WideRanges wide;
-        const bool lowered = lowerChoiceConsts(item.first, selectorp, selType, cops, &wide);
-        const bool othersArm = cops.empty() && wide.empty();
-        if (!lowered) {
-            ok = false;
-        } else if (known) {
-            // The first matching choice is the only arm that runs
-            bool matches = othersArm || wideContains(wide, selConstp);
-            for (AstConst* const cop : cops) {
-                if (cop->num().isCaseEq(selConstp->num())) matches = true;
-            }
-            if (matches && arms.empty() && !othersp) {
-                if (othersArm) {
-                    othersp = &item.second;
-                } else {
-                    arms.push_back(Arm{nullptr, &item.second, InlineEnv{}});
-                }
-            }
-        } else if (othersArm) {
-            othersp = &item.second;
-        } else if (!addChoiceValues(cops, covered, "case statement")
-                   || !addWideChoices(stmt.flp, wide, covered, "case statement")) {
-            ok = false;
-        } else {
-            arms.push_back(
-                Arm{choiceCond(stmt.flp, selectorp, cops, wide), &item.second, InlineEnv{}});
-        }
-        for (AstConst* const cop : cops) cop->deleteTree();
-        if (!ok) break;
-    }
-    if (known) {
-        // Evaluate the one arm that runs in place
-        const std::vector<StmtP>* const bodyp = !arms.empty() ? arms[0].bodyp : othersp;
-        if (ok && bodyp) ok = evalStraightLine(*bodyp, env, depth);
-        selConstp->deleteTree();
-        selectorp->deleteTree();
-        return ok;
-    }
-    if (selConstp) selConstp->deleteTree();
-    InlineEnv defaultEnv;
-    if (ok) {
-        // Both a missing others and every other arm are lowered, so a statement one of them
-        // emits would run on both
-        const RuntimeBranchScope scope{m_runtimeBranchDepth};
-        for (Arm& arm : arms) {
-            arm.env = cloneInlineEnv(env);
-            if (ok) ok = evalStraightLine(*arm.bodyp, arm.env, depth);
-        }
-        if (othersp) {
-            defaultEnv = cloneInlineEnv(env);
-            if (ok) ok = evalStraightLine(*othersp, defaultEnv, depth);
-        } else if (!arms.empty() && choicesComplete(selectorp->dtypep(), selType, covered)) {
-            // Every value of the selector is covered: the last arm serves as the default
-            defaultEnv = std::move(arms.back().env);
-            arms.back().condp->deleteTree();
-            arms.pop_back();
-        } else if (hasMetavalues(selType)) {
-            errorCaseCoverage(stmt.flp);
-            ok = false;
-        } else {
-            defaultEnv = cloneInlineEnv(env);
-        }
-    }
-    if (ok) {
-        std::set<std::string> merged;
-        for (std::size_t i = arms.size(); i-- > 0;) {
-            InlineEnv outEnv = cloneInlineEnv(defaultEnv);
-            mergeBranchEnvs(stmt.flp, arms[i].condp, arms[i].env, defaultEnv, outEnv, merged);
-            deleteInlineEnv(defaultEnv);
-            defaultEnv = std::move(outEnv);
-        }
+    InlineEnv env;
+    ScopeSave base;
+    captureBaseFor(*refp, base, env);
+    EvalBacks backs;
+    if (!bindSubprogramFormals(call, *subp, base, env, nullptr, &backs)) {
         deleteInlineEnv(env);
-        env = std::move(defaultEnv);
-        if (m_materializeLocals) materializeEntries(stmt.flp, env, merged);
-    } else {
-        deleteInlineEnv(defaultEnv);
+        return false;
     }
-    for (Arm& arm : arms) {
-        if (arm.condp) arm.condp->deleteTree();
-        deleteInlineEnv(arm.env);
-    }
-    selectorp->deleteTree();
-    return ok;
-}
-
-//! Set each binding of outEnv to the value thenEnv has where condp holds and elseEnv has
-//! elsewhere
-void Lowering::mergeBranchEnvs(FileLine* flp, AstNodeExpr* condp, InlineEnv& thenEnv,
-                               InlineEnv& elseEnv, InlineEnv& outEnv,
-                               std::set<std::string>& merged) {
-    for (auto& entry : outEnv) {
-        AstNodeExpr* thenp = thenEnv[entry.first].exprp;
-        AstNodeExpr* elsep = elseEnv[entry.first].exprp;
-        if (thenp->sameTree(elsep)) {
-            if (!thenp->sameTree(entry.second.exprp)) {
-                entry.second.exprp->deleteTree();
-                entry.second.rebind(thenp->cloneTree(false));
-                merged.insert(entry.first);
-            }
-            continue;
-        }
-        if (thenp->width() != elsep->width()) {
-            if (thenp->width() > elsep->width()) {
-                elsep = resizeExpr(elsep, typeOfDType(thenp->dtypep()), flp);
-            } else {
-                thenp = resizeExpr(thenp, typeOfDType(elsep->dtypep()), flp);
-            }
-            elseEnv[entry.first].exprp = elsep;
-            thenEnv[entry.first].exprp = thenp;
-        }
-        AstCond* const mergedp = new AstCond{flp, condp->cloneTree(false), thenp->cloneTree(false),
-                                             elsep->cloneTree(false)};
-        mergedp->dtypep(thenp->dtypep());
-        entry.second.exprp->deleteTree();
-        entry.second.rebind(mergedp);
-        merged.insert(entry.first);
-    }
-}
-
-//! Hold the named bindings of env in temporaries: a later merge reads a value twice, so
-//! held as an expression it doubles per merge. A temporary is assigned once, so computing
-//! it ahead of the enclosing arm is harmless.
-void Lowering::materializeEntries(FileLine* flp, InlineEnv& env,
-                                  const std::set<std::string>& names) {
-    for (auto& entry : env) {
-        if (!names.count(entry.first)) continue;
-        AstNodeExpr* const valuep = entry.second.exprp;
-        if (VN_IS(valuep, Const) || VN_IS(valuep, VarRef)) continue;
-        entry.second.exprp = holdInTemp(flp, entry.first, valuep);
-    }
-}
-
-AstNodeExpr* Lowering::evalFuncBranches(const Stmt& stmt, std::size_t branchIndex,
-                                        const InlineCont& cont, const InlineCont* exitContp,
-                                        int depth) {
-    const auto& branch = stmt.branches[branchIndex];
-    if (!branch.first) {
-        // The final else continues through the rest of the enclosing block
-        return evalFuncBlock(branch.second, 0, activeEnv(), cont, exitContp, depth);
-    }
-    AstNodeExpr* const condp = lowerCond(*branch.first);
-    if (!condp) return nullptr;
-    // A condition that folds to a constant selects the path taken, so the one not taken
-    // needs no value -- which is what lets a body return from inside a static loop
-    if (AstConst* const foldedp = foldStatic(condp)) {
-        const bool taken = foldedp->num().isTrue();
-        foldedp->deleteTree();
-        condp->deleteTree();
-        if (taken) {
-            InlineEnv thenEnv = cloneInlineEnv(activeEnv());
-            AstNodeExpr* const takenp
-                = evalFuncBlock(branch.second, 0, thenEnv, cont, exitContp, depth);
-            deleteInlineEnv(thenEnv);
-            return takenp;
-        }
-        return branchIndex + 1 < stmt.branches.size()
-                   ? evalFuncBranches(stmt, branchIndex + 1, cont, exitContp, depth)
-                   : evalFuncBlock({}, 0, activeEnv(), cont, exitContp, depth);
-    }
-    InlineEnv thenEnv = cloneInlineEnv(activeEnv());
-    AstNodeExpr* thenp = nullptr;
-    AstNodeExpr* elsep = nullptr;
+    EvalEnd end = EvalEnd::ERROR;
     {
-        // Both paths are lowered here, so a statement one of them emits would run on
-        // both
-        const RuntimeBranchScope scope{m_runtimeBranchDepth};
-        thenp = evalFuncBlock(branch.second, 0, thenEnv, cont, exitContp, depth);
-        elsep = branchIndex + 1 < stmt.branches.size()
-                    ? evalFuncBranches(stmt, branchIndex + 1, cont, exitContp, depth)
-                    : evalFuncBlock({}, 0, activeEnv(), cont, exitContp, depth);
-    }
-    deleteInlineEnv(thenEnv);
-    if (!thenp || !elsep) {
-        if (!Speculation::errorCount()) {
-            unsupportedError(stmt.flp, "function does not return a value on all paths");
+        const BodyScope body{*this, call.flp, *subp, env, base};
+        m_retFrames.emplace_back();
+        AstNodeStmt* initsp = nullptr;
+        if (body.entered() && declareLocals(*subp, env, true, initsp)) {
+            end = evalStmts(subp->body, depth);
         }
-        if (thenp) thenp->deleteTree();
-        if (elsep) elsep->deleteTree();
-        return nullptr;
+        m_retFrames.pop_back();
     }
-    return joinReturned(stmt.flp, condp, thenp, elsep);
+    if (end == EvalEnd::ERROR) return false;
+    for (const auto& back : backs) evalStore(back.second, back.first->valuep->cloneTree(false));
+    return true;
 }
 
-AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
-                                    const InlineCont* exitContp, int depth) {
+//! A report, an assert or text for a line, which only a call that runs has a place for
+bool Lowering::evalReport(const Stmt& stmt) {
+    if (!m_evalReports) return true;
+    bool holds = false;
+    if (stmt.kind == Stmt::ASSERT && !evalTest(*stmt.value, holds)) return false;
+    if (!holds) unsupportedError(stmt.flp, "report, where elaboration needs the value");
+    return holds;
+}
+
+Lowering::EvalEnd Lowering::evalReturn(const Stmt& stmt) {
+    if (!m_retFrames.back().function) return EvalEnd::RETURN;
+    VType type;
+    AstNodeExpr* const valuep = returnValue(stmt, type);
+    AstConst* const constp
+        = evalConst(stmt.flp, valuep ? resizeExpr(valuep, type, stmt.flp) : nullptr);
+    if (!constp) return EvalEnd::ERROR;
+    m_evalResultp = constp;
+    m_evalResultType = type;
+    return EvalEnd::RETURN;
+}
+
+Lowering::EvalEnd Lowering::evalCase(const Stmt& stmt, int depth) {
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
-    if (!selectorp) return nullptr;
+    if (!selectorp) return EvalEnd::ERROR;
     const VType selType = selectorType(*stmt.selector, selectorp->dtypep());
-    // A selector that folds to a constant picks which arm runs, so the others need no value
-    AstConst* const selConstp = foldStatic(selectorp);
-    const bool known = selConstp && !selConstp->num().isFourState();
-    bool kept = false;
-    struct Branch final {
-        AstNodeExpr* condp = nullptr;  // null for the "others" alternative
-        AstNodeExpr* resultp = nullptr;  // Lowered value of the alternative
-        InlineEnv env;  // Bindings in effect while lowering the value
-    };
-    std::vector<Branch> branches;
-    const auto cleanup = [&]() {
-        for (Branch& branch : branches) {
-            if (branch.condp) branch.condp->deleteTree();
-            if (branch.resultp) branch.resultp->deleteTree();
-            deleteInlineEnv(branch.env);
-        }
-    };
-    ChoiceCover covered;
-    if (!classifyArms(stmt.caseItems, selectorp, selType, covered)) {
-        if (selConstp) selConstp->deleteTree();
-        selectorp->deleteTree();
-        return nullptr;
-    }
-    bool bad = false;
-    for (const auto& item : stmt.caseItems) {
-        if (deadArm(item.first)) continue;
-        std::vector<AstConst*> cops;
-        WideRanges wide;
-        if (!lowerChoiceConsts(item.first, selectorp, selType, cops, &wide)) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-            if (selConstp) selConstp->deleteTree();
-            cleanup();
-            selectorp->deleteTree();
-            return nullptr;
-        }
-        const bool othersArm = cops.empty() && wide.empty();
-        // An exhaustive case needs no fallthrough value, as in a lowered case statement
-        if (!known && !othersArm) {
-            if (!addChoiceValues(cops, covered, "case statement")) bad = true;
-            if (!addWideChoices(stmt.flp, wide, covered, "case statement")) bad = true;
-        }
-        if (known && kept) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-            continue;  // The first matching choice wins
-        }
-        bool matches = !known || othersArm;
-        for (AstConst* const cop : cops) {
-            if (known && cop->num().isCaseEq(selConstp->num())) matches = true;
-        }
-        if (known && wideContains(wide, selConstp)) matches = true;
-        if (!matches) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-            continue;
-        }
-        kept = true;
-        Branch branch;
-        branch.env = cloneInlineEnv(activeEnv());
-        {
-            // Every matching arm is lowered, so an arm's statements would all run
-            const RuntimeBranchScope scope{m_runtimeBranchDepth};
-            branch.resultp = evalFuncBlock(item.second, 0, branch.env, cont, exitContp, depth);
-        }
-        if (known) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-        } else if (!othersArm) {
-            branch.condp = choiceCond(stmt.flp, selectorp, cops, wide);
-        }
-        branches.push_back(std::move(branch));
-    }
-    if (selConstp) selConstp->deleteTree();
-    if (known && branches.empty()) return cont(activeEnv());  // No choice matched, no 'others'
-    AstNodeExpr* resultp = nullptr;
-    for (Branch& branch : branches) {
-        if (branch.condp) continue;
-        resultp = branch.resultp;
-        branch.resultp = nullptr;
-        break;
-    }
-    if (!resultp && !known && !bad && choicesComplete(selectorp->dtypep(), selType, covered)) {
-        // Every value of the selector is covered, so no fallthrough value is ever used;
-        // any arm's value serves as the chain's default
-        for (Branch& branch : branches) {
-            if (!branch.resultp) continue;
-            resultp = branch.resultp->cloneTree(false);
-            break;
-        }
-    }
-    if (!resultp && !known && hasMetavalues(selType) && !covered.allSpelled
-        && std::all_of(branches.begin(), branches.end(),
-                       [](const Branch& branch) { return branch.condp; })) {
-        errorCaseCoverage(stmt.flp);
-        bad = true;
-    }
-    if (!resultp) {
-        if (known || bad) {
-            cleanup();
-            selectorp->deleteTree();
-            return nullptr;  // The arm that runs has no value on its path
-        }
-        // No `others` arm: the choices must cover every value (IEEE 1076-2008 10.9), so this
-        // arises only where the coverage is not visible here; the rest of the body then runs
-        // with the values it had before the case
-        InlineEnv preEnv = cloneInlineEnv(activeEnv());
-        resultp = cont(preEnv);
-        deleteInlineEnv(preEnv);
-        if (!resultp) {
-            cleanup();
-            selectorp->deleteTree();
-            return nullptr;
-        }
-    }
-    for (std::size_t i = branches.size(); i-- > 0;) {
-        Branch& branch = branches[i];
-        if (!branch.condp) continue;
-        if (!branch.resultp) {
-            resultp->deleteTree();
-            cleanup();
-            selectorp->deleteTree();
-            return nullptr;  // evalFuncBlock reported the missing path
-        }
-        resultp = joinReturned(stmt.flp, branch.condp, branch.resultp, resultp);
-        branch.condp = nullptr;
-        branch.resultp = nullptr;
-        if (!resultp) break;
-    }
-    cleanup();
-    selectorp->deleteTree();
-    return resultp;
-}
-
-//! The bounds and direction of a for loop of an inlined function body
-bool Lowering::funcForBounds(const Stmt& stmt, VType& range) {
-    FileLine* const flp = stmt.flp;
-    int64_t left = 0;
-    int64_t right = 0;
-    if (!stmt.c) {
-        // `for i in name'range` / `name'reverse_range`: the bounds come from the prefix type
-        const Expr* const rangep = stmt.b.get();
-        if (rangep && discreteTypeRange(*rangep, range)) return true;
-        if (!rangep || rangep->kind != Expr::ATTR || !rangep->a
-            || (rangep->text != "range" && rangep->text != "reverse_range")) {
-            unsupportedError(flp, "function loop range without static bounds");
-            return false;
-        }
-        VType bounds;
-        if (!typeOfDesignator(*rangep->a, bounds)) {
-            unsupportedError(flp, "function loop range of an unresolved name");
-            return false;
-        }
-        const VType* const levelp = indexRangeLevel(*rangep, bounds);
-        if (!levelp) {
-            unsupportedError(flp, "function loop range of an unknown index");
-            return false;
-        }
-        range.takeBounds(*levelp);
-        if (rangep->text == "reverse_range") range.reverseBounds();
-        if (range.hasBounds()) return true;
-    } else if (!rangeConforms(*stmt.b, *stmt.c)) {
-        return false;
-    } else if (loopBounds(stmt.b, stmt.c, left, right)
-               || staticIndexesFold(stmt.b, stmt.c, left, right)) {
-        // A bound may be a local constant whose initializer folds only through a call
-        range.setBounds(left, right, stmt.rangeAscending);
-        return true;
-    } else if (relativeRange(*stmt.b, *stmt.c, stmt.rangeAscending, range)) {
-        return true;
-    }
-    unsupportedError(flp, "function loop range that is not static");
-    return false;
-}
-
-//! Whether a condition of an inlined function body folds; taken is its value
-bool Lowering::foldFuncCond(const Expr& cond, bool& taken) {
-    AstNodeExpr* const condp = lowerCond(cond);
-    AstConst* const foldedp = foldStatic(condp);
-    if (condp) condp->deleteTree();
-    if (!foldedp) return false;
-    taken = foldedp->num().isTrue();
-    foldedp->deleteTree();
-    return true;
-}
-
-//! Run a loop of an inlined function body in place, on one copy of the bindings, when
-//! every condition in it folds. The continuation-passing evaluation keeps a copy of the
-//! bindings and a C++ frame alive per iteration, which a table of 64k entries cannot
-//! afford. False, with no effect left behind, where that evaluation has to take over: a
-//! condition that does not fold, a statement form not run here, a local held by a
-//! variable. resultp is the loop's value otherwise, null after an error.
-bool Lowering::execFuncStatic(const Stmt& loop, const InlineCont& postCont, int depth,
-                              AstNodeExpr*& resultp) {
-    for (const auto& entry : activeEnv()) {
-        // Its writes are statements, which an attempt given up would leave behind
-        if (entry.second.materializedp) return false;
-    }
-    const int64_t savedWriteCost = m_funcWriteCost;
-    const int64_t savedIterations = m_execIterations;
-    const int savedRecursiveCalls = m_recursiveCalls;
-    const bool savedMaterialize = m_materializeLocals;
-    AstNodeStmt* const savedPendingp = takePendingStmts();
-    const int savedErrors = Speculation::errorCount();
-    InlineEnv env = cloneInlineEnv(activeEnv());
-    InlineEnv* const savedInlinep = m_inlinep;
-    m_inlinep = &env;
-    // A call in the loop must not turn its locals into variables, for the same reason
-    m_materializeLocals = false;
-    FuncExec status = execFuncLoop(loop, depth);
-    m_materializeLocals = savedMaterialize;
-    m_inlinep = savedInlinep;
-    // An exit or next not taken by a loop here belongs to an enclosing loop
-    if (status == FuncExec::EXIT || status == FuncExec::NEXT || m_pendingStmtp) {
-        status = FuncExec::ABORT;
-    }
-    discardPendingStmts();
-    m_pendingStmtp = savedPendingp;
-    if (status == FuncExec::ABORT && Speculation::errorCount() == savedErrors) {
-        if (m_execResultp) m_execResultp->deleteTree();
-        m_execResultp = nullptr;
-        deleteInlineEnv(env);
-        m_funcWriteCost = savedWriteCost;
-        m_execIterations = savedIterations;
-        m_recursiveCalls = savedRecursiveCalls;
-        return false;
-    }
-    // An error found here is the one the other evaluation would report on the same path
-    resultp = nullptr;
-    if (status == FuncExec::RETURN) {
-        resultp = m_execResultp;
-        m_execResultp = nullptr;
-    } else if (status == FuncExec::NORMAL) {
-        resultp = postCont(env);
-    }
-    deleteInlineEnv(env);
-    return true;
-}
-
-//! One loop statement run in place; the loop parameter is bound like the unrolled form does
-Lowering::FuncExec Lowering::execFuncLoop(const Stmt& stmt, int depth) {
-    VType range;
-    if (stmt.kind != Stmt::FOR) return execFuncIterations(stmt, range, depth);
-    if (!funcForBounds(stmt, range)) return FuncExec::ABORT;
-    // The parameter hides a name of the same spelling only inside the loop (IEEE 1076-2008
-    // 10.10)
-    InlineEnv& env = activeEnv();
-    const auto hiddenIt = env.find(stmt.loopVar);
-    const bool hides = hiddenIt != env.end();
-    const InlineBinding hidden = hides ? hiddenIt->second : InlineBinding{};
-    if (hides) env.erase(hiddenIt);
-    const FuncExec status = execFuncIterations(stmt, range, depth);
-    const auto loopIt = env.find(stmt.loopVar);
-    if (loopIt != env.end()) {
-        loopIt->second.exprp->deleteTree();
-        env.erase(loopIt);
-    }
-    if (hides) env[stmt.loopVar] = hidden;
-    return status;
-}
-
-//! The iterations of a loop run in place; range has a for loop's bounds
-Lowering::FuncExec Lowering::execFuncIterations(const Stmt& stmt, const VType& range, int depth) {
-    FileLine* const flp = stmt.flp;
-    const bool isFor = stmt.kind == Stmt::FOR;
-    VType enumType;
-    const VType* const enump = isFor && loopEnumType(stmt, enumType) ? &enumType : nullptr;
-    int64_t position = 0;
-    while (true) {
-        if (isFor) {
-            if (position == range.rangeLength()) return FuncExec::NORMAL;
-            InlineBinding& loopBinding = activeEnv()[stmt.loopVar];
-            if (loopBinding.exprp) loopBinding.exprp->deleteTree();
-            loopBinding = InlineBinding{loopValue(flp, range.indexAt(position), enump), false,
-                                        true, enump ? *enump : intType(flp), nullptr};
-            ++position;
-        } else if (stmt.value) {
-            // As evalFuncWhile: a false conjunct ends the loop before the rest is lowered
-            if (conjunctFolds(*stmt.value, false)) return FuncExec::NORMAL;
-            bool taken = false;
-            if (!foldFuncCond(*stmt.value, taken)) return FuncExec::ABORT;
-            if (!taken) return FuncExec::NORMAL;
-        }
-        // The cap is on all iterations under one call, so nested loops stay bounded too
-        if (++m_execIterations > MAX_EXEC_ITERATIONS) {
-            unsupportedError(flp, std::string{"function "}
-                                      + (!isFor && stmt.value ? "while loop" : "loop")
-                                      + " with more than " + std::to_string(MAX_EXEC_ITERATIONS)
-                                      + " iterations");
-            return FuncExec::ABORT;
-        }
-        const FuncExec status = execFuncStmts(stmt.body, depth);
-        if (status == FuncExec::EXIT || status == FuncExec::NEXT) {
-            if (!m_execLabel.empty() && m_execLabel != stmt.loopLabel) return status;
-            if (status == FuncExec::EXIT) return FuncExec::NORMAL;
-        } else if (status != FuncExec::NORMAL) {
-            return status;
-        }
-    }
-}
-
-//! The arm a case statement takes, null when no choice matches; false if the selector or a
-//! choice does not fold
-bool Lowering::execFuncCaseArm(const Stmt& stmt, const std::vector<StmtP>*& armp) {
-    AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
-    AstConst* const selConstp = foldStatic(selectorp);
-    bool ok = selConstp && !selConstp->num().isFourState();
-    const VType selType = selectorp ? selectorType(*stmt.selector, selectorp->dtypep()) : VType{};
-    // Every choice is lowered, as evalFuncCase does, so a bad one is reported either way
+    AstConst* const constp = evalConst(stmt.flp, selectorp->cloneTree(false));
+    bool ok = constp && !constp->num().isFourState();
     ChoiceCover covered;
     ok = ok && classifyArms(stmt.caseItems, selectorp, selType, covered);
+    // Every choice is lowered, so that a bad one is found
+    const std::vector<StmtP>* armp = nullptr;
     for (const auto& item : stmt.caseItems) {
         if (!ok) break;
         if (deadArm(item.first)) continue;
         std::vector<AstConst*> cops;
         WideRanges wide;
         ok = lowerChoiceConsts(item.first, selectorp, selType, cops, &wide);
-        bool matches = (cops.empty() && wide.empty()) || (ok && wideContains(wide, selConstp));
+        bool matches = (cops.empty() && wide.empty()) || (ok && wideContains(wide, constp));
         for (AstConst* const cop : cops) {
-            if (cop->num().isCaseEq(selConstp->num())) matches = true;
+            matches |= cop->num().isCaseEq(constp->num());
             cop->deleteTree();
         }
         if (ok && matches && !armp) armp = &item.second;
     }
-    if (selConstp) selConstp->deleteTree();
-    if (selectorp) selectorp->deleteTree();
-    return ok;
+    if (constp) constp->deleteTree();
+    selectorp->deleteTree();
+    if (ok && !armp) errorCaseCoverage(stmt.flp);
+    return ok && armp ? evalStmts(*armp, depth) : EvalEnd::ERROR;
 }
 
-//! Statements of a loop body run in place on the active bindings
-Lowering::FuncExec Lowering::execFuncStmts(const std::vector<StmtP>& stmts, int depth) {
-    if (depth > 64) return FuncExec::ABORT;  // evalFuncBlock reports it
+Lowering::EvalEnd Lowering::evalLoop(const Stmt& stmt, int depth) {
+    FileLine* const flp = stmt.flp;
+    const bool isFor = stmt.kind == Stmt::FOR;
+    VType range;
+    if (isFor && !loopRange(stmt, range)) return EvalEnd::ERROR;
+    if (isFor && !range.hasStaticBounds()) {
+        unsupportedError(flp, "loop range that is not static, where elaboration needs the value");
+        return EvalEnd::ERROR;
+    }
+    VType enumType;
+    const VType* const enump = isFor && loopEnumType(stmt, enumType) ? &enumType : nullptr;
+    // The parameter hides a name of the same spelling only inside the loop (IEEE 1076-2008
+    // 10.10)
+    InlineEnv& env = activeEnv();
+    InlineBinding hidden;
+    if (isFor) std::swap(hidden, env[stmt.loopVar]);
+    EvalEnd end = EvalEnd::NORMAL;
+    for (int64_t position = 0; !isFor || position < range.rangeLength(); ++position) {
+        bool holds = true;
+        if (isFor) {
+            m_actualTypes.clear();
+            bindName(env, stmt.loopVar,
+                     InlineBinding{loopValue(flp, range.indexAt(position), enump), false, true,
+                                   enump ? *enump : intType(flp), nullptr});
+        } else if (stmt.value && !evalTest(*stmt.value, holds)) {
+            end = EvalEnd::ERROR;
+        }
+        if (!holds || end == EvalEnd::ERROR) break;
+        // The cap is on all iterations under one call, so nested loops stay bounded too
+        if (++m_evalIterations > MAX_EVAL_ITERATIONS) {
+            unsupportedError(flp, tooManyIterations());
+            end = EvalEnd::ERROR;
+            break;
+        }
+        end = evalStmts(stmt.body, depth);
+        const bool own = m_evalLabel.empty() || m_evalLabel == stmt.loopLabel;
+        if (end == EvalEnd::NEXT && own) end = EvalEnd::NORMAL;
+        if (end == EvalEnd::NORMAL) continue;
+        if (end == EvalEnd::EXIT && own) end = EvalEnd::NORMAL;
+        break;
+    }
+    if (isFor) {
+        std::swap(hidden, env[stmt.loopVar]);
+        if (hidden.exprp) hidden.exprp->deleteTree();
+        if (!env[stmt.loopVar].nodep()) env.erase(stmt.loopVar);
+    }
+    return end;
+}
+
+Lowering::EvalEnd Lowering::evalStmts(const std::vector<StmtP>& stmts, int depth) {
+    if (depth > 64) {
+        unsupportedError(m_inlineFrames.back().declp->flp, "statement nesting is too deep");
+        return EvalEnd::ERROR;
+    }
     for (const StmtP& stmtp : stmts) {
         const Stmt& stmt = *stmtp;
-        FuncExec status = FuncExec::NORMAL;
+        EvalEnd end = EvalEnd::NORMAL;
+        bool holds = true;
         switch (stmt.kind) {
         case Stmt::VAR_ASSIGN:
-            if (!evalFuncVarAssign(stmt)) return FuncExec::ABORT;
+            if (!evalAssign(stmt)) end = EvalEnd::ERROR;
             break;
         case Stmt::REPORT:
-        case Stmt::ASSERT: break;
-        case Stmt::CALL:
-            if (!evalProcedureCall(stmt, depth + 1)) return FuncExec::ABORT;
+        case Stmt::ASSERT:
+            if (!evalReport(stmt)) end = EvalEnd::ERROR;
             break;
-        case Stmt::RETURN:
-            m_execResultp = evalFuncReturn(stmt);
-            return m_execResultp ? FuncExec::RETURN : FuncExec::ABORT;
+        case Stmt::CALL:
+            if (!evalProcedure(stmt, depth + 1)) end = EvalEnd::ERROR;
+            break;
+        case Stmt::RETURN: end = evalReturn(stmt); break;
         case Stmt::IF:
             for (const auto& branch : stmt.branches) {
-                bool taken = true;
-                if (branch.first && !foldFuncCond(*branch.first, taken)) return FuncExec::ABORT;
-                if (!taken) continue;
-                status = execFuncStmts(branch.second, depth + 1);
+                if (branch.first && !evalTest(*branch.first, holds)) return EvalEnd::ERROR;
+                if (branch.first && !holds) continue;
+                end = evalStmts(branch.second, depth + 1);
                 break;
             }
             break;
-        case Stmt::CASE: {
-            const std::vector<StmtP>* armp = nullptr;
-            if (!execFuncCaseArm(stmt, armp)) return FuncExec::ABORT;
-            // No choice matched and no others: coverage is not visible here (IEEE 1076-2008 10.9),
-            // so the rest of the body runs
-            if (armp) status = execFuncStmts(*armp, depth + 1);
-            break;
-        }
+        case Stmt::CASE: end = evalCase(stmt, depth + 1); break;
         case Stmt::FOR:
         case Stmt::WHILE:
-        case Stmt::LOOP: status = execFuncLoop(stmt, depth + 1); break;
+        case Stmt::LOOP: end = evalLoop(stmt, depth + 1); break;
         case Stmt::EXIT:
-        case Stmt::NEXT: {
-            bool taken = true;
-            if (stmt.value && !foldFuncCond(*stmt.value, taken)) return FuncExec::ABORT;
-            if (!taken) break;
-            m_execLabel = stmt.loopLabel;
-            return stmt.kind == Stmt::EXIT ? FuncExec::EXIT : FuncExec::NEXT;
+        case Stmt::NEXT:
+            if (stmt.value && !evalTest(*stmt.value, holds)) return EvalEnd::ERROR;
+            if (!holds) break;
+            m_evalLabel = stmt.loopLabel;
+            end = stmt.kind == Stmt::EXIT ? EvalEnd::EXIT : EvalEnd::NEXT;
+            break;
+        default:
+            unsupportedError(stmt.flp, "this statement form, where elaboration needs the value");
+            end = EvalEnd::ERROR;
         }
-        default: return FuncExec::ABORT;
-        }
-        if (status != FuncExec::NORMAL) return status;
+        if (end != EvalEnd::NORMAL) return end;
     }
-    return FuncExec::NORMAL;
-}
-
-AstNodeExpr* Lowering::evalFuncFor(const Stmt& stmt, const InlineCont& postCont, int depth) {
-    AstNodeExpr* staticp = nullptr;
-    if (execFuncStatic(stmt, postCont, depth, staticp)) return staticp;
-    FileLine* const flp = stmt.flp;
-    VType range;
-    if (!funcForBounds(stmt, range)) return nullptr;
-    VType enumType;
-    const VType* const enump = loopEnumType(stmt, enumType) ? &enumType : nullptr;
-    if (!range.rangeLength()) return postCont(activeEnv());
-    // Each iteration becomes a continuation frame; the body's continuation is the next
-    std::function<AstNodeExpr*(int64_t, InlineEnv&)> evalIteration;
-    evalIteration = [&](int64_t position, InlineEnv& inEnv) -> AstNodeExpr* {
-        // The cap is on the iterations actually folded: a body that returns leaves the rest
-        // of the range unevaluated, so a wide range can still be a short loop
-        if (position >= MAX_FOLD_ITERATIONS) {
-            unsupportedError(flp, "function loop with more than "
-                                      + std::to_string(MAX_FOLD_ITERATIONS) + " iterations");
-            return nullptr;
-        }
-        InlineEnv iterEnv = cloneInlineEnv(inEnv);
-        InlineBinding loopBinding{loopValue(flp, range.indexAt(position), enump), false, true,
-                                  VType{}, nullptr};
-        loopBinding.type = enump ? *enump : intType(flp);
-        iterEnv[stmt.loopVar] = std::move(loopBinding);
-        const bool more = position + 1 < range.rangeLength();
-        const InlineCont bodyCont = [&](InlineEnv& bodyEnv) -> AstNodeExpr* {
-            return more ? evalIteration(position + 1, bodyEnv) : postCont(bodyEnv);
-        };
-        const InlineCont exitCont
-            = [&](InlineEnv& exitEnv) -> AstNodeExpr* { return postCont(exitEnv); };
-        // The continuations live in this iteration's frame. Only a labeled exit or next
-        // in the body can use one, and the body returns before the frame is popped.
-        m_funcLoopTargets.push_back(FuncLoopTarget{stmt.loopLabel, &bodyCont, &exitCont});
-        AstNodeExpr* const resultp
-            = evalFuncBlock(stmt.body, 0, iterEnv, bodyCont, &exitCont, depth);
-        m_funcLoopTargets.pop_back();
-        deleteInlineEnv(iterEnv);
-        return resultp;
-    };
-    return evalIteration(0, activeEnv());
-}
-
-//! Whether a conjunct of a condition folds to `value`. `and` on Booleans evaluates its left
-//! operand first and the right one only when that is true (IEEE 1076-2008 9.2.2), so
-//! `idx < 4 and x(idx) = '0'` is false at idx = 4 without reading x(4).
-bool Lowering::conjunctFolds(const Expr& cond, bool value) {
-    if (cond.kind == Expr::PAREN && cond.a) return conjunctFolds(*cond.a, value);
-    if (cond.kind == Expr::BINARY && cond.text == "and" && isPredefinedOperation(cond)) {
-        return conjunctFolds(*cond.a, value) || conjunctFolds(*cond.b, value);
-    }
-    AstNodeExpr* const condp = lowerCond(cond);
-    if (!condp) return false;
-    AstConst* const foldedp = foldStatic(condp);
-    const bool matches = foldedp && foldedp->num().isTrue() == value;
-    if (foldedp) foldedp->deleteTree();
-    condp->deleteTree();
-    return matches;
-}
-
-AstNodeExpr* Lowering::evalFuncWhile(const Stmt& stmt, const InlineCont& postCont, int depth) {
-    AstNodeExpr* staticp = nullptr;
-    if (execFuncStatic(stmt, postCont, depth, staticp)) return staticp;
-    FileLine* const flp = stmt.flp;
-    // One frame per iteration, like a for loop; the difference is that the trip count comes
-    // from repeatedly evaluating the condition. A bare `loop` has none: only an exit ends it.
-    std::function<AstNodeExpr*(int, InlineEnv&)> evalIteration;
-    evalIteration = [&](int iteration, InlineEnv& inEnv) -> AstNodeExpr* {
-        AstNodeExpr* condp = nullptr;
-        bool taken = true;
-        if (stmt.value && conjunctFolds(*stmt.value, false)) {
-            taken = false;
-        } else if (stmt.value) {
-            condp = lowerCond(*stmt.value);
-            if (!condp) return nullptr;
-            // A condition that folds says whether the loop runs; one that does not splits
-            // the paths, and a later iteration has to fold for the unrolling to end
-            if (AstConst* const foldedp = foldStatic(condp)) {
-                taken = foldedp->num().isTrue();
-                foldedp->deleteTree();
-                condp->deleteTree();
-                condp = nullptr;
-            } else if (!conjunctFolds(*stmt.value, true)) {
-                // Nothing in it folds, so nothing bounds the unrolling
-                condp->deleteTree();
-                unsupportedError(flp, "function while loop whose condition is not static");
-                return nullptr;
-            }
-        }
-        if (!taken) return postCont(inEnv);
-        const bool dynamic = condp != nullptr;
-        const int64_t limit
-            = dynamic || !stmt.value ? MAX_FOLD_ITERATIONS / 4 : MAX_FOLD_ITERATIONS;
-        if (iteration >= limit) {
-            if (condp) condp->deleteTree();
-            unsupportedError(flp, std::string{"function "} + (stmt.value ? "while loop" : "loop")
-                                      + " with more than " + std::to_string(limit)
-                                      + (dynamic || !stmt.value ? " iterations before a static end"
-                                                                : " iterations"));
-            return nullptr;
-        }
-        InlineEnv bodyEnv = cloneInlineEnv(inEnv);
-        // Running to the end of the body re-tests the condition; `exit` leaves the loop
-        const InlineCont bodyCont = [&](InlineEnv& nextEnv) -> AstNodeExpr* {
-            return evalIteration(iteration + 1, nextEnv);
-        };
-        const InlineCont exitCont
-            = [&](InlineEnv& exitEnv) -> AstNodeExpr* { return postCont(exitEnv); };
-        // The continuations live in this iteration's frame, as for a for loop
-        m_funcLoopTargets.push_back(FuncLoopTarget{stmt.loopLabel, &bodyCont, &exitCont});
-        AstNodeExpr* bodyp = nullptr;
-        AstNodeExpr* afterp = nullptr;
-        {
-            // With a condition that does not fold, both paths are lowered
-            const RuntimeBranchScope scope{dynamic ? m_runtimeBranchDepth : m_unusedDepth};
-            bodyp = evalFuncBlock(stmt.body, 0, bodyEnv, bodyCont, &exitCont, depth);
-            if (dynamic && bodyp) afterp = postCont(inEnv);
-        }
-        m_funcLoopTargets.pop_back();
-        deleteInlineEnv(bodyEnv);
-        if (!dynamic) return bodyp;
-        if (!bodyp || !afterp) {
-            condp->deleteTree();
-            if (bodyp) bodyp->deleteTree();
-            if (afterp) afterp->deleteTree();
-            return nullptr;
-        }
-        return joinReturned(flp, condp, bodyp, afterp);
-    };
-    return evalIteration(0, activeEnv());
-}
-
-//! Value of a vector-bound local after replacing one element or slice
-AstNodeExpr* Lowering::updateLocalElement(FileLine* flp, AstNodeExpr* oldp, AstNodeExpr* valuep,
-                                          AstNodeDType* elemDtp, AstNodeExpr* lsbp, int width) {
-    const int total = oldp->dtypep()->width();
-    AstNodeExpr* valp = valuep;
-    if (valp->width() != width) valp = resizeExpr(valp, typeOfDType(elemDtp), flp);
-    AstNodeExpr* const extendedp
-        = valp->width() == total ? valp
-                                 : static_cast<AstNodeExpr*>(new AstExtend{flp, valp, total});
-    extendedp->dtypep(oldp->dtypep());
-    AstNodeExpr* const shiftedp = new AstShiftL{flp, extendedp, lsbp->cloneTree(false), total};
-    shiftedp->dtypep(oldp->dtypep());
-    V3Number maskNum{flp, total, 0u};
-    for (int bit = 0; bit < width && bit < total; ++bit) maskNum.setBit(bit, '1');
-    AstConst* const onesp = new AstConst{flp, maskNum};
-    onesp->dtypep(oldp->dtypep());
-    AstNodeExpr* const maskp = new AstShiftL{flp, onesp, lsbp, total};
-    maskp->dtypep(oldp->dtypep());
-    AstNodeExpr* const notmaskp = new AstNot{flp, maskp->cloneTree(false)};
-    notmaskp->dtypep(oldp->dtypep());
-    AstNodeExpr* const clearedp = new AstAnd{flp, oldp, notmaskp};
-    clearedp->dtypep(oldp->dtypep());
-    AstNodeExpr* const setp = new AstAnd{flp, shiftedp, maskp};
-    setp->dtypep(oldp->dtypep());
-    AstNodeExpr* const resultp = new AstOr{flp, clearedp, setp};
-    resultp->dtypep(oldp->dtypep());
-    return resultp;
+    return EvalEnd::NORMAL;
 }
 
 AstNodeStmt* Lowering::lowerUniform(const Expr& callExpr) {
@@ -4477,8 +3246,6 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr) {
         }
         return nullptr;  // resolveCall reported the reason for a known subprogram
     }
-    m_funcWriteCost = 0;  // This call's own fold budget
-    if (m_inlineFrames.empty()) m_execIterations = 0;
     VL_RESTORER(m_order);
     if (m_inProcess && callsImpure(callExpr)) m_order = Order::FIXED;
     InlineEnv env;
@@ -4487,7 +3254,7 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr) {
     captureBaseFor(*refp, base, env);
     Copies copies;
     AstNodeStmt* const outerPendingp = takePendingStmts();
-    const bool bound = bindSubprogramFormals(callExpr, *subp, base, env, &copies);
+    const bool bound = bindSubprogramFormals(callExpr, *subp, base, env, &copies, nullptr);
     AstNodeStmt* const prologsp = takePendingStmts();
     m_pendingStmtp = outerPendingp;
     if (!bound) {
@@ -4500,8 +3267,8 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr) {
 }
 
 //! Bind a formal to a variable that stands for the actual in its binding: that gives it the value
-//! it starts with, and takes the one it ends with if the mode is not in. `sourcep` is the actual as
-//! the source has it.
+//! it starts with, and takes the one it ends with if the mode is not in. `sourcep` is the actual
+//! as the source has it.
 void Lowering::copyActual(const std::string& name, InlineBinding& binding, PortMode mode,
                           const Expr* sourcep, Copies& copies) {
     AstNodeExpr* valuep = binding.exprp;
@@ -4510,9 +3277,8 @@ void Lowering::copyActual(const std::string& name, InlineBinding& binding, PortM
     const bool back = mode != PortMode::IN;
     valuep->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
     const auto define = [&](const std::string& what, AstNodeExpr* startp, const Expr* fromp) {
-        AstVar* const varp
-            = newInternalVar(flp, "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + what,
-                             startp->dtypep());
+        AstVar* const varp = newInternalVar(
+            flp, "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + what, startp->dtypep());
         m_modp->addStmtsp(varp);
         m_variables.insert(varp);
         FormalCopy copy;
@@ -4556,8 +3322,8 @@ void Lowering::copyActual(const std::string& name, InlineBinding& binding, PortM
         copies.push_back(copy);
     }
     if (!VN_IS(nodep, VarRef)) return;  // An array without elements
-    // An out scalar starts at its default value (IEEE 1076-2008 4.2.2.2). An array or record may be
-    // passed by reference, and both GHDL and NVC do: the elements the body leaves alone keep
+    // An out scalar starts at its default value (IEEE 1076-2008 4.2.2.2). An array or record may
+    // be passed by reference, and both GHDL and NVC do: the elements the body leaves alone keep
     // the actual's values.
     const bool fresh = mode == PortMode::OUT && !composite;
     AstNodeExpr* const startp
@@ -4584,6 +3350,21 @@ static AstVarRef* placeBase(AstNodeExpr* placep) {
     return VN_CAST((realp ? realp->lhsp() : placep)->baseFromp(true), VarRef);
 }
 
+//! Whether statements change an object that is declared outside processes
+bool Lowering::changesObjects(const AstNodeStmt* stmtsp) const {
+    for (const AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp()) {
+        if (stmtp->exists([&](const AstNode* nodep) {
+                const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+                return VN_IS(nodep, AssignDly) || VN_IS(nodep, AssignForce)
+                       || (refp && refp->access().isWriteOrRW()
+                           && m_designp->sharedVariables.count(refp->varp()));
+            })) {
+            return true;
+        }
+    }
+    return false;
+}
+
 //! Run a call as statements, once the actuals are bound: `prologsp` evaluates them, and the body
 //! and the copies back follow. A function leaves its result in `fnp`, whose value is null after an
 //! error. Without a function, null is a call without an effect.
@@ -4596,6 +3377,12 @@ AstNodeStmt* Lowering::runBody(const Expr& call, const SubprogramDecl& subp, Inl
         stmtsp = expandSubprogram(call, subp, env, base, fnp);
     }
     stmtsp = AstNode::addNextNull(prologsp, stmtsp);
+    if (fnp && fnp->valuep && !m_inProcess && m_inlineFrames.empty() && changesObjects(stmtsp)) {
+        // This statement may run more often than in VHDL
+        unsupportedError(call.flp,
+                         "function that changes a signal or a shared variable outside a process");
+        VL_DO_CLEAR(fnp->valuep->deleteTree(), fnp->valuep = nullptr);
+    }
     if (fnp && !fnp->valuep) {
         if (stmtsp) stmtsp->deleteTree();
         dropCopies(copies);
@@ -4606,8 +3393,7 @@ AstNodeStmt* Lowering::runBody(const Expr& call, const SubprogramDecl& subp, Inl
         FileLine* const flp = copy.varp->fileline();
         AstNodeExpr* const placep = copy.actualp->cloneTree(false);
         placeBase(placep)->access(VAccess::WRITE);
-        copy.backp
-            = newVariableAssign(flp, placep, new AstVarRef{flp, copy.varp, VAccess::READ});
+        copy.backp = newVariableAssign(flp, placep, new AstVarRef{flp, copy.varp, VAccess::READ});
         stmtsp = AstNode::addNextNull(stmtsp, copy.backp);
     }
     settleCopies(copies, stmtsp);
@@ -4618,7 +3404,8 @@ AstNodeStmt* Lowering::runBody(const Expr& call, const SubprogramDecl& subp, Inl
 //! Delete a statement of a list that is not in the tree yet
 static void dropStmt(AstNodeStmt*& stmtsp, AstNodeStmt* stmtp) {
     if (stmtp == stmtsp) {
-        stmtsp = stmtp->nextp() ? VN_AS(stmtp->nextp()->unlinkFrBackWithNext(), NodeStmt) : nullptr;
+        stmtsp
+            = stmtp->nextp() ? VN_AS(stmtp->nextp()->unlinkFrBackWithNext(), NodeStmt) : nullptr;
     } else {
         stmtp->unlinkFrBack();
     }
@@ -4674,8 +3461,9 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
             if (use.refp->access().isReadOrRW()) ++reads;
         }
         // Keep one that costs less than what it stands for, or that the bounds of a type use
-        bool keep = !copy.back && (firstWrite != INT_MAX
-                                   || (reads > 1 && copy.actualp->nodeCount() > MAX_LOCAL_VALUE_NODES));
+        bool keep = !copy.back
+                    && (firstWrite != INT_MAX
+                        || (reads > 1 && copy.actualp->nodeCount() > MAX_LOCAL_VALUE_NODES));
         for (AstNodeExpr* const originp : m_origins) {
             keep |= originp->exists(
                 [&](const AstVarRef* refp) { return refp->varp() == copy.varp; });
@@ -4695,8 +3483,8 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
             AstVar* const varp = readp->varp();
             if (varp->isParam()) return;
             // Another process may change it during the wait
-            keep |= waiting
-                    && (!m_variables.count(varp) || m_designp->sharedVariables.count(varp));
+            keep
+                |= waiting && (!m_variables.count(varp) || m_designp->sharedVariables.count(varp));
             int lsb = 0;
             int width = 0;
             if (!selectedBits(readp, lsb, width)) {
@@ -4729,9 +3517,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
         for (const Use& use : own) {
             if ((use.at == start && !copy.fresh) || use.at == end) continue;
             AstNodeExpr* const newp = copy.actualp->cloneTree(false);
-            if (use.refp->access().isWriteOrRW()) {
-                placeBase(newp)->access(use.refp->access());
-            }
+            if (use.refp->access().isWriteOrRW()) { placeBase(newp)->access(use.refp->access()); }
             use.refp->replaceWith(newp);
             use.refp->deleteTree();
         }
@@ -4751,7 +3537,8 @@ void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stm
     const AstVarRef* const refp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
     if (!refp || refp->varp() != varp) return;
     for (const AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp()) {
-        if (stmtp->exists([&](const AstVarRef* usep) { return usep != refp && usep->varp() == varp; })) {
+        if (stmtp->exists(
+                [&](const AstVarRef* usep) { return usep != refp && usep->varp() == varp; })) {
             return;
         }
     }
@@ -4769,66 +3556,66 @@ void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stm
     if (fn.type.dtp) noteCallType(call, valuep, fn.type);
 }
 
-//! Expand a subprogram body as statements, once its formals are bound in `env`, which is
-//! deleted here. A function (`fnp` set) leaves its result in `fnp->valuep`.
-AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDecl& subpRef,
-                                        InlineEnv& env, ScopeSave& base, FnExpansion* fnp) {
-    const SubprogramDecl* const subp = &subpRef;
+Lowering::BodyScope::BodyScope(Lowering& lowering, FileLine* flp, const SubprogramDecl& subp,
+                               InlineEnv& env, const ScopeSave& base)
+    : m_lowering{lowering}
+    , m_subp{subp}
+    , m_env{env}
+    , m_outerEnvp{lowering.m_inlinep}
+    , m_outer{lowering.saveScope()} {
     // An actual may call this same subprogram again: nesting is not recursion. The end of a
     // recursion has to be static, as each call is expanded.
-    if (m_inlineFrames.empty()) m_recursiveCalls = 0;
-    int& depth = m_functionDepth[subp];
-    if (depth >= MAX_RECURSION_DEPTH || (depth > 0 && ++m_recursiveCalls > MAX_FOLD_ITERATIONS)) {
-        deleteInlineEnv(env);
-        unsupportedError(callExpr.flp, std::string{"recursive call of "}
-                                           + (fnp ? "function" : "procedure") + " '"
-                                           + subp->spelling
-                                           + "' that does not end on a static condition");
-        return nullptr;
+    if (lowering.m_inlineFrames.empty()) lowering.m_recursiveCalls = 0;
+    int& depth = lowering.m_functionDepth[&subp];
+    if (depth >= MAX_RECURSION_DEPTH
+        || (depth > 0 && ++lowering.m_recursiveCalls > MAX_FOLD_ITERATIONS)) {
+        unsupportedError(flp,
+                         std::string{"recursive call of "}
+                             + (subp.kind == SubprogramDecl::PROCEDURE ? "procedure" : "function")
+                             + " '" + subp.spelling + "' that does not end on a static condition");
+        return;
     }
     ++depth;
-    VL_RESTORER(m_order);
-    m_order = Order::UNKNOWN;
-    // The statements of the enclosing expression's earlier calls stay out of this body
-    AstNodeStmt* const outerPendingp = takePendingStmts();
-    VL_RESTORER(m_materializeLocals);
-    m_materializeLocals = true;
-    const ScopeSave outer = saveScope();
-    InlineEnv* const savedInlinep = m_inlinep;
-    pushInlineFrame(subp, env);
-    InlineFrame& frameRef = m_inlineFrames.back();
-    restoreScope(base);
-    hideFormals(*subp);
-    importUses(subp->uses);
-    frameRef.liveScope = saveScope();
-    m_inlinep = &env;
-    const auto fail = [&](AstNodeStmt* nullp) -> AstNodeStmt* {
-        deleteInlineEnv(env);
-        m_inlineFrames.pop_back();
-        m_inlinep = savedInlinep;
-        restoreScope(outer);
-        --m_functionDepth[subp];
-        return nullp;
-    };
-    AstVar* retVarp = nullptr;
-    VType retType;
-    // Without bounds in the return type, the values that are returned have them
-    bool retSized = fnp
-                    && (!isUnconstrainedMark(subp->returnType.mark) || subp->returnType.hasRange
-                        || !subp->returnType.constraintMark.empty());
-    if (retSized) {
-        if (!resolveType(subp->returnType, retType)) return fail(nullptr);
-        retSized = retType.dtp && retType.isConstrained();
-        if (retSized) {
-            retVarp = newResultVar(subp->flp, subp->name, retType);
-        } else {
-            retType = VType{};
-        }
-    }
+    m_entered = true;
+    lowering.pushInlineFrame(&subp, env);
+    lowering.restoreScope(base);
+    lowering.hideFormals(subp);
+    lowering.importUses(subp.uses);
+    lowering.m_inlineFrames.back().liveScope = lowering.saveScope();
+    lowering.m_inlinep = &env;
+}
 
+Lowering::BodyScope::~BodyScope() {
+    m_lowering.deleteInlineEnv(m_env);
+    if (!m_entered) return;
+    m_lowering.m_inlineFrames.pop_back();
+    m_lowering.m_inlinep = m_outerEnvp;
+    m_lowering.restoreScope(m_outer);
+    --m_lowering.m_functionDepth[&m_subp];
+}
+
+//! Whether the return type of a function has bounds. Without them, the values that are returned
+//! have them.
+bool Lowering::sizedReturn(const SubprogramDecl& subp, VType& type) {
+    const TypeSpec& spec = subp.returnType;
+    if ((!isUnconstrainedMark(spec.mark) || spec.hasRange || !spec.constraintMark.empty())
+        && resolveType(spec, type) && type.dtp && type.isConstrained()) {
+        return true;
+    }
+    type = VType{};
+    return false;
+}
+
+//! Declare what the declarative part of the innermost body has, in source order, as a type may
+//! name a constant before it. A body that runs as statements has real variables, which `initsp`
+//! gives their values on each call. The one that is evaluated binds them in `env`. False after an
+//! error.
+bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool evaluated,
+                             AstNodeStmt*& initsp) {
+    InlineFrame& frame = m_inlineFrames.back();
     // A declaration of the body hides an outer one of its name, or one the body captures
     std::set<std::string> declared;
-    for (const FormalDecl& formal : subp->formals) {
+    for (const FormalDecl& formal : subp.formals) {
         for (const auto& name : formal.names) declared.insert(name.first);
     }
     const auto hideOuter = [&](const std::string& folded) {
@@ -4836,138 +3623,162 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
         hideOuterName(folded);
         const auto captured = env.find(folded);
         if (captured == env.end()) return;
-        captured->second.exprp->deleteTree();
+        if (captured->second.exprp) captured->second.exprp->deleteTree();
         env.erase(captured);
     };
-    AstNodeStmt* initsp = nullptr;
     const auto addInit = [&](AstNodeStmt* stmtsp) {
         initsp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(initsp, stmtsp);
     };
-    // A local type may name a constant of the same declarative part, so the types register
-    // in source order here, once the constants before them are emitted
-    std::vector<const TypeDecl*> pendingTypes;
-    for (const TypeDecl& typeDecl : subp->types) pendingTypes.push_back(&typeDecl);
-    const auto registerTypesBefore = [&](int lineno) {
-        for (auto it = pendingTypes.begin(); it != pendingTypes.end();) {
-            if ((*it)->flp->lineno() > lineno) {
-                ++it;
-                continue;
+    const auto newLocal = [&](FileLine* flp, const std::string& name, const VType& type) {
+        const std::string mangled = "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + name;
+        AstVar* const varp = new AstVar{flp, VVarType::VAR, mangled, type.dtp};
+        traceDeclared(varp);
+        m_modp->addStmtsp(varp);
+        m_scope[name] = VarInfo{varp, type};
+        frame.liveScope = saveScope();
+        return varp;
+    };
+    const auto setLocal = [&](AstVar* varp, AstNodeExpr* valuep, const Expr* sourcep) {
+        FileLine* const flp = varp->fileline();
+        AstNodeStmt* const assignp
+            = newVariableAssign(flp, new AstVarRef{flp, varp, VAccess::WRITE}, valuep);
+        noteWrites(assignp, sourcep);
+        addInit(takePendingFor(assignp));
+    };
+    std::size_t nextType = 0;
+    std::size_t nextAlias = 0;
+    const auto registerBefore = [&](int lineno) {
+        while (true) {
+            const TypeDecl* const typep
+                = nextType < subp.types.size() ? &subp.types[nextType] : nullptr;
+            const AliasDecl* const aliasp
+                = nextAlias < subp.aliases.size() ? &subp.aliases[nextAlias] : nullptr;
+            const bool typeFirst
+                = typep
+                  && (!aliasp
+                      || std::make_pair(typep->flp->lineno(), typep->flp->firstColumn())
+                             < std::make_pair(aliasp->flp->lineno(), aliasp->flp->firstColumn()));
+            if (!typep && !aliasp) return;
+            if ((typeFirst ? typep->flp : aliasp->flp)->lineno() > lineno) return;
+            if (typeFirst) {
+                ++nextType;
+                hideOuter(typep->name);
+                for (const auto& literal : typep->literals) eraseObject(literal.first);
+                registerType(*typep);
+                addInit(takePendingStmts());  // What its bounds count from
+            } else {
+                ++nextAlias;
+                if (!aliasp->hasSignature) hideOuter(aliasp->name);
+                registerAlias(*aliasp);
             }
-            hideOuter((*it)->name);
-            for (const auto& literal : (*it)->literals) eraseObject(literal.first);
-            registerType(**it);
-            addInit(takePendingStmts());  // What its bounds count from
-            it = pendingTypes.erase(it);
         }
     };
-    registerSubprograms(subp->subprograms, static_cast<int>(m_inlineFrames.size() - 1));
-    // An alias may name a constant declared before it, so aliases register in source order
-    // with the declarations, like the types above
-    std::vector<const AliasDecl*> pendingAliases;
-    for (const AliasDecl& alias : subp->aliases) pendingAliases.push_back(&alias);
-    const auto registerAliasesBefore = [&](int lineno) {
-        for (auto it = pendingAliases.begin(); it != pendingAliases.end();) {
-            if ((*it)->flp->lineno() > lineno) {
-                ++it;
-                continue;
-            }
-            if (!(*it)->hasSignature) hideOuter((*it)->name);
-            registerAlias(**it);
-            it = pendingAliases.erase(it);
-        }
-    };
-    // An initial value below may call a nested subprogram, which sees its siblings
-    frameRef.liveScope = saveScope();
-
-    // Locals are real module variables reinitialized on every call, like automatics
-    for (const Decl& decl : subp->decls) {
-        registerTypesBefore(decl.flp->lineno());
-        registerAliasesBefore(decl.flp->lineno());
+    registerSubprograms(subp.subprograms, static_cast<int>(m_inlineFrames.size() - 1));
+    for (const Decl& decl : subp.decls) {
+        registerBefore(decl.flp->lineno());
         for (const auto& name : decl.names) hideOuter(name.first);
+        frame.liveScope = saveScope();  // For a nested function that this one calls
         if (decl.kind == Decl::CONSTANT) {
             std::vector<RuntimeConst> runtimeConsts;
-            emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, false, &runtimeConsts);
+            emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, false,
+                         evaluated ? nullptr : &runtimeConsts);
             for (const RuntimeConst& rc : runtimeConsts) {
                 for (size_t i = 0; i < rc.names.size(); ++i) {
-                    const std::string mangled
-                        = "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + rc.names[i].first;
-                    AstVar* const varp = new AstVar{rc.flp, VVarType::VAR, mangled, rc.type.dtp};
-                    traceDeclared(varp);
-                    m_modp->addStmtsp(varp);
-                    m_scope[rc.names[i].first] = VarInfo{varp, rc.type};
-                    frameRef.liveScope = saveScope();
-                    AstNodeExpr* const valuep
-                        = i + 1 == rc.names.size() ? rc.valuep : rc.valuep->cloneTree(false);
-                    AstNodeStmt* const assignp = newVariableAssign(
-                        rc.flp, new AstVarRef{rc.flp, varp, VAccess::WRITE}, valuep);
-                    noteWrites(assignp, decl.init.get());
-                    addInit(takePendingFor(assignp));
+                    AstVar* const varp = newLocal(rc.flp, rc.names[i].first, rc.type);
+                    m_scope[rc.names[i].first].initp = decl.init.get();
+                    setLocal(varp,
+                             i + 1 == rc.names.size() ? rc.valuep : rc.valuep->cloneTree(false),
+                             decl.init.get());
                 }
             }
             addInit(takePendingStmts());  // Of a constant whose value is static
             continue;
         }
-        VType ltype;
-        if (!resolveType(decl.type, ltype)) return fail(nullptr);
-        if (rejectUnmodelledObject(ltype, decl.flp)) return fail(nullptr);
+        VType type;
+        if (!resolveType(decl.type, type)) return false;
+        if (evaluated && type.kind == VType::LINE && !decl.init) {
+            // The text that the body collects is not kept
+            for (const auto& name : decl.names) m_foldedLines.insert(name.first);
+            continue;
+        }
+        if (evaluated && (type.kind == VType::LINE || type.kind == VType::FILE)) {
+            unsupportedError(decl.flp, "textio object, where elaboration needs the value");
+            return false;
+        }
+        if (rejectUnmodelledObject(type, decl.flp)) return false;
         for (const auto& name : decl.names) {
-            const std::string mangled
-                = "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + name.first;
-            AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, mangled, ltype.dtp};
-            traceDeclared(varp);
-            m_modp->addStmtsp(varp);
-            m_scope[name.first] = VarInfo{varp, ltype};
-            m_variables.insert(varp);
-            frameRef.liveScope = saveScope();
-            AstNodeExpr* rhsp = nullptr;
+            AstVar* const varp = evaluated ? nullptr : newLocal(decl.flp, name.first, type);
+            if (varp) m_variables.insert(varp);
+            if (decl.kind == Decl::FILE && !decl.init) continue;  // Not open
+            AstNodeExpr* valuep = nullptr;
             if (decl.init) {
                 // What a file declaration has is the name of the file, not a value
-                rhsp = decl.kind == Decl::FILE ? lowerExpr(*decl.init, &ltype)
-                                               : lowerValue(*decl.init, ltype, "initial value");
+                valuep = decl.kind == Decl::FILE ? lowerExpr(*decl.init, &type)
+                                                 : lowerValue(*decl.init, type, "initial value");
+                if (!valuep && evaluated) return false;
             }
-            if (!rhsp) rhsp = makeDefaultValue(decl.flp, ltype);
-            AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
-            AstNodeStmt* const assignp = newVariableAssign(decl.flp, lhsp, rhsp);
-            noteWrites(assignp, decl.init.get());
-            addInit(takePendingFor(assignp));
+            if (!valuep) valuep = makeDefaultValue(decl.flp, type);
+            if (!evaluated) {
+                setLocal(varp, valuep, decl.init.get());
+                continue;
+            }
+            AstConst* const constp = evalConst(decl.flp, valuep);
+            if (!constp) return false;
+            bindName(env, name.first,
+                     InlineBinding{nullptr, false, true, type, std::make_shared<EvalVar>(constp)});
         }
     }
     // A type or alias no declaration follows still belongs to the part
-    registerTypesBefore(INT_MAX);
-    registerAliasesBefore(INT_MAX);
-    frameRef.liveScope = saveScope();  // A nested subprogram sees all of this part
+    registerBefore(INT_MAX);
+    frame.liveScope = saveScope();  // A nested subprogram sees all of this part
+    return true;
+}
 
-    AstJumpBlock* const endp = new AstJumpBlock{subp->flp, nullptr};
-    m_retFrames.emplace_back();
-    m_retFrames.back().resultp = retVarp;
-    m_retFrames.back().type = retType;
-    m_retFrames.back().endp = endp;
-    m_retFrames.back().function = fnp;
-    m_retFrames.back().sized = retSized;
-    AstNodeStmt* bodysp = closeBlock(endp, lowerStmtList(subp->body));
-    if (fnp) {
-        joinReturns(m_retFrames.back(), bodysp);
-        retVarp = m_retFrames.back().resultp;
-        retType = m_retFrames.back().type;
+//! Expand a subprogram body as statements, once its formals are bound in `env`, which is
+//! deleted here. A function (`fnp` set) leaves its result in `fnp->valuep`.
+AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDecl& subp,
+                                        InlineEnv& env, ScopeSave& base, FnExpansion* fnp) {
+    VL_RESTORER(m_order);
+    m_order = Order::UNKNOWN;
+    const StatementSink sink{*this};
+    // The statements of the enclosing expression's earlier calls stay out of this body
+    AstNodeStmt* const outerPendingp = takePendingStmts();
+    AstNodeStmt* resultp = nullptr;
+    ReturnFrame frame;
+    {
+        const BodyScope body{*this, callExpr.flp, subp, env, base};
+        AstJumpBlock* const endp = new AstJumpBlock{subp.flp, nullptr};
+        frame.endp = endp;
+        frame.function = fnp;
+        frame.sized = fnp && body.entered() && sizedReturn(subp, frame.type);
+        if (frame.sized) frame.resultp = newResultVar(subp.flp, subp.name, frame.type);
+        if (!body.entered() || !declareLocals(subp, env, false, resultp)) {
+            endp->deleteTree();
+        } else {
+            m_retFrames.push_back(frame);
+            AstNodeStmt* bodysp = closeBlock(endp, lowerStmtList(subp.body));
+            frame = m_retFrames.back();
+            m_retFrames.pop_back();
+            if (fnp) joinReturns(frame, bodysp);
+            resultp = AstNode::addNextNull(resultp, bodysp);
+        }
     }
-    m_retFrames.pop_back();
-    AstNodeStmt* const resultp = fail(AstNode::addNextNull(initsp, bodysp));
     if (Speculation::errorCount()) discardPendingStmts();  // Of a statement that was dropped
-    UASSERT_OBJ(!m_pendingStmtp, subp->flp, "Pending statements left behind by a subprogram body");
+    UASSERT_OBJ(!m_pendingStmtp, subp.flp, "Pending statements left behind by a subprogram body");
     m_pendingStmtp = outerPendingp;
     if (!fnp) return resultp;
-    if (!retVarp || !resultp) {
+    if (!frame.resultp || !resultp) {
         if (!Speculation::errorCount()) {
-            unsupportedError(subp->flp,
-                             "function '" + subp->spelling + "' without a return value");
+            unsupportedError(subp.flp, "function '" + subp.spelling + "' without a return value");
         }
         if (resultp) resultp->deleteTree();
         return nullptr;
     }
-    fnp->valuep = new AstVarRef{subp->flp, retVarp, VAccess::READ};
-    if ((retType.isVector() && retType.elemWidth > 0) || retType.kind == VType::RECORD) {
-        fnp->type = retType;
-        noteCallType(callExpr, fnp->valuep, retType);
+    fnp->valuep = new AstVarRef{subp.flp, frame.resultp, VAccess::READ};
+    const VType& type = frame.type;
+    if ((type.isVector() && type.elemWidth > 0) || type.kind == VType::RECORD) {
+        fnp->type = type;
+        noteCallType(callExpr, fnp->valuep, type);
     }
     return resultp;
 }
@@ -4988,10 +3799,10 @@ VType Lowering::typeOfReturn(const Expr& value, AstNodeExpr* valuep) {
     const Expr* literalp = &value;
     while (literalp->kind == Expr::PAREN && literalp->a) literalp = literalp->a.get();
     if (isLiteralSizedVector(declared, literalp)) {
-        return sizedLiteralType(value.flp, declared.mark, valuep->width());
+        return sizedLiteralType(value.flp, declared.mark, valueWidth(valuep));
     }
     VType type = typeOfValue(value, valuep);
-    if (!type.dtp || type.width == 0) type = typeOfDType(valuep->dtypep());
+    if (!type.dtp || type.width != valueWidth(valuep)) type = typeOfDType(valuep->dtypep());
     VType base;
     if (!formalType(declared, base)) return type;
     if (isCharacterArray(base) && !isCharacterArray(type) && valuep->width() >= 8) {
@@ -5016,35 +3827,31 @@ bool Lowering::noteReturn(FileLine* flp, VType type, AstNodeStmt*& stmtsp) {
         frame.type = type;
         frame.resultp = newResultVar(flp, "result", type);
     }
-    if (!type.isVector()) {
-        if (first || type.shapeText() == frame.type.shapeText()) return true;
-        unsupportedError(flp, "function returns records whose elements have different bounds");
-        return false;
-    }
-    if (type.elemp && frame.type.elemp
-        && type.elemp->shapeText() != frame.type.elemp->shapeText()) {
-        unsupportedError(flp, "function returns arrays whose elements have different bounds");
-        return false;
-    }
-    if (type.width != frame.type.width) {
-        // Widening the null string would give it characters
-        if (!isCharacterArray(type) || std::min(type.width, frame.type.width) < 8) {
-            unsupportedError(flp, "function returns values of different lengths");
-            return false;
-        }
+    // Widening the null string would give it characters
+    if (type.width != frame.type.width && isCharacterArray(type)
+        && std::min(type.width, frame.type.width) >= 8) {
         frame.padded = true;
         if (type.width > frame.type.width) frame.type = type;
         return true;
     }
-    if (!type.hasBounds() || type.ascending != frame.type.ascending) {
-        frame.type.setLength(type.length(), type.ascending);
+    VType joined = frame.type;
+    if (!joined.joinBounds(type)) {
+        unsupportedError(flp, "function returns values of different lengths");
+        return false;
     }
-    if (!frame.type.hasBounds()) return true;
-    frame.mixed |= type.shapeText() != frame.type.shapeText();
+    const bool tracked = type.isVector() && type.hasBounds() && frame.type.hasBounds()
+                         && type.ascending == frame.type.ascending;
+    if (tracked) {
+        // A variable tells the left bound, so the first one can stay
+        frame.mixed |= !joined.hasBounds();
+        joined.takeBounds(frame.type);
+    }
+    frame.type = joined;
+    if (!tracked) return true;
     AstNodeExpr* const leftp = makeIndex(flp, type.left());
     if (!frame.leftp) {
-        frame.leftp = newInternalVar(flp, "__Vleft_" + std::to_string(++m_procVarSeq),
-                                     leftp->dtypep());
+        frame.leftp
+            = newInternalVar(flp, "__Vleft_" + std::to_string(++m_procVarSeq), leftp->dtypep());
         m_modp->addStmtsp(frame.leftp);
         m_variables.insert(frame.leftp);
     }
@@ -5093,41 +3900,45 @@ void Lowering::joinReturns(ReturnFrame& frame, AstNodeStmt*& stmtsp) {
     }
 }
 
+//! The value that a return in a function gives, and its type. Null after an error.
+AstNodeExpr* Lowering::returnValue(const Stmt& stmt, VType& type) {
+    UASSERT(stmt.value, "Function return without a value passed the rule checks");
+    if (m_retFrames.back().sized) {
+        type = m_retFrames.back().type;
+        return lowerValue(*stmt.value, type, "return value");
+    }
+    const TypeSpec& declared = m_inlineFrames.back().declp->returnType;
+    if (formalType(declared, type)) sizeAggregateType(*stmt.value, type);
+    if (type.dtp && type.isConstrained()) return lowerValue(*stmt.value, type, "return value");
+    VType base;
+    AstNodeExpr* const valuep = lowerExpr(*stmt.value, baseContext(*stmt.value, declared, base));
+    if (valuep) type = typeOfReturn(*stmt.value, valuep);
+    return valuep;
+}
+
 //! A return: the value goes to the result variable, and the rest of the body does not run
 AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     UASSERT(!m_retFrames.empty(), "Return outside a subprogram passed the rule checks");
-    const std::size_t frameIndex = m_retFrames.size() - 1;
     AstNodeStmt* headp = nullptr;
-    if (m_retFrames[frameIndex].function) {
-        UASSERT(stmt.value, "Function return without a value passed the rule checks");
-        const VType declared = m_retFrames[frameIndex].type;
-        VType base;
-        AstNodeExpr* const valuep
-            = m_retFrames[frameIndex].sized
-                  ? lowerValue(*stmt.value, declared, "return value")
-                  : lowerExpr(
-                        *stmt.value,
-                        baseContext(*stmt.value, m_inlineFrames.back().declp->returnType, base));
+    if (m_retFrames.back().function) {
+        VType type;
+        AstNodeExpr* const valuep = returnValue(stmt, type);
         if (!valuep) return nullptr;
-        VType type = m_retFrames[frameIndex].type;
-        if (!m_retFrames[frameIndex].sized) {
-            type = typeOfReturn(*stmt.value, valuep);
-            if (!noteReturn(flp, type, headp)) {
-                valuep->deleteTree();
-                return nullptr;
-            }
+        if (!m_retFrames.back().sized && !noteReturn(flp, type, headp)) {
+            valuep->deleteTree();
+            return nullptr;
         }
         headp = AstNode::addNextNull(
-            headp, newVariableAssign(
-                       flp, new AstVarRef{flp, m_retFrames[frameIndex].resultp, VAccess::WRITE},
-                       resizeExpr(valuep, type, flp)));
+            headp,
+            newVariableAssign(flp, new AstVarRef{flp, m_retFrames.back().resultp, VAccess::WRITE},
+                              resizeExpr(valuep, type, flp)));
         headp = takePendingFor(headp);
     } else {
         UASSERT(!stmt.value, "Procedure return with a value passed the rule checks");
     }
     return AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
-        headp, new AstJumpGo{flp, m_retFrames[frameIndex].endp});
+        headp, new AstJumpGo{flp, m_retFrames.back().endp});
 }
 
 }  // namespace vhdlnative

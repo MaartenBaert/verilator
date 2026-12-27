@@ -2990,6 +2990,7 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr, const VType* contextp) {
             // `to_stdlogicvector(arg, size)`: an integer to a vector of that length
             int64_t size = 0;
             if (!staticIntFold(argsp[1], size) || size <= 0 || size > MAX_TYPE_WIDTH) {
+                explainNotStatic(argsp[1].get());
                 unsupportedError(flp, "non-static or invalid width of '" + fn + "'");
                 return nullptr;
             }
@@ -3072,6 +3073,7 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(FileLine* flp, const std::string& fn
         // (IEEE 1076-2008 16.8.5)
         VType sizeRes;
         if (fn != "resize" || !typeOfDesignator(*argsp[1], sizeRes) || !sizeRes.isVector()) {
+            explainNotStatic(argsp[1].get());
             unsupportedError(flp, "non-static width in '" + fn + "'");
             valuep->deleteTree();
             return nullptr;
@@ -3439,6 +3441,7 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
             if (!valuep) return nullptr;
             const VType valueType = typeOfDType(valuep->dtypep());
             if (!staticWidth) {
+                explainNotStatic(expr.args[1].get());
                 unsupportedError(flp, "non-static or invalid conversion width");
                 valuep->deleteTree();
                 return nullptr;
@@ -3899,7 +3902,7 @@ bool Lowering::dynamicSliceType(const Expr& slice, const VType& baseType, VType&
         return false;
     }
     out = baseType;
-    out.setLength(count, baseType.ascending);
+    out.setLength(count, baseType.ascending, !baseType.hasDirection());
     out.width = out.elemWidth * static_cast<int>(count);
     out.dtp = findVectorWidth(slice.flp, out.kwd, out.signing, out.width);
     return true;
@@ -4688,7 +4691,8 @@ AstNodeExpr* Lowering::lowerAttrWithArgs(FileLine* flp, const Expr& expr,
 
 AstNodeExpr* Lowering::lowerRangeAttr(FileLine* flp, const std::string& attribute,
                                       const VType& type) {
-    if (!type.hasBounds() && attribute != "length" && attribute != "ascending") {
+    if (attribute == "ascending" ? !type.hasDirection()
+                                 : !type.hasBounds() && attribute != "length") {
         unsupportedError(flp,
                          "attribute '" + attribute + "' of a value whose bounds are not static");
         return nullptr;

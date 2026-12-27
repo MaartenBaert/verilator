@@ -53,15 +53,18 @@ supported; ``**`` of two reals folds only in a constant. The functions compute w
 approximations within 1e-7 on the values tested. For a magnitude of ``2**31 - 1`` or more,
 ``ceil``, ``floor`` and ``round`` differ from the body, which returns its argument there.
 
-A function call is expanded during elaboration, and folded where its arguments
-are constant. A loop in its body whose conditions all fold to constants runs up
-to 1048576 iterations under one call, so a constant function can fill a sine
-table of 16384 entries; a constant wider than 1048576 bits is refused. A loop
-whose condition depends on a signal is unrolled, up to 4096 iterations.
+A function call whose arguments are constant is evaluated during elaboration, unless the function
+may give another value later, which an impure one may. The loops of its body run up to 1048576
+iterations under one call, so a constant function can fill a sine table of 16384 entries; a
+constant wider than 1048576 bits is refused. Any other call runs as statements, a copy of the body
+for each call, in a process, a concurrent statement, a port map or the value of a constant. Where
+elaboration needs the value, such as in a range or a generate condition, a call that cannot be
+evaluated is refused with the reason. A recursion has to end on a condition that elaboration can
+evaluate, such as a length.
 
 An enumeration subtype may carry a range, ``subtype mid is st range s1 to s3;``. Its
 ``'left``, ``'right``, ``'low``, ``'high``, ``'val``, ``'succ`` and ``'pred`` follow that range,
-but a value outside it is not detected at run time. A ``for`` loop, a function loop or a
+but a value outside it is not detected at run time. A ``for`` loop or a
 ``for generate`` may run over an enumeration type or subtype, ``bit``, ``boolean``,
 ``character`` or ``std_ulogic``, or over its ``'range``; the
 loop parameter has that type, and the loop is unrolled like an integer one.
@@ -69,7 +72,7 @@ loop parameter has that type, and the loop is unrolled like an integer one.
 An array may be indexed by any discrete type, such as ``array (std_ulogic, std_ulogic) of
 integer``. The literals of ``std_ulogic`` select the element that belongs to them; a run-time
 value is ``'0'`` or ``'1'`` in the model and selects one of these two elements, also where VHDL
-has ``'U'`` or ``'Z'``. A loop over ``std_ulogic`` in a function that is folded sees the
+has ``'U'`` or ``'Z'``. A loop over ``std_ulogic`` in a function that is evaluated sees the
 parameter as ``'0'`` or ``'1'`` too.
 
 The attributes of a function call, ``f(x)'range``, ``'length``, ``'left`` and ``'right``, take the bounds of the
@@ -126,8 +129,8 @@ refused where it is called.
 An impure function that is called in a process may change the variables of the process. It runs
 once per call, and the operands and actuals of an expression are evaluated from left to right, as
 in GHDL and NVC. The right operand of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and
-``boolean`` is only evaluated if it decides the result. Such a function that changes a variable
-is refused in a concurrent statement, an initial value, a ``wait`` statement and a recursive call.
+``boolean`` is only evaluated if it decides the result. A function that changes a signal or a
+shared variable is refused outside a process.
 
 An entity may instantiate itself, or two entities may instantiate each other, under a generate
 condition that stops the recursion. Each distinct set of generics is one specialized module, and
@@ -256,15 +259,16 @@ subprogram count for this, as sums of values that are not known: after ``j := i 
 elements. After an ``if``, ``case`` or loop that may write ``i`` or ``j``, that is no longer known.
 
 A subtype declared in a subprogram may have bounds that are only known at run time, if the
-distance between them is static. ``integer range 0 to n`` is refused there, as are the bounds of
-the result of a function that returns arrays with different ones. Such an integer subtype as the element of an array or
+distance between them is static. ``integer range 0 to n`` is refused there. The returns of a function
+may have different bounds, but only one length unless they are strings. Where they also have
+different directions, the bounds of the result can be used in an assignment, but not read. Such an integer subtype as the element of an array or
 record that needs a default value, and such a subtype of a physical, real or enumeration type, are
 refused. Types are declared before the aliases of the same declarative part, so their bounds
 cannot name one.
 
 The length of a slice may depend on a signal or variable only in an assignment, as its target or
-as its whole value, ``v(n downto 0) := w(n downto 0)``, in a process or in a subprogram that runs as
-statements. That both sides have the same length is not checked there.
+as its whole value, ``v(n downto 0) := w(n downto 0)``, in a process or a subprogram.
+That both sides have the same length is not checked there.
 
 A signal that a concurrent assignment or an instance drives gets its first value when the model
 settles. A process that reads it at time zero, before any ``wait``, may read 0 instead of
@@ -391,8 +395,9 @@ assertion of ``severity failure`` stops the run there like ``$fatal``, so the si
 with a non-zero status. ``std.env.finish`` and ``std.env.stop`` both end the run with status zero;
 a status argument is ignored.
 
-A function whose call is folded, such as one that gives a constant its value,
-prints nothing: its reports, its assertions and the lines it writes are dropped.
+A function that is evaluated because elaboration needs its value, such as one that gives a constant
+its value, prints nothing: its reports, its assertions and the lines it writes are dropped. In a
+process or a concurrent statement, a call of constants prints what it reports.
 
 Text output and files
 ~~~~~~~~~~~~~~~~~~~~~
@@ -578,7 +583,7 @@ Known limitations
   entity with a port or a generic whose index range is that of the actual: the direction may
   be another one there, with the slice in a branch that does not run. Code that is
   not elaborated, such as a generate that is not taken, a subprogram that is never called or
-  a branch of a function that a constant call does not reach, is checked for its syntax, its
+  a branch of a function that no call reaches, is checked for its syntax, its
   names and the targets of its signal assignments, but not for types: ``i <= true;`` with an
   integer ``i`` is accepted there.
 - The name check accepts what it cannot decide: an element name in a record aggregate, the

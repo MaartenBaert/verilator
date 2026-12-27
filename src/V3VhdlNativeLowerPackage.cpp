@@ -102,14 +102,14 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         unsupportedError(flp, "constant value that is too wide to fold");
         return;
     }
-    // A real survives only as an elaboration-time constant: fold it to a value that
-    // `evalReal` and real comparisons consume, so no floating type reaches the model.
-    if (info.realConstant) {
-        double realVal = 0.0;
-        if (!evalReal(*initp, realVal)) {
-            unsupportedError(flp, "real constant value that is not static");
-            return;
-        }
+    // The folders and real comparisons use the value of a real constant that is static
+    double realVal = 0.0;
+    const bool staticReal = info.realConstant && evalReal(*initp, realVal);
+    if (info.realConstant && !staticReal && !runtimeOut) {
+        unsupportedError(flp, "real constant value that is not static");
+        return;
+    }
+    if (staticReal) {
         for (const auto& name : names) {
             if (!reserveName(name.first, name.second, flp)) continue;
             m_realConsts[name.first] = realVal;
