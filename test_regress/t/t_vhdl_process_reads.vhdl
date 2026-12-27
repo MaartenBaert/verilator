@@ -172,7 +172,7 @@ begin
     stable(4) <= '1';
   end process;
   process begin
-    wait on high, pair;
+    wait on high, low;
     stable(5) <= '1';
   end process;
   process (high) begin
