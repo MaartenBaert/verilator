@@ -249,6 +249,9 @@ struct Expr final {
     //! Names this expression in tables. Its address does not, as an expression that is made
     //! later can have the same one.
     uint64_t serial = nextSerial();
+    //! Not zero: copies of one expression of the source, which its statement evaluates once. Each
+    //! has the same number.
+    uint64_t shared = 0;
 
     static uint64_t nextSerial() {
         static uint64_t s_serial = 0;
@@ -285,6 +288,7 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->formalNames = expr.formalNames;
     out->typeSpec = expr.typeSpec;
     out->predefined = expr.predefined;
+    out->shared = expr.shared;
     out->a = expr.a ? cloneExpr(*expr.a) : ExprP{};
     out->b = expr.b ? cloneExpr(*expr.b) : ExprP{};
     out->c = expr.c ? cloneExpr(*expr.c) : ExprP{};
@@ -355,7 +359,7 @@ struct Stmt final {
     DelayClause delays;  // ASSIGN
     // IF: (condition, body); a null condition marks the final else
     std::vector<std::pair<ExprP, std::vector<StmtP>>> branches;
-    ExprP selector;  // CASE: the case expression
+    ExprP selector;  // CASE: the case expression; IF: that of a matching case, or null
     // CASE: (choices, body); an empty choice list marks "others"
     std::vector<std::pair<std::vector<ExprP>, std::vector<StmtP>>> caseItems;
     // WAIT: value holds the `until` condition; an empty one suspends forever

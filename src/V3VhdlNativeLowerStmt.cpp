@@ -1626,7 +1626,18 @@ std::vector<bool> Lowering::maybeDead(const std::vector<const Expr*>& conditions
     return dead;
 }
 
+//! Evaluate the selector of a matching case once, if that makes a difference, for the conditions
+//! that compare it. False after an error.
+bool Lowering::shareSelector(const Stmt& stmt) {
+    if (!stmt.selector || !callsImpure(*stmt.selector)) return true;
+    AstNodeExpr* const valuep = lowerExpr(*stmt.selector, nullptr);
+    if (valuep) valuep->deleteTree();  // In m_shared
+    return valuep;
+}
+
 AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
+    VL_RESTORER_CLEAR(m_shared);
+    if (!shareSelector(stmt)) return nullptr;
     std::vector<const Expr*> conditions;
     for (const auto& branch : stmt.branches) conditions.push_back(branch.first.get());
     const std::vector<bool> dead = maybeDead(conditions);

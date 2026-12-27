@@ -1586,15 +1586,40 @@ bool Lowering::reserveName(const std::string& folded, const std::string& spellin
 // times and values tell which of them a later assignment deletes. Each transaction has a fork
 // that waits for its time and then drives the signal with what is due.
 
+//! Let the copies of a target evaluate the calls in its indexes once
+void Lowering::shareIndexes(Expr& target) const {
+    const auto share = [&](const ExprP& indexp) {
+        if (!indexp || !callsImpure(*indexp)) return;
+        Expr* exprp = indexp.get();
+        while (exprp->kind == Expr::PAREN) exprp = exprp->a.get();
+        exprp->shared = Expr::nextSerial();
+    };
+    const bool aggregate = target.kind == Expr::AGG_POSITIONAL || target.kind == Expr::AGG_NAMED;
+    for (const ExprP& argp : target.args) {
+        if (aggregate) {
+            shareIndexes(*argp);
+        } else {
+            share(argp);
+        }
+    }
+    share(target.b);
+    share(target.c);
+    if (target.a) shareIndexes(*target.a);
+}
+
 //! Lower an assignment with a delay. Each AstAssignDly it becomes has the number of femtoseconds
 //! as its delay, for lowerDrivers.
 AstNodeStmt* Lowering::lowerDelayedAssign(const Stmt& stmt) {
     if (!m_seqWait) stmt.flp->v3fatalSrc("findTimedStmts missed a delayed assignment");
     const DelayClause& delays = stmt.delays;
+    // The waveform elements share one target, which is evaluated once (IEEE 1076-2008 10.5.2.2)
+    VL_RESTORER_CLEAR(m_shared);
+    const ExprP targetp = cloneExpr(*stmt.target);
+    shareIndexes(*targetp);
     const auto newAssign = [&](const Expr& value) {
         StmtP assignp = std::make_unique<Stmt>(Stmt::ASSIGN);
         assignp->flp = stmt.flp;
-        assignp->target = cloneExpr(*stmt.target);
+        assignp->target = cloneExpr(*targetp);
         assignp->value = cloneExpr(value);
         return assignp;
     };

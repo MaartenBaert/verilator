@@ -885,10 +885,30 @@ AstNodeExpr* Lowering::lowerExternalName(const Expr& expr) {
     return refp;
 }
 
+//! The value that a copy of `expr` had in the same statement, null if none is lowered yet
+AstNodeExpr* Lowering::sharedValue(const Expr& expr) {
+    const auto it = m_shared.find(expr.shared);
+    if (it == m_shared.end()) return nullptr;
+    AstNodeExpr* const valuep = it->second.valuep->cloneTree(false);
+    m_exprTypes[expr.serial] = LoweredType{valuep, it->second.type};
+    return valuep;
+}
+
+//! Keep the value of `expr` for the copies that the statement being lowered has of it
+AstNodeExpr* Lowering::shareValue(const Expr& expr, AstNodeExpr* valuep) {
+    const VType type = typeOfLowered(expr, valuep);
+    if (!VN_IS(valuep, Const)) valuep = holdInTemp(expr.flp, "shared", valuep);
+    m_shared[expr.shared] = SharedValue{
+        {valuep->cloneTree(false), [](AstNodeExpr* nodep) { nodep->deleteTree(); }}, type};
+    m_exprTypes[expr.serial] = LoweredType{valuep, type};
+    return valuep;
+}
+
 AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     m_exprTypes.erase(expr.serial);
+    if (AstNodeExpr* const valuep = sharedValue(expr)) return valuep;
     VL_RESTORER(m_order);
-    if (m_order == Order::UNKNOWN) m_order = orderOf(expr);
+    decideOrder(expr);
     AstNodeExpr* resultp = lowerExprKind(expr, contextp);
     // The value of a name is that after the calls in its indices, and before any later one
     if (resultp && m_order == Order::FIXED
@@ -915,6 +935,7 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
         resultp = nullp;
         m_exprTypes[expr.serial] = LoweredType{resultp, type};
     }
+    if (resultp && expr.shared && hasEffects(expr)) return shareValue(expr, resultp);
     // Without a value the caller drops its statement, which must not go unnoticed
     if (!resultp && !Speculation::errorCount()) {
         unsupportedError(expr.flp, "expression that the frontend cannot lower");
@@ -2931,6 +2952,9 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr, const VType* contextp) {
     const std::vector<ExprP>& argsp = expr.args;
     // The model is 2-state, so no value can be a metavalue
     if (fn == "is_x" || fn == "is_x01" || fn == "is_x01z" || fn == "is_ux01") {
+        for (const ExprP& argp : argsp) {
+            if (!lowerUnseen(*argp, nullptr)) return nullptr;
+        }
         return bitConst(flp, '0');
     }
     // The model is 2-state, so every value is already 0 or 1 and the X01 mapping
@@ -3599,6 +3623,8 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
 
 AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
     FileLine* const flp = expr.flp;
+    VL_RESTORER(m_order);
+    decideOrder(expr);
     if (expr.kind == Expr::EXTERNAL) return lowerExternalName(expr);
     if (expr.kind == Expr::NAME) {
         if (activeEnv().count(expr.text)) return inlineBinding(flp, expr.text, write);
@@ -3667,6 +3693,10 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
         AstNodeExpr* const basep
             = expressionPrefix ? lowerExpr(prefix, nullptr) : lowerDesignator(prefix, write);
         if (!basep) return nullptr;
+        if (!lowerSkippedBounds(*expr.a, prefix)) {
+            basep->deleteTree();
+            return nullptr;
+        }
         // Prefer the declared type: it keeps the element width of an array type
         VType baseType;
         const ExprP noFormalsp = indexOfNoFormalCall(prefix);
@@ -3960,6 +3990,14 @@ const Expr& Lowering::indexedPrefix(const Expr& expr) const {
         prefixp = prefixp->a.get();
     }
     return *prefixp;
+}
+
+//! Run the calls in the bounds of the slices that indexedPrefix looked through, from the inner one
+//! to `outer`. False after an error.
+bool Lowering::lowerSkippedBounds(const Expr& outer, const Expr& prefix) {
+    if (&outer == &prefix) return true;
+    return lowerSkippedBounds(*outer.a, prefix) && lowerUnseen(*outer.b, nullptr)
+           && lowerUnseen(*outer.c, nullptr);
 }
 
 //! Whether the declarations fix the direction of an object, rather than an actual or the
@@ -4406,6 +4444,17 @@ bool Lowering::isPartOfCall(const Expr& expr) const {
     const Expr* prefixp = expr.a.get();
     while (prefixp && !isCallPrefix(*prefixp)) prefixp = prefixp->a.get();
     return prefixp;
+}
+
+//! Whether the value of an array attribute depends on calls in its prefix that may have an effect.
+//! The type of an element or a field has the bounds, so its name is not evaluated.
+bool Lowering::prefixHasEffect(const Expr& prefix) const {
+    const Expr* namep = &prefix;
+    while (!isCallPrefix(*namep)
+           && (namep->kind == Expr::INDEX || namep->kind == Expr::SELECTED)) {
+        namep = namep->a.get();
+    }
+    return callsImpure(*namep);
 }
 
 //! The type of the prefix of an index, slice or record element. The value of a call has a packed
@@ -5030,6 +5079,11 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     AttrTypeInfo info;
     if (!expr.a) {
         unsupportedError(flp, "attribute of a non-name prefix");
+        return nullptr;
+    }
+    // Only an object can be the prefix (IEEE 1076-2008 16.2), but some tools allow a call
+    if (prefixHasEffect(*expr.a)) {
+        unsupportedError(flp, "attribute of a prefix whose calls may have an effect");
         return nullptr;
     }
     double bound = 0.0;

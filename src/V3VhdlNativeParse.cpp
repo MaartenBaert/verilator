@@ -4453,6 +4453,7 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
 StmtP Parser::matchingCaseToIf(Stmt& caseStmt) {
     auto stmt = std::make_unique<Stmt>(Stmt::IF);
     stmt->flp = caseStmt.flp;
+    caseStmt.selector->shared = Expr::nextSerial();
     for (auto& item : caseStmt.caseItems) {
         ExprP cond;
         for (ExprP& choice : item.first) {
@@ -4474,6 +4475,7 @@ StmtP Parser::matchingCaseToIf(Stmt& caseStmt) {
         }
         stmt->branches.emplace_back(std::move(cond), std::move(item.second));
     }
+    stmt->selector = std::move(caseStmt.selector);
     return stmt;
 }
 

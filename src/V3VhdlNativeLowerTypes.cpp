@@ -233,6 +233,7 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     }
     // The bounds of a slice with static bounds are the ones it names, and its length follows
     if (expr.a && expr.a->kind == Expr::SLICE && expr.a->b && expr.a->c && expr.args.empty()
+        && !prefixHasEffect(*expr.a)
         && (expr.text == "length" || expr.text == "left" || expr.text == "right"
             || expr.text == "low" || expr.text == "high")) {
         if (expr.text == "length") {

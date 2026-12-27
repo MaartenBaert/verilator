@@ -517,6 +517,13 @@ class Lowering final {
     //! and the values of its formals. A null value is a failure.
     std::map<std::string, std::pair<std::shared_ptr<EvalVar>, VType>> m_evalResults;
     bool m_evaluating = false;  // Within `evaluate`
+    //! The value of an expression that has copies (Expr::shared) and calls that may have an effect
+    struct SharedValue final {
+        std::shared_ptr<AstNodeExpr> valuep;  // A constant, or a read of a temporary
+        VType type;
+    };
+    //! Those that the statement being lowered has evaluated
+    std::map<uint64_t, SharedValue> m_shared;
     //! What is lowered while one exists only tells a type. The statements it calls are dropped and
     //! its changes of evaluated variables undone, so that it can be lowered again in its turn.
     class TypeProbe final {
@@ -524,16 +531,19 @@ class Lowering final {
         TypeProbe* const m_outerp;
         AstNodeStmt* const m_outerPendingp;
         std::vector<std::pair<std::shared_ptr<EvalVar>, AstConst*>> m_values;  // Before a change
+        const std::map<uint64_t, SharedValue> m_shared;  // Those before
 
     public:
         explicit TypeProbe(Lowering& lowering)
             : m_lowering{lowering}
             , m_outerp{lowering.m_typeProbep}
-            , m_outerPendingp{lowering.takePendingStmts()} {
+            , m_outerPendingp{lowering.takePendingStmts()}
+            , m_shared{lowering.m_shared} {
             m_lowering.m_typeProbep = this;
         }
         ~TypeProbe() {
             m_lowering.m_typeProbep = m_outerp;
+            m_lowering.m_shared = m_shared;
             m_lowering.discardPendingStmts();
             m_lowering.m_pendingStmtp = m_outerPendingp;
             for (auto it = m_values.rbegin(); it != m_values.rend(); ++it) {
@@ -1816,14 +1826,23 @@ class Lowering final {
                                        BinaryOperands& ops);
     AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);
     bool callsImpure(const Expr& expr) const;
+    AstNodeExpr* sharedValue(const Expr& expr);
+    AstNodeExpr* shareValue(const Expr& expr, AstNodeExpr* valuep);
+    bool shareSelector(const Stmt& stmt);
+    void shareIndexes(Expr& target) const;
     //! Whether the parts of an expression have to be evaluated in order. This does not depend on
     //! where the body runs, or how.
     Order orderOf(const Expr& expr) const {
         const bool ordered = m_inProcess || !m_inlineFrames.empty();
         return ordered && callsImpure(expr) ? Order::FIXED : Order::FREE;
     }
+    //! Decide it for `expr`, unless that is a part of what it was decided for
+    void decideOrder(const Expr& expr) {
+        if (m_order == Order::UNKNOWN) m_order = orderOf(expr);
+    }
     //! Whether evaluating a part of the expression being lowered may change a variable
     bool hasEffects(const Expr& part) const {
+        UASSERT_OBJ(m_order != Order::UNKNOWN, part.flp, "Nobody decided the order of the calls");
         return m_order == Order::FIXED && callsImpure(part);
     }
     //! Whether an operator does without its right operand if the left one gives the result
@@ -2100,9 +2119,11 @@ class Lowering final {
     AstNodeExpr* elementOffset(FileLine* flp, AstNodeExpr* indexp, const VType& arrayType);
     bool dynamicSliceType(const Expr& slice, const VType& baseType, VType& out) const;
     const Expr& indexedPrefix(const Expr& expr) const;
+    bool lowerSkippedBounds(const Expr& outer, const Expr& prefix);
     bool typeOfDesignator(const Expr& expr, VType& out) const;
     bool isCallPrefix(const Expr& prefix) const;
     bool isPartOfCall(const Expr& expr) const;
+    bool prefixHasEffect(const Expr& prefix) const;
     bool typeOfPrefix(const Expr& prefix, VType& out) const;
     bool packageNameOf(const Expr& prefix, std::string& name) const;
     bool namesPackageFunction(const Expr& expr) const;
@@ -2462,7 +2483,7 @@ class Lowering final {
     bool evalAssign(const Stmt& stmt);
     bool evalProcedure(const Stmt& stmt, int depth);
     bool evalReport(const Stmt& stmt);
-    bool evalUnseen(const Expr& expr);
+    bool lowerUnseen(const Expr& expr, const VType* contextp);
     EvalEnd evalReturn(const Stmt& stmt);
     EvalEnd evalCase(const Stmt& stmt, int depth);
     EvalEnd evalLoop(const Stmt& stmt, int depth);

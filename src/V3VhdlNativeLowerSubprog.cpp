@@ -163,6 +163,7 @@ std::vector<const Lowering::SubprogramRef*> Lowering::namedSubprograms(const Exp
 
 //! Whether an expression may call an impure function, by its name or as an operator
 bool Lowering::callsImpure(const Expr& expr) const {
+    if (expr.shared && m_shared.count(expr.shared)) return false;  // They have run
     const TypeMemo memo{*this, expr};
     if (expr.kind == Expr::NAME || expr.kind == Expr::CALL || expr.kind == Expr::SELECTED
         || expr.kind == Expr::UNARY || expr.kind == Expr::BINARY) {
@@ -3161,14 +3162,16 @@ bool Lowering::evalReport(const Stmt& stmt) {
         return false;
     }
     return std::all_of(parts.begin(), parts.end(),
-                       [&](const Expr* partp) { return evalUnseen(*partp); });
+                       [&](const Expr* partp) { return lowerUnseen(*partp, nullptr); });
 }
 
-//! Run the calls in an expression whose value nobody uses
-bool Lowering::evalUnseen(const Expr& expr) {
-    AstConst* const constp = evalConst(expr.flp, lowerExpr(expr, nullptr));
-    if (constp) constp->deleteTree();
-    return constp;
+//! Run the calls in an expression whose value nobody uses. False after an error.
+bool Lowering::lowerUnseen(const Expr& expr, const VType* contextp) {
+    if (!callsImpure(expr)) return true;
+    AstNodeExpr* valuep = lowerExpr(expr, contextp);
+    if (m_evaluating) valuep = evalConst(expr.flp, valuep);
+    if (valuep) valuep->deleteTree();
+    return valuep;
 }
 
 Lowering::EvalEnd Lowering::evalReturn(const Stmt& stmt) {
@@ -3282,7 +3285,9 @@ Lowering::EvalEnd Lowering::evalStmts(const std::vector<StmtP>& stmts, int depth
             if (!evalProcedure(stmt, depth + 1)) end = EvalEnd::ERROR;
             break;
         case Stmt::RETURN: end = evalReturn(stmt); break;
-        case Stmt::IF:
+        case Stmt::IF: {
+            VL_RESTORER_CLEAR(m_shared);
+            if (!shareSelector(stmt)) return EvalEnd::ERROR;
             for (const auto& branch : stmt.branches) {
                 if (branch.first && !evalTest(*branch.first, holds)) return EvalEnd::ERROR;
                 if (branch.first && !holds) continue;
@@ -3290,6 +3295,7 @@ Lowering::EvalEnd Lowering::evalStmts(const std::vector<StmtP>& stmts, int depth
                 break;
             }
             break;
+        }
         case Stmt::CASE: end = evalCase(stmt, depth + 1); break;
         case Stmt::FOR:
         case Stmt::WHILE:
