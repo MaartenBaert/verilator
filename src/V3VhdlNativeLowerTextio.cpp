@@ -647,7 +647,6 @@ AstNodeStmt* Lowering::lowerTextRead(const Stmt& stmt, const Expr& call, bool he
     add(assign(linep, new AstSubstrN{flp, lineRead(), ref(posp),
                                      typed(new AstSub{flp, ref(lenvarp), ic(1)}, intDtp)}));
     add(assign(targetp, ref(accp)));
-    m_varVals.erase(call.args[1]->text);
     return stmtsp;
 }
 

@@ -44,7 +44,7 @@ class FileLine;
 
 namespace vhdlnative {
 
-struct VType;
+class VType;
 
 //! Module created for each entity, so instances can bind to it by name
 using ModuleMap = std::map<std::string, AstModule*>;

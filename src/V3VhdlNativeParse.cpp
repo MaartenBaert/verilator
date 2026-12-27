@@ -222,8 +222,13 @@ class Parser final {
     std::vector<std::string> m_contextNames;
     std::vector<ScopeEvent> m_events;  // Name events since the last design unit
     std::vector<ScopeUnit> m_scopes;  // Name events of the parsed design units
+    std::vector<std::string> m_tokens;  // Text of the tokens since the last design unit
+    std::set<std::string> m_defaults;  // The tokens in defaults of a list of formals
 
-    void advance() { m_cur = m_lexer.next(); }
+    void advance() {
+        m_cur = m_lexer.next();
+        m_tokens.push_back(m_cur.text);
+    }
     bool isSym(const char* symText) const {
         return m_cur.kind == Token::SYM && m_cur.text == symText;
     }
@@ -268,6 +273,7 @@ class Parser final {
     void endUnit(ScopeUnit::Kind kind, const std::string& name, const std::string& primary = "") {
         m_scopes.push_back(ScopeUnit{kind, name, primary, std::move(m_events)});
         m_events.clear();
+        m_tokens.clear();
     }
     //! Labels of one declarative region, from the architecture down to nested statements
     class LabelScope final {
@@ -2077,8 +2083,10 @@ void Parser::parseInterfaceList(std::vector<FormalDecl>& formals) {
         parseTypeSpec(formal.type);
         if (m_failed) return;
         if (acceptSym(":=")) {
+            const auto start = static_cast<std::ptrdiff_t>(m_tokens.size()) - 1;
             formal.init = parseExpr();
             if (!formal.init) return;
+            m_defaults.insert(m_tokens.begin() + start, m_tokens.end());
         }
         declare(formal.cls == FormalDecl::SIGNAL     ? NameClass::SIGNAL
                 : formal.cls == FormalDecl::VARIABLE ? NameClass::VARIABLE
@@ -2123,7 +2131,9 @@ bool Parser::parseSubprogramSpec(SubprogramDecl& sub) {
         unsupported("generic subprogram");
         return false;
     }
+    m_defaults.clear();
     parseInterfaceList(sub.formals);
+    sub.mentions = sub.defaultMentions = m_defaults;
     if (m_failed) return false;
     if (sub.kind == SubprogramDecl::FUNCTION) {
         if (!expectId("return")) return false;
@@ -2135,6 +2145,7 @@ bool Parser::parseSubprogramSpec(SubprogramDecl& sub) {
 
 //! Parse a subprogram declaration: a package prototype, or a full declaration with a body
 void Parser::parseSubprogramInto(std::vector<SubprogramDecl>& out) {
+    const auto start = static_cast<std::ptrdiff_t>(m_tokens.size());
     SubprogramDecl sub{SubprogramDecl::FUNCTION};
     if (!parseSubprogramSpec(sub)) return;
     if (acceptSym(";")) {  // A prototype; the body may arrive with the package body
@@ -2215,6 +2226,7 @@ void Parser::parseSubprogramInto(std::vector<SubprogramDecl>& out) {
         return;
     }
     note(ScopeEvent::CLOSE, sub.flp);
+    sub.mentions.insert(m_tokens.begin() + start, m_tokens.end());
     out.push_back(std::move(sub));
 }
 

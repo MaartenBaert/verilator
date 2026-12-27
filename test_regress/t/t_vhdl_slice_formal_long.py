@@ -9,11 +9,11 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_slice_formal_index_unsup.vhdl'
+test.scenarios('simulator')
+test.top_filename = 't/t_vhdl_slice_formal_long.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary'])
+
+test.execute()
 
 test.passes()

@@ -48,6 +48,39 @@ char vhdlLogicBit(char c);
 //! The VHDL reserved words, IEEE 1076-2008 15.10
 bool isReservedWord(const std::string& folded);
 
+//! While one exists, the frontend evaluates something only to learn about it, and reports nothing:
+//! this code may never run, and the code that is made for it reports what is wrong. What was
+//! learned does not count if the evaluation failed.
+class Speculation final {
+    static int s_depth;  // Speculations that are active
+    static int s_failures;  // Errors that the active ones did not report
+    const int m_outerFailures = s_failures;
+
+public:
+    Speculation() { ++s_depth; }
+    ~Speculation() {
+        --s_depth;
+        s_failures = m_outerFailures;
+    }
+    VL_UNCOPYABLE(Speculation);
+    static bool active() { return s_depth > 0; }
+    bool failed() const { return s_failures != m_outerFailures; }
+    //! Errors so far, for code that takes another path after one
+    static int errorCount() { return V3Error::errorCount() + s_failures; }
+    //! Drop the message that is being built if a speculation is active
+    static void filterMessage() VL_REQUIRES(V3Error::s().m_mutex) {
+        if (!active()) return;
+        V3Error::s().errorSuppressed(true);
+        if (V3Error::s().errorCode().hardError()) ++s_failures;
+    }
+};
+
+// All messages of the frontend except fatal ones pass the filter
+#undef v3warnCode
+#define v3warnCode(code, msg) \
+    v3errorEnd(v3errorBuildMessage( \
+        (V3Error::v3errorPrep(code), vhdlnative::Speculation::filterMessage()), msg))
+
 //! Report a language construct outside the implemented subset at its source location
 void unsupportedError(FileLine* flp, const std::string& what);
 
@@ -204,6 +237,14 @@ struct Expr final {
     std::vector<const Expr*> borrowedArgs;
     std::shared_ptr<const TypeSpec> typeSpec;  // EXTERNAL: the subtype; shared by copies
     bool predefined = false;  // UNARY/BINARY: the predefined operator, not a user's
+    //! Names this expression in tables. Its address does not, as an expression that is made
+    //! later can have the same one.
+    uint64_t serial = nextSerial();
+
+    static uint64_t nextSerial() {
+        static uint64_t s_serial = 0;
+        return ++s_serial;
+    }
 
     //! Number of actuals, borrowed or held
     std::size_t actualCount() const {
@@ -483,6 +524,10 @@ struct SubprogramDecl final {
     std::vector<SubprogramDecl> subprograms;  // Nested declarations, visible in the body
     std::vector<UseClause> uses;  // Use clauses of the body
     std::vector<StmtP> body;  // Statements of the body
+    std::set<std::string> mentions;  // Every name and symbol in its text
+    std::set<std::string> defaultMentions;  // Those in the defaults of its formals
+    // Whether equal calls may differ, once the lowering asked
+    mutable enum : uint8_t { UNKNOWN, FIXED, VARIES } varies = UNKNOWN;
 
     explicit SubprogramDecl(Kind kind_)
         : kind{kind_} {}

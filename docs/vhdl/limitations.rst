@@ -248,10 +248,19 @@ simulation, while the model reads or writes some element of the array, or none.
 
 A subprogram called with a slice such as ``v(i to i + 3)``, where ``i`` is a signal or a
 variable, sees the bounds the slice has at run time, so ``s(2)``, ``s(k)`` and ``s'left`` of
-its formal give what VHDL gives. The length of the slice has to be static. Elements of a
-formal cannot be selected when the slice has more than 16384 of them.
-In a design unit with such a call, a named integer constant from 1713467232 up to 65536 times
-the number of different slice positions above that is misread, without a diagnostic.
+its formal give what VHDL gives. The length of the slice has to be static.
+
+The length of ``v(j downto i)`` is static when the bounds differ by the same number whatever the
+signals and variables hold. The values that variables were assigned earlier in the same process or
+subprogram count for this, as sums of values that are not known: after ``j := i + 3;`` the slice has 4
+elements. After an ``if``, ``case`` or loop that may write ``i`` or ``j``, that is no longer known.
+
+A subtype declared in a subprogram may have bounds that are only known at run time, if the
+distance between them is static. ``integer range 0 to n`` is refused there, as are the bounds of
+the result of a function that returns arrays with different ones. Such an integer subtype as the element of an array or
+record that needs a default value, and such a subtype of a physical, real or enumeration type, are
+refused. Types are declared before the aliases of the same declarative part, so their bounds
+cannot name one.
 
 The length of a slice may depend on a signal or variable only in an assignment, as its target or
 as its whole value, ``v(n downto 0) := w(n downto 0)``, in a process or in a subprogram that runs as

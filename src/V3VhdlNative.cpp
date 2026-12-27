@@ -53,6 +53,9 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 
 namespace vhdlnative {
 
+int Speculation::s_depth = 0;
+int Speculation::s_failures = 0;
+
 void unsupportedError(FileLine* flp, const std::string& what) {
     flp->v3warn(E_UNSUPPORTED, "Unsupported: VHDL " + what + ".");
 }
@@ -226,6 +229,9 @@ struct EmitContext final {
     std::vector<const vhdlnative::EntityUnit*> order;
     std::set<std::string> entityNames;  // Entity names elaborated so far, to reject duplicates
     std::set<std::string> deletedModules;  // Entity names whose base module is removed
+    //! Those modules. The tables of `design` have pointers to what is in them, so that has to
+    //! stay until the last use of these tables, or a new node could take its address.
+    std::vector<AstModule*> removedps;
     // Entities whose generics lack defaults, elaborated per instance
     std::vector<const vhdlnative::EntityUnit*> unelaborated;
     // Entities with unconstrained ports, elaborated per instance
@@ -711,7 +717,8 @@ void finishElaboration(EmitContext& ctx) {
     for (const std::string& name : ctx.deletedModules) {
         if (AstModule* const modp = ctx.modules[name]) {
             ctx.modules[name] = nullptr;
-            VL_DO_DANGLING(modp->unlinkFrBack()->deleteTree(), modp);
+            modp->unlinkFrBack();
+            ctx.removedps.push_back(modp);
         }
     }
 }
@@ -2113,6 +2120,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
+    for (AstModule* const modp : ctx.removedps) modp->deleteTree();
     // The top module is found by the name --top-module gives, here the configuration's
     if (ctx.topConfigp && ctx.modules[ctx.topName]) {
         ctx.modules[ctx.topName]->name(ctx.topConfigp->name);

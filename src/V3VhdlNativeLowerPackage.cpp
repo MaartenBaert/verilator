@@ -226,44 +226,31 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
         // An unconstrained string takes its bounds from the literal, as a vector does
         constType = stringType(flp, static_cast<int>(init.spelling.size()));
         intConstant = false;
-    } else if (type.mark == "string" && !type.hasRange && type.constraintMark.empty()) {
-        // An unconstrained string takes its bounds from a static expression too, such as
-        // the image of a value, so the value is folded before the type is fixed
-        VType base = stringType(flp, 0);
-        constrainAggregateType(init, base);
-        const bool bounded = base.width > 0;
-        valuep = lowerExpr(init, bounded ? &base : baseContext(init, type, base));
-        if (!valuep) return false;
-        if (AstConst* const foldedp = foldStatic(valuep)) {
-            if (foldedp != valuep) valuep->deleteTree();
-            valuep = foldedp;
-        }
-        constType = bounded ? base : stringType(flp, valuep->width() / 8);
-        intConstant = false;
-    } else if (isUnconstrainedVectorMark(type)) {
-        // An unconstrained vector constant takes its bounds from its initial value
+    } else if (isUnconstrainedVectorMark(type)
+               || (type.mark == "string" && !type.hasRange && type.constraintMark.empty())) {
+        // An unconstrained vector or string takes its bounds from its initial value
         // (IEEE 1076-2008 5.3.2.2), so the value is folded before the type is fixed
         VType base;
-        valuep = lowerExpr(init, baseContext(init, type, base));
+        if (!formalType(type, constType)) return false;
+        VType range = constType;
+        constrainAggregateType(init, range);
+        const bool bounded = range.isConstrained();
+        valuep = lowerExpr(init, bounded ? &range : baseContext(init, type, base));
         if (!valuep) return false;
         // A null value keeps the bounds recorded while its expression was lowered
-        const VType valueType = typeOfLowered(init, valuep);
+        if (!bounded) range = typeOfValue(init, valuep);
         if (AstConst* const foldedp = foldStatic(valuep)) {
             if (foldedp != valuep) valuep->deleteTree();
             valuep = foldedp;
         }
-        const bool keepsBounds
-            = valueType.isVector() && (valueType.width == 0 || valueType.width == valuep->width());
-        TypeSpec bounded = copySpec(type);
-        bounded.hasRange = true;
-        bounded.ascending = keepsBounds ? valueType.ascending : false;
-        bounded.left = std::unique_ptr<Expr>(new Expr{Expr::INT_LIT});
-        bounded.left->flp = flp;
-        bounded.left->intValue = keepsBounds ? valueType.left : valuep->width() - 1;
-        bounded.right = std::unique_ptr<Expr>(new Expr{Expr::INT_LIT});
-        bounded.right->flp = flp;
-        bounded.right->intValue = keepsBounds ? valueType.right : 0;
-        if (!resolveType(bounded, constType)) return false;
+        // Joined text is lowered as bits, not as an array of characters
+        const int length = valuep->width() / constType.elemWidth;
+        if (!range.isVector() || (range.width != 0 && range.length() != length)) {
+            const bool up = constType.kind == VType::ARRAY;
+            range.setBounds(up ? 1 : length - 1, up ? length : 0, up);
+        }
+        holdOrigins(range);
+        if (!constrainArray(flp, constType, range)) return false;
         intConstant = false;
     } else {
         if (type.flp && resolveType(type, constType)) {
@@ -279,7 +266,8 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
                 valuep = lowerExpr(init, baseContext(init, type, base));
                 if (!valuep) return false;
                 const int width = valueWidth(valuep);
-                const VType valueType = typeOfLowered(init, valuep);
+                VType valueType = typeOfValue(init, valuep);
+                holdOrigins(valueType);
                 if (AstConst* const foldedp = foldStatic(valuep)) {
                     valuep->deleteTree();
                     valuep = foldedp;
@@ -416,12 +404,14 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
                 freeBindings(bindings);
                 return;
             }
-        } else if (!evalInt(*assocp->actual, binding.intValue)) {
-            unsupportedError(assocp->flp, "package generic actual that is not static");
-            freeBindings(bindings);
-            return;
         } else {
-            binding.isInt = true;
+            binding.isInt = evalInt(*assocp->actual, binding.intValue);
+            binding.isReal = !binding.isInt && evalReal(*assocp->actual, binding.realValue);
+            if (!binding.isInt && !binding.isReal) {
+                unsupportedError(assocp->flp, "package generic actual that is not static");
+                freeBindings(bindings);
+                return;
+            }
         }
         bindings[items[k].folded] = binding;
     }

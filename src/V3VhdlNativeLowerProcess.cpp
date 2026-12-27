@@ -553,15 +553,7 @@ void EventTest::deleteTree() const {
 void Lowering::lowerProcess(const Process& process) {
     VL_RESTORER(m_inProcess);
     m_inProcess = true;
-    // Tracked variable values hold only within one process
-    struct VarValsScope final {
-        std::map<std::string, ExprP>& vals;  // Process variable values, cleared on entry
-        explicit VarValsScope(std::map<std::string, ExprP>& vals_)
-            : vals{vals_} {
-            vals.clear();
-        }
-        ~VarValsScope() { vals.clear(); }
-    } varValsScope{m_varVals};
+    forgetValues();
     // The process declarative part declares variables that hide module-level names
     LocalPart part{*this};
     emitProcessDecls(part, process);

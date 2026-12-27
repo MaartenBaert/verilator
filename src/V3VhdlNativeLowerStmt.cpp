@@ -118,7 +118,7 @@ bool Lowering::aggregateBounds(const Expr& agg, const VType* indexp, int64_t& lo
                 continue;
             }
             int64_t index = 0;
-            if (!indexPosition(*choicep, indexp, index) || originOf(index) >= 0) return false;
+            if (!indexPosition(*choicep, indexp, index)) return false;
             include(index, index);
         }
     }
@@ -135,13 +135,10 @@ void Lowering::constrainAggregateType(const Expr& agg, VType& type) {
     const bool up = type.indexAscending;
     if (agg.kind == Expr::AGG_POSITIONAL) {
         // Positional associations start at the left bound of the index subtype
-        const int64_t last = high;
-        low = up ? type.indexLeft : type.indexLeft - last;
-        high = low + last;
+        type.setBounds(type.indexLeft, up, high + 1);
+    } else {
+        type.setBounds(up ? low : high, up ? high : low, up);
     }
-    type.left = static_cast<int>(up ? low : high);
-    type.right = static_cast<int>(up ? high : low);
-    type.ascending = up;
     type.width = type.elemWidth * type.length();
     type.dtp = findVectorWidth(agg.flp, type.kwd, type.signing, type.width);
 }
@@ -157,7 +154,7 @@ static bool onlyHighZ(const V3Number& num) {
 bool Lowering::deadArm(const std::vector<ExprP>& choices) const {
     return !choices.empty()
            && std::all_of(choices.begin(), choices.end(), [this](const ExprP& choicep) {
-                  return m_deadChoices.count(choicep.get());
+                  return m_deadChoices.count(choicep->serial);
               });
 }
 
@@ -168,7 +165,7 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
                                AstNodeExpr* selectorp, const VType& selType,
                                ChoiceCover& covered) {
     for (const std::vector<ExprP>* const armp : arms) {
-        for (const ExprP& choicep : *armp) m_deadChoices.erase(choicep.get());
+        for (const ExprP& choicep : *armp) m_deadChoices.erase(choicep->serial);
     }
     if (!hasMetavalues(selType)) return true;
     const auto spelling = [](const Expr& expr) {
@@ -204,7 +201,7 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
         for (const ExprP& choicep : *arms[arm]) {
             const std::string text = spelling(*choicep);
             if (text.find_first_of("UXW-") != std::string::npos) {
-                if (!fixedUnknown) m_deadChoices.insert(choicep.get());
+                if (!fixedUnknown) m_deadChoices.insert(choicep->serial);
                 continue;
             }
             std::string strong = text;
@@ -217,7 +214,7 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
                                                "alternatives for '0' and 'L', or '1' and 'H'");
                 return false;
             }
-            m_deadChoices.insert(choicep.get());
+            m_deadChoices.insert(choicep->serial);
         }
     }
     return true;
@@ -251,7 +248,7 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
     };
     std::map<int64_t, std::string> seenValues;  // Value -> the text that named it
     for (const ExprP& choicep : choices) {
-        if (m_deadChoices.count(choicep.get())) continue;
+        if (m_deadChoices.count(choicep->serial)) continue;
         // A subtype name stands for all the values of the subtype
         const auto subtypeIt
             = choicep->kind == Expr::NAME ? m_types.find(choicep->text) : m_types.end();
@@ -268,8 +265,12 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
             if (subtypeChoice) {
                 const VType& subtype = subtypeIt->second;
                 const bool isInt = subtype.kind == VType::INT;
-                left = isInt ? subtype.intLow : std::min(subtype.left, subtype.right);
-                right = isInt ? subtype.intHigh : std::max(subtype.left, subtype.right);
+                if (!subtype.hasStaticBounds()) {
+                    unsupportedError(choicep->flp, "non-static choice range");
+                    return false;
+                }
+                left = isInt ? subtype.intLow : subtype.staticLow();
+                right = isInt ? subtype.intHigh : subtype.staticHigh();
             } else {
                 // A character literal bound is its position in the selector's type
                 const auto bound = [&](const ExprP& exprp, int64_t& value) {
@@ -1485,16 +1486,21 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     if (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED) {
         return lowerAggregateAssign(stmt.flp, *stmt.target, *stmt.value, variable, false);
     }
+    bool sized = true;  // The width of the target is static
     // A slice whose bounds cross is a null array (IEEE 1076-2008 8.5): a loop that
     // shifts a pipeline writes `p(2 to N)` and, with N=1, `p(2 to 1)`, which assigns
     // nothing
     if (stmt.target->kind == Expr::SLICE && stmt.target->b && stmt.target->c) {
         int64_t left = 0;
         int64_t right = 0;
+        int64_t count = 0;
         if (staticIndexesFold(stmt.target->b, stmt.target->c, left, right)) {
-            const bool empty = stmt.target->text == "downto" ? left < right : left > right;
-            if (empty) return nullptr;
+            count = stmt.target->text == "downto" ? left - right + 1 : right - left + 1;
+        } else {
+            sized = sliceWidth(*stmt.target->b, *stmt.target->c, stmt.target->text != "downto",
+                               count);
         }
+        if (sized && count <= 0) return nullptr;
     }
     // A whole null array is likewise a no-op; skip it before its aggregate value is
     // lowered into a zero-width expression
@@ -1516,12 +1522,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     // A bare `x <= unaffected;` leaves the target unchanged, so emit nothing
     if (stmt.value->kind == Expr::UNAFFECTED) return nullptr;
     // A slice whose width is only known at run time cannot be one selection node
-    if (stmt.target->kind == Expr::SLICE && stmt.target->a && stmt.target->b && stmt.target->c) {
-        int64_t count = 0;
-        if (!sliceWidth(*stmt.target->b, *stmt.target->c, stmt.target->text != "downto", count)) {
-            return lowerDynamicSliceAssign(stmt, variable);
-        }
-    }
+    if (!sized) return lowerDynamicSliceAssign(stmt, variable);
     AstNodeExpr* lhsp = lowerDesignator(*stmt.target, true);
     if (!lhsp) return nullptr;
     const VType ltype = typeOfTarget(*stmt.target, lhsp);
@@ -1575,6 +1576,8 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
 bool Lowering::namesObject(const Expr& expr) const {
     if (expr.kind == Expr::ATTR && isIndexRangeAttribute(expr.text)) return false;
     if (expr.kind == Expr::NAME) {
+        int64_t value = 0;
+        if (m_readsKnown && evalIntName(expr, value)) return false;
         const InlineEnv& bindings = activeEnv();
         const auto it = bindings.find(expr.text);
         return it != bindings.end() ? !VN_IS(it->second.exprp, Const) : m_scope.count(expr.text);
@@ -1598,8 +1601,11 @@ bool Lowering::maybeFixed(const Expr& cond, bool value) const {
     bool folded = false;
     if (evalCond(cond, folded)) return folded == value;
     if (cond.kind == Expr::PAREN) return maybeFixed(*cond.a, value);
-    if (cond.kind == Expr::UNARY && cond.text == "not") return maybeFixed(*cond.a, !value);
-    if (cond.kind == Expr::BINARY && (cond.text == "and" || cond.text == "or")) {
+    if (cond.kind == Expr::UNARY && cond.text == "not" && isPredefinedOperation(cond)) {
+        return maybeFixed(*cond.a, !value);
+    }
+    if (cond.kind == Expr::BINARY && (cond.text == "and" || cond.text == "or")
+        && isPredefinedOperation(cond)) {
         const bool lhs = maybeFixed(*cond.a, value);
         const bool rhs = maybeFixed(*cond.b, value);
         return (cond.text == "and") == value ? lhs && rhs : lhs || rhs;
@@ -1621,59 +1627,54 @@ std::vector<bool> Lowering::maybeDead(const std::vector<const Expr*>& conditions
 }
 
 AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
-    AstNodeStmt* elsesp = nullptr;
-    // A value tracked before the statement still holds inside each branch, which are
-    // lowered in reverse, so each one starts from the same values
     std::vector<const Expr*> conditions;
-    for (const auto& branch : stmt.branches) {
-        conditions.push_back(branch.first.get());
-        if (branch.first && callsImpure(*branch.first)) m_varVals.clear();
-    }
-    const auto entryVals = saveVarVals();
+    for (const auto& branch : stmt.branches) conditions.push_back(branch.first.get());
     const std::vector<bool> dead = maybeDead(conditions);
-    for (std::size_t i = stmt.branches.size(); i-- > 0;) {
-        const auto& branch = stmt.branches[i];
-        // A static condition decides its branch before it is lowered: a branch that cannot
-        // run may hold a null slice, which is legal but has no model form (IEEE 1076-2008
-        // 8.5), or a conversion the model cannot represent
-        bool staticValue = false;
-        const bool isStatic = branch.first && evalCond(*branch.first, staticValue);
-        restoreVarVals(entryVals);
+    struct Branch final {
+        AstNodeStmt* pendingp = nullptr;  // What the condition's calls execute
+        AstNodeExpr* condp = nullptr;  // Null if elaboration decides it
+        AstNodeStmt* bodyp = nullptr;
+        bool taken = false;  // It always runs if no earlier one does
+    };
+    // In the order in which they run, as the call in a condition may change what the next one
+    // and the branches read
+    std::vector<Branch> branches(stmt.branches.size());
+    for (std::size_t i = 0; i < branches.size(); ++i) {
+        const auto& source = stmt.branches[i];
+        Branch& branch = branches[i];
+        bool fixed = true;
+        branch.taken = true;
+        if (source.first && !evalCond(*source.first, branch.taken)) {
+            branch.condp = lowerCond(*source.first);
+            branch.pendingp = takePendingStmts();
+            const AstConst* const constp = VN_CAST(branch.condp, Const);
+            fixed = constp && constp->num().width() == 1 && !constp->num().isFourState();
+            branch.taken = fixed && constp->num().toUInt() != 0;
+            if (fixed) VL_DO_CLEAR(branch.condp->deleteTree(), branch.condp = nullptr);
+        }
+        // A condition that is fixed decides its branch before it is lowered: a branch that
+        // cannot run may hold a null slice, which is legal but has no model form (IEEE
+        // 1076-2008 8.5), or a conversion the model cannot represent
+        if (fixed && !branch.taken) continue;
         m_maybeDead += dead[i];
-        AstNodeStmt* bodyp = (isStatic && !staticValue) ? nullptr : lowerStmtList(branch.second);
+        branch.bodyp = lowerStmtList(source.second);
         m_maybeDead -= dead[i];
-        if (!branch.first) {
-            elsesp = bodyp;
-            continue;
+    }
+    AstNodeStmt* elsesp = nullptr;
+    for (std::size_t i = branches.size(); i-- > 0;) {
+        const Branch& branch = branches[i];
+        if (branch.condp) {
+            elsesp = new AstIf{stmt.flp, branch.condp, branch.bodyp, elsesp};
+        } else if (branch.taken) {
+            if (elsesp) elsesp->deleteTree();
+            elsesp = branch.bodyp;
+        } else if (branch.bodyp) {
+            branch.bodyp->deleteTree();  // The condition reported an error
         }
-        if (isStatic) {
-            if (staticValue) {
-                if (elsesp) elsesp->deleteTree();
-                elsesp = bodyp;
-            } else if (bodyp) {
-                bodyp->deleteTree();
-            }
-            continue;
+        // It runs only if no earlier branch was taken
+        if (branch.pendingp) {
+            elsesp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(branch.pendingp, elsesp);
         }
-        AstNodeExpr* const condp = lowerCond(*branch.first);
-        if (!condp) {
-            if (bodyp) bodyp->deleteTree();
-            continue;
-        }
-        const AstConst* const constp = VN_CAST(condp, Const);
-        if (constp && constp->num().width() == 1 && !constp->num().isFourState()) {
-            const bool taken = constp->num().toUInt() != 0;
-            condp->deleteTree();
-            if (taken) {
-                if (elsesp) elsesp->deleteTree();
-                elsesp = bodyp;
-            } else if (bodyp) {
-                bodyp->deleteTree();
-            }
-            continue;
-        }
-        // What the condition's calls execute runs only if no earlier branch was taken
-        elsesp = takePendingFor(new AstIf{stmt.flp, condp, bodyp, elsesp});
     }
     return elsesp;
 }
@@ -1727,15 +1728,17 @@ bool Lowering::choiceRangeBounds(const Expr& choice, int64_t& low, int64_t& high
         return true;
     }
     const auto subtypeIt = choice.kind == Expr::NAME ? m_types.find(choice.text) : m_types.end();
-    if (subtypeIt == m_types.end() || subtypeIt->second.kind != VType::INT) return false;
+    if (subtypeIt == m_types.end() || subtypeIt->second.kind != VType::INT
+        || !subtypeIt->second.hasStaticBounds()) {
+        return false;
+    }
     low = subtypeIt->second.intLow;
     high = subtypeIt->second.intHigh;
     return true;
 }
 
 AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
-                                       const VType& selType,
-                                       const std::map<std::string, ExprP>& entryVals) {
+                                       const VType& selType) {
     FileLine* const flp = stmt.flp;
     struct Alternative final {
         AstNodeExpr* condp = nullptr;  // Null for the others alternative
@@ -1802,7 +1805,6 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
             alt.condp = condp;
         }
         found = found || runs;
-        restoreVarVals(entryVals);
         // As in an if, an alternative that cannot run may hold what has no model form
         if (runs || (others && !found)) alt.bodyp = lowerStmtList(item.second);
         alternatives.push_back(alt);
@@ -1848,9 +1850,6 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
 
 AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
-    // As in an if, an alternative starts from the values that held before the statement
-    if (callsImpure(*stmt.selector)) m_varVals.clear();
-    const auto entryVals = saveVarVals();
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     if (!selectorp) return nullptr;
     AstNodeDType* const selDtp = selectorp->dtypep();
@@ -1878,7 +1877,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
                 }
             }
         }
-        if (wide) return lowerCaseRanges(stmt, selectorp, selType, entryVals);
+        if (wide) return lowerCaseRanges(stmt, selectorp, selType);
     }
     AstCaseItem* itemsp = nullptr;
     AstCaseItem* currentp = nullptr;  // The "others" alternative, if seen
@@ -1913,7 +1912,6 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
                   return cop->num().isCaseEq(selConstp->num());
               });
         found = found || runs;
-        restoreVarVals(entryVals);
         // As in an if, an alternative that cannot run may hold what has no model form
         AstNodeStmt* bodyp
             = runs || (item.first.empty() && !found) ? lowerStmtList(item.second) : nullptr;
@@ -1980,8 +1978,22 @@ AstNodeStmt* Lowering::lowerStmtList(const std::vector<StmtP>& stmts) {
     return lowerStmtRange(stmts, 0, stmts.size());
 }
 
+//! Lower a statement of a list, and note what it writes for the ones after it
+AstNodeStmt* Lowering::lowerNoted(const Stmt& stmt, AstNodeStmt*& pendingp) {
+    AstNodeStmt* stmtp = nullptr;
+    {
+        const KnownScope scope{*this};
+        stmtp = lowerStmt(stmt);
+        pendingp = takePendingStmts();
+    }
+    noteWrites(pendingp);
+    noteWrites(stmtp, stmt.kind == Stmt::VAR_ASSIGN ? stmt.value.get() : nullptr);
+    return stmtp;
+}
+
 AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size_t begin,
                                       std::size_t end) {
+    const KnownScope scope{*this};
     // A statement list is a sink, so a local array of an inlined function becomes a
     // variable here rather than a rebuilt expression
     const bool savedMaterialize = m_materializeLocals;
@@ -2029,19 +2041,13 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
             }
             continue;
         }
-        const int impureCalls = m_impureCalls;
-        AstNodeStmt* const stmtNodep = lowerStmt(*stmtp);
         // Statements the call's materialized locals produced run before this statement
-        AstNodeStmt* const pendingp = takePendingStmts();
+        AstNodeStmt* pendingp = nullptr;
+        AstNodeStmt* const stmtNodep = lowerNoted(*stmtp, pendingp);
         AstNodeStmt* nodep = stmtNodep;
         if (pendingp) {
             nodep = stmtNodep ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, stmtNodep)
                               : pendingp;
-        }
-        if (m_impureCalls == impureCalls) {
-            updateVarVals(*stmtp);
-        } else {
-            m_varVals.clear();
         }
         if (!nodep) continue;
         // A failing assert latches a flag: the statements after it run only when it did not
@@ -3135,14 +3141,13 @@ bool Lowering::suspendsAtRunTime(const Stmt& stmt) const {
 }
 
 AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
-    m_varVals.clear();
     FileLine* const flp = stmt.flp;
+    VType range;
     int64_t left = 0;
     int64_t right = 0;
-    bool up = stmt.rangeAscending;
     if (!stmt.c) {
         // `for i in subtype loop`: a discrete subtype is its own range
-        if (stmt.b && discreteTypeRange(*stmt.b, left, right, up)) {
+        if (stmt.b && discreteTypeRange(*stmt.b, range)) {
             // The bounds of the type mark
         } else {
             // `for i in name'range loop`: the bounds come from the prefix's type
@@ -3165,17 +3170,18 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
                 unsupportedError(flp, "loop range of an unknown index");
                 return nullptr;
             }
-            left = levelp->left;
-            right = levelp->right;
-            up = levelp->ascending;
-            if (stmt.b->text == "reverse_range") {
-                std::swap(left, right);
-                up = !up;
+            range.takeBounds(*levelp);
+            if (stmt.b->text == "reverse_range") range.reverseBounds();
+            if (!range.hasBounds()) {
+                unsupportedError(flp, "loop range of a value whose bounds are not static");
+                return nullptr;
             }
         }
     } else if (!rangeConforms(*stmt.b, *stmt.c)) {
         return nullptr;
-    } else if (!loopBounds(stmt.b, stmt.c, left, right)) {
+    } else if (loopBounds(stmt.b, stmt.c, left, right)) {
+        range.setBounds(left, right, stmt.rangeAscending);
+    } else if (!relativeRange(*stmt.b, *stmt.c, stmt.rangeAscending, range)) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
         // signal: run the loop at run time instead of unrolling it
         VType intT = intType(flp);
@@ -3184,22 +3190,27 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
             = staticInt(stmt.b, left) ? makeIntConst(flp, left) : lowerExpr(*stmt.b, &intT);
         AstNodeExpr* const boundp
             = staticInt(stmt.c, right) ? makeIntConst(flp, right) : lowerExpr(*stmt.c, &intT);
-        return lowerForRuntime(stmt, up, initp, boundp);
+        return lowerForRuntime(stmt, stmt.rangeAscending, initp, boundp);
     }
-    if (up ? right < left : right > left) {
-        // An empty range: the loop body never runs
-        return nullptr;
-    }
-    const bool wide = std::llabs(right - left) > MAX_FOLD_ITERATIONS;
+    if (!range.rangeLength()) return nullptr;  // The loop body never runs
+    const bool wide = range.rangeLength() > MAX_FOLD_ITERATIONS + 1;
     if ((wide && stmt.c) || suspendsAtRunTime(stmt)) {
         // Unrolling a long range, or a body that waits, would bloat the netlist
-        return lowerForRuntime(stmt, up, makeIntConst(flp, left), makeIntConst(flp, right));
+        return lowerForRuntime(stmt, range.ascending, makeIndex(flp, range.left()),
+                               makeIndex(flp, range.right()));
     }
     if (wide) {
         unsupportedError(flp, "loop range with more than " + std::to_string(MAX_FOLD_ITERATIONS)
                                   + " iterations");
         return nullptr;
     }
+    return lowerForUnrolled(stmt, range);
+}
+
+//! A copy of the body for each value of the parameter, which is a constant in it, or a constant
+//! distance from a bound that is only known at run time
+AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
+    FileLine* const flp = stmt.flp;
     LoopFrame frame;
     frame.label = stmt.loopLabel;
     frame.exitp = newLoopFlag(flp, "exit");
@@ -3210,7 +3221,6 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     AstNodeStmt* const initp = clearLoopFlag(flp, frame.nextp);
     headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, initp);
 
-    // The loop variable is a static constant, so each iteration can be unrolled
     // An inline binding of the loop variable's name, e.g. a procedure formal, must not
     // shadow the iteration constant
     const InlineEnv& bindings = activeEnv();
@@ -3237,23 +3247,33 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
         notp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
         return notp;
     }();
-    for (int64_t value = left;; value += up ? 1 : -1) {
+    for (int64_t position = 0; position < range.rangeLength(); ++position) {
         m_actualTypes.clear();
-        m_consts[stmt.loopVar] = value;
+        const VBound value = range.indexAt(position);
+        if (value.originp()) {
+            InlineBinding& binding = activeEnv()[stmt.loopVar];
+            if (binding.exprp) binding.exprp->deleteTree();
+            binding = InlineBinding{makeIndex(flp, value), false, true, intType(flp), nullptr};
+        } else {
+            m_consts[stmt.loopVar] = value.offset();
+        }
         // An exit ends every later iteration; a next only resets per iteration
         if (frame.guard) {
             AstNodeStmt* const clearNextp = clearLoopFlag(flp, frame.nextp);
             headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, clearNextp);
         }
-        m_varVals.clear();
         AstNodeStmt* bodyp = lowerStmtList(stmt.body);
         if (bodyp) {
             if (frame.guard) bodyp = new AstIf{flp, exitNotp->cloneTree(false), bodyp, nullptr};
+            noteWrites(bodyp);
             headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, bodyp);
         }
-        if (value == right) break;
     }
     exitNotp->deleteTree();
+    if (range.originp()) {
+        activeEnv()[stmt.loopVar].exprp->deleteTree();
+        activeEnv().erase(stmt.loopVar);
+    }
     if (hadConst) {
         m_consts[stmt.loopVar] = savedValue;
     } else {
@@ -3274,6 +3294,7 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
 AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* initp,
                                        AstNodeExpr* boundp) {
     if (!initp || !boundp) return nullptr;
+    forgetValues();  // The body has run before, or not
     FileLine* const flp = stmt.flp;
     VType intT = intType(flp);
     intT.universal = true;  // The parameter may have another integer type
@@ -3470,15 +3491,17 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         if (!typeOfDesignator(*expr.a, baseType) || baseType.kind != VType::ARRAY) return false;
         int64_t left = 0;
         int64_t right = 0;
-        if (!staticInt(expr.b, left) || !staticInt(expr.c, right)) return false;
+        if (!staticInt(expr.b, left) || !staticInt(expr.c, right) || !baseType.hasStaticBounds()) {
+            return false;
+        }
         // The slice's characters come from the base's indices, which an ascending or
         // descending range maps onto the text in opposite directions
         const bool down = expr.text == "downto";
         std::string text;
         for (int64_t index = left; down ? index >= right : index <= right;
              index += down ? -1 : 1) {
-            const int64_t position
-                = baseType.ascending ? index - baseType.left : baseType.left - index;
+            const int64_t position = baseType.ascending ? index - baseType.staticLeft()
+                                                        : baseType.staticLeft() - index;
             if (position < 0 || position >= static_cast<int64_t>(baseText.size())) return false;
             text += baseText[static_cast<size_t>(position)];
         }
@@ -3821,8 +3844,7 @@ VType Lowering::severityType(FileLine* flp) {
     VType type;
     type.kind = VType::ENUM;
     type.width = 2;
-    type.right = 3;
-    type.ascending = true;
+    type.setBounds(0, 3, true);
     type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 2);
     type.typeName = "severity_level";
     type.literals.assign({"note", "warning", "error", "failure"});
@@ -3995,8 +4017,7 @@ AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDe
 
 AstNodeStmt* Lowering::lowerWhile(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
-    // The test runs again before every iteration, so no value tracked before the loop holds
-    m_varVals.clear();
+    forgetValues();  // The body has run before, or not
     AstNodeStmt* condPendingp = nullptr;
     AstNodeExpr* testp = nullptr;  // The condition; a bare loop has none
     if (stmt.value) {

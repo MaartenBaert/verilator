@@ -1020,8 +1020,9 @@ bool Lowering::findPortView(const EntityUnit& entity, const PortDecl& port, VTyp
     for (int pos = 0; pos < arrayType.length(); ++pos) {
         ViewInfo::Step step;
         step.isIndex = true;
-        step.index = arrayType.ascending ? arrayType.left + pos : arrayType.left - pos;
-        const int base = arrayType.indexOffset(static_cast<int>(step.index)) * arrayType.elemWidth;
+        const VBound index = arrayType.indexAt(pos);
+        step.index = index.offset();
+        const int base = arrayType.indexOffset(index) * arrayType.elemWidth;
         for (const ViewInfo::Leaf& leaf : viewType.viewp->leaves) {
             ViewInfo::Leaf copy = leaf;
             copy.path.insert(copy.path.begin(), step);
@@ -1663,7 +1664,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
             bound = true;
         } else {
             if (valuep) valuep->deleteTree();
-            if (!V3Error::errorCount()) {
+            if (!Speculation::errorCount()) {
                 unsupportedError(assoc.flp, "generic actual that is not static");
             }
             return false;
@@ -1782,11 +1783,11 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
         key.genericPart += "|" + entry.first + "=";
         if (entry.second.isType) {
             const VType& type = entry.second.typeValue;
-            key.genericPart += std::to_string(static_cast<int>(type.kind)) + ":"
-                               + std::to_string(type.width) + ":" + std::to_string(type.left) + ":"
-                               + std::to_string(type.right) + ":"
-                               + (type.ascending ? "to" : "downto") + ":"
-                               + std::to_string(static_cast<int>(type.signing));
+            key.genericPart
+                += std::to_string(static_cast<int>(type.kind)) + ":" + std::to_string(type.width)
+                   + ":" + std::to_string(type.staticLeft()) + ":"
+                   + std::to_string(type.staticRight()) + ":" + (type.ascending ? "to" : "downto")
+                   + ":" + std::to_string(static_cast<int>(type.signing));
         } else if (entry.second.isInt) {
             key.genericPart += std::to_string(entry.second.intValue);
         } else if (entry.second.isString) {
@@ -1935,19 +1936,12 @@ void Lowering::constrainType(FileLine* flp, VType& type, const VType& from) cons
     }
     if (!type.dtp && type.elemWidth > 1 && from.kind != VType::ARRAY) {
         // Of a packed value only the length is known, so the index subtype gives its bounds
-        const int last = from.width / type.elemWidth - 1;
-        type.ascending = type.indexAscending;
-        type.left = type.indexLeft;
-        type.right = type.left + (type.ascending ? last : -last);
+        type.setBounds(type.indexLeft, type.indexAscending, from.width / type.elemWidth);
     } else if (!type.dtp) {
-        type.left = from.left;
-        type.right = from.right;
-        type.ascending = from.ascending;
+        type.takeBounds(from);
     }
     type.width = type.elemWidth * type.length();
-    type.dtp = type.kind == VType::ARRAY ? findVectorWidth(flp, type.kwd, type.signing, type.width)
-                                         : findVector(flp, type.kwd, type.signing, type.left,
-                                                      type.right, type.ascending);
+    type.dtp = rangeDType(flp, type);
 }
 
 bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
@@ -2052,18 +2046,16 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
             const bool ascending = !slice || stepp->text == "to";
             if (k == dimensions) {
                 ++dimensions;
-                levelp->left = static_cast<int>(left);
-                levelp->right = static_cast<int>(right);
-                levelp->ascending = ascending;
+                levelp->setBounds(left, right, ascending);
             } else if (levelp->ascending != ascending) {
                 unsupportedError(assocp->flp, "mixed directions on an unconstrained port");
                 return false;
             } else {
                 const auto outer = [&](int64_t lhs, int64_t rhs, bool least) {
-                    return static_cast<int>(least ? std::min(lhs, rhs) : std::max(lhs, rhs));
+                    return least ? std::min(lhs, rhs) : std::max(lhs, rhs);
                 };
-                levelp->left = outer(levelp->left, left, ascending);
-                levelp->right = outer(levelp->right, right, !ascending);
+                levelp->setBounds(outer(levelp->staticLeft(), left, ascending),
+                                  outer(levelp->staticRight(), right, !ascending), ascending);
             }
             if (!levelp->elemp) break;
             levelp = levelp->elemp.get();
@@ -2561,14 +2553,12 @@ bool Lowering::resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, co
             right = left;
         } else {
             elem = type;
-            elem.left = static_cast<int>(left);
-            elem.right = static_cast<int>(right);
-            elem.ascending = ascending;
+            elem.setBounds(left, right, ascending);
             elem.width = elem.elemWidth * elem.length();
             elem.dtp = findVectorWidth(assoc.flp, elem.kwd, elem.signing, elem.width);
         }
-        const int offsetLeft = type.indexOffset(static_cast<int>(left));
-        const int offsetRight = type.indexOffset(static_cast<int>(right));
+        const int offsetLeft = type.indexOffset(VBound{left});
+        const int offsetRight = type.indexOffset(VBound{right});
         const int low = std::min(offsetLeft, offsetRight);
         const bool null = slice && !elem.length();
         if (!null && (low < 0 || std::max(offsetLeft, offsetRight) >= type.length())) {
@@ -3004,7 +2994,8 @@ bool Lowering::matchBlockPortRange(const PortDecl& port, const std::string& spel
                           + "' does not have the length of its actual.");
         return false;
     }
-    if (portType.left != actual.left || portType.right != actual.right
+    if (portType.staticLeft() != actual.staticLeft()
+        || portType.staticRight() != actual.staticRight()
         || portType.ascending != actual.ascending) {
         unsupportedError(port.flp, "block port '" + spelling
                                        + "' whose index range differs from its actual");
@@ -3138,9 +3129,9 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
 
 void Lowering::emitGenerateFor(const Concurrent& stmt) {
     // A generate loop is unrolled with its parameter bound as a constant
-    int64_t left = 0;
-    int64_t right = 0;
-    bool up = stmt.rangeAscending;
+    VType range;
+    int64_t first = 0;
+    int64_t last = 0;
     // `for i in obj'range generate` iterates the object's own bounds, which come from
     // its type just as a `prefix'range` slice does
     const Expr* const rangep
@@ -3148,7 +3139,7 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
                   && (stmt.lo->text == "range" || stmt.lo->text == "reverse_range")
               ? stmt.lo.get()
               : nullptr;
-    if (!stmt.hi && stmt.lo && discreteTypeRange(*stmt.lo, left, right, up)) {
+    if (!stmt.hi && stmt.lo && discreteTypeRange(*stmt.lo, range)) {
         // `for i in <type mark> generate` or `<type mark>'range`
     } else if (rangep) {
         if (!rangep->a || rangep->a->kind != Expr::NAME) {
@@ -3160,20 +3151,23 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
             unsupportedError(stmt.flp, "generate over 'range of an unknown name");
             return;
         }
-        const bool reverse = rangep->text == "reverse_range";
-        left = reverse ? rangeTypep->right : rangeTypep->left;
-        right = reverse ? rangeTypep->left : rangeTypep->right;
-        up = reverse ? !rangeTypep->ascending : rangeTypep->ascending;
+        range.takeBounds(*rangeTypep);
+        if (rangep->text == "reverse_range") range.reverseBounds();
     } else if (!stmt.hi && stmt.lo && stmt.lo->kind == Expr::NAME) {
         unsupportedError(stmt.flp, "generate over a name that is not a subtype");
         return;
     } else if (stmt.lo && stmt.hi && !rangeConforms(*stmt.lo, *stmt.hi)) {
         return;
-    } else if (!loopBounds(stmt.lo, stmt.hi, left, right) || originOf(left) >= 0) {
+    } else if (loopBounds(stmt.lo, stmt.hi, first, last)) {
+        range.setBounds(first, last, stmt.rangeAscending);
+    } else {
         unsupportedError(stmt.flp, "generate range that is not static");
         return;
     }
-    if (up ? right < left : right > left) return;  // Empty range
+    if (!range.rangeLength()) return;
+    const int64_t left = range.staticLeft();
+    const int64_t right = range.staticRight();
+    const bool up = range.ascending;
     VType paramType;
     const bool enumLoop = loopEnumType(stmt.lo.get(), !stmt.hi, paramType);
     if (std::llabs(right - left) > MAX_FOLD_ITERATIONS) {

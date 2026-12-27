@@ -30,7 +30,7 @@
 
 namespace vhdlnative {
 
-struct VType;
+class VType;
 struct ViewInfo;
 using VTypeP = std::shared_ptr<VType>;
 
@@ -109,8 +109,29 @@ public:
     }
 };
 
+//! A bound of an index range, or an index: a number, or a distance from a value that is only known
+//! at run time
+class VBound final {
+    int64_t m_offset;
+    AstNodeExpr* m_originp;  // Null for a number
+
+public:
+    explicit VBound(int64_t offset, AstNodeExpr* originp = nullptr)
+        : m_offset{offset}
+        , m_originp{originp} {}
+    int64_t offset() const { return m_offset; }
+    AstNodeExpr* originp() const { return m_originp; }
+    VBound plus(int64_t distance) const { return VBound{m_offset + distance, m_originp}; }
+};
+
 //! VHDL type as it survives into the committed AST
-struct VType final {
+class VType final {
+    int m_left = 0;  // Index range left bound, counted from m_originp unless that is null
+    int m_right = 0;  // Index range right bound
+    bool m_runtimeBounds = false;  // The bounds are only known at run time
+    AstNodeExpr* m_originp = nullptr;
+
+public:
     enum Kind : uint8_t {
         LOGIC, BIT, BOOLEAN, INT, VECTOR, ARRAY, RECORD, ENUM, REAL, FILE, LINE
     } kind = LOGIC;
@@ -119,13 +140,10 @@ struct VType final {
     VBasicDTypeKwd kwd = VBasicDTypeKwd::LOGIC;  // Keyword of the basic AST data type
     VSigning signing = VSigning::UNSIGNED;  // Signedness of the basic AST data type
     std::string typeName;  // Base type identity for overload resolution
-    int left = 0;  // Index range left bound
-    int right = 0;  // Index range right bound
     bool ascending = false;  // Index range is `to`, not `downto`
-    bool runtimeBounds = false;  // Of a slice with run-time bounds: these count from zero
     // Array: the left bound and direction of its index subtype, which an aggregate or a
     // concatenation takes (IEEE 1076-2008 9.3.3.3, 9.2.5)
-    int indexLeft = 0;
+    VBound indexLeft{0};
     bool indexAscending = true;
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
     // Range constraint of a bit, boolean or std_logic subtype, as positions in the type; -1
@@ -149,6 +167,76 @@ struct VType final {
     // A mode view declaration: the record is this type and viewp says how each element is driven
     std::shared_ptr<const ViewInfo> viewp;
 
+    //! Set the index range. It counts from `originp` unless that is null.
+    void setBounds(int64_t left, int64_t right, bool newAscending,
+                   AstNodeExpr* originp = nullptr) {
+        m_left = static_cast<int>(left);
+        m_right = static_cast<int>(right);
+        ascending = newAscending;
+        m_originp = originp;
+        m_runtimeBounds = originp != nullptr;
+    }
+    //! The index range of so many elements from a left bound on
+    void setBounds(const VBound& left, bool newAscending, int64_t count) {
+        setBounds(left.offset(), left.offset() + (newAscending ? count - 1 : 1 - count),
+                  newAscending, left.originp());
+    }
+    //! An index range of which only the length is known
+    void setLength(int64_t count, bool newAscending) {
+        setBounds(VBound{newAscending ? 0 : count - 1}, newAscending, count);
+        m_runtimeBounds = true;
+    }
+    void takeBounds(const VType& other) {
+        m_left = other.m_left;
+        m_right = other.m_right;
+        ascending = other.ascending;
+        m_originp = other.m_originp;
+        m_runtimeBounds = other.m_runtimeBounds;
+    }
+    //! The same bounds, which are `shift` more if they count from `originp`
+    void rebase(AstNodeExpr* originp, int64_t shift) {
+        setBounds(m_left + shift, m_right + shift, ascending, originp);
+    }
+    //! The same bounds in the opposite direction
+    void reverseBounds() {
+        std::swap(m_left, m_right);
+        ascending = !ascending;
+    }
+    //! Whether elaboration fixes the bounds. Only then they are numbers.
+    bool hasStaticBounds() const { return !m_runtimeBounds; }
+    //! Whether every bound is a number, or a number from a known origin
+    bool hasBounds() const { return !m_runtimeBounds || m_originp; }
+    //! Whether the bounds of the type or of a part of it count from a run-time value
+    bool countsFromOrigin() const {
+        const std::vector<VField>& elements = fields.data();
+        return m_originp || (elemp && elemp->countsFromOrigin())
+               || std::any_of(elements.begin(), elements.end(), [](const VField& field) {
+                      return field.type && field.type->countsFromOrigin();
+                  });
+    }
+    //! The value that the bounds count from, null if they are numbers
+    AstNodeExpr* originp() const { return m_originp; }
+    //! T'left of an array, or of a discrete or physical type; the latter needs 64 bits
+    int64_t staticLeft() const {
+        UASSERT(hasStaticBounds(), "Bounds that are only known at run time used as numbers");
+        return isPhysical() ? toCount(leftValue) : m_left;
+    }
+    int64_t staticRight() const {
+        UASSERT(hasStaticBounds(), "Bounds that are only known at run time used as numbers");
+        return isPhysical() ? toCount(rightValue) : m_right;
+    }
+    //! T'low, which is above T'high in a null range (IEEE 1076-2008 5.2.1)
+    int64_t staticLow() const { return ascending ? staticLeft() : staticRight(); }
+    int64_t staticHigh() const { return ascending ? staticRight() : staticLeft(); }
+    VBound left() const { return boundAt(m_left); }
+    VBound right() const { return boundAt(m_right); }
+    VBound low() const { return boundAt(ascending ? m_left : m_right); }
+    VBound high() const { return boundAt(ascending ? m_right : m_left); }
+    //! The index of the element at a position from the left
+    VBound indexAt(int64_t position) const {
+        return left().plus(ascending ? position : -position);
+    }
+
     //! Position of the element or literal `name`, or -1. The list builds its name index
     //! once and shares it between every copy, so a lookup costs a hash lookup.
     int indexOf(const std::string& name) const {
@@ -162,9 +250,6 @@ struct VType final {
     bool isInt() const { return kind == INT; }
     //! A physical type, which is modelled as a 64-bit count of its step unit
     bool isPhysical() const { return kind == INT && kwd == VBasicDTypeKwd::LONGINT; }
-    //! T'left of a discrete or physical type; one of a physical type needs 64 bits
-    int64_t leftBound() const { return isPhysical() ? toCount(leftValue) : left; }
-    int64_t rightBound() const { return isPhysical() ? toCount(rightValue) : right; }
     static int64_t toCount(double value) {
         // The largest count is not a double, and rounds up to one that is out of range
         return value >= 9223372036854775807.0 ? std::numeric_limits<int64_t>::max()
@@ -181,14 +266,14 @@ struct VType final {
         return (kind == VECTOR && signing == VSigning::NOSIGN)
                || (kind == ARRAY && signing == VSigning::NOSIGN && elemWidth == 1);
     }
-    //! Number of elements of an array, or 1 for a scalar
-    int length() const {
-        if (!isVector()) return 1;
-        // An ascending range that ends below its start (or a descending one that ends
-        // above it) has no elements: IEEE 1076-2008 5.2.1 calls it a null range
-        if (ascending ? right < left : right > left) return 0;
-        return std::abs(left - right) + 1;
+    //! Number of values in the index range. An ascending one that ends below its start (or a
+    //! descending one that ends above it) has none: IEEE 1076-2008 5.2.1 calls it a null range
+    int64_t rangeLength() const {
+        const int64_t distance = static_cast<int64_t>(m_right) - m_left;
+        return std::max<int64_t>((ascending ? distance : -distance) + 1, 0);
     }
+    //! Number of elements of an array, or 1 for a scalar
+    int length() const { return isVector() ? static_cast<int>(rangeLength()) : 1; }
     //! Whether an object may have this type: every array in it has an index range
     bool isConstrained() const {
         if (kind == RECORD) {
@@ -204,15 +289,28 @@ struct VType final {
     std::string shapeText() const {
         std::string out;
         if (isVector()) {
-            out = std::to_string(left) + (ascending ? "to" : "downto") + std::to_string(right);
+            out = std::to_string(m_left) + (ascending ? "to" : "downto") + std::to_string(m_right);
+            if (m_runtimeBounds) out += "@" + cvtToHex(m_originp);
             if (elemp) out += "," + elemp->shapeText();
+        } else if (m_runtimeBounds) {
+            out = std::to_string(m_left) + "@" + cvtToHex(m_originp);
         }
         for (const VField& field : fields.data()) out += "(" + field.type->shapeText() + ")";
         return out;
     }
     //! Bit offset of a declared array index from the least significant element;
     //! the right bound is the least significant element in either direction
-    int indexOffset(int index) const { return ascending ? right - index : index - right; }
+    int indexOffset(const VBound& index) const {
+        UASSERT(hasBounds() && index.originp() == m_originp, "Index that counts from elsewhere");
+        const int64_t distance = m_right - index.offset();
+        return static_cast<int>(ascending ? distance : -distance);
+    }
+
+private:
+    VBound boundAt(int64_t offset) const {
+        UASSERT(hasBounds(), "Bounds of which only the length is known");
+        return VBound{offset, m_originp};
+    }
 };
 
 //! An interface view of a record: one leaf for each scalar-mode element, however deep it is
@@ -257,6 +355,7 @@ std::string characterImage(int code);
 bool baseTypesRelated(const std::string& a, const std::string& b);
 bool arrayBaseTypesRelated(const std::string& a, const std::string& b);
 bool literalIntegerExpr(const Expr& expr);
+bool isUniversalInteger(const Expr& expr);
 bool discreteSelectorType(const VType& type);
 bool charLiteralFits(const VType& target, char ch);
 bool scalarValue(const VType& type, int position);

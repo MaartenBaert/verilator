@@ -42,17 +42,13 @@ namespace vhdlnative {
 static constexpr int64_t MAX_FOLD_ITERATIONS = 4096;
 //! Maximum loop iterations one function call runs in place (Lowering::execFuncStatic)
 static constexpr int64_t MAX_EXEC_ITERATIONS = 1 << 20;
-//! Placeholder of the first run-time origin of an index range (Lowering::m_origins)
-static constexpr int64_t FIRST_ORIGIN = 1713500000;
-//! Distance between two placeholders, which bounds the length of the ranges
-static constexpr int64_t ORIGIN_SPAN = 1 << 16;
 static constexpr int MAX_RECURSION_DEPTH = 64;  // Nested inlinings of one function
 //! Largest value of a function local kept as an expression where its call has a statement
 //! sink; a larger one is held in a temporary
 static constexpr int MAX_LOCAL_VALUE_NODES = 32;
-//! Largest tracked variable value, in expression nodes; a variable that reads itself in
-//! each assignment would otherwise double its tracked value per statement
-static constexpr std::size_t MAX_TRACKED_VALUE_NODES = 256;
+//! Largest number of unknowns in the recorded value of a variable. Each iteration of an unrolled
+//! loop that sums elements would otherwise add one.
+static constexpr std::size_t MAX_KNOWN_TERMS = 16;
 //! Maximum width of a constant folded into a memory image
 static constexpr int MAX_FOLD_CONST_WIDTH = 1 << 20;
 //! Maximum width of one array object, so a size the model cannot hold fails at its declaration
@@ -376,6 +372,50 @@ struct EventTest final {
 };
 using EventTests = std::vector<EventTest>;
 
+//! What is known about an integer: a constant plus a sum of unknowns with integer factors. An
+//! unknown is a number that stands for one version of an object, or for an operation that is
+//! not looked into, on known operands. It holds no name and no expression, so it means the same
+//! wherever it is used. The arithmetic wraps, as that of the model does.
+class KnownValue final {
+    std::map<int, uint64_t> m_terms;  // Factor of each unknown, never 0
+    uint64_t m_constant = 0;
+
+public:
+    KnownValue() = default;
+    explicit KnownValue(int64_t constant)
+        : m_constant{static_cast<uint64_t>(constant)} {}
+    static KnownValue unknown(int number) {
+        KnownValue value;
+        value.m_terms.emplace(number, 1);
+        return value;
+    }
+    KnownValue times(int64_t factor) const { return KnownValue{}.plus(*this, factor); }
+    KnownValue minus(const KnownValue& other) const { return plus(other, -1); }
+    KnownValue plus(const KnownValue& other, int64_t factor = 1) const {
+        KnownValue sum = *this;
+        sum.m_constant += other.m_constant * static_cast<uint64_t>(factor);
+        for (const auto& term : other.m_terms) {
+            uint64_t& sumFactor = sum.m_terms[term.first];
+            sumFactor += term.second * static_cast<uint64_t>(factor);
+            if (!sumFactor) sum.m_terms.erase(term.first);
+        }
+        return sum;
+    }
+    bool isConstant(int64_t& value) const {
+        if (m_terms.empty()) value = static_cast<int64_t>(m_constant);
+        return m_terms.empty();
+    }
+    std::size_t size() const { return m_terms.size(); }
+    //! Equal for equal values
+    std::string text() const {
+        std::string out = std::to_string(m_constant);
+        for (const auto& term : m_terms) {
+            out += "+" + std::to_string(term.second) + "#" + std::to_string(term.first);
+        }
+        return out;
+    }
+};
+
 class Lowering final {
     AstNetlist* const m_rootp;  // Netlist to emit into
     AstModule* m_modp = nullptr;  // Module being emitted
@@ -429,12 +469,23 @@ class Lowering final {
     };
     //! One name bound during subprogram inlining: an expression value, or an lvalue
     struct InlineBinding final {
-        AstNodeExpr* exprp = nullptr;  // Bound expression; cloned at each use
+        AstNodeExpr* exprp = nullptr;  // Bound expression; cloned at each use; see rebind
         bool lvalue = false;  // exprp denotes a writable location (an out/inout parameter)
         bool readable = true;  // False for an out signal parameter, whose reads are rejected
         VType type;  // Resolved type of the bound value, for attributes of the name
         AstVar* materializedp = nullptr;  // A local held by a real variable, not an expression
         bool constant = false;  // An in parameter, which the body may not assign
+        bool hasKnown = false;  // known is set
+        KnownValue known = KnownValue{};  // What the source of an integer exprp tells of it
+        //! Bind another expression, of which only the nodes tell the value
+        void rebind(AstNodeExpr* newp) {
+            exprp = newp;
+            hasKnown = false;
+        }
+        void setKnown(const KnownValue& value) {
+            known = value;
+            hasKnown = value.size() <= MAX_KNOWN_TERMS;
+        }
     };
     using InlineEnv = std::map<std::string, InlineBinding>;  // Bindings while inlining
     using InlineCont = std::function<AstNodeExpr*(InlineEnv&)>;  // Continuation for inlining
@@ -453,6 +504,7 @@ class Lowering final {
         VType returnedType = VType{};
         bool hasReturnedType = false;
         bool returnedTypeMixed = false;  // Two returns gave arrays of different shape
+        int serial = 0;  // Tells the inlinings of a subprogram apart
     };
     //! Active bindings, referenced before the scope tables: a callee owns its map while
     //! its body lowers, so nested lowering sees it
@@ -461,6 +513,11 @@ class Lowering final {
     InlineEnv& activeEnv() { return *m_inlinep; }
     const InlineEnv& activeEnv() const { return *m_inlinep; }
     std::deque<InlineFrame> m_inlineFrames;  // Active inlinings, innermost last
+    int m_inlineSeq = 0;  // Number of inlinings so far
+    void pushInlineFrame(const SubprogramDecl* subp, InlineEnv& env) {
+        m_inlineFrames.push_back(InlineFrame{subp, ScopeSave{}, &env});
+        m_inlineFrames.back().serial = ++m_inlineSeq;
+    }
     // Loops of the active static function inlinings, innermost last
     std::vector<FuncLoopTarget> m_funcLoopTargets;
     std::set<const SubprogramDecl*> m_inlineBodies;  // Recursion guard of procedures
@@ -506,6 +563,7 @@ class Lowering final {
         ~RuntimeBranchScope() { --depth; }
     };
     void addPendingStmt(AstNodeStmt* nodep) {
+        noteWrites(nodep);
         m_pendingStmtp = m_pendingStmtp
                              ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(m_pendingStmtp, nodep)
                              : nodep;
@@ -525,13 +583,53 @@ class Lowering final {
     //! change a variable that an operand before the call reads
     enum class Order : uint8_t { UNKNOWN, FREE, FIXED } m_order = Order::UNKNOWN;
     bool m_inProcess = false;  // Lowering the statements of a process
-    int m_impureCalls = 0;  // Impure calls expanded so far
     void discardPendingStmts() {
         if (m_pendingStmtp) m_pendingStmtp->deleteTree();
         m_pendingStmtp = nullptr;
     }
-    // Symbolic values of process variables, for slice widths from their relations
-    std::map<std::string, ExprP> m_varVals;
+    //! What is known about an object at the statement being lowered
+    struct KnownObject final {
+        int version = 0;  // The unknown that stands for its value since its last write
+        KnownValue value;  // That value, as computed when it was written
+    };
+    //! Objects without an entry have a value nothing is known of. Reading one adds an entry,
+    //! and only noteWrites changes what an entry says.
+    using KnownObjects = LayeredMap<std::map<const AstVar*, KnownObject>>;
+    mutable KnownObjects m_known;
+    mutable int m_unknownSeq = 0;  // Unknowns made so far
+    mutable std::map<std::string, KnownValue> m_values;  // Of operations, by what they compute
+    mutable bool m_readsKnown = false;  // Take a variable for the constant that it holds
+    //! What the statements lowered in this scope do to m_known ends with it. Their writes are
+    //! noted once they are complete, as a part of whatever runs them.
+    class KnownScope final {
+        Lowering& m_lowering;
+        const KnownObjects m_entry;
+
+    public:
+        explicit KnownScope(Lowering& lowering)
+            : m_lowering(lowering)  // Need () or GCC 4.8 false warning
+            , m_entry{lowering.m_known.snapshot()} {}
+        ~KnownScope() { m_lowering.setKnown(m_entry); }
+        VL_UNCOPYABLE(KnownScope);
+    };
+    void setKnown(const KnownObjects& known) {
+        m_known = known;
+        m_actualTypes.clear();  // The width of a slice may depend on it
+    }
+    //! Forget everything: other statements run before the next one, a loop repeats or a wait
+    void forgetValues() {
+        setKnown(KnownObjects{});
+        m_values.clear();
+    }
+    void noteWrites(AstNodeStmt* stmtsp, const Expr* sourcep = nullptr);
+    AstNodeStmt* lowerNoted(const Stmt& stmt, AstNodeStmt*& pendingp);
+    KnownValue unknownOf(const std::string& key) const;
+    AstNodeExpr* readKnown(AstNodeExpr* nodep) const;
+    KnownValue valueOfVar(const AstVar* varp, bool recorded) const;
+    KnownValue valueOfNode(AstNodeExpr* nodep, bool recorded) const;
+    KnownValue valueOfName(const Expr& name, bool recorded) const;
+    KnownValue valueOf(const Expr& expr, bool recorded, bool discrete) const;
+    KnownValue valueOfPart(const Expr& expr, bool recorded, bool discrete) const;
     LayeredMap<std::map<std::string, int64_t>> m_consts;  // Integer constants by name
     //! Integer constants needed while registering types, before full declaration emission
     LayeredMap<std::map<std::string, int64_t>> m_preConsts;
@@ -707,11 +805,10 @@ class Lowering final {
     LayeredSet<std::set<std::string>> m_stdUses;
     //! Element structure of an array dtype, including a function result's return type
     std::map<AstNodeDType*, VType> m_arrayDtypes;
-    //! The low bounds that are only known at run time of formals whose actual is a slice
-    //! `v(i to i + 3)`. A folded integer near the placeholder of an origin is that origin
-    //! plus a constant, so the bounds and what is computed from them stay static: an index
-    //! relative to them selects a static element. Any other use adds the origin's value.
+    //! Owns what VType::originp points to, such as the low bound of a formal whose actual is
+    //! a slice `v(i to i + 3)`
     std::vector<AstNodeExpr*> m_origins;
+    std::set<const AstVar*> m_heldOrigins;  // The temporaries among them, which do not change
     //! The enumeration type behind a dtype; its literal list is built once per dtype
     mutable std::map<AstNodeDType*, VType> m_enumDtypes;
     //! The array structure of one lowering of an expression, which its packed dtype loses
@@ -719,8 +816,9 @@ class Lowering final {
         const AstNodeExpr* nodep;  // The lowered expression the type belongs to
         VType type;  // Its array structure
     };
-    //! Latest lowering of each aggregate or concatenation; an earlier one does not match
-    std::map<const Expr*, LoweredType> m_exprTypes;
+    //! Latest lowering of each aggregate or concatenation, by the serial of the expression.
+    //! An earlier one is dropped when the next starts, as its node may be gone.
+    std::map<uint64_t, LoweredType> m_exprTypes;
     mutable std::set<const SubprogramDecl*> m_checkedReturns;  // Seen by checkReturns
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
     std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
@@ -785,11 +883,17 @@ class Lowering final {
         type.width = width;
         type.kwd = kwd;
         type.signing = signing;
-        type.left = width - 1;
-        type.right = 0;
-        type.ascending = false;
+        type.setBounds(width - 1, 0, false);
         type.dtp = findVectorWidth(flp, kwd, signing, width);
         return type;
+    }
+    //! The data type of an array: its bits, and of a vector also the index range if that is static
+    AstNodeDType* rangeDType(FileLine* flp, const VType& type) const {
+        if (type.kind == VType::ARRAY || !type.hasStaticBounds()) {
+            return findVectorWidth(flp, type.kwd, type.signing, type.width);
+        }
+        return findVector(flp, type.kwd, type.signing, static_cast<int>(type.staticLeft()),
+                          static_cast<int>(type.staticRight()), type.ascending);
     }
     //! Element type of an array or vector; a vector's element is a scalar of its kind
     VType elementType(const VType& type, FileLine* flp) const {
@@ -827,10 +931,9 @@ class Lowering final {
         }
         if (!isPredefinedIntegerMark(mark)) return false;
         out = intType(flp);
-        out.left = mark == "integer" ? -0x80000000 : (mark == "natural" ? 0 : 1);
-        out.leftValue = out.left;
-        out.right = 0x7fffffff;
-        out.ascending = true;
+        const int64_t low = mark == "integer" ? -0x80000000LL : (mark == "natural" ? 0 : 1);
+        out.setBounds(low, 0x7fffffff, true);
+        out.leftValue = static_cast<double>(low);
         return true;
     }
     VType timeType(FileLine* flp, const std::string& mark = "time") const {
@@ -877,9 +980,7 @@ class Lowering final {
         } else if (basicp->isRanged()) {
             // A ranged width-1 dtype is a one-element vector, not a scalar
             type.kind = VType::VECTOR;
-            type.left = basicp->left();
-            type.right = basicp->right();
-            type.ascending = basicp->ascending();
+            type.setBounds(basicp->left(), basicp->right(), basicp->ascending());
             type.signing = basicp->isNosign()
                                ? VSigning::NOSIGN
                                : (dtp->isSigned() ? VSigning::SIGNED : VSigning::UNSIGNED);
@@ -896,7 +997,7 @@ class Lowering final {
         }
         if (isNullDType(dtp)) {
             type.width = 0;
-            type.left = -1;
+            type.setBounds(-1, 0, type.ascending);
         }
         return type;
     }
@@ -928,10 +1029,9 @@ class Lowering final {
     VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const {
         UASSERT_OBJ(nodep->dtypep(), nodep, "VHDL expression has no data type");
         VType type;
-        if (typeOfDesignator(expr, type) && type.width == valueWidth(nodep)) return type;
-        const Expr* structp = &expr;
-        while (structp->kind == Expr::PAREN && structp->a) structp = structp->a.get();
-        const auto exprIt = m_exprTypes.find(structp);
+        const Expr& operand = plainOperand(expr, false);
+        if (typeOfDesignator(operand, type) && type.width == valueWidth(nodep)) return type;
+        const auto exprIt = m_exprTypes.find(operand.serial);
         if (exprIt != m_exprTypes.end() && exprIt->second.nodep == nodep) {
             return exprIt->second.type;
         }
@@ -986,9 +1086,6 @@ class Lowering final {
         AstConst* const constp = new AstConst{flp, AstConst::RealDouble{}, value};
         constp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
         return constp;
-    }
-    AstConst* loopConst(FileLine* flp, int64_t value, const VType* enump) const {
-        return enump ? makeEnumConst(flp, *enump, value) : makeIntConst(flp, value);
     }
     AstConst* makeTimeConst(FileLine* flp, int64_t value) const {
         const VType type = timeType(flp);
@@ -1268,6 +1365,7 @@ class Lowering final {
     static AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
     AstNodeDType* enumDType(FileLine* flp, const TypeDecl& decl, int width);
     bool scalarPosition(const Expr& bound, const VType& type, int& position);
+    bool constrainArray(FileLine* flp, VType& type, const VType& range);
     bool applyRange(const TypeSpec& spec, VType& type);
     //! Whether an array of this length and element width stays within MAX_TYPE_WIDTH
     bool arrayWidthFits(FileLine* flp, const VType& type);
@@ -1282,18 +1380,21 @@ class Lowering final {
     //! Deep copy of a subtype indication, for a constraint completed from a value
     static TypeSpec copySpec(const TypeSpec& spec);
     //! Constrain one record element to a fixed vector range
-    void setRecordField(FileLine* flp, VField& field, int left, int right, bool ascending);
+    void setRecordField(FileLine* flp, VField& field, const VType& range);
     //! Recompute a record's total width, MSB-first offsets and packed dtype
     void finalizeRecordFields(FileLine* flp, VType& rec) const;
     static std::vector<TypeSpec::MemberConstraint>
     copyMemberConstraints(const std::vector<TypeSpec::MemberConstraint>& members);
-    bool constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right, bool& ascending,
-                          const VType* indexp = nullptr);
+    bool constraintBounds(const TypeSpec& spec, VType& range, const VType* indexp = nullptr);
     static void indexTypeBounds(VType& type);
     bool indexPosition(const Expr& expr, const VType* indexp, int64_t& position);
     bool indexBounds(const ExprP& leftp, const ExprP& rightp, const VType* indexp, int64_t& left,
                      int64_t& right);
-    bool discreteTypeRange(const Expr& range, int64_t& left, int64_t& right, bool& up);
+    bool discreteTypeRange(const Expr& rangeExpr, VType& range);
+    AstNodeExpr* loopValue(FileLine* flp, const VBound& value, const VType* enump) const {
+        return enump && !value.originp() ? makeEnumConst(flp, *enump, value.offset())
+                                         : makeIndex(flp, value);
+    }
     bool discreteMark(const Expr& name, VType& out) const;
     bool loopEnumType(const Expr* boundp, bool whole, VType& out) const;
     bool loopEnumType(const Stmt& loop, VType& out) const {
@@ -1303,36 +1404,38 @@ class Lowering final {
     //! The index range an array attribute names: `A'HIGH(2)` is the second one, and an
     //! attribute written without an index is the first, IEEE 1076-2008 16.2.3
     const VType* indexRangeLevel(const Expr& expr, const VType& type) const;
-    //! The origin that a folded index is relative to, or -1
-    int originOf(int64_t value) const {
-        const int64_t offset = value - (FIRST_ORIGIN - ORIGIN_SPAN / 2);
-        if (offset < 0 || offset >= static_cast<int64_t>(m_origins.size()) * ORIGIN_SPAN)
-            return -1;
-        return static_cast<int>(offset / ORIGIN_SPAN);
-    }
-    //! Integer value, which may be relative to an origin
-    bool evalIndex(const Expr& expr, int64_t& value) const;
-    //! Two static bounds that both are relative to the same origin, or to none
-    bool staticIndexesFold(const ExprP& leftp, const ExprP& rightp, int64_t& left, int64_t& right);
+    bool indexIn(const VType& type, const Expr& index, VBound& position) const;
+    bool fixedRange(const VType& type, const Expr& left, const Expr& right, bool ascending,
+                    VType& range) const;
+    bool rebaseRange(const VType& type, VType& range) const;
+    bool relativeRange(const Expr& left, const Expr& right, bool ascending, VType& range);
+    AstNodeExpr* keepOrigin(AstNodeExpr* originp, bool hold);
+    AstNodeExpr* foldSum(AstNodeExpr* sump) const;
+    //! Two static bounds
     bool staticIndexes(const ExprP& leftp, const ExprP& rightp, int64_t& left,
                        int64_t& right) const {
-        return leftp && rightp && evalIndex(*leftp, left) && evalIndex(*rightp, right)
-               && originOf(left) == originOf(right);
+        return staticInt(leftp, left) && staticInt(rightp, right);
     }
-    //! The value of a folded index at run time
-    AstNodeExpr* makeIndex(FileLine* flp, int64_t value) const;
-    //! A folded index to bind to a local, null when the expression is relative to no origin
-    AstConst* relativeIndex(const Expr& expr) const;
+    bool staticIndexesFold(const ExprP& leftp, const ExprP& rightp, int64_t& left,
+                           int64_t& right) {
+        return staticIntFold(leftp, left) && staticIntFold(rightp, right);
+    }
+    //! The value of a bound or an index
+    AstNodeExpr* makeIndex(FileLine* flp, const VBound& index) const;
+    std::string subprogramsKey(const Expr& name) const;
+    KnownValue valueOfBound(const VBound& bound, bool recorded) const;
+    bool leavesBoundsOpen(const std::string& mark) const;
+    const Expr& plainOperand(const Expr& expr, bool converted) const;
     bool takeOrigin(const Expr& actual, VType& type);
+    void holdOrigins(VType& type);
     //! Type of a lowered value, with its bounds also when they are only known at run time
     VType typeOfValue(const Expr& expr, AstNodeExpr* nodep) {
         VType type = typeOfLowered(expr, nodep);
         takeOrigin(expr, type);
         return type;
     }
-    bool evalInt(const Expr& expr, int64_t& value) const {
-        return evalIndex(expr, value) && originOf(value) < 0;
-    }
+    //! The value of an integer, or the position of a discrete value, that elaboration fixes
+    bool evalInt(const Expr& expr, int64_t& value) const;
     bool evalIntName(const Expr& expr, int64_t& value) const;
     bool evalIntAttribute(const Expr& expr, int64_t& value) const;
     bool evalAttrArgument(const Expr& expr, const VType& type, int64_t& value) const;
@@ -1361,6 +1464,7 @@ class Lowering final {
     }
     //! Static integer value, also folding a call to a pure function
     bool staticIntFold(const ExprP& exprp, int64_t& value);
+    bool foldLowered(const Expr& expr, int64_t& value);
     //! Whether a delay expression is a static zero, which a cycle model already has
     bool staticZeroDelay(const ExprP& delayp) {
         int64_t value = 0;
@@ -1373,222 +1477,7 @@ class Lowering final {
     void popPureCall() const;
     //! Deep copy of a frontend expression, for a synthesized type constraint
     static ExprP cloneExpr(const Expr& expr) { return vhdlnative::cloneExpr(expr); }
-    //! Whether two expressions are structurally the same
-    static bool sameExpr(const Expr& l, const Expr& r) {
-        if (l.kind != r.kind || l.text != r.text || l.intValue != r.intValue
-            || l.charValue != r.charValue || l.bits != r.bits || l.args.size() != r.args.size()
-            || l.choices.size() != r.choices.size()) {
-            return false;
-        }
-        for (size_t i = 0; i < l.args.size(); ++i) {
-            if (static_cast<bool>(l.args[i]) != static_cast<bool>(r.args[i])) return false;
-            if (l.args[i] && !sameExpr(*l.args[i], *r.args[i])) return false;
-        }
-        for (size_t i = 0; i < l.choices.size(); ++i) {
-            if (l.choices[i].size() != r.choices[i].size()) return false;
-            for (size_t j = 0; j < l.choices[i].size(); ++j) {
-                if (static_cast<bool>(l.choices[i][j]) != static_cast<bool>(r.choices[i][j])) {
-                    return false;
-                }
-                if (l.choices[i][j] && !sameExpr(*l.choices[i][j], *r.choices[i][j])) {
-                    return false;
-                }
-            }
-        }
-        const auto sameChild = [](const ExprP& lc, const ExprP& rc) {
-            return static_cast<bool>(lc) == static_cast<bool>(rc) && (!lc || sameExpr(*lc, *rc));
-        };
-        return sameChild(l.a, r.a) && sameChild(l.b, r.b) && sameChild(l.c, r.c);
-    }
-    //! Add or subtract two linear forms (coef * atom + const); atoms must match to keep
-    //! a single dynamic term, otherwise the sum is not linear in one unknown
-    static bool combineLinear(const Expr* atomAp, int64_t coefA, int64_t conA, const Expr* atomBp,
-                              int64_t coefB, int64_t conB, int64_t sign, const Expr*& atomOut,
-                              int64_t& coefOut, int64_t& conOut) {
-        const int64_t bCoef = coefB * sign;
-        const int64_t bCon = conB * sign;
-        if (coefA == 0) {
-            atomOut = atomBp;
-            coefOut = bCoef;
-            conOut = conA + bCon;
-            return true;
-        }
-        if (bCoef == 0) {
-            atomOut = atomAp;
-            coefOut = coefA;
-            conOut = conA + bCon;
-            return true;
-        }
-        if (!sameExpr(*atomAp, *atomBp)) return false;  // two distinct dynamic terms
-        atomOut = atomAp;
-        coefOut = coefA + bCoef;
-        conOut = conA + bCon;
-        return true;
-    }
-    //! Parse an expression into coef * atom + const: fold constants, add/subtract like
-    //! terms and scale by a constant multiplicand; atomOut is null for a pure constant
-    bool linearForm(const Expr& expr, const Expr*& atomOut, int64_t& coefOut,
-                    int64_t& conOut) const {
-        const Expr* ep = &expr;
-        while (ep->kind == Expr::PAREN && ep->a) ep = ep->a.get();
-        atomOut = nullptr;
-        coefOut = 0;
-        conOut = 0;
-        int64_t value = 0;
-        if (evalInt(*ep, value)) {
-            conOut = value;
-            return true;
-        }
-        if (ep->kind == Expr::BINARY && ep->a && ep->b) {
-            const Expr* aAtomp = nullptr;
-            const Expr* bAtomp = nullptr;
-            int64_t aCoef = 0;
-            int64_t aCon = 0;
-            int64_t bCoef = 0;
-            int64_t bCon = 0;
-            const int sign = ep->text == "+" ? 1 : ep->text == "-" ? -1 : 0;
-            if (sign != 0 && linearForm(*ep->a, aAtomp, aCoef, aCon)
-                && linearForm(*ep->b, bAtomp, bCoef, bCon)) {
-                return combineLinear(aAtomp, aCoef, aCon, bAtomp, bCoef, bCon, sign, atomOut,
-                                     coefOut, conOut);
-            }
-            if (ep->text == "*") {
-                if (evalInt(*ep->b, value) && linearForm(*ep->a, aAtomp, aCoef, aCon)) {
-                    atomOut = aAtomp;
-                    coefOut = aCoef * value;
-                    conOut = aCon * value;
-                    return true;
-                }
-                if (evalInt(*ep->a, value) && linearForm(*ep->b, bAtomp, bCoef, bCon)) {
-                    atomOut = bAtomp;
-                    coefOut = bCoef * value;
-                    conOut = bCon * value;
-                    return true;
-                }
-            }
-        }
-        // An opaque dynamic term: 1 * e + 0
-        atomOut = ep;
-        coefOut = 1;
-        conOut = 0;
-        return true;
-    }
-    static std::size_t exprNodes(const Expr& expr) {
-        std::size_t count = 1;
-        for (const Expr* const childp : {expr.a.get(), expr.b.get(), expr.c.get()}) {
-            if (childp) count += exprNodes(*childp);
-        }
-        for (const ExprP& argp : expr.args) {
-            if (argp) count += exprNodes(*argp);
-        }
-        for (const auto& choiceList : expr.choices) {
-            for (const ExprP& choicep : choiceList) {
-                if (choicep) count += exprNodes(*choicep);
-            }
-        }
-        return count;
-    }
-    //! Clone an expression, replacing variables with their tracked values
-    ExprP substVars(const Expr& expr, int depth = 0) const {
-        ExprP copy = std::make_unique<Expr>(expr.kind);
-        copy->flp = expr.flp;
-        copy->text = expr.text;
-        copy->spelling = expr.spelling;
-        copy->intValue = expr.intValue;
-        copy->charValue = expr.charValue;
-        copy->bits = expr.bits;
-        copy->formalNames = expr.formalNames;
-        // A type attribute reads the declared type, not the tracked value, so its prefix
-        // keeps its name: `v(v'high downto 1)` after `v := f(x)` still names `v`
-        const bool staticAttr
-            = expr.kind == Expr::ATTR
-              && (expr.text == "range" || expr.text == "reverse_range" || expr.text == "high"
-                  || expr.text == "low" || expr.text == "left" || expr.text == "right"
-                  || expr.text == "length" || expr.text == "ascending");
-        if (expr.a) copy->a = staticAttr ? cloneExpr(*expr.a) : substVars(*expr.a, depth + 1);
-        if (expr.b) copy->b = substVars(*expr.b, depth + 1);
-        if (expr.c) copy->c = substVars(*expr.c, depth + 1);
-        for (const ExprP& argp : expr.args) {
-            copy->args.push_back(argp ? substVars(*argp, depth + 1) : nullptr);
-        }
-        for (const auto& choiceList : expr.choices) {
-            copy->choices.emplace_back();
-            for (const ExprP& choicep : choiceList) {
-                copy->choices.back().push_back(choicep ? substVars(*choicep, depth + 1) : nullptr);
-            }
-        }
-        if (expr.kind == Expr::NAME && depth < 8 && !activeEnv().count(expr.text)) {
-            const auto it = m_varVals.find(expr.text);
-            if (it != m_varVals.end()) return substVars(*it->second, depth + 1);
-        }
-        return copy;
-    }
-    //! Copy the tracked variable values, for a sibling branch to start from the same ones
-    std::map<std::string, ExprP> saveVarVals() const {
-        std::map<std::string, ExprP> out;
-        for (const auto& entry : m_varVals) out[entry.first] = substVars(*entry.second);
-        return out;
-    }
-    void restoreVarVals(const std::map<std::string, ExprP>& saved) {
-        m_varVals.clear();
-        for (const auto& entry : saved) m_varVals[entry.first] = substVars(*entry.second);
-    }
-    //! Record or invalidate a variable's tracked value after a statement
-    void updateVarVals(const Stmt& stmt) {
-        if (stmt.kind == Stmt::VAR_ASSIGN) {
-            const Expr* basep = stmt.target.get();
-            while (basep
-                   && (basep->kind == Expr::INDEX || basep->kind == Expr::SLICE
-                       || basep->kind == Expr::SELECTED)) {
-                basep = basep->a.get();
-            }
-            if (basep && basep->kind == Expr::NAME) {
-                if (stmt.target->kind == Expr::NAME && stmt.value) {
-                    ExprP valuep = substVars(*stmt.value);
-                    if (exprNodes(*valuep) > MAX_TRACKED_VALUE_NODES) {
-                        m_varVals.erase(basep->text);  // Too large to be worth tracking
-                    } else {
-                        m_varVals[basep->text] = std::move(valuep);
-                    }
-                } else {
-                    m_varVals.erase(basep->text);  // Partial or conditional write: unknown
-                }
-            }
-            return;
-        }
-        // A control statement or call may change any variable
-        if (stmt.kind == Stmt::IF || stmt.kind == Stmt::CASE || stmt.kind == Stmt::FOR
-            || stmt.kind == Stmt::WHILE || stmt.kind == Stmt::LOOP || stmt.kind == Stmt::CALL) {
-            m_varVals.clear();
-        }
-    }
-    //! Width of a slice whose bounds are not both static, when they are linear in the
-    //! same dynamic term (e.g. `v(n * 8 - 1 downto (n - 1) * 8)`) so their difference is constant
-    bool sliceWidth(const Expr& left, const Expr& right, bool ascending, int64_t& width) const {
-        const ExprP leftCopy = substVars(left);
-        const ExprP rightCopy = substVars(right);
-        int64_t first = 0;
-        int64_t last = 0;
-        if (m_inProcess && (callsImpure(left) || callsImpure(right))) return false;
-        if (staticIndexes(leftCopy, rightCopy, first, last)) {
-            width = std::max<int64_t>((ascending ? last - first : first - last) + 1, 0);
-            return true;
-        }
-        const Expr& hip = ascending ? *rightCopy : *leftCopy;
-        const Expr& lop = ascending ? *leftCopy : *rightCopy;
-        const Expr* hiAtomp = nullptr;
-        const Expr* loAtomp = nullptr;
-        int64_t hiCoef = 0;
-        int64_t hiCon = 0;
-        int64_t loCoef = 0;
-        int64_t loCon = 0;
-        if (!linearForm(hip, hiAtomp, hiCoef, hiCon) || !linearForm(lop, loAtomp, loCoef, loCon)) {
-            return false;
-        }
-        if (hiCoef != loCoef || (hiCoef != 0 && !sameExpr(*hiAtomp, *loAtomp))) return false;
-        width = std::max<int64_t>(hiCon - loCon + 1, 0);
-        return true;
-    }
+    bool sliceWidth(const Expr& left, const Expr& right, bool ascending, int64_t& width) const;
 
     //! The variable a name denotes; an alias of a signal denotes its target, which is
     //! not in the scope under its own name
@@ -1640,13 +1529,11 @@ class Lowering final {
         type.elemWidth = 8;
         type.kwd = VBasicDTypeKwd::LOGIC;
         type.signing = VSigning::NOSIGN;
-        type.left = 1;
-        type.right = length;
-        type.ascending = true;
+        type.setBounds(1, length, true);
         type.width = 8 * length;
         type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, type.width);
         type.typeName = "string";
-        type.indexLeft = 1;
+        type.indexLeft = VBound{1};
         return type;
     }
     //! A string whose length its value gives
@@ -1684,23 +1571,11 @@ class Lowering final {
     //! left of the natural index subtype (IEEE 1076-2008 9.3.2)
     VType sizedLiteralType(FileLine* flp, const std::string& mark, int width) {
         VType type = literalVectorType(flp, mark, width);
-        type.left = 0;
-        type.right = width - 1;
-        type.ascending = true;
-        type.dtp = findVector(flp, type.kwd, type.signing, type.left, type.right, true);
+        type.setBounds(0, width - 1, true);
+        type.dtp = rangeDType(flp, type);
         return type;
     }
 
-    //! Whether an expression contains a real literal, so its value is a real
-    static bool hasRealLiteral(const Expr& expr) {
-        if (expr.kind == Expr::REAL_LIT) return true;
-        if (expr.a && hasRealLiteral(*expr.a)) return true;
-        if (expr.b && hasRealLiteral(*expr.b)) return true;
-        for (const ExprP& arg : expr.args) {
-            if (arg && hasRealLiteral(*arg)) return true;
-        }
-        return false;
-    }
     bool isIntrinsic(const std::string& name) const {
         static const char* const names[] = {"is_x",
                                             "is_x01",
@@ -1753,6 +1628,7 @@ class Lowering final {
                                       const std::vector<ExprP>& argsp, const VType* contextp);
     //! Fixed-point types of ieee.fixed_pkg (V3VhdlNativeLowerFixed.cpp)
     static bool isFixedName(const std::string& name);
+    bool fixedPointKnown(FileLine* flp, const VType& type);
     static bool isFixedType(const VType& type) {
         return type.kind == VType::VECTOR
                && (type.typeName == "sfixed" || type.typeName == "ufixed");
@@ -1929,20 +1805,17 @@ class Lowering final {
                                      const VType& baseType);
     AstNodeExpr* lowerIndexChain(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
     AstNodeExpr* lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
-    bool sliceBound(const ExprP& expr, const std::string& prefix, const VType& baseType,
-                    int64_t& out);
-    bool staticSliceRange(const Expr& expr, const VType& baseType, int64_t& hi, int64_t& lo);
+    bool sliceRange(const Expr& expr, const VType& baseType, VType& range);
     bool hasOwnDirection(const Expr& object) const;
-    AstNodeExpr* sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& baseType, int elemWidth,
-                         int hi, int lo, bool ascending);
+    AstNodeExpr* sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& baseType,
+                         const VType& range);
 
     AstNodeStmt* lowerCase(const Stmt& stmt);
     //! The static bounds a choice stands for when it is a range or a subtype name
     bool choiceRangeBounds(const Expr& choice, int64_t& low, int64_t& high);
     //! A case over integer choices, some of them ranges too wide to expand, lowered as
     //! comparisons. Takes the selector.
-    AstNodeStmt* lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp, const VType& selType,
-                                 const std::map<std::string, ExprP>& entryVals);
+    AstNodeStmt* lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp, const VType& selType);
     //! Build an AstCase; a case over an enumeration is exhaustive
     AstCase* makeCase(FileLine* flp, AstNodeExpr* selectorp, AstCaseItem* itemsp) const {
         AstCase* const casep = new AstCase{flp, VCaseType::CT_CASE, selectorp, itemsp};
@@ -2042,6 +1915,7 @@ class Lowering final {
     AstNodeStmt* lowerFor(const Stmt& stmt);
     AstNodeStmt* lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* initp,
                                  AstNodeExpr* boundp);
+    AstNodeStmt* lowerForUnrolled(const Stmt& stmt, const VType& range);
     static bool dependsOn(const Expr& expr, const std::set<std::string>& names);
     bool needsStatic(const Expr& expr, const std::set<std::string>& names, bool inReport,
                      std::set<const SubprogramDecl*>& seen) const;
@@ -2278,7 +2152,7 @@ class Lowering final {
     }
     //! A case alternative none of whose choices can be selected
     bool deadArm(const std::vector<ExprP>& choices) const;
-    std::set<const Expr*> m_deadChoices;
+    std::set<uint64_t> m_deadChoices;  // By serial
     VType selectorType(const Expr& selector, AstNodeDType* dtp);
     //! Whether a choice list holds a range wider than can be expanded
     bool choiceListWide(const std::vector<ExprP>& choices);
@@ -2380,15 +2254,14 @@ class Lowering final {
     //! operand, so without this a chain of N operators infers N(N+1)/2 nodes. The map is
     //! empty whenever no expression is being lowered, and is dropped when one ends, since
     //! its entries refer to nodes of that expression.
-    mutable std::map<const Expr*, ActualType> m_actualTypes;
-    //! Nodes of the expression being lowered. Only these are memoized, since a synthesized
-    //! expression lives on the stack or in a copy whose storage is reused.
-    mutable std::set<const Expr*> m_loweredNodes;
+    mutable std::map<uint64_t, ActualType> m_actualTypes;  // By serial
+    //! Serials of the nodes of the expression being lowered. Only these are memoized, since the
+    //! body of a function that it calls can have other types in the next call.
+    mutable std::set<uint64_t> m_loweredNodes;
     //! Nesting of open memos, so only the outermost one collects nodes and clears
     mutable int m_memoDepth = 0;
     //! Keeps the inference results of one expression's nodes alive, from the statement that
-    //! lowers it until the last nested lowering returns. A synthesized expression is only
-    //! alive while the lowering that built it runs, so it is never memoized.
+    //! lowers it until the last nested lowering returns.
     struct TypeMemo final {
         const Lowering& lower;
         //! Keep the nodes of one expression while no other memo is open
@@ -2409,8 +2282,8 @@ class Lowering final {
         }
         VL_UNCOPYABLE(TypeMemo);
     };
-    //! Record the nodes of an expression, so its inference results can be kept by address
-    static void collectExprNodes(const Expr& expr, std::set<const Expr*>& nodes);
+    //! Record the nodes of an expression, so its inference results can be kept
+    static void collectExprNodes(const Expr& expr, std::set<uint64_t>& nodes);
     bool actualType(const Expr& expr, VType& out) const;
     bool actualTypeUncached(const Expr& expr, VType& out) const;
     bool actualTypeUnary(const Expr& expr, VType& out) const;
@@ -2459,14 +2332,31 @@ class Lowering final {
     bool formalsAccept(const Expr& call, const SubprogramRef& ref) const;
     bool formalsExact(const Expr& call, const SubprogramRef& ref) const;
     bool userDeclarationShadows(const Expr& call) const;
+    bool callsLibrary(const Expr& call) const;
     std::vector<const SubprogramRef*> visibleSubprograms(const std::string& name) const;
+    std::vector<const SubprogramRef*> namedSubprograms(const Expr& name) const;
+    bool varies(const SubprogramRef& ref) const;
     const SubprogramDecl* resolveCall(const Expr& call, bool function,
                                       const SubprogramRef** foundpp = nullptr,
                                       const VType* contextp = nullptr);
     bool choosesByResult(const Expr& expr) const;
     const VType* baseContext(const Expr& expr, const TypeSpec& mark, VType& base,
                              const ScopeSave* scopep = nullptr) const;
-    std::vector<const SubprogramRef*> userOperators(const Expr& expr, const VType* contextp) const;
+    std::vector<const SubprogramRef*> userOperators(const Expr& expr, const VType* contextp,
+                                                    bool withoutBody = false) const;
+    //! Whether an infix or prefix expression is an operation of the language or of a standard
+    //! package, which the folders know
+    bool isPredefinedOperation(const Expr& expr) const {
+        return m_universalOperands || userOperators(expr, nullptr, true).empty();
+    }
+    //! Whether both operands of a relation are universal integers. They are only converted, to a
+    //! type that has operators of its own, if there is no other meaning (IEEE 1076-2008 9.3.6).
+    static bool isUniversalRelation(const Expr& expr) {
+        static const std::set<std::string> relations{"=", "/=", "<", "<=", ">", ">="};
+        return expr.kind == Expr::BINARY && relations.count(expr.text)
+               && isUniversalInteger(*expr.a) && isUniversalInteger(*expr.b);
+    }
+    mutable bool m_universalOperands = false;  // An operand of such a relation is folded
     bool userOperatorType(const Expr& expr, VType& out, bool& decided) const;
     AstNodeExpr* lowerUserOperator(const Expr& expr, const VType* contextp, bool& found);
     //! Bind a name of the callee, over an enclosing name of the same spelling it hides
@@ -2486,12 +2376,13 @@ class Lowering final {
                                    const SubprogramRef* forcedp = nullptr);
     bool bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env);
     void noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep);
-    void noteCallType(const Expr& call, AstNodeExpr* resultp, VType type);
+    void noteCallType(const Expr& call, AstNodeExpr* resultp, const VType& type);
     AstNodeExpr* adoptCallResultType(AstNodeExpr* resultp, const Expr& call,
                                      const SubprogramDecl& subp, const VType& retType,
                                      const VType* contextp);
     AstNodeExpr* evalFuncBlock(const std::vector<StmtP>& stmts, std::size_t index, InlineEnv& env,
                                const InlineCont& cont, const InlineCont* exitContp, int depth);
+    const AliasInfo* localAlias(const Expr& name) const;
     bool evalFuncVarAssign(const Stmt& stmt);
     bool evalFuncElementAssign(const Stmt& stmt);
     AstNodeExpr* joinReturned(FileLine* flp, AstNodeExpr* condp, AstNodeExpr* thenp,
@@ -2518,13 +2409,12 @@ class Lowering final {
                               const InlineCont* exitContp, int depth);
     AstNodeExpr* lowerExternalName(const Expr& expr);
     AstNodeExpr* evalFuncReturn(const Stmt& stmt);
-    bool funcForBounds(const Stmt& stmt, int64_t& left, int64_t& right, bool& up);
+    bool funcForBounds(const Stmt& stmt, VType& range);
     bool foldFuncCond(const Expr& cond, bool& taken);
     bool execFuncStatic(const Stmt& loop, const InlineCont& postCont, int depth,
                         AstNodeExpr*& resultp);
     FuncExec execFuncLoop(const Stmt& stmt, int depth);
-    FuncExec execFuncIterations(const Stmt& stmt, int64_t value, int64_t right, bool up,
-                                int depth);
+    FuncExec execFuncIterations(const Stmt& stmt, const VType& range, int depth);
     FuncExec execFuncStmts(const std::vector<StmtP>& stmts, int depth);
     bool execFuncCaseArm(const Stmt& stmt, const std::vector<StmtP>*& armp);
     AstNodeExpr* evalFuncFor(const Stmt& stmt, const InlineCont& postCont, int depth);

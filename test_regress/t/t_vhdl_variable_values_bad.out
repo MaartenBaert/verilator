@@ -1,0 +1,7 @@
+%Error-UNSUPPORTED: t/t_vhdl_variable_values_bad.vhdl:30:27: Unsupported: VHDL non-static slice width.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_variable_values_bad.vhdl:32:27: Unsupported: VHDL non-static slice width.
+%Error-UNSUPPORTED: t/t_vhdl_variable_values_bad.vhdl:34:28: Unsupported: VHDL non-static slice width.
+%Error-UNSUPPORTED: t/t_vhdl_variable_values_bad.vhdl:37:31: Unsupported: VHDL non-static slice width.
+%Error-UNSUPPORTED: t/t_vhdl_variable_values_bad.vhdl:45:29: Unsupported: VHDL non-static slice width.
+%Error: Exiting due to
