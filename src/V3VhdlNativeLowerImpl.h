@@ -562,8 +562,9 @@ class Lowering final {
         }
         ~RuntimeBranchScope() { --depth; }
     };
-    void addPendingStmt(AstNodeStmt* nodep) {
-        noteWrites(nodep);
+    //! `sourcep` is what it assigns, as for noteWrites
+    void addPendingStmt(AstNodeStmt* nodep, const Expr* sourcep = nullptr) {
+        noteWrites(nodep, sourcep);
         m_pendingStmtp = m_pendingStmtp
                              ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(m_pendingStmtp, nodep)
                              : nodep;
@@ -771,12 +772,18 @@ class Lowering final {
     AstJumpBlock* m_runEndp = nullptr;  // Holds what a run of the process executes
     //! Subprogram body being expanded as statements, where a return lands
     struct ReturnFrame final {
-        AstVar* resultp;  // Result variable of a function, null for a procedure
+        AstVar* resultp = nullptr;  // Result variable of a function, null for a procedure
         VType type;  // Type of the result
-        AstJumpBlock* endp;  // Holds the statements of the body, a return arrives at its end
-        bool function;  // The body returns a value
-        bool sized;  // The result type is the declared one
+        AstJumpBlock* endp = nullptr;  // Holds the statements of the body, a return ends it
+        bool function = false;  // The body returns a value
+        bool sized = false;  // The result type is the declared one
+        AstVar* leftp = nullptr;  // Left bound of the result, if the declared type has none
+        bool mixed = false;  // The returns have different bounds
+        bool padded = false;  // They are strings of different lengths
     };
+    VType typeOfReturn(const Expr& value, AstNodeExpr* valuep);
+    bool noteReturn(FileLine* flp, VType type, AstNodeStmt*& stmtsp);
+    void joinReturns(ReturnFrame& frame, AstNodeStmt*& stmtsp);
     AstVar* newResultVar(FileLine* flp, const std::string& name, const VType& type);
     std::vector<ReturnFrame> m_retFrames;
     int m_loopSeq = 0;  // Disambiguates internal variables
@@ -1780,7 +1787,6 @@ class Lowering final {
                                        BinaryOperands& ops);
     AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);
     bool callsImpure(const Expr& expr) const;
-    bool changesVariables(const SubprogramDecl& sub) const;
     //! Whether evaluating a part of the expression being lowered may change a variable
     bool hasEffects(const Expr& part) const {
         return m_order == Order::FIXED && callsImpure(part);
@@ -2368,9 +2374,25 @@ class Lowering final {
     bool evalFormalDecls(const SubprogramDecl& sub, const std::set<std::string>& given,
                          const ScopeSave& base, InlineEnv& env,
                          std::map<const FormalDecl*, VType>& types, InlineEnv& defaults);
+    //! A variable that stands for an actual in the body of a call
+    struct FormalCopy final {
+        AstVar* varp = nullptr;
+        AstNodeExpr* actualp = nullptr;  // The actual, as it is read. Owned.
+        AstNodeStmt* startp = nullptr;  // Gives the variable its first value
+        AstNodeStmt* backp = nullptr;  // Gives the actual the last value
+        std::string name;
+        bool back = false;  // The mode is not in
+        bool fresh = false;  // It starts at the default value of its type
+        bool composite = false;  // It is an array or a record
+        bool position = false;  // It holds an index in the place of another one
+    };
+    using Copies = std::vector<FormalCopy>;
+    void copyActual(const std::string& name, InlineBinding& binding, PortMode mode,
+                    const Expr* sourcep, Copies& copies);
+    static void dropCopies(Copies& copies);
+    void settleCopies(Copies& copies, AstNodeStmt*& stmtsp);
     bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, const ScopeSave& base,
-                               InlineEnv& env, AstNodeStmt*& prologsp, AstNodeStmt*& epilogsp,
-                               bool lvalueFormals);
+                               InlineEnv& env, Copies* copiesp);
     AstNodeExpr* lowerFunctionCall(const Expr& call, const VType* contextp,
                                    const SubprogramRef* forcedp = nullptr);
     bool bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env);
@@ -2424,10 +2446,15 @@ class Lowering final {
     AstNodeStmt* lowerProcedureCall(const Expr& callExpr);
     //! Result of a function expanded as statements
     struct FnExpansion final {
-        AstNodeExpr* valuep = nullptr;  // Read of the result variable
+        AstNodeExpr* valuep = nullptr;  // The result
+        VType type;  // Its type, if its data type does not have all of it
     };
     AstNodeStmt* expandSubprogram(const Expr& callExpr, const SubprogramDecl& subp, InlineEnv& env,
-                                  ScopeSave& base, AstNodeStmt* prologsp, FnExpansion* fnp);
+                                  ScopeSave& base, FnExpansion* fnp);
+    AstNodeStmt* runBody(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
+                         ScopeSave& base, AstNodeStmt* prologsp, Copies& copies,
+                         FnExpansion* fnp);
+    void settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stmtsp);
     AstNodeStmt* lowerReturn(const Stmt& stmt);
     //! What a function body needs the statement form for: a report, an assert or what an impure
     //! function changes only happens when the call does, and a loop or conditional element write
@@ -2438,8 +2465,6 @@ class Lowering final {
     };
     bool isLineOutput(const Stmt& stmt) const;
     StatementBody statementBody(const SubprogramDecl& subp, const ScopeSave& base) const;
-    //! Bind the non-trivial actuals of a function call to variables; false if all fold
-    bool materializeActuals(const SubprogramDecl& subp, InlineEnv& env, AstNodeStmt*& prologsp);
     //! `uniform` of ieee.math_real: its seed steps and the real result
     AstNodeStmt* lowerUniform(const Expr& callExpr);
     static void deleteInlineEnv(InlineEnv& env);

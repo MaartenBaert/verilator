@@ -2884,9 +2884,10 @@ List Of Warnings
    synthesized logic. The message gives the reason: a latch, a variable that
    keeps its value in a process without a clock, combinational logic that may
    depend on itself, a shared variable of several processes, a signal with
-   several drivers, a delay or a wait for time, or an attribute such as
-   ``'stable``. Some of these, such as a latch, may be intended and synthesize
-   well.
+   several drivers, a delay or a wait for time, an array or record parameter
+   that overlaps something else that the subprogram accesses, or an attribute
+   such as ``'stable``. Some of these, such as a latch, may be intended and
+   synthesize well.
 
    Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLAUDIT``.
 

@@ -219,6 +219,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
             call.flp = flp;
             call.text = expr.text;
             call.spelling = expr.spelling;
+            call.serial = expr.serial;  // Under which the type of the result is noted
             return lowerFunctionCall(call, contextp);
         }
         // A control character such as NUL is a literal of the character type, which a

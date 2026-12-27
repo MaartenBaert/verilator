@@ -2128,42 +2128,13 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
     return true;
 }
 
-//! Whether a procedure may assign a variable of its caller
-bool Lowering::changesVariables(const SubprogramDecl& sub) const {
-    if (!sub.subprograms.empty()) return true;  // Which its body may call
-    std::set<std::string> own;
-    for (const Decl& decl : sub.decls) {
-        for (const auto& name : decl.names) own.insert(name.first);
-    }
-    const auto impure = [&](const ExprP& exprp) { return exprp && callsImpure(*exprp); };
-    const std::function<bool(const std::vector<StmtP>&)> changes =
-        [&](const std::vector<StmtP>& stmts) {
-            return std::any_of(stmts.begin(), stmts.end(), [&](const StmtP& stmtp) {
-                const Stmt& stmt = *stmtp;
-                if (stmt.kind == Stmt::CALL) return true;
-                const Expr* targetp = stmt.kind == Stmt::VAR_ASSIGN ? stmt.target.get() : nullptr;
-                while (targetp && targetp->a) targetp = targetp->a.get();
-                if (targetp && !own.count(targetp->text)) return true;
-                const auto inBranch
-                    = [&](const auto& item) { return impure(item.first) || changes(item.second); };
-                const auto inCase = [&](const auto& item) { return changes(item.second); };
-                return impure(stmt.target) || impure(stmt.value) || impure(stmt.selector)
-                       || impure(stmt.message) || impure(stmt.b) || impure(stmt.c)
-                       || changes(stmt.body)
-                       || std::any_of(stmt.branches.begin(), stmt.branches.end(), inBranch)
-                       || std::any_of(stmt.caseItems.begin(), stmt.caseItems.end(), inCase);
-            });
-        };
-    return std::any_of(sub.decls.begin(), sub.decls.end(),
-                       [&](const Decl& decl) { return impure(decl.init); })
-           || changes(sub.body);
-}
-
 //! Bind the actuals of a call, or the defaults of the formals without one, over the bindings
-//! the callee captures; `base` is the scope its declaration is written in
+//! the callee captures; `base` is the scope its declaration is written in. For a body that runs as
+//! statements, `copiesp` takes the variables that stand for the actuals, and their first values
+//! become pending statements. Otherwise only formals of mode in are possible.
 bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub,
-                                     const ScopeSave& base, InlineEnv& env, AstNodeStmt*& prologsp,
-                                     AstNodeStmt*& epilogsp, bool lvalueFormals) {
+                                     const ScopeSave& base, InlineEnv& env, Copies* copiesp) {
+    const bool lvalueFormals = copiesp && sub.kind == SubprogramDecl::PROCEDURE;
     std::vector<std::pair<const FormalDecl*, std::string>> slots;
     for (const FormalDecl& formal : sub.formals)
         for (const auto& name : formal.names) slots.emplace_back(&formal, name.first);
@@ -2185,7 +2156,10 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         deleteInlineEnv(defaults);
         return false;
     }
-    for (auto& entry : defaults) bindName(env, entry.first, std::move(entry.second));
+    for (auto& entry : defaults) {
+        if (copiesp) copyActual(entry.first, entry.second, PortMode::IN, nullptr, *copiesp);
+        bindName(env, entry.first, std::move(entry.second));
+    }
     // The actuals are evaluated in the order of the formals, as GHDL and NVC do
     std::vector<std::size_t> order(call.args.size());
     std::iota(order.begin(), order.end(), 0);
@@ -2261,6 +2235,10 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         // An empty literal is the null string, with the value an empty string generic has
         const bool nullString = formalMark == "string" && !asLvalue
                                 && actual.kind == Expr::STRING_LIT && actual.spelling.empty();
+        // A copy takes the value before the next actual is evaluated, so what the calls in the
+        // other ones change does not matter
+        VL_RESTORER(m_order);
+        if (copiesp) m_order = Order::UNKNOWN;
         AstNodeExpr* actualp = nullString ? makeStringConst(actual.flp, "")
                                : asLvalue ? lowerDesignator(actual, true)
                                           : lowerExpr(actual, pickp);
@@ -2316,52 +2294,14 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             binding.exprp->deleteTree();
             return false;
         }
-        if (lvalueFormals) holdOrigins(binding.type);
-        if (asLvalue && formalp->mode == PortMode::OUT && formalp->cls == FormalDecl::SIGNAL) {
-            // Reading an out signal formal before return would see the actual's old value
-            binding.readable = false;
-        }
-        // An out variable is a copy that starts at its default value (IEEE 1076-2008 4.2.2.2),
-        // as the body may read the actual through another name. A signal formal is the actual
-        // itself, so the elements the body leaves alone keep their values (4.2.2.3).
-        if (asLvalue && formalp->mode == PortMode::OUT && formalp->cls != FormalDecl::SIGNAL) {
-            FileLine* const pflp = formalp->flp;
-            AstVar* const copyp = newInternalVar(
-                pflp, "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + formalName,
-                actualp->dtypep());
-            m_modp->addStmtsp(copyp);
-            // An array or record may be passed by reference instead, and both GHDL and NVC do:
-            // the elements the body leaves alone keep the actual's values
-            AstNodeExpr* defp = nullptr;
-            if (binding.type.isVector() || binding.type.kind == VType::RECORD) {
-                defp = actualp->cloneTree(false);
-                defp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
-            } else {
-                defp = resizeExpr(makeDefaultValue(pflp, binding.type), binding.type, pflp);
-            }
-            prologsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-                prologsp,
-                newVariableAssign(pflp, new AstVarRef{pflp, copyp, VAccess::WRITE}, defp));
-            epilogsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-                epilogsp,
-                newVariableAssign(pflp, actualp, new AstVarRef{pflp, copyp, VAccess::READ}));
-            binding.exprp = new AstVarRef{pflp, copyp, VAccess::WRITE};
-        }
-        // The body may change a variable that a scalar actual reads, which has been evaluated
-        // before that (IEEE 1076-2008 4.2.2.2)
-        if (lvalueFormals && !asLvalue && !binding.type.isVector()
-            && binding.type.kind != VType::RECORD && changesVariables(sub)
-            && actualp->exists(
-                [&](const AstVarRef* refp) { return m_variables.count(refp->varp()); })) {
-            AstVar* const copyp = newInternalVar(
-                actual.flp, "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + formalName,
-                actualp->dtypep());
-            m_modp->addStmtsp(copyp);
-            prologsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-                prologsp,
-                newVariableAssign(actual.flp, new AstVarRef{actual.flp, copyp, VAccess::WRITE},
-                                  actualp));
-            binding.exprp = new AstVarRef{actual.flp, copyp, VAccess::READ};
+        if (copiesp) holdOrigins(binding.type);
+        if (formalp->cls == FormalDecl::SIGNAL) {
+            // The actual itself, so the elements the body leaves alone keep their values (IEEE
+            // 1076-2008 4.2.2.3). Reading an out signal formal would see the actual's old value.
+            binding.readable = !asLvalue || formalp->mode != PortMode::OUT;
+        } else if (copiesp && binding.type.kind != VType::FILE
+                   && binding.type.kind != VType::LINE) {
+            copyActual(formalName, binding, formalp->mode, &actual, *copiesp);
         }
         bindName(env, formalName, std::move(binding));
     }
@@ -2845,17 +2785,6 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
     return true;
 }
 
-//! Of the bounds of a result only the length is known if some of them depend on the call and
-//! another return gives others. False if none do.
-static bool joinBounds(VType& type, const VType& other) {
-    if (!type.isVector() || type.width != other.width || type.elemWidth != other.elemWidth
-        || (type.hasStaticBounds() && other.hasStaticBounds())) {
-        return false;
-    }
-    if (type.shapeText() != other.shapeText()) type.setLength(type.length(), type.ascending);
-    return true;
-}
-
 //! Keep the array structure of a returned value, so an unconstrained return type can take
 //! its bounds from the body: `return ret` of a constrained local
 void Lowering::noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep) {
@@ -2865,9 +2794,15 @@ void Lowering::noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeEx
         || type.width != valueWidth(valuep)) {
         return;
     }
-    if (frame.hasReturnedType && frame.returnedType.shapeText() != type.shapeText()
-        && !joinBounds(frame.returnedType, type)) {
-        frame.returnedTypeMixed = true;
+    if (frame.hasReturnedType && frame.returnedType.shapeText() != type.shapeText()) {
+        // Which one is returned is only known at run time
+        if (type.isVector() && frame.returnedType.isVector()
+            && type.length() == frame.returnedType.length()
+            && (!type.elemp || type.elemp->shapeText() == frame.returnedType.elemp->shapeText())) {
+            frame.returnedType.setLength(type.length(), type.ascending);
+        } else {
+            frame.returnedTypeMixed = true;
+        }
         return;
     }
     if (!frame.hasReturnedType) frame.returnedType = type;
@@ -2903,14 +2838,17 @@ AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Expr& cal
     if (contextp && contextp->dtp && valueWidth(resultp) == contextp->width) {
         resultp->dtypep(contextp->dtp);
     }
-    // A constrained array return type keeps the element structure that the packed dtype
-    // would otherwise lose; comparisons of a direct call need it. An unconstrained return
-    // takes the element type from the declaration and the element count from the result.
+    // A constrained return type gives the result its bounds, whatever the body returned
+    if (retType.isVector() && retType.dtp && retType.elemWidth > 0) {
+        noteCallType(call, resultp, retType);
+        return resultp;
+    }
+    // An unconstrained one takes the element type from the declaration and the bounds from the
+    // body. Where the packed dtype loses them, comparisons of a direct call need them.
     VType structType;
     bool haveStruct = retType.kind == VType::ARRAY && retType.elemWidth > 0;
     const InlineFrame& frame = m_inlineFrames.back();
-    // A return type without bounds of its own takes the ones the body returned
-    if ((!haveStruct || retType.width == 0) && frame.hasReturnedType && !frame.returnedTypeMixed
+    if (frame.hasReturnedType && !frame.returnedTypeMixed
         && frame.returnedType.width == valueWidth(resultp)) {
         noteCallType(call, resultp, frame.returnedType);
         return resultp;
@@ -2985,46 +2923,6 @@ Lowering::StatementBody Lowering::statementBody(const SubprogramDecl& subp,
     return needs;
 }
 
-bool Lowering::materializeActuals(const SubprogramDecl& subp, InlineEnv& env,
-                                  AstNodeStmt*& prologsp) {
-    bool allFold = true;
-    for (const FormalDecl& formal : subp.formals) {
-        for (const auto& name : formal.names) {
-            const auto it = env.find(name.first);
-            if (it == env.end()) continue;
-            InlineBinding& binding = it->second;
-            if (VN_IS(binding.exprp, Const)) continue;
-            if (AstConst* const foldedp = foldStatic(binding.exprp)) {
-                binding.exprp->deleteTree();
-                binding.exprp = foldedp;
-                continue;
-            }
-            allFold = false;
-        }
-    }
-    if (allFold) return false;
-    for (const FormalDecl& formal : subp.formals) {
-        for (const auto& name : formal.names) {
-            const auto it = env.find(name.first);
-            if (it == env.end()) continue;
-            InlineBinding& binding = it->second;
-            if (VN_IS(binding.exprp, Const) || VN_IS(binding.exprp, VarRef)) continue;
-            FileLine* const flp = formal.flp;
-            AstVar* const varp
-                = new AstVar{flp, VVarType::VAR,
-                             "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + name.first,
-                             binding.exprp->dtypep()};
-            m_modp->addStmtsp(varp);
-            AstNodeStmt* const initp
-                = newVariableAssign(flp, new AstVarRef{flp, varp, VAccess::WRITE}, binding.exprp);
-            prologsp
-                = prologsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(prologsp, initp) : initp;
-            binding.exprp = new AstVarRef{flp, varp, VAccess::READ};
-        }
-    }
-    return true;
-}
-
 //! Assign valuep to a new variable ahead of the statement being lowered, and read that
 //! variable instead: a value a function body reads more than once is not copied per read
 AstNodeExpr* Lowering::holdInTemp(FileLine* flp, const std::string& name, AstNodeExpr* valuep) {
@@ -3068,9 +2966,6 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     if (contextp && !contextp->dtp) contextp = nullptr;
     m_funcWriteCost = 0;  // This call's own fold budget
     InlineEnv env;
-    // A function has no out mode formal
-    AstNodeStmt* unusedPrologsp = nullptr;
-    AstNodeStmt* unusedEpilogsp = nullptr;
     // The captured environment supplies enclosing names; formals bind on top of them
     ScopeSave base;
     captureBaseFor(*refp, base, env);
@@ -3079,31 +2974,48 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
         deleteInlineEnv(env);
         return evalFileInit(*subp, call, base);
     }
-    if (!bindSubprogramFormals(call, *subp, base, env, unusedPrologsp, unusedEpilogsp, false)) {
-        deleteInlineEnv(env);
-        return nullptr;
-    }
-    if (m_materializeLocals) holdLargeActuals(*subp, env);
     // Where the call has a statement sink it runs its body as statements. A report or assert
     // runs once per call, which a folded expression has no place for, so such a body needs
     // that whatever its actuals are; a loop or conditional element write needs it only when
     // its run-time actuals would otherwise be copied into every read
+    StatementBody needs;
     if (m_materializeLocals && !m_inlineBodies.count(subp) && m_functionDepth[subp] == 0) {
-        const StatementBody needs = statementBody(*subp, base);
-        AstNodeStmt* prologsp = nullptr;
-        if (needs.effects || (needs.bulky && materializeActuals(*subp, env, prologsp))) {
+        needs = statementBody(*subp, base);
+    }
+    if (needs.effects || needs.bulky) {
+        Copies copies;
+        AstNodeStmt* const outerPendingp = takePendingStmts();
+        const bool bound = bindSubprogramFormals(call, *subp, base, env, &copies);
+        AstNodeStmt* const prologsp = takePendingStmts();
+        m_pendingStmtp = outerPendingp;
+        if (!bound) {
+            deleteInlineEnv(env);
+            dropCopies(copies);
+            if (prologsp) prologsp->deleteTree();
+            return nullptr;
+        }
+        const auto isConstant = [&](const std::pair<std::string, std::string>& name) {
+            return VN_IS(env.at(name.first).exprp, Const);
+        };
+        if (needs.effects
+            || !std::all_of(subp->formals.begin(), subp->formals.end(),
+                            [&](const FormalDecl& formal) {
+                                return std::all_of(formal.names.begin(), formal.names.end(),
+                                                   isConstant);
+                            })) {
             if (m_inlineFrames.empty()) m_execIterations = 0;
             FnExpansion fn;
-            AstNodeStmt* bodysp = nullptr;
-            {
-                const KnownScope scope{*this};
-                bodysp = expandSubprogram(call, *subp, env, base, prologsp, &fn);
-            }
-            if (!bodysp) return nullptr;
-            addPendingStmt(bodysp);
+            AstNodeStmt* const stmtsp = runBody(call, *subp, env, base, prologsp, copies, &fn);
+            if (stmtsp) addPendingStmt(stmtsp);
             return fn.valuep;
         }
-        UASSERT(!prologsp, "Prologue of a call that folds");
+        m_pendingStmtp = AstNode::addNextNull(m_pendingStmtp, prologsp);
+    } else {
+        if (!bindSubprogramFormals(call, *subp, base, env, nullptr)) {
+            deleteInlineEnv(env);
+            return nullptr;
+        }
+        if (m_materializeLocals) holdLargeActuals(*subp, env);
     }
     // An actual may call this same subprogram again: nesting is not recursion, so the body
     // is marked only once its actuals are bound
@@ -3654,11 +3566,7 @@ bool Lowering::evalProcedureCall(const Stmt& stmt, int depth) {
     }
     InlineEnv& callerEnv = activeEnv();
     InlineEnv env = cloneInlineEnv(callerEnv);
-    // Only in mode formals bind here
-    AstNodeStmt* unusedPrologsp = nullptr;
-    AstNodeStmt* unusedEpilogsp = nullptr;
-    bool ok = bindSubprogramFormals(*stmt.value, *subp, declaredScope(*refp), env, unusedPrologsp,
-                                    unusedEpilogsp, false);
+    bool ok = bindSubprogramFormals(*stmt.value, *subp, declaredScope(*refp), env, nullptr);
     const ScopeSave outer = saveScope();
     InlineEnv* const savedInlinep = m_inlinep;
     hideFormals(*subp);
@@ -4574,31 +4482,297 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr) {
     VL_RESTORER(m_order);
     if (m_inProcess && callsImpure(callExpr)) m_order = Order::FIXED;
     InlineEnv env;
-    AstNodeStmt* prologsp = nullptr;  // Out-parameter initializations
-    AstNodeStmt* epilogsp = nullptr;  // Copies of the out parameters to their actuals
     // The captured environment supplies enclosing names; formals bind on top of them
     ScopeSave base;
     captureBaseFor(*refp, base, env);
-    if (!bindSubprogramFormals(callExpr, *subp, base, env, prologsp, epilogsp, true)) {
+    Copies copies;
+    AstNodeStmt* const outerPendingp = takePendingStmts();
+    const bool bound = bindSubprogramFormals(callExpr, *subp, base, env, &copies);
+    AstNodeStmt* const prologsp = takePendingStmts();
+    m_pendingStmtp = outerPendingp;
+    if (!bound) {
         deleteInlineEnv(env);
+        dropCopies(copies);
         if (prologsp) prologsp->deleteTree();
-        if (epilogsp) epilogsp->deleteTree();
         return nullptr;
     }
-    AstNodeStmt* const bodysp = expandSubprogram(callExpr, *subp, env, base, prologsp, nullptr);
-    if (!epilogsp) return bodysp;
-    if (!bodysp) {
-        epilogsp->deleteTree();
+    return runBody(callExpr, *subp, env, base, prologsp, copies, nullptr);
+}
+
+//! Bind a formal to a variable that stands for the actual in its binding: that gives it the value
+//! it starts with, and takes the one it ends with if the mode is not in. `sourcep` is the actual as
+//! the source has it.
+void Lowering::copyActual(const std::string& name, InlineBinding& binding, PortMode mode,
+                          const Expr* sourcep, Copies& copies) {
+    AstNodeExpr* valuep = binding.exprp;
+    FileLine* const flp = valuep->fileline();
+    const bool composite = binding.type.isVector() || binding.type.kind == VType::RECORD;
+    const bool back = mode != PortMode::IN;
+    valuep->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
+    const auto define = [&](const std::string& what, AstNodeExpr* startp, const Expr* fromp) {
+        AstVar* const varp
+            = newInternalVar(flp, "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + what,
+                             startp->dtypep());
+        m_modp->addStmtsp(varp);
+        m_variables.insert(varp);
+        FormalCopy copy;
+        copy.varp = varp;
+        copy.startp = newVariableAssign(flp, new AstVarRef{flp, varp, VAccess::WRITE}, startp);
+        copy.name = what;
+        addPendingStmt(copy.startp, fromp);
+        return copy;
+    };
+    if (!back) {
+        binding.lvalue = false;
+        if (AstConst* const constp = foldStatic(valuep)) {
+            valuep->deleteTree();
+            binding.exprp = constp;
+            return;
+        }
+        if (!composite && binding.type.dtp) valuep = resizeExpr(valuep, binding.type, flp);
+        FormalCopy copy = define(name, valuep, sourcep);
+        copy.actualp = valuep->cloneTree(false);
+        copy.composite = composite;
+        binding.exprp = new AstVarRef{flp, copy.varp, VAccess::READ};
+        copies.push_back(copy);
+        return;
+    }
+    // The actual is a place, which does not change when the body changes an index in it
+    AstNode* nodep = valuep;
+    if (AstBitsToRealD* const realp = VN_CAST(nodep, BitsToRealD)) nodep = realp->lhsp();
+    while (AstSel* const selp = VN_CAST(nodep, Sel)) {
+        nodep = selp->fromp();
+        if (VN_IS(selp->lsbp(), Const)) continue;
+        AstNodeExpr* const lsbp = selp->lsbp()->unlinkFrBack();
+        if (AstConst* const constp = foldStatic(lsbp)) {
+            lsbp->deleteTree();
+            selp->lsbp(constp);
+            continue;
+        }
+        FormalCopy copy = define(name + "__at", lsbp, nullptr);
+        copy.actualp = lsbp->cloneTree(false);
+        copy.position = true;
+        selp->lsbp(new AstVarRef{flp, copy.varp, VAccess::READ});
+        copies.push_back(copy);
+    }
+    if (!VN_IS(nodep, VarRef)) return;  // An array without elements
+    // An out scalar starts at its default value (IEEE 1076-2008 4.2.2.2). An array or record may be
+    // passed by reference, and both GHDL and NVC do: the elements the body leaves alone keep
+    // the actual's values.
+    const bool fresh = mode == PortMode::OUT && !composite;
+    AstNodeExpr* const startp
+        = fresh ? resizeExpr(makeDefaultValue(flp, binding.type), binding.type, flp)
+                : valuep->cloneTree(false);
+    startp->dtypep(valuep->dtypep());
+    FormalCopy copy = define(name, startp, mode == PortMode::INOUT ? sourcep : nullptr);
+    copy.actualp = valuep;
+    copy.back = true;
+    copy.fresh = fresh;
+    copy.composite = composite;
+    binding.exprp = new AstVarRef{flp, copy.varp, VAccess::WRITE};
+    copies.push_back(copy);
+}
+
+void Lowering::dropCopies(Copies& copies) {
+    for (const FormalCopy& copy : copies) copy.actualp->deleteTree();
+    copies.clear();
+}
+
+//! The reference to the object that a place is a part of
+static AstVarRef* placeBase(AstNodeExpr* placep) {
+    AstBitsToRealD* const realp = VN_CAST(placep, BitsToRealD);
+    return VN_CAST((realp ? realp->lhsp() : placep)->baseFromp(true), VarRef);
+}
+
+//! Run a call as statements, once the actuals are bound: `prologsp` evaluates them, and the body
+//! and the copies back follow. A function leaves its result in `fnp`, whose value is null after an
+//! error. Without a function, null is a call without an effect.
+AstNodeStmt* Lowering::runBody(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
+                               ScopeSave& base, AstNodeStmt* prologsp, Copies& copies,
+                               FnExpansion* fnp) {
+    AstNodeStmt* stmtsp = nullptr;
+    {
+        const KnownScope scope{*this};
+        stmtsp = expandSubprogram(call, subp, env, base, fnp);
+    }
+    stmtsp = AstNode::addNextNull(prologsp, stmtsp);
+    if (fnp && !fnp->valuep) {
+        if (stmtsp) stmtsp->deleteTree();
+        dropCopies(copies);
         return nullptr;
     }
-    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodysp, epilogsp);
+    for (FormalCopy& copy : copies) {
+        if (!copy.back) continue;
+        FileLine* const flp = copy.varp->fileline();
+        AstNodeExpr* const placep = copy.actualp->cloneTree(false);
+        placeBase(placep)->access(VAccess::WRITE);
+        copy.backp
+            = newVariableAssign(flp, placep, new AstVarRef{flp, copy.varp, VAccess::READ});
+        stmtsp = AstNode::addNextNull(stmtsp, copy.backp);
+    }
+    settleCopies(copies, stmtsp);
+    if (fnp) settleResult(call, *fnp, stmtsp);
+    return stmtsp;
+}
+
+//! Delete a statement of a list that is not in the tree yet
+static void dropStmt(AstNodeStmt*& stmtsp, AstNodeStmt* stmtp) {
+    if (stmtp == stmtsp) {
+        stmtsp = stmtp->nextp() ? VN_AS(stmtp->nextp()->unlinkFrBackWithNext(), NodeStmt) : nullptr;
+    } else {
+        stmtp->unlinkFrBack();
+    }
+    stmtp->deleteTree();
+}
+
+//! Let the body of a call use the actuals themselves where that gives the same as the copies.
+//! This looks at the statements that are generated, so it does not matter how the source writes
+//! or reads an object. Takes the copies.
+void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
+    struct Use final {
+        AstVarRef* refp;
+        int at;  // Number of the statement of the list it is in
+        bool later;  // Writes a signal, whose value changes after a delta
+    };
+    // The largest first, as another one may have to stay a copy because of it. The positions
+    // last, as the places use them.
+    std::stable_sort(copies.begin(), copies.end(), [](const FormalCopy& a, const FormalCopy& b) {
+        if (a.position != b.position) return b.position;
+        return a.varp->width() > b.varp->width();
+    });
+    for (const FormalCopy& copy : copies) {
+        std::unordered_map<const AstVar*, std::vector<Use>> uses;
+        std::vector<int> waits;
+        int start = -1;
+        int end = -1;
+        int at = 0;
+        for (AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp(), ++at) {
+            if (stmtp == copy.startp) start = at;
+            if (stmtp == copy.backp) end = at;
+            stmtp->foreach([&](AstNode* nodep) {
+                if (nodep->isTimingControl()) waits.push_back(at);
+                if (AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+                    uses[refp->varp()].push_back({refp, at, false});
+                }
+            });
+            stmtp->foreach([&](AstAssignDly* assignp) {
+                assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+                    if (!refp->access().isWriteOrRW()) return;
+                    for (Use& use : uses[refp->varp()]) use.later |= use.refp == refp;
+                });
+            });
+        }
+        UASSERT_OBJ(start >= 0, copy.varp, "Copy of an actual without a first value");
+        const std::vector<Use>& own = uses[copy.varp];
+        int last = end;
+        int firstWrite = copy.fresh ? start : INT_MAX;
+        int reads = 0;
+        for (const Use& use : own) {
+            if (use.at == start || use.at == end) continue;
+            last = std::max(last, use.at);
+            if (use.refp->access().isWriteOrRW()) firstWrite = std::min(firstWrite, use.at);
+            if (use.refp->access().isReadOrRW()) ++reads;
+        }
+        // Keep one that costs less than what it stands for, or that the bounds of a type use
+        bool keep = !copy.back && (firstWrite != INT_MAX
+                                   || (reads > 1 && copy.actualp->nodeCount() > MAX_LOCAL_VALUE_NODES));
+        for (AstNodeExpr* const originp : m_origins) {
+            keep |= originp->exists(
+                [&](const AstVarRef* refp) { return refp->varp() == copy.varp; });
+        }
+        const bool waiting = std::any_of(waits.begin(), waits.end(),
+                                         [&](int wait) { return wait > start && wait <= last; });
+        // What the last statement assigns, after it has read the copy
+        const AstNode* lastp = nullptr;
+        at = 0;
+        for (AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp(), ++at) {
+            const AstAssign* const assignp = at == last ? VN_CAST(stmtp, Assign) : nullptr;
+            if (assignp) lastp = assignp->lhsp()->baseFromp(true);
+        }
+        const AstVarRef* const basep = copy.back ? placeBase(copy.actualp) : nullptr;
+        bool aliased = false;  // The body reaches the actual in another way too
+        copy.actualp->foreach([&](AstVarRef* readp) {
+            AstVar* const varp = readp->varp();
+            if (varp->isParam()) return;
+            // Another process may change it during the wait
+            keep |= waiting
+                    && (!m_variables.count(varp) || m_designp->sharedVariables.count(varp));
+            int lsb = 0;
+            int width = 0;
+            if (!selectedBits(readp, lsb, width)) {
+                lsb = 0;
+                width = varp->width();
+            }
+            for (const Use& use : uses[varp]) {
+                if (use.at <= start || use.at > last || use.at == end) continue;
+                int useLsb = 0;
+                int useWidth = 0;
+                if (selectedBits(use.refp, useLsb, useWidth)
+                    && (useLsb >= lsb + width || lsb >= useLsb + useWidth)) {
+                    continue;
+                }
+                if (use.refp->access().isWriteOrRW()) {
+                    if (use.later || (readp != basep && use.refp == lastp)) continue;
+                    aliased = true;
+                } else if (readp == basep && use.at >= firstWrite) {
+                    aliased = true;
+                }
+            }
+        });
+        if (aliased && copy.composite) {
+            auditNote(copy.varp->fileline(),
+                      "Array or record parameter '" + copy.name
+                          + "' overlaps what the subprogram accesses in another way, so the"
+                            " result depends on whether it is copied (IEEE 1076-2008 4.2.2.2)");
+        }
+        if (keep || aliased) continue;
+        for (const Use& use : own) {
+            if ((use.at == start && !copy.fresh) || use.at == end) continue;
+            AstNodeExpr* const newp = copy.actualp->cloneTree(false);
+            if (use.refp->access().isWriteOrRW()) {
+                placeBase(newp)->access(use.refp->access());
+            }
+            use.refp->replaceWith(newp);
+            use.refp->deleteTree();
+        }
+        if (!copy.fresh) dropStmt(stmtsp, copy.startp);
+        if (copy.backp) dropStmt(stmtsp, copy.backp);
+    }
+    dropCopies(copies);
+}
+
+//! Let the value of a call be the one that its last statement assigns to the result, if that is
+//! the only one and gives the same: nothing later in the expression changes what it reads
+void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stmtsp) {
+    const AstVar* const varp = VN_AS(fn.valuep, VarRef)->varp();
+    AstNode* lastp = stmtsp;
+    while (lastp->nextp()) lastp = lastp->nextp();
+    AstAssign* const assignp = VN_CAST(lastp, Assign);
+    const AstVarRef* const refp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+    if (!refp || refp->varp() != varp) return;
+    for (const AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp()) {
+        if (stmtp->exists([&](const AstVarRef* usep) { return usep != refp && usep->varp() == varp; })) {
+            return;
+        }
+    }
+    AstNodeExpr* const valuep = assignp->rhsp();
+    if (!VN_IS(valuep, Const)
+        && (m_order == Order::FIXED
+            || (assignp != stmtsp && !VN_IS(valuep, VarRef)
+                && valuep->nodeCount() > MAX_LOCAL_VALUE_NODES))) {
+        return;
+    }
+    valuep->unlinkFrBack();
+    dropStmt(stmtsp, assignp);
+    fn.valuep->deleteTree();
+    fn.valuep = valuep;
+    if (fn.type.dtp) noteCallType(call, valuep, fn.type);
 }
 
 //! Expand a subprogram body as statements, once its formals are bound in `env`, which is
 //! deleted here. A function (`fnp` set) leaves its result in `fnp->valuep`.
 AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDecl& subpRef,
-                                        InlineEnv& env, ScopeSave& base, AstNodeStmt* prologsp,
-                                        FnExpansion* fnp) {
+                                        InlineEnv& env, ScopeSave& base, FnExpansion* fnp) {
     const SubprogramDecl* const subp = &subpRef;
     // An actual may call this same subprogram again: nesting is not recursion. The end of a
     // recursion has to be static, as each call is expanded.
@@ -4606,8 +4780,9 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     int& depth = m_functionDepth[subp];
     if (depth >= MAX_RECURSION_DEPTH || (depth > 0 && ++m_recursiveCalls > MAX_FOLD_ITERATIONS)) {
         deleteInlineEnv(env);
-        if (prologsp) prologsp->deleteTree();
-        unsupportedError(callExpr.flp, std::string{"recursive call of "} + (fnp ? "function" : "procedure") + " '" + subp->spelling
+        unsupportedError(callExpr.flp, std::string{"recursive call of "}
+                                           + (fnp ? "function" : "procedure") + " '"
+                                           + subp->spelling
                                            + "' that does not end on a static condition");
         return nullptr;
     }
@@ -4627,30 +4802,28 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     importUses(subp->uses);
     frameRef.liveScope = saveScope();
     m_inlinep = &env;
-    noteWrites(prologsp);
     const auto fail = [&](AstNodeStmt* nullp) -> AstNodeStmt* {
         deleteInlineEnv(env);
         m_inlineFrames.pop_back();
         m_inlinep = savedInlinep;
         restoreScope(outer);
         --m_functionDepth[subp];
-        if (prologsp) prologsp->deleteTree();
         return nullp;
     };
     AstVar* retVarp = nullptr;
     VType retType;
-    // An unconstrained return type takes its length from the first return lowered
+    // Without bounds in the return type, the values that are returned have them
     bool retSized = fnp
                     && (!isUnconstrainedMark(subp->returnType.mark) || subp->returnType.hasRange
                         || !subp->returnType.constraintMark.empty());
     if (retSized) {
         if (!resolveType(subp->returnType, retType)) return fail(nullptr);
-        // A declared array type without bounds has no data type to hold the result yet
-        retSized = retType.dtp != nullptr;
-        if (retSized)
+        retSized = retType.dtp && retType.isConstrained();
+        if (retSized) {
             retVarp = newResultVar(subp->flp, subp->name, retType);
-        else
+        } else {
             retType = VType{};
+        }
     }
 
     // A declaration of the body hides an outer one of its name, or one the body captures
@@ -4765,36 +4938,37 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     frameRef.liveScope = saveScope();  // A nested subprogram sees all of this part
 
     AstJumpBlock* const endp = new AstJumpBlock{subp->flp, nullptr};
-    m_retFrames.push_back(ReturnFrame{retVarp, retType, endp, fnp != nullptr, retSized});
-    AstNodeStmt* bodysp = lowerStmtList(subp->body);
+    m_retFrames.emplace_back();
+    m_retFrames.back().resultp = retVarp;
+    m_retFrames.back().type = retType;
+    m_retFrames.back().endp = endp;
+    m_retFrames.back().function = fnp;
+    m_retFrames.back().sized = retSized;
+    AstNodeStmt* bodysp = closeBlock(endp, lowerStmtList(subp->body));
     if (fnp) {
+        joinReturns(m_retFrames.back(), bodysp);
         retVarp = m_retFrames.back().resultp;
         retType = m_retFrames.back().type;
     }
-    bodysp = closeBlock(endp, bodysp);
     m_retFrames.pop_back();
-    AstNodeStmt* resultp = prologsp;
-    prologsp = nullptr;
-    if (initsp)
-        resultp = resultp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(resultp, initsp) : initsp;
-    if (bodysp)
-        resultp = resultp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(resultp, bodysp) : bodysp;
-    resultp = fail(resultp);
+    AstNodeStmt* const resultp = fail(AstNode::addNextNull(initsp, bodysp));
     if (Speculation::errorCount()) discardPendingStmts();  // Of a statement that was dropped
     UASSERT_OBJ(!m_pendingStmtp, subp->flp, "Pending statements left behind by a subprogram body");
     m_pendingStmtp = outerPendingp;
     if (!fnp) return resultp;
-    if (!resultp) return nullptr;
-    if (!retVarp) {
+    if (!retVarp || !resultp) {
         if (!Speculation::errorCount()) {
             unsupportedError(subp->flp,
                              "function '" + subp->spelling + "' without a return value");
         }
-        resultp->deleteTree();
+        if (resultp) resultp->deleteTree();
         return nullptr;
     }
     fnp->valuep = new AstVarRef{subp->flp, retVarp, VAccess::READ};
-    if (retType.isVector() && retType.elemWidth > 0) noteCallType(callExpr, fnp->valuep, retType);
+    if ((retType.isVector() && retType.elemWidth > 0) || retType.kind == VType::RECORD) {
+        fnp->type = retType;
+        noteCallType(callExpr, fnp->valuep, retType);
+    }
     return resultp;
 }
 
@@ -4805,6 +4979,118 @@ AstVar* Lowering::newResultVar(FileLine* flp, const std::string& name, const VTy
         "__Vret_" + std::to_string(++m_procVarSeq) + "__" + AstNode::encodeName(name), type.dtp};
     m_modp->addStmtsp(varp);
     return varp;
+}
+
+//! The type of a value that the function being run returns, whose return type has no bounds: that
+//! is its base type, and the bounds are those of the value
+VType Lowering::typeOfReturn(const Expr& value, AstNodeExpr* valuep) {
+    const TypeSpec& declared = m_inlineFrames.back().declp->returnType;
+    const Expr* literalp = &value;
+    while (literalp->kind == Expr::PAREN && literalp->a) literalp = literalp->a.get();
+    if (isLiteralSizedVector(declared, literalp)) {
+        return sizedLiteralType(value.flp, declared.mark, valuep->width());
+    }
+    VType type = typeOfValue(value, valuep);
+    if (!type.dtp || type.width == 0) type = typeOfDType(valuep->dtypep());
+    VType base;
+    if (!formalType(declared, base)) return type;
+    if (isCharacterArray(base) && !isCharacterArray(type) && valuep->width() >= 8) {
+        return stringType(value.flp, valuep->width() / 8);
+    }
+    if (type.typeName.empty()) {
+        type.typeName = base.typeName;
+        type.signing = base.signing;
+        type.kwd = base.kwd;
+    }
+    return type;
+}
+
+//! Take the type of a value that a function without bounds in its return type returns. The bounds
+//! are a part of the value, and `stmtsp` takes a statement that keeps them if they may differ from
+//! those of other returns. False after an error.
+bool Lowering::noteReturn(FileLine* flp, VType type, AstNodeStmt*& stmtsp) {
+    holdOrigins(type);
+    ReturnFrame& frame = m_retFrames.back();
+    const bool first = !frame.resultp;
+    if (first) {
+        frame.type = type;
+        frame.resultp = newResultVar(flp, "result", type);
+    }
+    if (!type.isVector()) {
+        if (first || type.shapeText() == frame.type.shapeText()) return true;
+        unsupportedError(flp, "function returns records whose elements have different bounds");
+        return false;
+    }
+    if (type.elemp && frame.type.elemp
+        && type.elemp->shapeText() != frame.type.elemp->shapeText()) {
+        unsupportedError(flp, "function returns arrays whose elements have different bounds");
+        return false;
+    }
+    if (type.width != frame.type.width) {
+        // Widening the null string would give it characters
+        if (!isCharacterArray(type) || std::min(type.width, frame.type.width) < 8) {
+            unsupportedError(flp, "function returns values of different lengths");
+            return false;
+        }
+        frame.padded = true;
+        if (type.width > frame.type.width) frame.type = type;
+        return true;
+    }
+    if (!type.hasBounds() || type.ascending != frame.type.ascending) {
+        frame.type.setLength(type.length(), type.ascending);
+    }
+    if (!frame.type.hasBounds()) return true;
+    frame.mixed |= type.shapeText() != frame.type.shapeText();
+    AstNodeExpr* const leftp = makeIndex(flp, type.left());
+    if (!frame.leftp) {
+        frame.leftp = newInternalVar(flp, "__Vleft_" + std::to_string(++m_procVarSeq),
+                                     leftp->dtypep());
+        m_modp->addStmtsp(frame.leftp);
+        m_variables.insert(frame.leftp);
+    }
+    stmtsp = newVariableAssign(flp, new AstVarRef{flp, frame.leftp, VAccess::WRITE}, leftp);
+    return true;
+}
+
+//! Give the result of a function the type that suits all its returns
+void Lowering::joinReturns(ReturnFrame& frame, AstNodeStmt*& stmtsp) {
+    const auto forAssigns = [&](const AstVar* varp, const auto& f) {
+        std::vector<AstAssign*> assignps;
+        for (AstNodeStmt* stmtp = stmtsp; stmtp; stmtp = VN_AS(stmtp->nextp(), NodeStmt)) {
+            stmtp->foreach([&](AstAssign* assignp) {
+                const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef);
+                if (refp && refp->varp() == varp) assignps.push_back(assignp);
+            });
+        }
+        for (AstAssign* const assignp : assignps) f(assignp);
+    };
+    if (frame.padded) {
+        frame.type = stringType(frame.resultp->fileline(), frame.type.length());
+        frame.resultp->dtypep(frame.type.dtp);
+        forAssigns(frame.resultp, [&](AstAssign* assignp) {
+            FileLine* const flp = assignp->fileline();
+            assignp->rhsp(resizeExpr(assignp->rhsp()->unlinkFrBack(), frame.type, flp));
+            assignp->lhsp()->dtypep(frame.type.dtp);
+            assignp->dtypep(frame.type.dtp);
+        });
+        m_paddedVarps.insert(frame.resultp);
+    }
+    if (!frame.leftp) return;
+    if (frame.mixed && frame.type.hasBounds() && !frame.padded) {
+        FileLine* const flp = frame.leftp->fileline();
+        m_heldOrigins.insert(frame.leftp);
+        frame.type.setBounds(
+            VBound{0, keepOrigin(new AstVarRef{flp, frame.leftp, VAccess::READ}, false)},
+            frame.type.ascending, frame.type.length());
+    } else {
+        forAssigns(frame.leftp, [&](AstAssign* assignp) {
+            if (assignp == stmtsp) {
+                dropStmt(stmtsp, assignp);
+            } else {
+                assignp->unlinkFrBack()->deleteTree();
+            }
+        });
+    }
 }
 
 //! A return: the value goes to the result variable, and the rest of the body does not run
@@ -4824,23 +5110,18 @@ AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
                         *stmt.value,
                         baseContext(*stmt.value, m_inlineFrames.back().declp->returnType, base));
         if (!valuep) return nullptr;
-        if (!m_retFrames[frameIndex].resultp) {
-            VType type = typeOfValue(*stmt.value, valuep);
-            if (!type.dtp || type.width == 0) type = typeOfDType(valuep->dtypep());
-            m_retFrames[frameIndex].type = type;
-            m_retFrames[frameIndex].resultp = newResultVar(flp, "result", type);
-        } else if (!m_retFrames[frameIndex].sized) {
-            joinBounds(m_retFrames[frameIndex].type, typeOfValue(*stmt.value, valuep));
+        VType type = m_retFrames[frameIndex].type;
+        if (!m_retFrames[frameIndex].sized) {
+            type = typeOfReturn(*stmt.value, valuep);
+            if (!noteReturn(flp, type, headp)) {
+                valuep->deleteTree();
+                return nullptr;
+            }
         }
-        const VType type = m_retFrames[frameIndex].type;
-        if (!m_retFrames[frameIndex].sized && valueWidth(valuep) != type.width) {
-            unsupportedError(flp, "function returns values of different lengths");
-            valuep->deleteTree();
-            return nullptr;
-        }
-        headp = newVariableAssign(
-            flp, new AstVarRef{flp, m_retFrames[frameIndex].resultp, VAccess::WRITE},
-            resizeExpr(valuep, type, flp));
+        headp = AstNode::addNextNull(
+            headp, newVariableAssign(
+                       flp, new AstVarRef{flp, m_retFrames[frameIndex].resultp, VAccess::WRITE},
+                       resizeExpr(valuep, type, flp)));
         headp = takePendingFor(headp);
     } else {
         UASSERT(!stmt.value, "Procedure return with a value passed the rule checks");
