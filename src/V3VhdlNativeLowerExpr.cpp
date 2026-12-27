@@ -2558,46 +2558,81 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
     return resultp;
 }
 
-//! A logical operator whose right operand has effects or may fail, which happens only if the left
-//! operand does not give the result (IEEE 1076-2008 9.2.2)
+//! Whether running this can stop the simulation or print something
+static bool canReport(const AstNode* nodesp) {
+    for (const AstNode* nodep = nodesp; nodep; nodep = nodep->nextp()) {
+        if (nodep->exists([](const AstNode* partp) {
+                return VN_IS(partp, Display) || VN_IS(partp, Finish) || VN_IS(partp, Stop);
+            })) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//! A logical operator for bit or boolean, which `type` is. The right operand is only evaluated if
+//! the left one does not give the result (IEEE 1076-2008 9.2.2). That makes a difference if it has
+//! an effect or reports an error. Any other one is evaluated anyway, as a branch costs more.
 AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr, const VType& type) {
     FileLine* const flp = expr.flp;
     const bool conjunction = expr.text == "and" || expr.text == "nand";
-    AstNodeExpr* const lhsp = lowerTypedOperand(*expr.a, &type);
+    const bool negated = expr.text[0] == 'n';
+    BinaryOperands ops;
+    AstNodeExpr*& lhsp = ops.lp;
+    AstNodeExpr*& rhsp = ops.rp;
+    lhsp = lowerTypedOperand(*expr.a, &type);
+    if (m_evaluating) lhsp = evalConst(flp, lhsp);
     if (!lhsp) return nullptr;
-    if (m_evaluating) {
-        AstConst* valuep = evalConst(flp, lhsp);
-        if (valuep && valuep->num().isTrue() == conjunction) {
-            valuep->deleteTree();
-            valuep = evalConst(flp, lowerTypedOperand(*expr.b, &type));
-        } else {
+    if (AstConst* const constp = foldStatic(lhsp)) {
+        const bool value = constp->num().isTrue();
+        VL_DO_DANGLING(constp->deleteTree(), constp);
+        if (value != conjunction) {
+            lhsp->deleteTree();
             noteSkipped(*expr.b);
+            return bitConst(flp, value != negated ? '1' : '0');
         }
-        if (!valuep) return nullptr;
-        const bool value = valuep->num().isTrue() != (expr.text[0] == 'n');
-        valuep->deleteTree();
-        return bitConst(flp, value ? '1' : '0');
     }
-    AstVarRef* const resultp = VN_AS(holdInTemp(flp, expr.text, lhsp), VarRef);
     AstNodeStmt* const outerPendingp = takePendingStmts();
-    AstNodeExpr* const rhsp = lowerTypedOperand(*expr.b, &type);
-    AstNodeStmt* const assignp
-        = rhsp ? takePendingFor(newVariableAssign(
-                     flp, new AstVarRef{flp, resultp->varp(), VAccess::WRITE}, rhsp))
-               : nullptr;
+    rhsp = lowerTypedOperand(*expr.b, &type);
+    if (m_evaluating) rhsp = evalConst(flp, rhsp);
+    AstNodeStmt* const pendingp = takePendingStmts();
     m_pendingStmtp = outerPendingp;
-    if (!rhsp) {
-        resultp->deleteTree();
+    const auto drop = [&]() -> AstNodeExpr* {
+        lhsp->deleteTree();
+        if (rhsp) rhsp->deleteTree();
+        if (pendingp) pendingp->deleteTree();
         return nullptr;
-    }
+    };
+    if (!rhsp) return drop();
+    ops.lt = typeOfLowered(*expr.a, lhsp);
+    ops.rt = typeOfLowered(*expr.b, rhsp);
+    if (!logicalOperandsConform(*expr.a, *expr.b, ops.lt, ops.rt)) return drop();
     const auto inverted = [&](AstNodeExpr* nodep) {
         AstNodeExpr* const notp = new AstNot{flp, nodep};
-        notp->dtypep(resultp->dtypep());
+        notp->dtypep(nodep->dtypep());
         return notp;
     };
-    AstNodeExpr* const testp = resultp->cloneTree(false);
-    addPendingStmt(new AstIf{flp, conjunction ? testp : inverted(testp), assignp, nullptr});
-    return expr.text[0] == 'n' ? inverted(resultp) : resultp;
+    if (hasEffects(*expr.b) || canReport(pendingp)) {
+        AstVarRef* const resultp = VN_AS(holdInTemp(flp, expr.text, lhsp), VarRef);
+        AstNodeStmt* const assignp = newVariableAssign(
+            flp, new AstVarRef{flp, resultp->varp(), VAccess::WRITE}, rhsp);
+        AstNodeExpr* const testp = resultp->cloneTree(false);
+        addPendingStmt(new AstIf{
+            flp, conjunction ? testp : inverted(testp),
+            AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(pendingp, assignp), nullptr});
+        return negated ? inverted(resultp) : resultp;
+    }
+    m_pendingStmtp = AstNode::addNextNull(m_pendingStmtp, pendingp);
+    if (canReport(rhsp)) {
+        AstNodeDType* const dtp = lhsp->dtypep();
+        AstNodeExpr* const resultp
+            = conjunction ? static_cast<AstNodeExpr*>(new AstLogAnd{flp, lhsp, rhsp})
+                          : new AstLogOr{flp, lhsp, rhsp};
+        resultp->dtypep(dtp);
+        return negated ? inverted(resultp) : resultp;
+    }
+    AstNodeExpr* const resultp = lowerLogicalBinary(flp, expr.text, ops);
+    return m_evaluating ? evalConst(flp, resultp) : resultp;
 }
 
 AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
@@ -2634,13 +2669,7 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     if (logicalOp) {
         VType type;
         const Skips skips = skipsOperand(expr, contextp, type);
-        bool value = false;
-        if (skips == Skips::DECIDED && foldCond(expr, value)) {
-            return bitConst(flp, value ? '1' : '0');
-        }
-        if (skips == Skips::DECIDED && (m_evaluating || hasEffects(*expr.b))) {
-            return lowerShortCircuit(expr, type);
-        }
+        if (skips == Skips::DECIDED) return lowerShortCircuit(expr, type);
         if (skips == Skips::UNKNOWN && hasEffects(*expr.b)) {
             unsupportedError(flp, "operator '" + op
                                       + "' on operands of an unknown type, of which the right one "
