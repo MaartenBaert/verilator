@@ -4770,7 +4770,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     // A return from inside a loop latches a flag the statements after the loop test
     if (AstVar* const flagp = m_retFrames.back().flagp) {
         bodysp
-            = AstNode::addNext<AstNodeStmt, AstNodeStmt>(clearLoopFlag(subp->flp, flagp), bodysp);
+            = AstNode::addNext<AstNodeStmt, AstNodeStmt>(setLoopFlag(subp->flp, flagp, false), bodysp);
         // The flag guards the writes of the result, which liveness analysis cannot follow, so
         // it would count the result as read before it is written
         if (fnp && retVarp) {
@@ -4851,6 +4851,10 @@ AstNodeStmt* Lowering::lowerProcChain(const std::vector<const Stmt*>& stmts, std
                           : pendingp);
         } else {
             add(stmtNodep);
+        }
+        if (alwaysJumps(headp)) {  // It ends the run of the process
+            fallsThroughp = false;
+            return headp;
         }
         // A return inside the loop latched its flag: the rest of the body runs without it
         if (containsReturn(stmt) && m_retFrames.back().flagp) {
@@ -5053,7 +5057,7 @@ AstVar* Lowering::newResultVar(FileLine* flp, const std::string& name, const VTy
 }
 
 //! A return: the value goes to the result variable, and a return inside loops of this
-//! body also latches the flag and ends each of those loops
+//! body also latches the flag and ends the outermost of those loops
 AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     UASSERT(!m_retFrames.empty(), "Return outside a subprogram passed the rule checks");
@@ -5094,14 +5098,9 @@ AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
     const std::size_t loopBase = m_retFrames[frameIndex].loopBase;
     if (m_loops.size() <= loopBase) return headp;
     if (!m_retFrames[frameIndex].flagp) m_retFrames[frameIndex].flagp = newLoopFlag(flp, "return");
-    const auto add = [&headp](AstNodeStmt* nodep) {
-        headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, nodep) : nodep;
-    };
-    add(setLoopFlag(flp, m_retFrames[frameIndex].flagp, nullptr));
-    for (std::size_t i = loopBase; i < m_loops.size(); ++i) {
-        add(setLoopFlag(flp, m_loops[i].exitp, nullptr));
-    }
-    return headp;
+    headp = AstNode::addNextNull(headp, setLoopFlag(flp, m_retFrames[frameIndex].flagp, true));
+    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+        headp, new AstJumpGo{flp, m_loops[loopBase].exitp});
 }
 
 }  // namespace vhdlnative

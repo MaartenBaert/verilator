@@ -761,14 +761,14 @@ class Lowering final {
     // Whether a port or generic of the unit takes its index range from the actual
     bool m_actualDirection = false;
     int m_varSeq = 0;  // Disambiguates a process's own variables module-wide
-    //! Active loop, with the flags its exit/next conditions latch
+    //! Active loop, with the blocks at whose end an exit or next arrives
     struct LoopFrame final {
-        AstVar* exitp = nullptr;  // Set when an exit condition fired
-        AstVar* nextp = nullptr;  // Set when a next condition fired
+        AstJumpBlock* exitp;  // Holds the loop
+        AstJumpBlock* nextp;  // Holds the present iteration
         std::string label;  // Loop label, empty when unlabeled
-        bool guard = false;  // The body uses exit/next, so statements need guarding
     };
     std::vector<LoopFrame> m_loops;  // Active loops, innermost last
+    AstJumpBlock* m_runEndp = nullptr;  // Holds what a run of the process executes
     //! Subprogram body being expanded as statements, where a return lands
     struct ReturnFrame final {
         AstVar* resultp;  // Result variable of a function, null for a procedure
@@ -1982,15 +1982,17 @@ class Lowering final {
     conditionsOf(const std::vector<std::pair<ExprP, ExprP>>& alternatives);
     bool maybeFixed(const Expr& cond, bool value) const;
     std::vector<bool> maybeDead(const std::vector<const Expr*>& conditions) const;
-    static bool usesExitNext(const std::vector<StmtP>& stmts);
     static bool usesBareWait(const std::vector<StmtP>& stmts);
     static bool usesSeverityFailure(const std::vector<StmtP>& stmts);
-    AstNodeExpr* loopGuard(FileLine* flp) const;
     AstNodeStmt* lowerWhile(const Stmt& stmt);
     AstVar* newLoopFlag(FileLine* flp, const char* what);
     LoopFrame* findLoop(const std::string& label);
-    AstNodeStmt* clearLoopFlag(FileLine* flp, AstVar* flagp);
-    AstNodeStmt* setLoopFlag(FileLine* flp, AstVar* flagp, AstNodeExpr* condp);
+    AstNodeStmt* setLoopFlag(FileLine* flp, AstVar* flagp, bool value);
+    AstNodeStmt* lowerExit(const Stmt& stmt);
+    AstNodeStmt* endRun(FileLine* flp) const;
+    static bool alwaysJumps(const AstNode* stmtsp);
+    static void nestBranches(const AstJumpBlock* blockp, AstNode* stmtsp, int depth);
+    static AstNodeStmt* closeBlock(AstJumpBlock* blockp, AstNodeStmt* stmtsp);
     AstNodeExpr* lowerCond(const Expr& expr);
     AstNodeExpr* lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeExpr* rp);
     //! Type information resolved for an attribute prefix

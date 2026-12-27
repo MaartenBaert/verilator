@@ -1707,15 +1707,32 @@ AstNodeStmt* Lowering::lowerStmt(const Stmt& stmt) {
         // A bare wait reached at run time suspends the process for good (IEEE
         // 1076-2008 10.2); any other wait inside a body has no model here
         if (stmt.waitForever && m_suspendFlagp) {
-            return new AstAssign{stmt.flp, new AstVarRef{stmt.flp, m_suspendFlagp, VAccess::WRITE},
-                                 bitConst(stmt.flp, '1')};
+            AstNodeStmt* const stopp = new AstAssign{
+                stmt.flp, new AstVarRef{stmt.flp, m_suspendFlagp, VAccess::WRITE},
+                bitConst(stmt.flp, '1')};
+            return AstNode::addNextNull(stopp, endRun(stmt.flp));
         }
         if (m_seqWait) return lowerSequentialWait(stmt);
         unsupportedError(stmt.flp, "wait statement inside a process body");
         return nullptr;
     }
-    // exit/next are handled by lowerStmtList, which owns their flags
+    if (stmt.kind == Stmt::EXIT || stmt.kind == Stmt::NEXT) return lowerExit(stmt);
     return nullptr;
+}
+
+//! An `exit` or `next`, which jumps to the end of the loop or of its iteration
+AstNodeStmt* Lowering::lowerExit(const Stmt& stmt) {
+    const LoopFrame* const framep = findLoop(stmt.loopLabel);
+    if (!framep) stmt.flp->v3fatalSrc("exit/next outside a loop passed the parser");
+    AstJumpBlock* const targetp = stmt.kind == Stmt::EXIT ? framep->exitp : framep->nextp;
+    // A condition fixed here ends the iteration or does nothing; the rest may then be illegal,
+    // such as a division by the loop parameter after `next when j = 0`
+    bool taken = true;
+    if (!stmt.value || evalCond(*stmt.value, taken)) {
+        return taken ? new AstJumpGo{stmt.flp, targetp} : nullptr;
+    }
+    AstNodeExpr* const condp = lowerCond(*stmt.value);
+    return condp ? new AstIf{stmt.flp, condp, new AstJumpGo{stmt.flp, targetp}} : nullptr;
 }
 
 bool Lowering::choiceRangeBounds(const Expr& choice, int64_t& low, int64_t& high) {
@@ -2001,94 +2018,26 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
     // Statements the enclosing statement's condition produced run before that statement,
     // not inside this list
     AstNodeStmt* const outerPendingp = takePendingStmts();
+    // The outermost list is what a run of the process executes, unless that has more parts
+    VL_RESTORER(m_runEndp);
+    AstJumpBlock* const endp
+        = m_runEndp || begin == end ? nullptr : new AstJumpBlock{stmts[begin]->flp, nullptr};
+    if (endp) m_runEndp = endp;
     AstNodeStmt* headp = nullptr;
-    // Conditions that must hold for the following statements to run, set by exit/next
-    AstNodeExpr* runCondp = nullptr;
     for (std::size_t index = begin; index < end; ++index) {
-        const StmtP& stmtp = stmts[index];
-        if (stmtp->kind == Stmt::EXIT || stmtp->kind == Stmt::NEXT) {
-            const bool isExit = stmtp->kind == Stmt::EXIT;
-            LoopFrame* const framep = findLoop(stmtp->loopLabel);
-            if (!framep) stmtp->flp->v3fatalSrc("exit/next outside a loop passed the parser");
-            AstVar* const flagp = isExit ? framep->exitp : framep->nextp;
-            AstNodeExpr* condp = nullptr;
-            // A condition fixed here ends the iteration or does nothing; the rest may then
-            // be illegal, such as a division by the loop parameter after `next when j = 0`
-            bool fixedValue = false;
-            const bool fixed = stmtp->value && evalCond(*stmtp->value, fixedValue);
-            if (fixed && !fixedValue) continue;
-            if (stmtp->value && !fixed) {
-                condp = lowerCond(*stmtp->value);
-                if (!condp) continue;
-            }
-            AstNodeStmt* setp = takePendingFor(setLoopFlag(stmtp->flp, flagp, condp));
-            // It does not run once an earlier exit or next of the loop was taken
-            if (runCondp) setp = new AstIf{stmtp->flp, runCondp->cloneTree(false), setp, nullptr};
-            if (AstNodeExpr* const guardp = headp ? loopGuard(stmtp->flp) : nullptr) {
-                setp = new AstIf{stmtp->flp, guardp, setp, nullptr};
-            }
-            headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, setp) : setp;
-            if (!condp) break;  // Unconditional: the rest of this body is unreachable
-            AstNodeExpr* const clearp
-                = new AstNot{stmtp->flp, new AstVarRef{stmtp->flp, flagp, VAccess::READ}};
-            clearp->dtypep(findBasic(stmtp->flp, VBasicDTypeKwd::LOGIC));
-            if (runCondp) {
-                AstNodeExpr* const andp = new AstAnd{stmtp->flp, runCondp, clearp};
-                andp->dtypep(clearp->dtypep());
-                runCondp = andp;
-            } else {
-                runCondp = clearp;
-            }
-            continue;
-        }
+        const Stmt& stmt = *stmts[index];
         // Statements the call's materialized locals produced run before this statement
         AstNodeStmt* pendingp = nullptr;
-        AstNodeStmt* const stmtNodep = lowerNoted(*stmtp, pendingp);
-        AstNodeStmt* nodep = stmtNodep;
-        if (pendingp) {
-            nodep = stmtNodep ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, stmtNodep)
-                              : pendingp;
-        }
-        if (!nodep) continue;
-        // A failing assert latches a flag: the statements after it run only when it did not
-        // fail, and its condition must not be read again after they change what it reads
-        AstVar* assertFlagp = nullptr;
-        if (stmtp->kind == Stmt::ASSERT && stmtp->severity == Stmt::SEV_FAILURE && !m_seqWait) {
-            if (AstIf* const assertp = VN_CAST(stmtNodep, If)) {
-                assertFlagp = newLoopFlag(stmtp->flp, "assert");
-                assertp->addThensp(setLoopFlag(stmtp->flp, assertFlagp, nullptr));
-                nodep = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-                    clearLoopFlag(stmtp->flp, assertFlagp), nodep);
-            }
-        }
-        // Statements after a conditional exit/next only run when it was not taken
-        if (runCondp) nodep = new AstIf{stmtp->flp, runCondp->cloneTree(false), nodep, nullptr};
-        if (AstNodeExpr* const guardp = loopGuard(stmtp->flp)) {
-            nodep = new AstIf{stmtp->flp, guardp, nodep, nullptr};
-        }
-        headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, nodep) : nodep;
+        AstNodeStmt* const stmtp = lowerNoted(stmt, pendingp);
+        AstNodeStmt* const nodep = AstNode::addNextNull(pendingp, stmtp);
+        headp = AstNode::addNextNull(headp, nodep);
+        // What no path gets to may be illegal, and calls that end a recursion are not lowered
+        if (alwaysJumps(nodep)) break;
         // A wait suspends the process at once: the rest of this list never runs
-        if (stmtp->kind == Stmt::WAIT && !m_seqWait) break;
-        if (stmtp->kind == Stmt::RETURN) break;
-        // Severity failure ends the run at the statement (10.3 only has an implementation
-        // continue after NOTE, WARNING or ERROR, IEEE 1076-2008 10.3, 10.4):
-        // nothing after an unconditional report runs, and the statements after a
-        // failing assert run only when it did not fail
-        if (stmtp->severity != Stmt::SEV_FAILURE) continue;
-        if (stmtp->kind == Stmt::REPORT) break;
-        if (!assertFlagp) continue;
-        AstNodeExpr* const passedp
-            = new AstNot{stmtp->flp, new AstVarRef{stmtp->flp, assertFlagp, VAccess::READ}};
-        passedp->dtypep(findBasic(stmtp->flp, VBasicDTypeKwd::LOGIC));
-        if (runCondp) {
-            AstNodeExpr* const andp = new AstAnd{stmtp->flp, runCondp, passedp};
-            andp->dtypep(passedp->dtypep());
-            runCondp = andp;
-        } else {
-            runCondp = passedp;
-        }
+        if (stmt.kind == Stmt::WAIT && !m_seqWait) break;
+        if (stmt.kind == Stmt::RETURN) break;
     }
-    if (runCondp) runCondp->deleteTree();
+    if (endp) headp = closeBlock(endp, headp);
     m_materializeLocals = savedMaterialize;
     if (AstNodeStmt* const leftp = takePendingStmts()) {
         headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(leftp, headp) : leftp;
@@ -2105,6 +2054,96 @@ Lowering::LoopFrame* Lowering::findLoop(const std::string& label) {
     return nullptr;
 }
 
+//! End this run of the process, null if what is lowered is no part of one
+AstNodeStmt* Lowering::endRun(FileLine* flp) const {
+    return m_runEndp ? new AstJumpGo{flp, m_runEndp} : nullptr;
+}
+
+//! Whether the statements after these never run
+bool Lowering::alwaysJumps(const AstNode* stmtsp) {
+    if (!stmtsp) return false;
+    while (stmtsp->nextp()) stmtsp = stmtsp->nextp();
+    if (VN_IS(stmtsp, JumpGo)) return true;
+    if (const AstIf* const ifp = VN_CAST(stmtsp, If)) {
+        return alwaysJumps(ifp->thensp()) && alwaysJumps(ifp->elsesp());
+    }
+    const AstCase* const casep = VN_CAST(stmtsp, Case);
+    if (!casep || !casep->itemsp()) return false;
+    for (const AstCaseItem* itemp = casep->itemsp(); itemp;
+         itemp = VN_AS(itemp->nextp(), CaseItem)) {
+        if (!alwaysJumps(itemp->stmtsp())) return false;
+    }
+    return true;
+}
+
+//! Avoid the jumps to the end of a block where it is possible without a copy of a statement, as
+//! Verilator optimizes nested branches better: V3Split and V3Reorder skip a process with a jump.
+//! If one branch of a statement always jumps, what follows moves into the only one that does not.
+//! `stmtsp` are the last statements of the block, and the last `depth` branches around them came
+//! from this. A search loop of many iterations would nest as many branches, so that ends.
+void Lowering::nestBranches(const AstJumpBlock* blockp, AstNode* stmtsp, int depth) {
+    constexpr int MAX_DEPTH = 16;
+    for (AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
+        AstIf* const ifp = VN_CAST(nodep, If);
+        AstCase* const casep = VN_CAST(nodep, Case);
+        if (AstNode* const restp = nodep->nextp()) {
+            if (depth >= MAX_DEPTH || (!ifp && !casep)) continue;
+            AstCaseItem* itemp = nullptr;  // The only alternative that does not always jump
+            bool thens = false;  // It is the first branch
+            int falls = 0;
+            if (ifp) {
+                thens = !alwaysJumps(ifp->thensp());
+                falls = thens + !alwaysJumps(ifp->elsesp());
+            } else {
+                for (AstCaseItem* eachp = casep->itemsp(); eachp;
+                     eachp = VN_AS(eachp->nextp(), CaseItem)) {
+                    if (alwaysJumps(eachp->stmtsp())) continue;
+                    itemp = eachp;
+                    ++falls;
+                }
+            }
+            if (falls != 1) continue;
+            AstNodeStmt* const movedp = VN_AS(restp->unlinkFrBackWithNext(), NodeStmt);
+            if (itemp) {
+                itemp->addStmtsp(movedp);
+            } else if (thens) {
+                ifp->addThensp(movedp);
+            } else {
+                ifp->addElsesp(movedp);
+            }
+            ++depth;
+        }
+        // The last statement
+        if (ifp) {
+            nestBranches(blockp, ifp->thensp(), depth);
+            nestBranches(blockp, ifp->elsesp(), depth);
+        } else if (casep) {
+            for (AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                nestBranches(blockp, itemp->stmtsp(), depth);
+            }
+        } else if (AstJumpBlock* const innerp = VN_CAST(nodep, JumpBlock)) {
+            nestBranches(blockp, innerp->stmtsp(), depth);
+        } else if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
+            if (gop->blockp() == blockp) VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+        }
+        return;
+    }
+}
+
+//! Put statements in the block at whose end their jumps arrive, or drop it if none is left
+AstNodeStmt* Lowering::closeBlock(AstJumpBlock* blockp, AstNodeStmt* stmtsp) {
+    blockp->addStmtsp(stmtsp);
+    nestBranches(blockp, blockp->stmtsp(), 0);
+    if (blockp->exists([&](const AstJumpGo* gop) { return gop->blockp() == blockp; })) {
+        return blockp;
+    }
+    AstNodeStmt* const restp = blockp->stmtsp();
+    if (restp) restp->unlinkFrBackWithNext();
+    blockp->deleteTree();
+    return restp;
+}
+
 AstVar* Lowering::newLoopFlag(FileLine* flp, const char* what) {
     const std::string name = std::string{"__Vloop_"} + std::to_string(++m_loopSeq) + "__" + what;
     AstVar* const varp
@@ -2113,20 +2152,9 @@ AstVar* Lowering::newLoopFlag(FileLine* flp, const char* what) {
     return varp;
 }
 
-//! `if (cond) flag = 1`, or `flag = 1` when there is no condition
-AstNodeStmt* Lowering::setLoopFlag(FileLine* flp, AstVar* flagp, AstNodeExpr* condp) {
-    AstNodeExpr* const lhsp = new AstVarRef{flp, flagp, VAccess::WRITE};
-    AstNodeExpr* const rhsp = bitConst(flp, '1');
-    AstAssign* const assignp = new AstAssign{flp, lhsp, rhsp};
-    if (!condp) return assignp;
-    return new AstIf{flp, condp, assignp, nullptr};
-}
-
-//! Clear a loop flag before it is tested again
-AstNodeStmt* Lowering::clearLoopFlag(FileLine* flp, AstVar* flagp) {
-    AstNodeExpr* const lhsp = new AstVarRef{flp, flagp, VAccess::WRITE};
-    AstNodeExpr* const rhsp = bitConst(flp, '0');
-    return new AstAssign{flp, lhsp, rhsp};
+AstNodeStmt* Lowering::setLoopFlag(FileLine* flp, AstVar* flagp, bool value) {
+    return new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE},
+                         bitConst(flp, value ? '1' : '0')};
 }
 
 //! Collect the names an expression mentions
@@ -2146,25 +2174,6 @@ void Lowering::collectExprNames(const Expr& expr, std::set<std::string>& names) 
             if (choicep) collectExprNames(*choicep, names);
         }
     }
-}
-
-//! Whether a statement list (recursively) contains an exit or next
-bool Lowering::usesExitNext(const std::vector<StmtP>& stmts) {
-    for (const StmtP& stmtp : stmts) {
-        if (!stmtp) continue;
-        if (stmtp->kind == Stmt::EXIT || stmtp->kind == Stmt::NEXT
-            || stmtp->kind == Stmt::RETURN) {
-            return true;
-        }
-        for (const auto& branch : stmtp->branches) {
-            if (usesExitNext(branch.second)) return true;
-        }
-        for (const auto& item : stmtp->caseItems) {
-            if (usesExitNext(item.second)) return true;
-        }
-        if (usesExitNext(stmtp->body)) return true;
-    }
-    return false;
 }
 
 //! Whether a statement list (recursively) contains a bare `wait;`
@@ -2201,26 +2210,6 @@ bool Lowering::usesSeverityFailure(const std::vector<StmtP>& stmts) {
         if (usesSeverityFailure(stmtp->body)) return true;
     }
     return false;
-}
-
-//! Condition under which the rest of the enclosing loops may still run
-AstNodeExpr* Lowering::loopGuard(FileLine* flp) const {
-    AstNodeExpr* guardp = nullptr;
-    for (const LoopFrame& frame : m_loops) {
-        if (!frame.guard) continue;
-        for (AstVar* const flagp : {frame.exitp, frame.nextp}) {
-            AstNodeExpr* const notp = new AstNot{flp, new AstVarRef{flp, flagp, VAccess::READ}};
-            notp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-            if (!guardp) {
-                guardp = notp;
-                continue;
-            }
-            AstNodeExpr* const andp = new AstAnd{flp, guardp, notp};
-            andp->dtypep(notp->dtypep());
-            guardp = andp;
-        }
-    }
-    return guardp;
 }
 
 //! Lower a process that suspends on a wait statement instead of a sensitivity list
@@ -2298,6 +2287,7 @@ void Lowering::lowerWaitActivation(const WaitProcessLowering& ctx) {
     activation.waits = true;
     VL_RESTORER(m_eventTestsp);
     m_eventTestsp = &activation.tests;
+    VL_RESTORER(m_runEndp);
     const bool resumes = ctx.waitp && !ctx.waitp->waitForever;
     if (resumes) {
         UASSERT(ctx.waitp->value, "A wait on a signal list is lowered as a sequential wait");
@@ -2328,10 +2318,12 @@ void Lowering::lowerWaitActivation(const WaitProcessLowering& ctx) {
         return;
     }
     condp = addResumption(condp, activation);
+    m_runEndp = new AstJumpBlock{flp, nullptr};
     AstNodeStmt* bodyp = lowerStmtRange(stmts, ctx.waitIndex + 1, ctx.stopIndex);
     if (!ctx.singleShot) {
         bodyp = AstNode::addNextNull(bodyp, lowerStmtRange(stmts, 0, ctx.waitIndex));
     }
+    bodyp = closeBlock(m_runEndp, bodyp);
     AstVar* flagp = m_suspendFlagp;  // Set when the process never resumes again
     if (ctx.singleShot && bodyp) {
         flagp = newFlag(flp, "__Vloop_" + std::to_string(++m_loopSeq) + "__once");
@@ -2465,9 +2457,12 @@ void Lowering::lowerSequentialWaitProcess(const Process& process) {
     m_eventTestsp = &tests;
     m_waits.clear();
     m_seqWait = true;
+    VL_RESTORER(m_runEndp);
+    m_runEndp = new AstJumpBlock{flp, nullptr};  // The process never runs again after it
     AstNodeStmt* const bodyp = lowerStmtList(process.body);
     m_seqWait = false;
     if (!bodyp) {
+        m_runEndp->deleteTree();
         for (const EventTest& test : tests) test.deleteTree();
         return;
     }
@@ -2497,36 +2492,22 @@ void Lowering::lowerSequentialWaitProcess(const Process& process) {
             loopp->addStmtsp(new AstWait{flp, bitConst(flp, '0'), nullptr});
         }
     }
-    if (!emitEventFlags(flp, tests, m_waits, loopp) || !ok) {
-        loopp->deleteTree();
+    AstNodeStmt* const allp = closeBlock(m_runEndp, loopp);
+    if (!emitEventFlags(flp, tests, m_waits, allp) || !ok) {
+        allp->deleteTree();
         return;
     }
-    AstNodeStmt* const driversp = lowerDrivers(loopp);
+    AstNodeStmt* const driversp = lowerDrivers(allp);
     m_modp->addStmtsp(
-        new AstInitial{flp, AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(driversp, loopp)});
+        new AstInitial{flp, AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(driversp, allp)});
 }
 
 //! For each variable read, the waits that can be the last one run before a read of it.
-//! `exit` and `next` set a flag that guards every statement they cut, so a skipped guard
-//! carries the waits that were last where a flag was set
 class EventReach final {
     using Waits = std::set<const AstNode*>;
     const Waits& m_controls;  // Timing control of each wait
     Waits* m_exitsp = nullptr;  // Where the enclosing loop's exits collect their waits
-    Waits m_jumps;  // Waits last where an `exit` or `next` flag was set
-
-    static bool isLoopFlag(const AstNode* nodep) {
-        const AstVarRef* const refp = VN_CAST(nodep, VarRef);
-        return refp && refp->varp()->name().compare(0, 8, "__Vloop_") == 0;
-    }
-    //! Whether a condition is only `not flag` terms
-    static bool isFlagGuard(const AstNode* condp) {
-        if (const AstAnd* const andp = VN_CAST(condp, And)) {
-            return isFlagGuard(andp->lhsp()) && isFlagGuard(andp->rhsp());
-        }
-        const AstNot* const notp = VN_CAST(condp, Not);
-        return notp && isLoopFlag(notp->lhsp());
-    }
+    std::map<const AstNode*, Waits> m_jumps;  // For each jump block, those last before a jump
 
     void reads(const AstNode* nodep, const Waits& last) {
         if (!nodep) return;
@@ -2550,11 +2531,6 @@ public:
         if (m_controls.count(nodep)) return {nodep};
         if (VN_IS(nodep, Wait)) return {};  // `wait;` never resumes
         if (const AstIf* const ifp = VN_CAST(nodep, If)) {
-            if (!ifp->elsesp() && isFlagGuard(ifp->condp())) {
-                Waits out = list(ifp->thensp(), last);
-                out.insert(m_jumps.begin(), m_jumps.end());
-                return out;
-            }
             reads(ifp->condp(), last);
             Waits out = list(ifp->thensp(), last);
             const Waits other = list(ifp->elsesp(), last);
@@ -2577,10 +2553,10 @@ public:
             m_exitsp = &exits;
             Waits entry = last;
             while (true) {
-                const size_t size = entry.size() + m_jumps.size();
+                const size_t size = entry.size();
                 const Waits end = list(loopp->stmtsp(), entry);
                 entry.insert(end.begin(), end.end());
-                if (entry.size() + m_jumps.size() == size) return exits;
+                if (entry.size() == size) return exits;
             }
         }
         if (const AstLoopTest* const testp = VN_CAST(nodep, LoopTest)) {
@@ -2588,12 +2564,17 @@ public:
             m_exitsp->insert(last.begin(), last.end());
             return last;
         }
-        // Any other statement holds no wait
-        const AstAssign* const assignp = VN_CAST(nodep, Assign);
-        const AstConst* const constp = assignp ? VN_CAST(assignp->rhsp(), Const) : nullptr;
-        if (constp && !constp->num().isEqZero() && isLoopFlag(assignp->lhsp())) {
-            m_jumps.insert(last.begin(), last.end());
+        if (const AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
+            Waits out = list(blockp->stmtsp(), last);
+            const Waits& jumps = m_jumps[blockp];
+            out.insert(jumps.begin(), jumps.end());
+            return out;
         }
+        if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
+            m_jumps[gop->blockp()].insert(last.begin(), last.end());
+            return {};
+        }
+        // Any other statement holds no wait
         reads(nodep, last);
         return last;
     }
@@ -2813,10 +2794,13 @@ void Lowering::lowerTimedWaitProcess(const WaitProcessLowering& ctx) {
     m_eventTestsp = &tests;
     // A timed wait suspends the process until the delay expires and the process then
     // runs again from the top, so its whole body repeats
+    VL_RESTORER(m_runEndp);
+    m_runEndp = new AstJumpBlock{flp, nullptr};  // The process never runs again after it
     AstNodeStmt* bodyp = lowerStmtRange(process.body, 0, ctx.waitIndex);
     AstNodeStmt* const delayp = lowerDelay(*ctx.waitp->delay, flp, true);
     if (!delayp) {
         if (bodyp) bodyp->deleteTree();
+        m_runEndp->deleteTree();
         for (const EventTest& test : tests) test.deleteTree();
         return;
     }
@@ -2834,13 +2818,14 @@ void Lowering::lowerTimedWaitProcess(const WaitProcessLowering& ctx) {
     }
     loopp->addStmtsp(new AstLoopTest{flp, loopp, runp});
     if (bodyp) loopp->addStmtsp(bodyp);
+    AstNodeStmt* const allp = closeBlock(m_runEndp, loopp);
     if (!tests.empty()) {
         unsupportedError(flp, "'event after 'wait for'");
-        loopp->deleteTree();
+        allp->deleteTree();
         for (const EventTest& test : tests) test.deleteTree();
         return;
     }
-    m_modp->addStmtsp(new AstInitial{flp, loopp});
+    m_modp->addStmtsp(new AstInitial{flp, allp});
 }
 
 //! Sensitivity of a wait to the signals of its condition, null if it has none
@@ -3211,15 +3196,9 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
 //! distance from a bound that is only known at run time
 AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
     FileLine* const flp = stmt.flp;
-    LoopFrame frame;
-    frame.label = stmt.loopLabel;
-    frame.exitp = newLoopFlag(flp, "exit");
-    frame.nextp = newLoopFlag(flp, "next");
-    frame.guard = usesExitNext(stmt.body);
-    m_loops.push_back(frame);
-    AstNodeStmt* headp = clearLoopFlag(flp, frame.exitp);
-    AstNodeStmt* const initp = clearLoopFlag(flp, frame.nextp);
-    headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, initp);
+    AstJumpBlock* const exitp = new AstJumpBlock{flp, nullptr};
+    m_loops.push_back(LoopFrame{exitp, nullptr, stmt.loopLabel});
+    AstNodeStmt* headp = nullptr;
 
     // An inline binding of the loop variable's name, e.g. a procedure formal, must not
     // shadow the iteration constant
@@ -3242,11 +3221,6 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
     } else {
         m_constTypes.erase(stmt.loopVar);
     }
-    AstNodeExpr* const exitNotp = [&]() -> AstNodeExpr* {
-        AstNodeExpr* const notp = new AstNot{flp, new AstVarRef{flp, frame.exitp, VAccess::READ}};
-        notp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-        return notp;
-    }();
     for (int64_t position = 0; position < range.rangeLength(); ++position) {
         m_actualTypes.clear();
         const VBound value = range.indexAt(position);
@@ -3257,19 +3231,14 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
         } else {
             m_consts[stmt.loopVar] = value.offset();
         }
-        // An exit ends every later iteration; a next only resets per iteration
-        if (frame.guard) {
-            AstNodeStmt* const clearNextp = clearLoopFlag(flp, frame.nextp);
-            headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, clearNextp);
-        }
-        AstNodeStmt* bodyp = lowerStmtList(stmt.body);
-        if (bodyp) {
-            if (frame.guard) bodyp = new AstIf{flp, exitNotp->cloneTree(false), bodyp, nullptr};
-            noteWrites(bodyp);
-            headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, bodyp);
-        }
+        AstJumpBlock* const nextp = new AstJumpBlock{flp, nullptr};
+        m_loops.back().nextp = nextp;
+        AstNodeStmt* const bodyp = closeBlock(nextp, lowerStmtList(stmt.body));
+        noteWrites(bodyp);
+        headp = AstNode::addNextNull(headp, bodyp);
+        // No later iteration runs
+        if (alwaysJumps(bodyp)) break;
     }
-    exitNotp->deleteTree();
     if (range.originp()) {
         activeEnv()[stmt.loopVar].exprp->deleteTree();
         activeEnv().erase(stmt.loopVar);
@@ -3288,7 +3257,7 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
     }
     if (boundSavep) activeEnv()[stmt.loopVar] = *boundSavep;
     m_loops.pop_back();
-    return headp;
+    return closeBlock(exitp, headp);
 }
 
 AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* initp,
@@ -3327,14 +3296,8 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
         capturep = new AstAssign{flp, new AstVarRef{flp, boundVarp, VAccess::WRITE}, boundp};
         boundp = new AstVarRef{flp, boundVarp, VAccess::READ};
     }
-    // `exit` and `next` latch the same per-loop flags the unrolled path uses: the exit
-    // flag joins the loop test, so the loop stops after the iteration that set it, and
-    // the statements after an exit or next are guarded by their flag
-    LoopFrame frame;
-    frame.label = stmt.loopLabel;
-    frame.exitp = newLoopFlag(flp, "exit");
-    frame.nextp = newLoopFlag(flp, "next");
-    frame.guard = usesExitNext(stmt.body);
+    LoopFrame frame{new AstJumpBlock{flp, nullptr}, new AstJumpBlock{flp, nullptr},
+                    stmt.loopLabel};
     m_loops.push_back(frame);
     AstLoop* const loopp = new AstLoop{flp};
     AstNodeExpr* const rangep
@@ -3343,17 +3306,10 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
              : static_cast<AstNodeExpr*>(
                    new AstGte{flp, new AstVarRef{flp, varp, VAccess::READ}, boundp});
     rangep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    AstNodeExpr* const exitNotp = new AstNot{flp, new AstVarRef{flp, frame.exitp, VAccess::READ}};
-    exitNotp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    AstNodeExpr* const testp = new AstAnd{flp, rangep, exitNotp};
-    testp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    AstLoopTest* const loopTestp = new AstLoopTest{flp, loopp, testp};
+    AstLoopTest* const loopTestp = new AstLoopTest{flp, loopp, rangep};
     if (!testLast) loopp->addStmtsp(loopTestp);
-    // The next flag only skips the rest of one iteration
-    if (frame.guard) loopp->addStmtsp(clearLoopFlag(flp, frame.nextp));
-    AstNodeStmt* const bodyp = lowerStmtList(stmt.body);
+    loopp->addStmtsp(closeBlock(frame.nextp, lowerStmtList(stmt.body)));
     m_loops.pop_back();
-    if (bodyp) loopp->addStmtsp(bodyp);
     AstNodeExpr* const stepp
         = up ? static_cast<AstNodeExpr*>(
                    new AstAdd{flp, new AstVarRef{flp, varp, VAccess::READ}, new AstConst{flp, 1}})
@@ -3365,9 +3321,8 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     restoreScope(savedScope);
     if (hidden.exprp) activeEnv()[stmt.loopVar] = hidden;
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-        clearLoopFlag(flp, frame.exitp),
-        AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-            new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initp}, loopp));
+        new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initp},
+        closeBlock(frame.exitp, loopp));
     if (capturep) resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(capturep, resultp);
     return resultp;
 }
@@ -3863,6 +3818,9 @@ AstNodeStmt* Lowering::reportBody(FileLine* flp, Stmt::Severity severity,
             = takePendingFor(reportDisplay(flp, severityDisplayType(level), messagep, fallback));
         if (level == Stmt::SEV_FAILURE) {
             bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, new AstStop{flp, true});
+            // It ends the run at the statement (10.3 only has an implementation continue after
+            // NOTE, WARNING or ERROR)
+            bodyp = AstNode::addNextNull(bodyp, endRun(flp));
         }
         return bodyp;
     };
@@ -4026,31 +3984,15 @@ AstNodeStmt* Lowering::lowerWhile(const Stmt& stmt) {
         condPendingp = takePendingStmts();
         testp = condp;
     }
-    // `exit` and `next` latch the same per-loop flags as a for loop
-    LoopFrame frame;
-    frame.label = stmt.loopLabel;
-    frame.exitp = newLoopFlag(flp, "exit");
-    frame.nextp = newLoopFlag(flp, "next");
-    frame.guard = usesExitNext(stmt.body);
+    const LoopFrame frame{new AstJumpBlock{flp, nullptr}, new AstJumpBlock{flp, nullptr},
+                          stmt.loopLabel};
     m_loops.push_back(frame);
-    AstNodeExpr* const exitNotp = new AstNot{flp, new AstVarRef{flp, frame.exitp, VAccess::READ}};
-    exitNotp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    if (testp) {
-        AstNodeExpr* const andp = new AstAnd{flp, testp, exitNotp};
-        andp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-        testp = andp;
-    } else {
-        testp = exitNotp;
-    }
     AstLoop* const loopp = new AstLoop{flp};
     if (condPendingp) loopp->addStmtsp(condPendingp);
-    loopp->addStmtsp(new AstLoopTest{flp, loopp, testp});
-    // The next flag only skips the rest of one iteration
-    if (frame.guard) loopp->addStmtsp(clearLoopFlag(flp, frame.nextp));
-    AstNodeStmt* const bodyp = lowerStmtList(stmt.body);
+    if (testp) loopp->addStmtsp(new AstLoopTest{flp, loopp, testp});
+    loopp->addStmtsp(closeBlock(frame.nextp, lowerStmtList(stmt.body)));
     m_loops.pop_back();
-    if (bodyp) loopp->addStmtsp(bodyp);
-    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(clearLoopFlag(flp, frame.exitp), loopp);
+    return closeBlock(frame.exitp, loopp);
 }
 
 //######################################################################
