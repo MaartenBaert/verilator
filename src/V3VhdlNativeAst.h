@@ -189,6 +189,49 @@ public:
 //######################################################################
 // Frontend syntax tree
 
+//! Where a node stands in the source: the number of its design unit, and of the last token before
+//! it was made. Every node takes the place where the parser is, and copies keep it. A node that the
+//! lowering makes has none, unless it is given one.
+class SourcePlace final {
+    static SourcePlace s_now;  // Where the parser is
+    static uint32_t s_units;  // Units so far
+    uint32_t m_unit;  // Zero for no place
+    uint32_t m_at;
+
+    constexpr SourcePlace(uint32_t unit, uint32_t at)
+        : m_unit{unit}
+        , m_at{at} {}
+
+public:
+    SourcePlace()
+        : SourcePlace{s_now} {}
+    SourcePlace(const SourcePlace&) = default;
+    SourcePlace& operator=(const SourcePlace&) = default;
+    static void nextToken() { ++s_now.m_at; }
+    static void nextUnit() { s_now = SourcePlace{++s_units, 0}; }
+    static void endFile() { s_now = SourcePlace{0, 0}; }
+
+    bool known() const { return m_unit != 0; }
+    bool sameUnit(const SourcePlace& other) const { return m_unit == other.m_unit; }
+    // Other units are complete before they are used
+    bool isAfter(const SourcePlace& other) const {
+        return !sameUnit(other) || m_at > other.m_at;
+    }
+    bool isBefore(const SourcePlace& other) const {
+        return sameUnit(other) && m_at < other.m_at;
+    }
+};
+
+//! The places of a declaration. It hides an outer one of the same name from its beginning on, but
+//! is visible only from its end on (IEEE 1076-2008 12.3).
+struct DeclPlace final {
+    SourcePlace begin;
+    SourcePlace end;
+    void close() { end = SourcePlace{}; }
+    bool hidesAt(const SourcePlace& use) const { return !use.isBefore(begin); }
+    bool visibleAt(const SourcePlace& use) const { return use.isAfter(end); }
+};
+
 //! Port mode as written in a port clause
 enum class PortMode : uint8_t { IN, OUT, INOUT };
 
@@ -246,6 +289,11 @@ struct Expr final {
     std::vector<const Expr*> borrowedArgs;
     std::shared_ptr<const TypeSpec> typeSpec;  // EXTERNAL: the subtype; shared by copies
     bool predefined = false;  // UNARY/BINARY: the predefined operator, not a user's
+    bool implied = false;  // UNARY/BINARY: the parser made it for a choice; always the predefined one
+    // The names before the type mark of a QUAL, before an operator called as a function, and those
+    // of the whole mark in a SLICE `v(mark range 3 downto 0)`
+    std::vector<std::string> prefix;
+    SourcePlace place;
     //! Names this expression in tables. Its address does not, as an expression that is made
     //! later can have the same one.
     uint64_t serial = nextSerial();
@@ -289,6 +337,9 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->predefined = expr.predefined;
     out->source = expr.source;
     out->shared = expr.shared;
+    out->implied = expr.implied;
+    out->prefix = expr.prefix;
+    out->place = expr.place;
     out->a = expr.a ? cloneExpr(*expr.a) : ExprP{};
     out->b = expr.b ? cloneExpr(*expr.b) : ExprP{};
     out->c = expr.c ? cloneExpr(*expr.c) : ExprP{};
@@ -379,12 +430,19 @@ struct Stmt final {
 
     explicit Stmt(Kind kind_)
         : kind{kind_} {}
+    std::string label;  // Folded, empty when unlabeled
+    ExprP severityName;  // REPORT/ASSERT: the level that is written by name
+    DeclPlace place;  // FOR: that of the parameter
 };
 
 struct TypeSpec final {
     std::string mark;  // Folded type mark
     std::string pkg;  // Package qualifier of a `work.pkg.mark` reference, if any
     std::string resolution;  // Folded name of a resolution function written before the mark
+    // The names before those of the mark and of the function; `pkg` leaves out a library
+    std::vector<std::string> prefix, resolutionPrefix;
+    std::vector<std::string> rangeMark;  // The mark in `mark range left to right`
+    SourcePlace place;
     std::string objectName;  // A `name'subtype` indication: the mark above is an object
     bool elementMark = false;  // The indication is `name'element`: an array's element type
     // The whole prefix of a `'subtype`/`'element` when it is more than the object's name
@@ -423,6 +481,7 @@ struct PortDecl final {
     TypeSpec viewMark;  // The view's name, see isView
     bool viewConverse = false;  // The view is written `V'converse`
     bool viewArray = false;  // `view (V) of array_type`: an array of views
+    DeclPlace place;
 };
 
 struct Decl final {
@@ -433,9 +492,12 @@ struct Decl final {
     TypeSpec type;  // Subtype indication of the declared objects
     ExprP init;  // Initial value, if any
     std::string fileMode;  // FILE: the open mode
+    DeclPlace place;
     explicit Decl(Kind kind_)
         : kind{kind_} {}
 };
+
+struct SubprogramDecl;
 
 //! One entity generic: a constant with an optional default value
 struct GenericDecl final {
@@ -446,6 +508,9 @@ struct GenericDecl final {
     std::vector<std::pair<std::string, std::string>> names;
     TypeSpec type;  // Subtype indication
     ExprP init;  // Default value, if any
+    std::shared_ptr<const SubprogramDecl> spec;  // The specification of a generic subprogram
+    std::vector<std::string> defaultName;  // Its default: the name, or `<>`
+    DeclPlace place;
 };
 
 //! `alias name [: subtype_mark] is designator [ signature ];` renames an existing
@@ -459,6 +524,7 @@ struct AliasDecl final {
     TypeSpec signatureReturn;  // Its result type, without a mark for a procedure
     TypeSpec mark;  // Optional subtype indication, which fixes the alias's index bounds
     ExprP designator;  // The aliased object, slice or subprogram
+    DeclPlace place;
 };
 
 //! A type, subtype or alias declaration
@@ -493,6 +559,7 @@ struct TypeDecl final {
         ExprP value;  // Scale: a physical literal in an earlier unit; null for the base unit
     };
     std::vector<Unit> units;  // PHYSICAL, in declaration order; the first sets the step unit
+    DeclPlace place;
 
     explicit TypeDecl(Kind kind_)
         : kind{kind_} {}
@@ -507,6 +574,7 @@ struct FormalDecl final {
     PortMode mode = PortMode::IN;  // Parameter mode
     TypeSpec type;  // No range and no constraint mark: unconstrained
     ExprP init;  // Default actual
+    bool isFile = false;  // Of class `file`, which `cls` does not tell
 };
 
 //! One use clause: `use [lib.]pkg.all` or `use [lib.]pkg.decl`, which makes one
@@ -515,6 +583,8 @@ struct UseClause final {
     std::string lib;  // Not modelled beyond the record
     std::string pkg;  // Folded package name
     std::string decl;  // The one declaration named; empty for `.all`
+    FileLine* flp = nullptr;  // Source location
+    SourcePlace place;
 };
 
 //! A function or procedure declaration; `hasBody` is false for a package prototype, whose
@@ -547,6 +617,8 @@ struct SubprogramDecl final {
         VARIES  // It may give another value later, or have an effect
     };
     mutable Behaviour behaviour = UNKNOWN;
+    std::vector<Decl> files;  // As in LocalDecls
+    DeclPlace place;  // That of its specification
 
     explicit SubprogramDecl(Kind kind_)
         : kind{kind_} {}
@@ -561,6 +633,7 @@ struct Process final {
     // The concurrent statement it stands for, which is its body, and whose signals resume it
     const Concurrent* concurrentp = nullptr;
     std::vector<std::string> sensitivity;  // Folded names
+    std::vector<ExprP> sensitivityNames;  // The same as written
     // Element designators (`rec.field`, `v(i)`, `v(hi downto lo)`): each denotes a
     // subelement signal of the process's sensitivity list (IEEE 1076-2008 10.2)
     std::vector<ExprP> sensitivityElems;
@@ -586,6 +659,7 @@ struct PortAssoc final {
     // `f(port) => actual`: the conversion from the formal to the actual, empty when none
     std::string formalConversion;
     std::string formalConversionSpelling;
+    ExprP formalConversionName;  // The same as written
     bool conversionKeepsBits = false;  // A conversion between vector types of one element
 };
 
@@ -596,6 +670,7 @@ struct ComponentDecl final {
     std::string spelling;  // As written
     std::vector<GenericDecl> generics;  // Generic interface
     std::vector<PortDecl> ports;  // Port interface
+    DeclPlace place;
 };
 
 //! The declarative part of a block or a generate body
@@ -606,6 +681,7 @@ struct LocalDecls VL_NOT_FINAL {
     std::vector<SubprogramDecl> subprograms;  // Subprogram declarations
     std::vector<ComponentDecl> components;  // Component declarations
     std::vector<UseClause> uses;  // Use clauses
+    std::vector<Decl> files;  // File declarations that are not lowered, without their name
 };
 
 //! One branch of a conditional generate. A null condition marks the final else
@@ -631,6 +707,9 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     //! Severity of a concurrent assertion, which decides whether the run continues
     Stmt::Severity severity = Stmt::SEV_NOTE;
     ExprP severityExpr;  // ASSERT: see Stmt
+    ExprP severityName;  // ASSERT: see Stmt
+    std::string label;  // Folded, empty when unlabeled
+    DeclPlace place;  // GEN_FOR: that of the parameter
     FileLine* flp = nullptr;  // Source location
     ExprP target;  // ASSIGN/COND_ASSIGN/SEL_ASSIGN
     ExprP value;  // ASSIGN/SEL_ASSIGN
@@ -647,6 +726,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     // INSTANCE: the instantiated entity and its port associations
     std::string instanceLabel;
     std::string instanceName;  // Folded entity or component name
+    std::vector<std::string> instancePrefix;  // The names before it
     // INSTANCE: the selected architecture, empty when none or `-` names any
     std::string architectureName;
     // True for a direct `entity work.X`; false when the instantiation names a component
@@ -690,6 +770,8 @@ struct EntityUnit final {
     std::vector<ComponentDecl> components;  // Component declarations of the entity
     // The entity statement part: concurrent assertions and passive processes
     std::vector<std::unique_ptr<Concurrent>> stmts;
+    std::vector<Decl> files;  // As in LocalDecls
+    DeclPlace place;
 };
 
 struct Architecture final {
@@ -706,6 +788,8 @@ struct Architecture final {
     std::vector<std::unique_ptr<Concurrent>> stmts;  // Concurrent statements of the architecture
     std::vector<UseClause> uses;  // Use clauses of the context clause
     std::vector<std::string> contextNames;  // Context declarations named by the context clause
+    std::vector<Decl> files;  // As in LocalDecls
+    DeclPlace place;
 };
 
 //! A package declaration or body; its declarative part is elaborated once
@@ -725,6 +809,8 @@ struct PackageUnit final {
     std::vector<std::string> contextNames;  // Context declarations named by the context clause
     std::vector<SubprogramDecl> subprograms;  // Prototypes in a spec, bodies in a body
     std::vector<ComponentDecl> components;  // Component declarations of the package
+    std::vector<Decl> files;  // As in LocalDecls
+    DeclPlace place;
 };
 //! `package NAME is new BASE [generic map (...)];` instantiates a generic package
 struct PackageInstance final {
@@ -734,6 +820,8 @@ struct PackageInstance final {
     bool inLibrary = false;  // File came from a -v/--library file
     FileLine* flp = nullptr;  // Source location
     std::string baseName;  // Folded generic package being instantiated
+    std::vector<std::string> basePrefix;  // The names before it
+    DeclPlace place;  // In the unit that declares it, or in one of its own
     std::vector<PortAssoc> genericAssociations;  // Generic map associations
     std::vector<UseClause> uses;  // Use clauses of the context clause
     std::vector<std::string> contextNames;  // Context declarations named by the context clause
