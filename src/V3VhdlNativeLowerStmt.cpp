@@ -2032,9 +2032,9 @@ AstNodeStmt* Lowering::lowerStmtList(const std::vector<StmtP>& stmts) {
 //! The expressions that a statement evaluates itself
 std::vector<const Expr*> Lowering::expressionsOf(const Stmt& stmt) {
     std::vector<const Expr*> out{
-        stmt.target.get(), stmt.value.get(),   stmt.selector.get(),     stmt.delay.get(),
-        stmt.b.get(),      stmt.c.get(),       stmt.severityExpr.get(), stmt.message.get(),
-        stmt.delays.reject.get()};
+        stmt.target.get(),       stmt.value.get(),   stmt.selector.get(),
+        stmt.delay.get(),        stmt.b.get(),       stmt.c.get(),
+        stmt.severityExpr.get(), stmt.message.get(), stmt.delays.reject.get()};
     for (const Waveform& waveform : stmt.delays.waveforms) {
         out.push_back(waveform.after.get());
         for (const auto& element : waveform.more) {
@@ -2164,8 +2164,7 @@ void Lowering::CallCheck::finish() const {
 //! Add a call that may have an effect, once its statements are pending or it is evaluated
 void Lowering::noteCall(const Expr& call, const SubprogramRef& ref) {
     if (!m_callCheckp || !varies(ref)) return;
-    const bool prefixed
-        = call.a && (call.kind == Expr::INDEX || call.a->kind == Expr::SELECTED);
+    const bool prefixed = call.a && (call.kind == Expr::INDEX || call.a->kind == Expr::SELECTED);
     const uint64_t source = prefixed ? call.a->source : call.source;
     if (m_evaluating) {
         ++m_callCheckp->m_counts[source];
@@ -3932,7 +3931,9 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
     default: break;
     }
     // Any other part prints the text a textio write of it gives
-    if (appendWriteValue(expr, fmt, argsp, 0, false)) return true;
+    const VType message = openStringType(expr.flp);
+    const bool overloaded = !overloadedTypes(expr).empty();
+    if (appendWriteValue(expr, fmt, argsp, 0, false, overloaded ? &message : nullptr)) return true;
     if (!failp) failp = expr.flp;
     return false;
 }
@@ -3963,8 +3964,9 @@ AstDisplay* Lowering::reportDisplay(FileLine* flp, VDisplayType type, const Expr
     // falls back to the default text, and the statement still executes (IEEE 1076-2008 10.4)
     if (isReportConcat(*messagep)) {
         unsupportedError(failp ? failp : flp, "run-time text in a report message");
-    } else if (callsImpure(*messagep)) {  // What it does still happens
-        if (AstNodeExpr* const valuep = lowerExpr(*messagep, nullptr)) valuep->deleteTree();
+    } else {  // What it does still happens
+        const VType message = openStringType(flp);
+        lowerUnseen(*messagep, &message);
     }
     return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'};
 }
@@ -3982,7 +3984,7 @@ VDisplayType Lowering::severityDisplayType(Stmt::Severity severity) {
 }
 
 //! The predefined type `severity_level` (IEEE 1076-2008 16.3)
-VType Lowering::severityType(FileLine* flp) {
+VType Lowering::severityType(FileLine* flp) const {
     VType type;
     type.kind = VType::ENUM;
     type.width = 2;

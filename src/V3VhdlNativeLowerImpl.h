@@ -2042,7 +2042,7 @@ class Lowering final {
     //! The display type a report or an assert of this severity prints with
     static VDisplayType severityDisplayType(Stmt::Severity severity);
     //! The predefined type `severity_level`
-    VType severityType(FileLine* flp);
+    VType severityType(FileLine* flp) const;
     AstNodeStmt* reportBody(FileLine* flp, Stmt::Severity severity, const Expr* severityExprp,
                             const Expr* messagep, const char* fallback);
     AstNodeStmt* lowerReport(const Stmt& stmt);
@@ -2052,7 +2052,7 @@ class Lowering final {
     AstVar* textioObject(const Expr& expr, VType::Kind kind, FileLine* flp);
     bool isBooleanValue(const Expr& expr);
     bool appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
-                          bool left);
+                          bool left, const VType* contextp = nullptr);
     AstNodeExpr* timeText(FileLine* flp, AstNodeExpr* valuep, int64_t unit,
                           const std::string& unitName);
     AstNodeExpr* lowerTimeWrite(const Expr& call);

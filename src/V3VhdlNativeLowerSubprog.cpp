@@ -1324,6 +1324,10 @@ bool Lowering::formalType(const TypeSpec& spec, VType& out, const ScopeSave* sco
         out = openStringType(spec.flp);
         return true;
     }
+    if (mark == "severity_level") {
+        out = severityType(spec.flp);
+        return true;
+    }
     if (isTimeMark(mark)) {
         out = timeType(spec.flp, mark);
         return true;
@@ -3213,8 +3217,14 @@ bool Lowering::evalReport(const Stmt& stmt) {
         return false;
     }
     const CallCheck check{*this, parts};
+    const VType severity = severityType(stmt.flp);
+    const VType message = openStringType(stmt.flp);
+    const auto typeOfPart = [&](const Expr* partp) -> const VType* {
+        if (partp == stmt.severityExpr.get()) return &severity;
+        return stmt.kind == Stmt::CALL ? nullptr : &message;
+    };
     if (!std::all_of(parts.begin(), parts.end(),
-                     [&](const Expr* partp) { return lowerUnseen(*partp, nullptr); })) {
+                     [&](const Expr* partp) { return lowerUnseen(*partp, typeOfPart(partp)); })) {
         return false;
     }
     check.finish();

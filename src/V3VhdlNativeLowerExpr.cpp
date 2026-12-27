@@ -2614,12 +2614,12 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr, const VType& type) {
     };
     if (hasEffects(*expr.b) || canReport(pendingp)) {
         AstVarRef* const resultp = VN_AS(holdInTemp(flp, expr.text, lhsp), VarRef);
-        AstNodeStmt* const assignp = newVariableAssign(
-            flp, new AstVarRef{flp, resultp->varp(), VAccess::WRITE}, rhsp);
+        AstNodeStmt* const assignp
+            = newVariableAssign(flp, new AstVarRef{flp, resultp->varp(), VAccess::WRITE}, rhsp);
         AstNodeExpr* const testp = resultp->cloneTree(false);
-        addPendingStmt(new AstIf{
-            flp, conjunction ? testp : inverted(testp),
-            AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(pendingp, assignp), nullptr});
+        addPendingStmt(new AstIf{flp, conjunction ? testp : inverted(testp),
+                                 AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(pendingp, assignp),
+                                 nullptr});
         return negated ? inverted(resultp) : resultp;
     }
     m_pendingStmtp = AstNode::addNextNull(m_pendingStmtp, pendingp);

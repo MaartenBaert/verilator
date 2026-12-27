@@ -3319,6 +3319,7 @@ class CombProcesses final {
         }
         alwaysp->sentreep()->unlinkFrBack()->deleteTree();
     }
+
 public:
     // CONSTRUCTORS
     CombProcesses(AstNetlist* rootp, Design& design)

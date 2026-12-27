@@ -50,10 +50,10 @@ bool Lowering::isBooleanValue(const Expr& expr) {
 }
 
 bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
-                                bool left) {
+                                bool left, const VType* contextp) {
     FileLine* const flp = expr.flp;
     if ((expr.kind == Expr::PAREN || expr.kind == Expr::QUAL) && expr.a) {
-        return appendWriteValue(*expr.a, fmt, argsp, field, left);
+        return appendWriteValue(*expr.a, fmt, argsp, field, left, contextp);
     }
     // to_string of a boolean is its image, whose length only the value gives
     if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
@@ -84,7 +84,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
                     && (enumType.kind == VType::ENUM || enumType.typeName == "character");
     }
     AstNodeExpr* const valuep
-        = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, nullptr);
+        = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, contextp);
     if (!valuep) return false;
     if (isNullDType(valuep->dtypep())) {  // No characters, only the field
         valuep->deleteTree();
