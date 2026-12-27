@@ -2139,9 +2139,14 @@ void Lowering::CallCheck::add(AstNodeStmt*& stmtsp) {
             if (VString::startsWith(markp->name(), CALL_MARK)) marks.push_back(markp);
         });
     }
-    for (AstNode* const markp : marks) {
-        if (markp == stmtsp) stmtsp = VN_AS(markp->nextp(), NodeStmt);
-        markp->unlinkFrBack()->deleteTree();
+    for (AstNode* markp : marks) {
+        if (markp == stmtsp) {
+            AstNode* const restp = markp->nextp();
+            stmtsp = restp ? VN_AS(restp->unlinkFrBackWithNext(), NodeStmt) : nullptr;
+        } else {
+            markp->unlinkFrBack();
+        }
+        VL_DO_DANGLING(markp->deleteTree(), markp);
     }
 }
 
