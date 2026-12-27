@@ -55,6 +55,8 @@ namespace vhdlnative {
 
 int Speculation::s_depth = 0;
 int Speculation::s_failures = 0;
+int Speculation::s_serial = 0;
+int Speculation::s_innermost = 0;
 
 void unsupportedError(FileLine* flp, const std::string& what) {
     flp->v3warn(E_UNSUPPORTED, "Unsupported: VHDL " + what + ".");

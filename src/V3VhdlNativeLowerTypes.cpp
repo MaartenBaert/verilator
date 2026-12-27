@@ -45,41 +45,6 @@
 
 namespace vhdlnative {
 
-//! term is scope-independent. An index callee is not a value reference: the folders only
-//! compute the builtin conversions and real functions, so anything else there fails to
-//! fold instead of being guessed at.
-bool Lowering::closedOverFormals(const Expr& expr,
-                                 const std::map<std::string, ExprP>& args) const {
-    switch (expr.kind) {
-    case Expr::INT_LIT:
-    case Expr::PHYS_LIT:
-    case Expr::REAL_LIT:
-    case Expr::BITS_LIT:
-    case Expr::CHAR_LIT:
-    case Expr::STRING_LIT: return true;
-    case Expr::NAME:
-        return args.count(expr.text) || m_consts.count(expr.text) || isRealConst(expr.text);
-    case Expr::PAREN:
-    case Expr::UNARY: return expr.a && closedOverFormals(*expr.a, args);
-    case Expr::BINARY:
-        return expr.a && expr.b && closedOverFormals(*expr.a, args)
-               && closedOverFormals(*expr.b, args);
-    case Expr::INDEX:
-        for (const ExprP& argp : expr.args) {
-            if (!argp || !closedOverFormals(*argp, args)) return false;
-        }
-        return true;
-    case Expr::ATTR:
-        // An attribute of a type mark is closed over the formals; one of an object is
-        // not, because the folders take an object's bounds from the scope
-        if (!expr.a || expr.a->kind != Expr::NAME) return false;
-        if (args.count(expr.a->text)) return false;
-        if (typeOfName(*expr.a)) return false;
-        return m_types.count(expr.a->text) || isPredefinedIntegerMark(expr.a->text);
-    default: return false;
-    }
-}
-
 //! Whether an attribute names one index range of an array, which a bracketed index selects:
 //! A'LEFT(N), A'RIGHT(N), A'HIGH(N), A'LOW(N), A'RANGE(N), A'REVERSE_RANGE(N), A'LENGTH(N)
 //! and A'ASCENDING(N) of IEEE 1076-2008 16.2.3. The attributes that take a *value*, like
@@ -165,13 +130,8 @@ static bool constValue(const AstConst& constant, int64_t& value) {
     return true;
 }
 
-//! Integer value of a name: a bound pure-call formal, a constant, or a foldable call
+//! Integer value of a name: a constant, or a call whose value is known
 bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
-    if (!m_pureCalls.empty()) {
-        const std::map<std::string, ExprP>& args = m_pureCalls.back().args;
-        const auto argIt = args.find(expr.text);
-        if (argIt != args.end()) return evalInt(*argIt->second, value);
-    }
     const InlineEnv& bindings = activeEnv();
     const auto bindIt = bindings.find(expr.text);
     if (bindIt != bindings.end()) {
@@ -219,11 +179,10 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
         }
     }
     // A function without a formal may be named without parentheses
-    const Expr* returnp = nullptr;
-    if (pushPureCall(expr, VType::INT, returnp)) {
-        const bool folded = evalInt(*returnp, value);
-        popPureCall();
-        return folded;
+    if (AstConst* const constp = evalCall(expr, VType::INT)) {
+        const bool integer = constValue(*constp, value);
+        constp->deleteTree();
+        return integer;
     }
     return unitValue(expr, value);
 }
@@ -437,16 +396,15 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     return true;
 }
 
-//! Integer value of an indexed call, either an inlined pure function or a builtin
+//! Integer value of an indexed call, either of a pure function or a builtin
 bool Lowering::evalIntIndex(const Expr& expr, int64_t& value) const {
     // The callee may be qualified (`ieee.math_real.round(...)`), whose selected name
     // is the function itself
     if (!expr.a || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::SELECTED)) return false;
-    const Expr* returnp = nullptr;
-    if (pushPureCall(expr, VType::INT, returnp)) {
-        const bool folded = evalInt(*returnp, value);
-        popPureCall();
-        if (folded) return true;
+    if (AstConst* const constp = evalCall(expr, VType::INT)) {
+        const bool integer = constValue(*constp, value);
+        constp->deleteTree();
+        return integer;
     }
     const std::string& fn = expr.a->text;
     if (expr.args.size() != 1 || (fn != "natural" && fn != "positive" && fn != "integer")
@@ -509,7 +467,7 @@ AstNodeExpr* Lowering::makeIndex(FileLine* flp, const VBound& index) const {
 }
 
 //! A real in a key: a decimal one may stand for several values
-static std::string exactText(double value) {
+std::string exactText(double value) {
     uint64_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
     return "r" + std::to_string(bits);
@@ -720,7 +678,7 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
         if (i >= expr.choices.size()) continue;
         for (const ExprP& choicep : expr.choices[i]) addOperand(choicep.get());
     }
-    if (discrete && m_pureCalls.empty() && !m_values.count(key) && !namesObject(expr)) {
+    if (discrete && !m_values.count(key) && !namesObject(expr)) {
         // All that the lowering leaves behind is dropped, so this stays const
         Lowering& self = const_cast<Lowering&>(*this);
         const KnownScope scope{self};
@@ -1001,138 +959,88 @@ bool Lowering::takeOrigin(const Expr& actual, VType& type) {
     return true;
 }
 
-//! Bind `call`'s actuals to the formals of a pure function whose returned expression the
-//! folders can evaluate, so that expression becomes a closed term. Only a body that is a
-//! single return qualifies: anything else may compute effects the folders cannot model.
-//! `kind` is what the folder computes, which picks among overloads as a context does.
-//! A call is left unfolded when no single visible declaration fits, rather than guessing
-//! between overloads. On success the caller pops with popPureCall().
-bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& returnp) const {
-    returnp = nullptr;
-    // A call is written `name(...)`, except a function without a formal, which may also
-    // be written as the bare name
-    const std::string* namep = nullptr;
-    if (call.kind == Expr::NAME) {
-        namep = &call.text;
-    } else if (call.a && call.a->kind == Expr::NAME) {
-        namep = &call.a->text;
-    } else {
-        return false;
+//! The constant that an actual gives a formal of a scalar type, if the folders can tell
+AstConst* Lowering::evalActual(const Expr& actual, const VType& type) const {
+    FileLine* const flp = actual.flp;
+    int64_t value = 0;
+    double realValue = 0.0;
+    bool condition = false;
+    if (type.kind == VType::REAL) {
+        return evalReal(actual, realValue) ? makeRealConst(flp, realValue) : nullptr;
     }
-    std::vector<const SubprogramRef*> candidates;
-    for (const SubprogramRef* const refp : visibleSubprograms(*namep)) {
-        const SubprogramDecl* const subp = refp->declp;
-        if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody) continue;
-        std::size_t slots = 0;
-        for (const FormalDecl& formal : subp->formals) slots += formal.names.size();
-        if (slots != call.args.size()) continue;
-        bool positional = true;
-        for (std::size_t i = 0; i < call.args.size(); ++i) {
-            if (!call.args[i]) positional = false;
-            if (i < call.formalNames.size() && !call.formalNames[i].empty()) positional = false;
-        }
-        if (!positional) continue;
-        if (formalsAccept(call, *refp)) candidates.push_back(refp);
+    if (type.typeName == "boolean") {
+        return evalCond(actual, condition) ? VN_AS(bitConst(flp, condition ? '1' : '0'), Const)
+                                           : nullptr;
     }
-    const auto keepIf = [&](const std::function<bool(const SubprogramRef&)>& wanted) {
-        std::vector<const SubprogramRef*> kept;
-        std::copy_if(candidates.begin(), candidates.end(), std::back_inserter(kept),
-                     [&](const SubprogramRef* const refp) { return wanted(*refp); });
-        if (!kept.empty()) candidates = std::move(kept);
-    };
-    // The choice is the one resolveCall makes, with the kind the folder needs as context
-    if (candidates.size() > 1) {
-        keepIf([&](const SubprogramRef& ref) { return formalsExact(call, ref); });
+    if ((type.kind != VType::INT && type.kind != VType::ENUM) || !evalInt(actual, value)) {
+        return nullptr;
     }
-    if (candidates.size() > 1) {
-        keepIf([&](const SubprogramRef& ref) {
-            VType type;
-            return formalType(ref.declp->returnType, type, &declaredScope(ref))
-                   && (type.kind == kind || (kind == VType::INT && type.kind == VType::ENUM));
-        });
-    }
-    if (candidates.size() != 1) return false;
-    const SubprogramDecl* const candidatep = candidates.front()->declp;
-    checkReturns(*candidates.front());
-    // Only a body that is a single return folds, and not from within its own evaluation
-    if (candidatep->impure || candidatep->body.size() != 1 || !candidatep->body[0]
-        || candidatep->body[0]->kind != Stmt::RETURN || !candidatep->body[0]->value
-        || std::any_of(m_pureCalls.cbegin(), m_pureCalls.cend(),
-                       [=](const PureCall& frame) { return frame.subp == candidatep; })) {
-        return false;
-    }
-    PureCall frame;
-    std::size_t slot = 0;
-    for (const FormalDecl& formal : candidatep->formals) {
-        for (const auto& name : formal.names) {
-            // Value the actual here, in the caller's scope
-            const Expr& actual = *call.args[slot++];
-            auto valuep = std::make_unique<Expr>(Expr::INT_LIT);
-            valuep->flp = actual.flp;
-            int64_t intValue = 0;
-            double realValue = 0.0;
-            if (evalInt(actual, intValue)) {
-                valuep->intValue = intValue;
-            } else if (evalReal(actual, realValue)) {
-                valuep->kind = Expr::REAL_LIT;
-                valuep->realValue = realValue;
-            } else {
-                return false;
-            }
-            frame.args[name.first] = std::move(valuep);
-        }
-    }
-    frame.subp = candidatep;
-    // The body sees what its declaration sees and none of the caller's names. popPureCall
-    // makes the tables the caller's again, so the folders stay const.
-    Lowering& self = const_cast<Lowering&>(*this);
-    const ScopeSave calleeScope = declaredScope(*candidates.front());
-    frame.callerScope = self.saveScope();
-    frame.callerInlinep = m_inlinep;
-    self.restoreScope(calleeScope);
-    self.hideFormals(*candidatep);
-    self.importUses(candidatep->uses);
-    self.m_inlinep = &self.m_ownEnv;
-    m_pureCalls.push_back(std::move(frame));
-    // Constants of the body's declarative part are folded on top of the formals, which a
-    // helper such as `constant log2_value : natural := floor_log2(value);` needs
-    for (const Decl& decl : candidatep->decls) {
-        if (isUnreadAttribute(decl.names.front().first)) continue;
-        auto valuep = std::make_unique<Expr>(Expr::INT_LIT);
-        valuep->flp = decl.flp;
-        int64_t intValue = 0;
-        double realValue = 0.0;
-        if (decl.kind == Decl::CONSTANT && decl.init && evalInt(*decl.init, intValue)) {
-            valuep->intValue = intValue;
-        } else if (decl.kind == Decl::CONSTANT && decl.init && evalReal(*decl.init, realValue)) {
-            valuep->kind = Expr::REAL_LIT;
-            valuep->realValue = realValue;
-        } else {
-            popPureCall();
-            return false;
-        }
-        for (const auto& name : decl.names) {
-            self.hideOuterName(name.first);
-            auto binding = std::make_unique<Expr>(valuep->kind);
-            binding->flp = valuep->flp;
-            binding->intValue = valuep->intValue;
-            binding->realValue = valuep->realValue;
-            m_pureCalls.back().args[name.first] = std::move(binding);
-        }
-    }
-    if (!closedOverFormals(*candidatep->body[0]->value, m_pureCalls.back().args)) {
-        popPureCall();
-        return false;
-    }
-    returnp = candidatep->body[0]->value.get();
-    return true;
+    if (type.kind == VType::ENUM) return makeEnumConst(flp, type, value);
+    return type.width > 32 ? makeTimeConst(flp, value) : makeIntConst(flp, value);
 }
 
-void Lowering::popPureCall() const {
+//! The value of a call of a pure function that gives a scalar of this kind, if its actuals are
+//! known and elaboration can compute it. Reports nothing. The actuals are not lowered, so that
+//! nested calls take no more than one evaluation each.
+AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
+    const Expr& callee = call.kind == Expr::INDEX ? *call.a : call;
+    if (namedSubprograms(callee).empty()) return nullptr;
+    // What an evaluation leaves behind is dropped, so this stays const
     Lowering& self = const_cast<Lowering&>(*this);
-    self.restoreScope(m_pureCalls.back().callerScope);
-    self.m_inlinep = m_pureCalls.back().callerInlinep;
-    m_pureCalls.pop_back();
+    const SubprogramRef* refp = nullptr;
+    {
+        TypeSpec spec;
+        spec.flp = call.flp;
+        spec.mark = kind == VType::INT ? "integer" : kind == VType::REAL ? "real" : "boolean";
+        VType context;
+        const Speculation speculation;
+        if (!formalType(spec, context) || !self.resolveCall(call, true, &refp, &context)) {
+            return nullptr;
+        }
+    }
+    const SubprogramDecl& subp = *refp->declp;
+    VType result;
+    if (subp.impure || readsFile(subp) || varies(*refp)
+        || !formalType(subp.returnType, result, &declaredScope(*refp))
+        || (kind == VType::LOGIC
+                ? result.typeName != "boolean"
+                : result.kind != kind && (kind != VType::INT || result.kind != VType::ENUM))) {
+        return nullptr;
+    }
+    const auto slots = formalSlots(subp);
+    const auto named = [](const std::string& name) { return !name.empty(); };
+    if (slots.size() != call.args.size()
+        || std::any_of(call.formalNames.begin(), call.formalNames.end(), named)) {
+        return nullptr;
+    }
+    ScopeSave base;
+    InlineEnv env;
+    self.captureBaseFor(*refp, base, env);
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        VType type;
+        AstConst* const constp = call.args[i] && formalType(slots[i].first->type, type, &base)
+                                     ? evalActual(*call.args[i], type)
+                                     : nullptr;
+        if (!constp) {
+            deleteInlineEnv(env);
+            return nullptr;
+        }
+        bindName(env, slots[i].second, InlineBinding{constp, false, true, type, nullptr});
+    }
+    checkReturns(*refp);
+    const KnownScope scope{self};
+    // The limits on these are for the code that is made
+    const int recursiveCalls = m_recursiveCalls;
+    const int64_t evalIterations = m_evalIterations;
+    AstNodeExpr* valuep = nullptr;
+    {
+        const Trying trying{self};
+        valuep = self.evaluate(call, *refp, env, base);
+        if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
+    }
+    self.m_recursiveCalls = recursiveCalls;
+    self.m_evalIterations = evalIterations;
+    return VN_CAST(valuep, Const);
 }
 
 bool isMathRealFunction(const std::string& name) {
@@ -1228,11 +1136,6 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
     }
     case Expr::REAL_LIT: value = expr.realValue; return true;
     case Expr::NAME: {
-        if (!m_pureCalls.empty()) {
-            const std::map<std::string, ExprP>& args = m_pureCalls.back().args;
-            const auto argIt = args.find(expr.text);
-            if (argIt != args.end()) return evalReal(*argIt->second, value);
-        }
         const InlineEnv& bindings = activeEnv();
         const auto bindIt = bindings.find(expr.text);
         if (bindIt != bindings.end()) {
@@ -1323,11 +1226,10 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         // is the function itself
         if (!expr.a || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::SELECTED))
             return false;
-        const Expr* returnp = nullptr;
-        if (pushPureCall(expr, VType::REAL, returnp)) {
-            const bool folded = evalReal(*returnp, value);
-            popPureCall();
-            if (folded) return true;
+        if (AstConst* const constp = evalCall(expr, VType::REAL)) {
+            value = constp->num().toDouble();
+            constp->deleteTree();
+            return true;
         }
         if (!callsLibrary(expr)) return false;
         const std::string& fn = expr.a->text;
@@ -1528,6 +1430,13 @@ bool Lowering::stringConstText(const std::string& name, std::string& out) const 
 }
 
 bool Lowering::evalCond(const Expr& expr, bool& value) const {
+    const auto calls = [&] {
+        AstConst* const constp = evalCall(expr, VType::LOGIC);
+        if (!constp) return false;
+        value = constp->num().isTrue();
+        constp->deleteTree();
+        return true;
+    };
     switch (expr.kind) {
     case Expr::PAREN: return evalCond(*expr.a, value);
     case Expr::TRUE_LIT: value = true; return true;
@@ -1537,21 +1446,9 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
             value = expr.text == "true";
             return true;
         }
-        // A function without a formal may be written as the bare name
-        const Expr* returnp = nullptr;
-        if (!pushPureCall(expr, VType::LOGIC, returnp)) return false;
-        const bool folded = evalCond(*returnp, value);
-        popPureCall();
-        return folded;
+        return calls();  // A function without a formal may be written as the bare name
     }
-    case Expr::INDEX: {
-        if (!expr.a || expr.a->kind != Expr::NAME) return false;
-        const Expr* returnp = nullptr;
-        if (!pushPureCall(expr, VType::LOGIC, returnp)) return false;
-        const bool folded = evalCond(*returnp, value);
-        popPureCall();
-        return folded;
-    }
+    case Expr::INDEX: return calls();
     case Expr::UNARY: {
         bool operand = false;
         if (expr.text != "not" || !evalCond(*expr.a, operand) || !isPredefinedOperation(expr)) {
@@ -2972,7 +2869,7 @@ std::string stringTextOfConst(AstConst* constp) {
 //! Type of a value that no context gives one, without what computing it leaves behind
 bool Lowering::typeOfOperand(const Expr& value, const VType* contextp, VType& type) {
     if (typeOfDesignator(value, type)) return true;
-    AstNodeStmt* const outerPendingp = takePendingStmts();
+    const TypeProbe probe{*this};
     AstNodeExpr* valuep = lowerExpr(value, contextp);
     if (valuep) {
         type = typeOfLowered(value, valuep);
@@ -2985,8 +2882,6 @@ bool Lowering::typeOfOperand(const Expr& value, const VType* contextp, VType& ty
             valuep->deleteTree();
         }
     }
-    discardPendingStmts();
-    m_pendingStmtp = outerPendingp;
     return valuep;
 }
 

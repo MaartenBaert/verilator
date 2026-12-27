@@ -54,17 +54,26 @@ bool isReservedWord(const std::string& folded);
 class Speculation final {
     static int s_depth;  // Speculations that are active
     static int s_failures;  // Errors that the active ones did not report
+    static int s_serial;  // Number of the last one
+    static int s_innermost;  // Number of the innermost active one, 0 if there is none
     const int m_outerFailures = s_failures;
+    const int m_outer = s_innermost;
 
 public:
-    Speculation() { ++s_depth; }
+    Speculation() {
+        ++s_depth;
+        s_innermost = ++s_serial;
+    }
     ~Speculation() {
         --s_depth;
+        s_innermost = m_outer;
         s_failures = m_outerFailures;
     }
     VL_UNCOPYABLE(Speculation);
     static bool active() { return s_depth > 0; }
     bool failed() const { return s_failures != m_outerFailures; }
+    //! Tells which speculation something is part of. It must not change what is older.
+    static int innermost() { return s_innermost; }
     //! Errors so far, for code that takes another path after one
     static int errorCount() { return V3Error::errorCount() + s_failures; }
     //! Drop the message that is being built if a speculation is active

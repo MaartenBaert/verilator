@@ -7,11 +7,12 @@
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 package pk is
-  function f (x : integer) return real;
+  signal s : real := 1.5;
+  impure function f (x : integer) return real;
   constant r : real := f(3);
 end package pk;
 package body pk is
-  function f (x : integer) return real is variable acc : real := 0.0; begin for i in 1 to x loop acc := acc + 1.5; end loop; return acc; end function f;
+  impure function f (x : integer) return real is begin return s * real(x); end function f;
 end package body pk;
 entity t is port (o : out bit); end entity t;
 architecture rtl of t is begin o <= '1'; end architecture rtl;

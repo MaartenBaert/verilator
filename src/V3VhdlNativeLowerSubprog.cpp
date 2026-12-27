@@ -858,14 +858,6 @@ bool Lowering::userOperatorType(const Expr& expr, VType& out, bool& decided) con
 
 //! Type a name designator, including a bare call or a previously lowered constant
 bool Lowering::actualTypeName(const Expr& expr, VType& out) const {
-    // A formal of a function being folded hides the caller's names
-    if (expr.kind == Expr::NAME && !m_pureCalls.empty()) {
-        for (const FormalDecl& formal : m_pureCalls.back().subp->formals) {
-            for (const auto& name : formal.names) {
-                if (name.first == expr.text) return formalType(formal.type, out);
-            }
-        }
-    }
     if (typeOfDesignator(expr, out)) return true;
     if (expr.kind == Expr::SLICE) {
         VType base;
@@ -2166,7 +2158,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
     for (auto& entry : defaults) {
         if (copiesp) {
             copyActual(entry.first, entry.second, PortMode::IN, nullptr, *copiesp);
-        } else if (!evalFormal(call, entry.second, PortMode::IN, *backsp)) {
+        } else if (!evalFormal(call, entry.second, PortMode::IN, EvalPlace{}, *backsp)) {
             entry.second.exprp = nullptr;
             deleteInlineEnv(defaults);
             return false;
@@ -2174,7 +2166,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         bindName(env, entry.first, std::move(entry.second));
         entry.second.exprp = nullptr;
     }
-    // The actuals are evaluated in the order of the formals, as GHDL and NVC do
+    // The actuals are evaluated in the order of the formals, as GHDL does for a procedure
     std::vector<std::size_t> order(call.args.size());
     std::iota(order.begin(), order.end(), 0);
     const auto slotOf = [&](std::size_t i) {
@@ -2253,7 +2245,9 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         // other ones change does not matter
         VL_RESTORER(m_order);
         if (copiesp) m_order = Order::UNKNOWN;
+        EvalPlace place;  // Of a variable that is evaluated
         AstNodeExpr* actualp = nullString ? makeStringConst(actual.flp, "")
+                               : backsp && formalp->mode != PortMode::IN ? evalPlace(actual, place)
                                : asLvalue ? lowerDesignator(actual, copiesp != nullptr)
                                           : lowerExpr(actual, pickp);
         if (!actualp) return false;
@@ -2309,7 +2303,9 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         }
         if (copiesp) holdOrigins(binding.type);
         if (backsp) {
-            if (!evalFormal(actual, binding, formalp->mode, *backsp)) return false;
+            if (!evalFormal(actual, binding, formalp->mode, std::move(place), *backsp)) {
+                return false;
+            }
         } else if (formalp->cls == FormalDecl::SIGNAL) {
             // The actual itself, so the elements the body leaves alone keep their values (IEEE
             // 1076-2008 4.2.2.3). Reading an out signal formal would see the actual's old value.
@@ -2748,7 +2744,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
         if (prologsp) prologsp->deleteTree();
         return nullptr;
     }
-    if (!canRun) return evaluate(call, subp, env, base);
+    if (!canRun) return evaluate(call, *refp, env, base);
     const auto isKnown = [&](const FormalDecl& formal) {
         return std::all_of(formal.names.begin(), formal.names.end(),
                            [&](const auto& name) { return knowsValue(env.at(name.first).exprp); });
@@ -2764,7 +2760,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
         AstNodeExpr* valuep = nullptr;
         {
             const Trying trying{*this};
-            valuep = evaluate(call, subp, evalEnv, base);
+            valuep = evaluate(call, *refp, evalEnv, base);
             if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
         }
         const bool endless = !valuep && m_evalIterations > MAX_EVAL_ITERATIONS;
@@ -2789,11 +2785,51 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
 
 //! The value of a call whose formals are bound to constants in `env`, which is deleted here. Null
 //! after an error.
-AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
+AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, InlineEnv& env,
                                 const ScopeSave& base) {
+    const SubprogramDecl& subp = *ref.declp;
     VL_RESTORER(m_evaluating);
-    if (!m_evaluating) m_evalIterations = 0;
+    if (!m_evaluating) {
+        m_evalIterations = 0;
+        m_evalResults.clear();
+    }
     m_evaluating = true;
+    const auto finish = [&](AstConst* resultp, const VType& type) {
+        if ((type.isVector() && type.elemWidth > 0) || type.kind == VType::RECORD) {
+            noteCallType(call, resultp, type);
+        }
+        return resultp;
+    };
+    // An expression may be evaluated for its value first and lowered after that, at each level of
+    // a recursion. A nested function may also see what its parent has.
+    std::string key;
+    if (!subp.impure && ref.frame < 0) {
+        // The instances of a generic package share their declarations
+        key = cvtToHex(&subp) + cvtToHex(ref.scopep) + ref.unit + (m_evalReports ? "/r" : "/");
+        for (const auto& entry : env) {
+            const AstConst* const constp = VN_CAST(entry.second.nodep(), Const);
+            if (!constp) {
+                key.clear();
+                break;
+            }
+            const V3Number& num = constp->num();
+            key += "," + entry.second.type.typeName + entry.second.type.shapeText() + "="
+                   + (num.isDouble() ? exactText(num.toDouble()) : num.ascii());
+        }
+    }
+    if (!key.empty()) {
+        const auto it = m_evalResults.find(key);
+        if (it != m_evalResults.end() && (it->second.first || Speculation::active())) {
+            deleteInlineEnv(env);
+            if (it->second.first) {
+                return finish(it->second.first->valuep->cloneTree(false), it->second.second);
+            }
+            unsupportedError(call.flp, "call that cannot be evaluated");
+            return nullptr;
+        }
+        m_evalResults[key];  // Until it succeeds
+    }
+    const std::size_t lengthErrors = m_designp->lengthErrors.size();
     VL_RESTORER(m_order);
     m_order = Order::UNKNOWN;
     VL_RESTORER(m_materializeLocals);
@@ -2822,11 +2858,12 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramDecl& subp, In
     }
     AstConst* const resultp = m_evalResultp;
     m_evalResultp = nullptr;
-    const VType& type = m_evalResultType;
-    if ((type.isVector() && type.elemWidth > 0) || type.kind == VType::RECORD) {
-        noteCallType(call, resultp, type);
+    const VType type = m_evalResultType;
+    if (!key.empty() && m_designp->lengthErrors.size() == lengthErrors) {
+        m_evalResults[key]
+            = std::make_pair(std::make_shared<EvalVar>(resultp->cloneTree(false)), type);
     }
-    return resultp;
+    return finish(resultp, type);
 }
 
 //! The constant that an expression is, which this takes
@@ -2839,18 +2876,8 @@ AstConst* Lowering::evalConst(FileLine* flp, AstNodeExpr* valuep) {
     return constp;
 }
 
-//! Value of a condition. The right operand of `and` and `or` is only evaluated if the left one
-//! does not decide (IEEE 1076-2008 9.2.2), as in `idx < 4 and x(idx) = '0'`.
+//! Value of a condition
 bool Lowering::evalTest(const Expr& cond, bool& value) {
-    if (cond.kind == Expr::PAREN) return evalTest(*cond.a, value);
-    const bool conjunction = cond.text == "and" || cond.text == "nand";
-    if (cond.kind == Expr::BINARY && (conjunction || cond.text == "or" || cond.text == "nor")
-        && isPredefinedOperation(cond)) {
-        if (!evalTest(*cond.a, value)) return false;
-        if (value == conjunction && !evalTest(*cond.b, value)) return false;
-        if (cond.text == "nand" || cond.text == "nor") value = !value;
-        return true;
-    }
     AstConst* const constp = evalConst(cond.flp, lowerCond(cond));
     if (!constp) return false;
     value = constp->num().isTrue();
@@ -2859,16 +2886,14 @@ bool Lowering::evalTest(const Expr& cond, bool& value) {
 }
 
 //! Give a formal the value of its actual, which `binding` has. One of mode out or inout is a
-//! variable, and `backs` takes where its last value goes.
+//! variable, and `backs` takes `place`, where its last value goes.
 bool Lowering::evalFormal(const Expr& actual, InlineBinding& binding, PortMode mode,
-                          EvalBacks& backs) {
+                          EvalPlace&& place, EvalBacks& backs) {
     AstConst* const constp = evalConst(actual.flp, binding.exprp);
     binding.exprp = constp;
     binding.lvalue = false;
     if (!constp) return false;
     if (mode == PortMode::IN) return true;
-    EvalPlace place;
-    if (!evalPlace(actual, place)) return false;
     binding.exprp = nullptr;
     binding.evalp = std::make_shared<EvalVar>(constp);
     // As copyActual does
@@ -2890,8 +2915,9 @@ const AliasInfo* Lowering::localAlias(const Expr& name) const {
     return it == m_aliases.end() ? nullptr : &it->second;
 }
 
-//! The variable, or a part of one, that the target of an assignment names now
-bool Lowering::evalPlace(const Expr& target, EvalPlace& place) {
+//! The variable, or a part of one, that the target of an assignment names now. Returns its value,
+//! or null after an error.
+AstNodeExpr* Lowering::evalPlace(const Expr& target, EvalPlace& place) {
     FileLine* const flp = target.flp;
     const Expr* basep = &target;
     while (basep->kind != Expr::NAME || localAlias(*basep)) {
@@ -2903,18 +2929,20 @@ bool Lowering::evalPlace(const Expr& target, EvalPlace& place) {
             basep = basep->a.get();
         } else {
             unsupportedError(flp, "assignment target form, where elaboration needs the value");
-            return false;
+            return nullptr;
         }
     }
     const auto it = activeEnv().find(basep->text);
-    if (it == activeEnv().end() || !it->second.evalp) {
+    // What is only tried must not change a variable that is used after it
+    if (it == activeEnv().end() || !it->second.evalp
+        || it->second.evalp->speculation != Speculation::innermost()) {
         unsupportedError(flp, "assignment to '" + basep->spelling
                                   + "', where elaboration needs the value of the call");
-        return false;
+        return nullptr;
     }
     place.evalp = it->second.evalp;
     AstNodeExpr* const readp = lowerDesignator(target, false);
-    if (!readp) return false;
+    if (!readp) return nullptr;
     place.type = typeOfTarget(target, readp);
     place.width = isNullDType(readp->dtypep()) ? 0 : readp->width();
     const AstBitsToRealD* const realp = VN_CAST(readp, BitsToRealD);
@@ -2933,13 +2961,15 @@ bool Lowering::evalPlace(const Expr& target, EvalPlace& place) {
     known = !place.width  // Nothing to assign
             || (known && VN_IS(nodep, Const) && nodep->width() == whole && place.lsb >= 0
                 && place.lsb + place.width <= whole);
+    if (known) return readp;
     readp->deleteTree();
-    if (!known) unsupportedError(flp, "assignment to a part that elaboration cannot find");
-    return known;
+    unsupportedError(flp, "assignment to a part that elaboration cannot find");
+    return nullptr;
 }
 
 //! Give a variable or a part of one a value, which this takes
 void Lowering::evalStore(const EvalPlace& place, AstConst* valuep) {
+    if (m_typeProbep) m_typeProbep->noteChange(place.evalp);
     AstConst*& varp = place.evalp->valuep;
     if (place.width == varp->width()) {
         valuep->dtypep(varp->dtypep());
@@ -2960,7 +2990,9 @@ void Lowering::evalStore(const EvalPlace& place, AstConst* valuep) {
 bool Lowering::evalAssign(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     EvalPlace place;
-    if (!evalPlace(*stmt.target, place)) return false;
+    AstNodeExpr* const readp = evalPlace(*stmt.target, place);
+    if (!readp) return false;
+    readp->deleteTree();
     // The target constrains the value, e.g. an aggregate's width
     const VType* const typep = place.type.dtp ? &place.type : nullptr;
     AstNodeExpr* valuep = typep && place.type.width > 0
@@ -3247,7 +3279,7 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr) {
         return nullptr;  // resolveCall reported the reason for a known subprogram
     }
     VL_RESTORER(m_order);
-    if (m_inProcess && callsImpure(callExpr)) m_order = Order::FIXED;
+    m_order = orderOf(callExpr) == Order::FIXED ? Order::FIXED : m_order;
     InlineEnv env;
     // The captured environment supplies enclosing names; formals bind on top of them
     ScopeSave base;

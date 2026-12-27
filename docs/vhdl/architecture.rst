@@ -254,6 +254,13 @@ cannot do is an error. If the call can also run as statements, ``Trying`` hides 
 call does; where elaboration needs the value the error is shown. The same holds for a report or a
 failing assertion, which has to print once per call.
 
+The folders ``evalInt``, ``evalReal`` and ``evalCond`` use ``evaluate`` too: ``evalCall`` gives the
+formals the values that the folders find for the actuals, which are not lowered. ``m_evalResults``
+keeps what each call of a pure function gave under the outermost one, so a recursion that folds an
+expression before it lowers it does not double its work at each level. What is only tried must not
+change anything: an ``EvalVar`` knows in which ``Speculation`` it was made, and ``evalPlace`` refuses to
+change one from before the innermost.
+
 Every other call, and every procedure, is a copy of the body as statements, made by
 ``expandSubprogram``. They are pending until the statement around the call is complete, so there has
 to be a ``StatementSink``. ``bindSubprogramFormals`` binds each formal to a variable with the value of
@@ -261,10 +268,14 @@ the actual, and a formal of mode ``out`` or ``inout`` is copied back at the end.
 removes each copy that the generated statements show to be unnecessary, and ``settleResult`` the
 result variable. A ``return`` is a jump to the end of the body. ``declareLocals``, ``loopRange`` and
 ``returnValue`` are shared by both ways. ``foldLowered`` asks for the value of an expression without
-knowing whether it is static, and reports nothing. ``m_order`` marks an expression with such a
-call: every variable it reads is then copied to a temporary where it is read, so that the pending
-statements have the order of the source, and ``lowerShortCircuit`` puts those of a right operand
-under an ``if``. Selection among several declarations of the same name is by the types of the
+knowing whether it is static, and reports nothing. The operands of an expression in a process or a
+body run in order, wherever the call is and whichever way it runs: ``orderOf`` decides this, and
+``m_order`` marks an expression that calls an impure function. Every variable it reads is then
+copied to a temporary where it is read, so that the pending statements have the order of the
+source, and ``lowerShortCircuit`` puts those of a right operand under an ``if``. While a body is
+evaluated, the variables are constants and lowering an operand computes it. So each operand is
+lowered once and in order, and code that lowers one only for its type does so under a
+``TypeProbe``, which undoes its effects in both ways. Selection among several declarations of the same name is by the types of the
 actuals and then by the type the context expects, and only to choose: a candidate is excluded only
 when more than one is visible, so a single candidate is never validated by the filter.
 

@@ -1476,7 +1476,7 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
 AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     // The indexes of the target are read before the value's calls change them
     VL_RESTORER(m_order);
-    if (m_inProcess && callsImpure(*stmt.value)) m_order = Order::FIXED;
+    m_order = orderOf(*stmt.value) == Order::FIXED ? Order::FIXED : m_order;
     if (m_passive && !variable) {
         stmt.flp->v3error("VHDL: assignment in the entity statement part.");
         return nullptr;

@@ -469,6 +469,7 @@ class Lowering final {
     //! A variable of a body that `evaluate` runs
     struct EvalVar final {
         AstConst* valuep;
+        const int speculation = Speculation::innermost();  // Where the variable was made
         explicit EvalVar(AstConst* initp)
             : valuep{initp} {}
         ~EvalVar() { valuep->deleteTree(); }
@@ -512,7 +513,41 @@ class Lowering final {
     std::string m_evalLabel;  // Loop label of the EXIT or NEXT being taken, empty for innermost
     AstConst* m_evalResultp = nullptr;  // Value of the RETURN being taken
     VType m_evalResultType;  // Its type
+    //! What the calls of pure functions under the outermost evaluated one gave, by the function
+    //! and the values of its formals. A null value is a failure.
+    std::map<std::string, std::pair<std::shared_ptr<EvalVar>, VType>> m_evalResults;
     bool m_evaluating = false;  // Within `evaluate`
+    //! What is lowered while one exists only tells a type. The statements it calls are dropped and
+    //! its changes of evaluated variables undone, so that it can be lowered again in its turn.
+    class TypeProbe final {
+        Lowering& m_lowering;
+        TypeProbe* const m_outerp;
+        AstNodeStmt* const m_outerPendingp;
+        std::vector<std::pair<std::shared_ptr<EvalVar>, AstConst*>> m_values;  // Before a change
+
+    public:
+        explicit TypeProbe(Lowering& lowering)
+            : m_lowering{lowering}
+            , m_outerp{lowering.m_typeProbep}
+            , m_outerPendingp{lowering.takePendingStmts()} {
+            m_lowering.m_typeProbep = this;
+        }
+        ~TypeProbe() {
+            m_lowering.m_typeProbep = m_outerp;
+            m_lowering.discardPendingStmts();
+            m_lowering.m_pendingStmtp = m_outerPendingp;
+            for (auto it = m_values.rbegin(); it != m_values.rend(); ++it) {
+                std::swap(it->first->valuep, it->second);
+                it->second->deleteTree();
+            }
+            if (!m_values.empty()) m_lowering.m_actualTypes.clear();
+        }
+        void noteChange(const std::shared_ptr<EvalVar>& evalp) {
+            m_values.emplace_back(evalp, evalp->valuep->cloneTree(false));
+        }
+        VL_UNCOPYABLE(TypeProbe);
+    };
+    TypeProbe* m_typeProbep = nullptr;  // The innermost one
     bool m_evalReports = false;  // A report or a failing assert prevents evaluating its call
     //! What is tried need not work: nothing is reported, and what needs the result tells why there
     //! is none
@@ -586,8 +621,8 @@ class Lowering final {
         if (!pendingp) return bodyp;
         return bodyp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, bodyp) : pendingp;
     }
-    //! Whether the expression being lowered calls an impure function in a process, which may
-    //! change a variable that an operand before the call reads
+    //! Whether the expression being lowered calls an impure function in a process or a body, which
+    //! may change a variable that an operand before the call reads
     enum class Order : uint8_t { UNKNOWN, FREE, FIXED } m_order = Order::UNKNOWN;
     bool m_inProcess = false;  // Lowering the statements of a process
     void discardPendingStmts() {
@@ -670,18 +705,6 @@ class Lowering final {
     int m_blockDepth = 0;  // Block statements around the construct being emitted
     std::string m_entityName;  // Folded name of the entity whose architecture is emitted
     std::string m_archName;  // Folded name of the architecture that is emitted
-    //! A pure function call the elaboration-time folders are evaluating: its formals
-    //! bound to the values of the actuals, plus the declaration to stop a body folding
-    //! into itself. Only the innermost frame is in scope and every actual is already
-    //! valued, so an evaluation over a body cannot re-enter itself. Pushed and popped
-    //! around one evaluation, so this is empty outside a fold.
-    struct PureCall final {
-        std::map<std::string, ExprP> args;  // Formal values bound to the actuals, by folded name
-        const SubprogramDecl* subp = nullptr;  // Subprogram being folded
-        ScopeSave callerScope;  // Restored when the fold ends
-        InlineEnv* callerInlinep = nullptr;  // Bindings restored when the fold ends
-    };
-    mutable std::vector<PureCall> m_pureCalls;  // Pure calls being folded, innermost last
     LayeredMap<std::map<std::string, VType>> m_types;  // Declared types by folded name
     //! A type the declarative part deferred, with the sequence number of the part that
     //! deferred it: `resolveType` registers one at its first use, once the emitter has
@@ -1484,11 +1507,8 @@ class Lowering final {
         int64_t value = 0;
         return delayp && staticIntFold(delayp, value) && value == 0;
     }
-    bool pushPureCall(const Expr& call, VType::Kind kind, const Expr*& returnp) const;
-    //! Whether every name a pure body's return expression holds is a literal, a formal or
-    //! a type mark, so the value is closed over the call
-    bool closedOverFormals(const Expr& expr, const std::map<std::string, ExprP>& args) const;
-    void popPureCall() const;
+    AstConst* evalActual(const Expr& actual, const VType& type) const;
+    AstConst* evalCall(const Expr& call, VType::Kind kind) const;
     //! Deep copy of a frontend expression, for a synthesized type constraint
     static ExprP cloneExpr(const Expr& expr) { return vhdlnative::cloneExpr(expr); }
     bool sliceWidth(const Expr& left, const Expr& right, bool ascending, int64_t& width) const;
@@ -1795,6 +1815,12 @@ class Lowering final {
                                        BinaryOperands& ops);
     AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);
     bool callsImpure(const Expr& expr) const;
+    //! Whether the parts of an expression have to be evaluated in order. This does not depend on
+    //! where the body runs, or how.
+    Order orderOf(const Expr& expr) const {
+        const bool ordered = m_inProcess || !m_inlineFrames.empty();
+        return ordered && callsImpure(expr) ? Order::FIXED : Order::FREE;
+    }
     //! Whether evaluating a part of the expression being lowered may change a variable
     bool hasEffects(const Expr& part) const {
         return m_order == Order::FIXED && callsImpure(part);
@@ -2418,12 +2444,13 @@ class Lowering final {
     AstNodeExpr* holdInTemp(FileLine* flp, const std::string& name, AstNodeExpr* valuep);
     AstNodeExpr* lowerExternalName(const Expr& expr);
     const AliasInfo* localAlias(const Expr& name) const;
-    AstNodeExpr* evaluate(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
+    AstNodeExpr* evaluate(const Expr& call, const SubprogramRef& ref, InlineEnv& env,
                           const ScopeSave& base);
     AstConst* evalConst(FileLine* flp, AstNodeExpr* valuep);
     bool evalTest(const Expr& cond, bool& value);
-    bool evalFormal(const Expr& actual, InlineBinding& binding, PortMode mode, EvalBacks& backs);
-    bool evalPlace(const Expr& target, EvalPlace& place);
+    bool evalFormal(const Expr& actual, InlineBinding& binding, PortMode mode, EvalPlace&& place,
+                    EvalBacks& backs);
+    AstNodeExpr* evalPlace(const Expr& target, EvalPlace& place);
     void evalStore(const EvalPlace& place, AstConst* valuep);
     bool evalAssign(const Stmt& stmt);
     bool evalProcedure(const Stmt& stmt, int depth);
@@ -2612,6 +2639,7 @@ void errorCaseCoverage(FileLine* flp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);
 bool readsFile(const SubprogramDecl& subp);
+std::string exactText(double value);
 bool isUnconstrainedMark(const std::string& mark);
 bool isVectorKind(const VType::Kind kind);
 bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);

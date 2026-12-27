@@ -126,9 +126,9 @@ type conversion function, a ``to_string`` function, a function of ``ieee.math_re
 ``numeric_std``. An alias of ``rising_edge``, ``falling_edge`` or a predefined procedure is
 refused where it is called.
 
-An impure function that is called in a process may change the variables of the process. It runs
-once per call, and the operands and actuals of an expression are evaluated from left to right, as
-in GHDL and NVC. The right operand of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and
+An impure function may change the variables of the process or the subprogram that declares it. It
+runs once per call. The operands of an expression are evaluated from left to right, and the actuals
+in the order of the formals; VHDL leaves both open, and other tools may differ. The right operand of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and
 ``boolean`` is only evaluated if it decides the result. A function that changes a signal or a
 shared variable is refused outside a process.
 
@@ -261,14 +261,16 @@ elements. After an ``if``, ``case`` or loop that may write ``i`` or ``j``, that 
 A subtype declared in a subprogram may have bounds that are only known at run time, if the
 distance between them is static. ``integer range 0 to n`` is refused there. The returns of a function
 may have different bounds, but only one length unless they are strings. Where they also have
-different directions, the bounds of the result can be used in an assignment, but not read. Such an integer subtype as the element of an array or
+different directions, the bounds of the result can be used in an assignment, but not read, also
+not a ``'low`` and ``'high`` in which the returns agree. Such an integer subtype as the element of an array or
 record that needs a default value, and such a subtype of a physical, real or enumeration type, are
 refused. Types are declared before the aliases of the same declarative part, so their bounds
 cannot name one.
 
 The length of a slice may depend on a signal or variable only in an assignment, as its target or
 as its whole value, ``v(n downto 0) := w(n downto 0)``, in a process or a subprogram.
-That both sides have the same length is not checked there.
+That both sides have the same length is not checked there. A bound that calls a function with
+effects counts as one that is not static.
 
 A signal that a concurrent assignment or an instance drives gets its first value when the model
 settles. A process that reads it at time zero, before any ``wait``, may read 0 instead of

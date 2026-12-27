@@ -888,10 +888,7 @@ AstNodeExpr* Lowering::lowerExternalName(const Expr& expr) {
 AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     m_exprTypes.erase(expr.serial);
     VL_RESTORER(m_order);
-    if (m_order == Order::UNKNOWN) {
-        const bool fixed = m_inProcess && m_materializeLocals && callsImpure(expr);
-        m_order = fixed ? Order::FIXED : Order::FREE;
-    }
+    if (m_order == Order::UNKNOWN) m_order = orderOf(expr);
     AstNodeExpr* resultp = lowerExprKind(expr, contextp);
     // What a later call in this expression changes was read before it
     if (resultp && m_order == Order::FIXED && m_materializeLocals
@@ -1327,8 +1324,17 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
         const bool bKnown = knownOperand(*expr.b, bType);
         if (aKnown != bKnown) {
             const bool lowerLeftFirst = aKnown;
+            // Lowering an operand of an evaluated expression computes it, which is up to the left
+            // one first
+            const bool probes
+                = !lowerLeftFirst && m_evaluating && (hasEffects(*expr.a) || hasEffects(*expr.b));
             AstNodeStmt* const outerPendingp = lowerLeftFirst ? nullptr : takePendingStmts();
-            AstNodeExpr* const knownp = lowerExpr(lowerLeftFirst ? *expr.a : *expr.b, nullptr);
+            AstNodeExpr* knownp = nullptr;
+            {
+                std::unique_ptr<const TypeProbe> probep;
+                if (probes) probep.reset(new TypeProbe{*this});
+                knownp = lowerExpr(lowerLeftFirst ? *expr.a : *expr.b, nullptr);
+            }
             if (!knownp) return false;
             const VType known = typeOfLowered(lowerLeftFirst ? *expr.a : *expr.b, knownp);
             // numeric_std's arithmetic operators take unconstrained array formals, so an
@@ -1370,6 +1376,10 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
                 rp = knownp;
                 lp = lowerTypedOperand(*expr.a, ctxp);
                 if (rightPendingp) addPendingStmt(rightPendingp);
+                if (probes) {
+                    rp->deleteTree();
+                    rp = lowerExpr(*expr.b, nullptr);
+                }
             }
         } else {
             lp = lowerTypedOperand(*expr.a, scalarContext(*expr.a, *expr.b));
@@ -2516,13 +2526,24 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
     return resultp;
 }
 
-//! A logical operator whose right operand has effects, which happen only if the left operand
-//! does not give the result (IEEE 1076-2008 9.2.2)
+//! A logical operator whose right operand has effects or may fail, which happens only if the left
+//! operand does not give the result (IEEE 1076-2008 9.2.2)
 AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr) {
     FileLine* const flp = expr.flp;
     const bool conjunction = expr.text == "and" || expr.text == "nand";
     AstNodeExpr* const lhsp = lowerExpr(*expr.a, nullptr);
     if (!lhsp) return nullptr;
+    if (m_evaluating) {
+        AstConst* valuep = evalConst(flp, lhsp);
+        if (valuep && valuep->num().isTrue() == conjunction) {
+            valuep->deleteTree();
+            valuep = evalConst(flp, lowerExpr(*expr.b, nullptr));
+        }
+        if (!valuep) return nullptr;
+        const bool value = valuep->num().isTrue() != (expr.text[0] == 'n');
+        valuep->deleteTree();
+        return bitConst(flp, value ? '1' : '0');
+    }
     AstVarRef* const resultp = VN_AS(holdInTemp(flp, expr.text, lhsp), VarRef);
     AstNodeStmt* const outerPendingp = takePendingStmts();
     AstNodeExpr* const rhsp = lowerExpr(*expr.b, nullptr);
@@ -2576,7 +2597,7 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     // never takes the character-code path an 8-bit operand context would give it.
     const bool logicalOp
         = op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor" || op == "xnor";
-    if (logicalOp && op != "xor" && op != "xnor" && hasEffects(*expr.b)) {
+    if (logicalOp && op != "xor" && op != "xnor" && (m_evaluating || hasEffects(*expr.b))) {
         VType type;
         if (actualType(expr, type) && (type.typeName == "boolean" || type.kind == VType::BIT)) {
             return lowerShortCircuit(expr);
@@ -4106,8 +4127,8 @@ AstNodeStmt* Lowering::lowerDynamicSliceAssign(const Stmt& stmt, bool variable) 
         basep->deleteTree();
         return nullptr;
     }
-    AstNodeExpr* const rightp = lowerIntExpr(*slice.c);
     AstNodeExpr* const leftp = lowerIntExpr(*slice.b);
+    AstNodeExpr* const rightp = lowerIntExpr(*slice.c);
     if (!rightp || !leftp) {
         basep->deleteTree();
         if (rightp) rightp->deleteTree();
@@ -5485,6 +5506,7 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
         unsupportedError(flp, "aggregate without a known target type");
         return false;
     };
+    const TypeProbe probe{*this};
     if (expr.args.empty() || expr.kind == Expr::AGG_OTHERS) return refuse();
     int64_t lo = 0;
     int64_t hi = -1;
