@@ -1152,6 +1152,13 @@ class AstToDfgSynthesize final {
         return true;
     }
 
+    // Whether every path along 'ep' goes along the branch 'branchp'. The block where that leads to
+    // may be a join, which other paths reach without it.
+    bool branchDominates(const CfgEdge* branchp, const CfgEdge* ep) {
+        if (branchp == ep) return true;
+        return !branchp->dstp()->isJoin() && m_domTree.dominates(branchp->dstp(), ep->srcp());
+    }
+
     // Given two joining control flow edges, compute how to join their symbols.
     // Returns the predicaete to join over, and the 'then' and 'else' blocks.
     std::tuple<DfgVertexVar*, const CfgBlock*, const CfgBlock*>  //
@@ -1174,14 +1181,14 @@ class AstToDfgSynthesize final {
         // it's as if there was an empty block on that critical edge which
         // is dominated by that path.
 
-        if (takenEdgep == ap || m_domTree.dominates(takenEdgep->dstp(), ap->srcp())) {
-            if (untknEdgep == bp || m_domTree.dominates(untknEdgep->dstp(), bp->srcp())) {
+        if (branchDominates(takenEdgep, ap)) {
+            if (branchDominates(untknEdgep, bp)) {
                 // Taken path dominates 'ap' and untaken dominates 'bp', use the branch condition
                 ++m_ctx.m_synt.joinUsingBranchCondition;
                 return std::make_tuple(m_bbToCondp[domp], ap->srcp(), bp->srcp());
             }
-        } else if (takenEdgep == bp || m_domTree.dominates(takenEdgep->dstp(), bp->srcp())) {
-            if (untknEdgep == ap || m_domTree.dominates(untknEdgep->dstp(), ap->srcp())) {
+        } else if (branchDominates(takenEdgep, bp)) {
+            if (branchDominates(untknEdgep, ap)) {
                 // Taken path dominates 'bp' and untaken dominates 'ap', use the branch condition
                 ++m_ctx.m_synt.joinUsingBranchCondition;
                 return std::make_tuple(m_bbToCondp[domp], bp->srcp(), ap->srcp());
