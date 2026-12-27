@@ -762,6 +762,37 @@ bool Lowering::actualTypeBinary(const Expr& expr, VType& out) const {
     return knownA && knownB && binaryResultType(expr.flp, op, aType, bType, out);
 }
 
+//! Whether an operator of the design may take the operands of `expr`, which are overloaded or of
+//! the type `type`, and give the type of the context
+bool Lowering::mayBeUserOperator(const Expr& expr, const VType* contextp,
+                                 const VType& type) const {
+    std::array<std::vector<VType>, 2> possible{overloadedTypes(*expr.a), overloadedTypes(*expr.b)};
+    for (std::vector<VType>& types : possible) {
+        if (types.empty()) types.push_back(type);
+    }
+    const std::vector<const SubprogramRef*> visible = visibleSubprograms(expr.text);
+    return std::any_of(visible.begin(), visible.end(), [&](const SubprogramRef* const refp) {
+        const auto slots = formalSlots(*refp->declp);
+        const ScopeSave& scope = declaredScope(*refp);
+        VType given;
+        if (slots.size() != 2
+            || (contextp && formalType(refp->declp->returnType, given, &scope)
+                && !sameBaseType(given, *contextp))) {
+            return false;
+        }
+        for (std::size_t i = 0; i < 2; ++i) {
+            VType formal;
+            if (!formalType(slots[i].first->type, formal, &scope)) continue;
+            if (std::none_of(possible[i].begin(), possible[i].end(), [&](const VType& operand) {
+                    return sameBaseType(formal, operand);
+                })) {
+                return false;
+            }
+        }
+        return true;
+    });
+}
+
 //! Whether a logical operator only evaluates its right operand if the left one does not give the
 //! result: the predefined one for bit and boolean does (IEEE 1076-2008 9.2.2). `type` is that of
 //! the operands.
@@ -793,7 +824,7 @@ Lowering::Skips Lowering::skipsOperand(const Expr& expr, const VType* contextp,
             type = *contextp;
         }
         // An operator of the design may take them instead, which evaluates both
-        if (!expr.predefined && !visibleSubprograms(expr.text).empty()) return Skips::UNKNOWN;
+        if (!expr.predefined && mayBeUserOperator(expr, contextp, type)) return Skips::UNKNOWN;
     }
     return type.typeName == "boolean" || type.kind == VType::BIT ? Skips::DECIDED : Skips::NEVER;
 }

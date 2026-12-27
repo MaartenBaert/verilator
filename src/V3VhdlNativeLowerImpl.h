@@ -1881,6 +1881,7 @@ class Lowering final {
     }
     //! Whether an operator does without its right operand if the left one gives the result
     enum class Skips : uint8_t { NEVER, DECIDED, UNKNOWN };
+    bool mayBeUserOperator(const Expr& expr, const VType* contextp, const VType& type) const;
     Skips skipsOperand(const Expr& expr, const VType* contextp, VType& type) const;
     AstNodeExpr* lowerShortCircuit(const Expr& expr, const VType& type);
     //! Lexicographic ordering of two VHDL arrays; consumes the operands
