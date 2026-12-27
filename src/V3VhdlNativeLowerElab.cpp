@@ -820,7 +820,7 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
-            if (decl.kind == Decl::VARIABLE) m_variables.insert(varp);
+            if (decl.kind == Decl::VARIABLE) addSharedVariable(varp);
             if (decl.kind == Decl::SIGNAL && !isResolvedType(type)) {
                 m_designp->unresolvedSignals.insert(varp);
             }
@@ -976,7 +976,7 @@ void Lowering::emitViewPort(const EntityUnit& entity, const PortDecl& port, int&
                 = new AstVarRef{flp, varp, isInput ? VAccess::READ : VAccess::WRITE};
             AstAssign* const assignp = isInput ? new AstAssign{flp, selp, portRefp}
                                                : new AstAssign{flp, portRefp, selp};
-            m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, assignp});
+            emitAssociation(flp, assignp);
         }
     }
 }
@@ -1285,7 +1285,7 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
             if (decl.kind == Decl::FILE) {
                 m_modp->addStmtsp(varp);
                 m_scope[name.first] = VarInfo{varp, type};
-                m_variables.insert(varp);
+                addSharedVariable(varp);
                 AstNodeStmt* const openp
                     = decl.init ? makeFileOpen(decl.flp, varp, *decl.init, decl.fileMode)
                                 : nullptr;
@@ -1295,7 +1295,7 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
-            if (decl.kind == Decl::VARIABLE) m_variables.insert(varp);
+            if (decl.kind == Decl::VARIABLE) addSharedVariable(varp);
             if (decl.kind == Decl::SIGNAL && !isResolvedType(type)) {
                 m_designp->unresolvedSignals.insert(varp);
             }
@@ -1402,10 +1402,6 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     for (const auto& stmtp : arch.stmts) emitConcurrent(*stmtp);
     emitDefaultValues(m_modp);
     foldInitialReads();
-    // Every declaration, also one of a later block or process, is elaborated before the
-    // first process runs (IEEE 1076-2008 14.7.5.2)
-    for (AstNode* const runp : m_firstRuns) m_modp->addStmtsp(runp);
-    m_firstRuns.clear();
     emitTransactions();
 
     m_modp = nullptr;
@@ -2348,6 +2344,90 @@ AstNodeExpr* Lowering::instanceDeclaredDefault(const Concurrent& conc, const Ent
     return nullptr;
 }
 
+//! Whether an expression is written as the name of an object or of a part of one. Attributes
+//! such as 'delayed are signals too (IEEE 1076-2008 16.2.4).
+bool Lowering::isObjectName(const Expr& expr) {
+    const Expr* exprp = &expr;
+    while (exprp->a
+           && (exprp->kind == Expr::PAREN || exprp->kind == Expr::INDEX
+               || exprp->kind == Expr::SLICE || exprp->kind == Expr::SELECTED)) {
+        std::string pkgName;
+        if (exprp->kind == Expr::SELECTED && packageNameOf(*exprp->a, pkgName)) {
+            return m_packagesp->packages.at(pkgName).signals.count(exprp->text) != 0;
+        }
+        exprp = exprp->a.get();
+    }
+    return exprp->kind == Expr::EXTERNAL
+           || (exprp->kind == Expr::ATTR && isSignalAttribute(exprp->text))
+           || (exprp->kind == Expr::NAME
+               && (activeEnv().count(exprp->text) || m_scope.count(exprp->text)
+                   || m_aliases.count(exprp->text)));
+}
+
+//! Whether an actual is a conversion function or a type conversion with a name as its only
+//! operand, which belongs to the association (IEEE 1076-2008 6.5.7.1)
+bool Lowering::isConvertedName(const Expr& actual) {
+    const Expr* exprp = &actual;
+    while (exprp->kind == Expr::PAREN && exprp->a) exprp = exprp->a.get();
+    const Expr* functionp = exprp->a.get();
+    while (functionp && functionp->kind == Expr::SELECTED) functionp = functionp->a.get();
+    const bool call
+        = exprp->kind == Expr::CALL
+          || (exprp->kind == Expr::INDEX && functionp && functionp->kind == Expr::NAME);
+    return call && !isObjectName(*exprp) && exprp->actualCount() == 1 && exprp->actualp(0)
+           && isObjectName(*exprp->actualp(0));
+}
+
+//! Lower the actual of an input. An expression that is no name of a signal is one with a signal
+//! of its own, which a concurrent assignment gives the value (IEEE 1076-2008 6.5.6.3).
+AstNodeExpr* Lowering::lowerInput(const Expr& actual, const VType& type) {
+    Activation activation;
+    activation.flp = actual.flp;
+    activation.concurrent = true;
+    VL_RESTORER(m_eventTestsp);
+    VL_RESTORER(m_materializeLocals);
+    m_eventTestsp = &activation.tests;
+    m_materializeLocals = true;
+    // The lowered form cannot tell, as a name may be all that is left of an expression
+    const bool converted = isConvertedName(actual);
+    const bool named = converted || isObjectName(actual);
+    AstNodeExpr* const valuep = lowerExpr(actual, &type);
+    AstNodeStmt* const pendingp = takePendingStmts();
+    const auto isName = [&]() {
+        AstVarRef* const refp = VN_CAST(valuep->baseFromp(true), VarRef);
+        int lsb = 0;
+        int width = 0;
+        return refp && selectedBits(refp, lsb, width);
+    };
+    const auto isConstant = [&]() {
+        return valuep->forall([](const AstNode* nodep) {
+            const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+            return refp ? refp->varp()->isParam() : !VN_IS(nodep, Dot) && !VN_IS(nodep, ParseRef);
+        });
+    };
+    if (!valuep || (!pendingp && ((named && isName()) || isConstant()))) {
+        if (pendingp) pendingp->deleteTree();
+        activation.deleteTree();
+        return valuep;
+    }
+    addWaitSignals(actual, activation.signalps);
+    AstVar* const signalp
+        = newInternalVar(actual.flp, "__Vact_" + std::to_string(++m_loopSeq), valuep->dtypep());
+    m_modp->addStmtsp(signalp);
+    AstVarRef* const lhsp = new AstVarRef{actual.flp, signalp, VAccess::WRITE};
+    if (activation.tests.empty()) {
+        emitWire(actual.flp,
+                 AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
+                     pendingp, new AstAssignW{actual.flp, lhsp, valuep}),
+                 activation.signalps, converted);
+    } else {
+        activation.bodyp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
+            pendingp, new AstAssignDly{actual.flp, lhsp, valuep});
+        emitActivation(activation);
+    }
+    return new AstVarRef{actual.flp, signalp, VAccess::READ};
+}
+
 //! Bind a whole port to one actual, or take its declared default for `open`
 bool Lowering::bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAssoc& assoc,
                              const VType& aggType, const VType& portType, AstNodeExpr*& actualp) {
@@ -2362,7 +2442,7 @@ bool Lowering::bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAss
         if (!valueConforms(aggType, *assoc.actual, "port actual")) return false;
         const bool driven = portp->direction().isOutput() || portp->direction().isInout();
         AstNodeExpr* valuep
-            = driven ? lowerDesignator(*assoc.actual, true) : lowerExpr(*assoc.actual, &aggType);
+            = driven ? lowerDesignator(*assoc.actual, true) : lowerInput(*assoc.actual, aggType);
         if (!valuep) return false;
         if (valueWidth(valuep) != aggType.width) {
             assoc.flp->v3error("VHDL: actual of port " + portp->prettyNameQ()
@@ -2382,7 +2462,7 @@ bool Lowering::bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAss
             m_modp->addStmtsp(tempp);
             AstNodeStmt* const assignp
                 = new AstAssignW{flp, valuep, new AstVarRef{flp, tempp, VAccess::READ}};
-            m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, assignp});
+            emitAssociation(flp, assignp);
             valuep = new AstVarRef{flp, tempp, VAccess::WRITE};
         }
         actualp = resizeExpr(valuep, portType, flp);
@@ -2418,6 +2498,7 @@ bool Lowering::bindConvertedPort(InstancePortBind& ctx, AstVar* portp, const Por
     m_modp->addStmtsp(tempp);
     auto assignp = std::make_unique<Concurrent>(Concurrent::ASSIGN);
     assignp->flp = assoc.flp;
+    assignp->association = true;
     assignp->target = cloneExpr(*assoc.actual);
     assignp->value = std::make_unique<Expr>(Expr::INDEX);
     assignp->value->flp = assoc.flp;
@@ -2562,7 +2643,7 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
         if (assoc.actual) {
             if (!valueConforms(type, *assoc.actual, "port actual", false)) return false;
             valuep
-                = drives ? lowerDesignator(*assoc.actual, true) : lowerExpr(*assoc.actual, &type);
+                = drives ? lowerDesignator(*assoc.actual, true) : lowerInput(*assoc.actual, type);
             if (!valuep) return false;
             if (valueWidth(valuep) != type.width) {
                 assoc.flp->v3error("VHDL: actual of a part of port " + portp->prettyNameQ()
@@ -2606,9 +2687,7 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
         }
     }
     if (tempVarp) {
-        if (headp) {
-            m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, headp});
-        }
+        if (headp) emitAssociation(flp, headp);
         actualp = new AstVarRef{flp, tempVarp, VAccess::WRITE};
     }
     if (actualp) actualp->dtypep(portp->dtypep());
@@ -2799,7 +2878,7 @@ void Lowering::emitLocalDecls(LocalPart& part, const LocalDecls& items, const ch
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
-            if (decl.kind == Decl::VARIABLE) m_variables.insert(varp);
+            if (decl.kind == Decl::VARIABLE) addSharedVariable(varp);
             emitInitialValue(m_modp, varp, type, decl.init.get());
         }
     }
@@ -2981,23 +3060,8 @@ bool Lowering::bindBlockPorts(const Concurrent& conc) {
 
 void Lowering::emitConcurrent(const Concurrent& conc) {
     const Concurrent& stmt = conc;
-    if (stmt.kind == Concurrent::ASSERT && (hasEvent(stmt) || readsTime(stmt))) {
-        emitAsProcess(stmt);
-        return;
-    }
-    if (stmt.kind == Concurrent::ASSERT) {
-        // A concurrent assertion reports on every evaluation, and failure ends the run
-        const bool savedMaterialize = m_materializeLocals;
-        m_materializeLocals = true;
-        AstNodeStmt* const assertp = takePendingFor(assertBody(
-            stmt.flp, *stmt.target, stmt.value.get(), stmt.severity, stmt.severityExpr.get()));
-        m_materializeLocals = savedMaterialize;
-        if (assertp)
-            m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, assertp});
-        return;
-    }
     if (stmt.kind == Concurrent::CALL) {
-        emitConcurrentCall(stmt);
+        emitAsProcess(stmt);
         return;
     }
     if (stmt.kind == Concurrent::GEN_FOR) {
@@ -3172,14 +3236,8 @@ bool Lowering::readsTime(const Concurrent& stmt) const {
                           });
 }
 
-//! Whether the condition of an assertion or the selector of an assignment tests an event
-bool Lowering::hasEvent(const Concurrent& stmt) const {
-    return (stmt.kind == Concurrent::ASSERT && containsEdgeCall(*stmt.target, true))
-           || (stmt.selector && containsEdgeCall(*stmt.selector, true));
-}
-
-//! Lower a concurrent assignment or assertion as the process it stands for, which runs on each
-//! event of what it reads (IEEE 1076-2008 11.5, 11.6)
+//! Lower a concurrent statement as the process it stands for, which runs on each event of the
+//! signals it names (IEEE 1076-2008 11.4 to 11.6)
 void Lowering::emitAsProcess(const Concurrent& conc) {
     const auto clone = [](const ExprP& exprp) { return exprp ? cloneExpr(*exprp) : ExprP{}; };
     const auto newAssign = [&](const ExprP& value) {
@@ -3190,7 +3248,11 @@ void Lowering::emitAsProcess(const Concurrent& conc) {
         return assignp;
     };
     StmtP stmtp;
-    if (conc.kind == Concurrent::ASSERT) {
+    if (conc.kind == Concurrent::CALL) {
+        stmtp = std::make_unique<Stmt>(Stmt::CALL);
+        stmtp->flp = conc.flp;
+        stmtp->value = clone(conc.value);
+    } else if (conc.kind == Concurrent::ASSERT) {
         stmtp = std::make_unique<Stmt>(Stmt::ASSERT);
         stmtp->flp = conc.flp;
         stmtp->value = clone(conc.target);
@@ -3224,185 +3286,99 @@ void Lowering::emitAsProcess(const Concurrent& conc) {
     Process process;
     process.flp = conc.flp;
     process.hasSensitivity = true;
-    process.sensitivityAll = !hasEvent(conc);
-    if (!process.sensitivityAll) {
-        // Only a process with a sensitivity list can tell which of its signals has an event
-        std::set<std::string> names;
-        for (const Expr* const exprp :
-             {conc.target.get(), conc.value.get(), conc.selector.get()}) {
-            if (exprp) collectExprNames(*exprp, names);
-        }
-        for (const auto& choice : conc.choices) collectExprNames(*choice.second, names);
-        for (const std::string& name : names) {
-            const AstVar* const varp = visibleVar(name);
-            if (varp && !m_variables.count(varp)) process.sensitivity.push_back(name);
-        }
-    }
+    process.concurrentp = &conc;
     process.body.push_back(std::move(stmtp));
     lowerProcess(process);
 }
 
-//! Every name a concurrent assignment holds, whose signals it is sensitive to
-std::set<std::string> Lowering::concurrentNames(const Concurrent& stmt) const {
-    std::set<std::string> names;
-    const auto add = [&](const ExprP& exprp) {
-        if (exprp) collectExprNames(*exprp, names);
-    };
-    add(stmt.target);
-    add(stmt.value);
-    add(stmt.selector);
-    for (const auto& alternative : stmt.alternatives) {
-        add(alternative.first);
-        add(alternative.second);
-    }
-    for (const auto& choice : stmt.choices) add(choice.second);
-    return names;
+//! Whether an assignment leaves its target as it is under some condition
+bool Lowering::holdsTarget(const Concurrent& stmt) {
+    const auto unaffected = [](const ExprP& value) { return value->kind == Expr::UNAFFECTED; };
+    return (!stmt.alternatives.empty() && stmt.alternatives.back().second)
+           || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(),
+                          [&](const auto& alternative) { return unaffected(alternative.first); })
+           || std::any_of(stmt.choices.begin(), stmt.choices.end(),
+                          [&](const auto& choice) { return unaffected(choice.second); });
 }
 
+//! Lower a concurrent assertion, or an assignment that always gives its target a value. Null if
+//! there is nothing to emit.
+AstNodeStmt* Lowering::lowerWire(const Concurrent& stmt) {
+    if (stmt.kind == Concurrent::ASSERT) {
+        return assertBody(stmt.flp, *stmt.target, stmt.value.get(), stmt.severity,
+                          stmt.severityExpr.get());
+    }
+    if (stmt.kind == Concurrent::SEL_ASSIGN) return lowerSelected(stmt);
+    if (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED) {
+        return lowerAggregateAssign(stmt.flp, *stmt.target, *stmt.value, false, true);
+    }
+    AstNodeExpr* const lhsp = lowerDesignator(*stmt.target, true);
+    if (!lhsp) return nullptr;
+    const VType ltype = typeOfTarget(*stmt.target, lhsp);
+    // A bare `x <= unaffected;` never assigns x. The target is lowered first, so its name
+    // is still checked. A whole null array is a no-op, and a zero-width assignment fails in
+    // V3Width.
+    const bool unaffected
+        = stmt.kind == Concurrent::ASSIGN && stmt.value->kind == Expr::UNAFFECTED;
+    if (unaffected || (ltype.isVector() && ltype.width == 0)) {
+        lhsp->deleteTree();
+        return nullptr;
+    }
+    AstNodeExpr* const rhsp = stmt.kind == Concurrent::COND_ASSIGN
+                                  ? lowerAlternatives(stmt, ltype)
+                                  : lowerValue(*stmt.value, ltype, "assignment value");
+    if (!rhsp) {
+        lhsp->deleteTree();
+        return nullptr;
+    }
+    return new AstAssignW{stmt.flp, lhsp, rhsp};
+}
+
+//! Lower a concurrent assignment or assertion as a continuous one, or as the process it stands
+//! for where only that has its meaning
 void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
-    // The assignment body is a statement list, so an inlined function's array local can
-    // be a real variable here; a failure leaves statements behind, so they are dropped
-    struct MaterializeScope final {
-        Lowering* const selfp;  // Lowering whose flag is set
-        const bool saved;  // Value of m_materializeLocals to restore
-        explicit MaterializeScope(Lowering* lowerp)
-            : selfp{lowerp}
-            , saved{lowerp->m_materializeLocals} {
-            selfp->m_materializeLocals = true;
-        }
-        ~MaterializeScope() {
-            selfp->m_materializeLocals = saved;
-            selfp->discardPendingStmts();
-        }
-    } const scope{this};
-    if (isDelayed(stmt.delays) || (readsTime(stmt) && !concHasEdge(stmt))) {
+    if (stmt.kind == Concurrent::COND_ASSIGN
+        && (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED)) {
+        unsupportedError(stmt.flp, "aggregate target in a conditional or selected assignment");
+        return;
+    }
+    if (isDelayed(stmt.delays) || readsTime(stmt) || holdsTarget(stmt)) {
         emitAsProcess(stmt);
         return;
     }
-    if (stmt.kind == Concurrent::SEL_ASSIGN) {
-        AstNodeStmt* const casep = lowerSelected(stmt);
-        if (!casep) return;
-        // A holding alternative makes the case a latch, as a conditional assignment is
-        const VAlwaysKwd kwd
-            = selectedHolds(stmt) ? VAlwaysKwd::ALWAYS_LATCH : VAlwaysKwd::CONT_ASSIGN;
-        if (AstNodeStmt* const allp = takePendingFor(casep)) {
-            auditConcurrent(stmt.flp, allp, concurrentNames(stmt));
-            m_modp->addStmtsp(new AstAlways{stmt.flp, kwd, nullptr, allp});
-        }
+    EventTests tests;
+    AstNodeStmt* stmtsp = nullptr;
+    {
+        // The statements are a list, so an inlined function's array local can be a real
+        // variable here; a failure leaves statements behind, so they are dropped
+        VL_RESTORER(m_materializeLocals);
+        VL_RESTORER(m_eventTestsp);
+        m_materializeLocals = true;
+        m_eventTestsp = &tests;
+        stmtsp = lowerWire(stmt);
+        if (stmtsp) stmtsp = takePendingFor(stmtsp);
+        discardPendingStmts();
+    }
+    if (!tests.empty()) {
+        for (const EventTest& test : tests) test.deleteTree();
+        if (!stmtsp) return;
+        stmtsp->deleteTree();
+        emitAsProcess(stmt);
         return;
     }
-    if (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED) {
-        if (stmt.kind != Concurrent::ASSIGN) {
-            unsupportedError(stmt.flp, "aggregate target in a conditional or selected assignment");
-            return;
-        }
-        AstNodeStmt* const bodyp
-            = lowerAggregateAssign(stmt.flp, *stmt.target, *stmt.value, false, true);
-        if (AstNodeStmt* const allp = takePendingFor(bodyp)) {
-            auditConcurrent(stmt.flp, allp, concurrentNames(stmt));
-            m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, allp});
-        }
-        return;
-    }
-    AstNodeExpr* const lhsp = lowerDesignator(*stmt.target, true);
-    if (!lhsp) return;
-    // A bare `x <= unaffected;` never assigns x. The target is lowered first, so its name
-    // is still checked.
-    if (stmt.kind == Concurrent::ASSIGN && stmt.value->kind == Expr::UNAFFECTED) {
-        lhsp->deleteTree();
-        return;
-    }
-    const VType ltype = typeOfTarget(*stmt.target, lhsp);
-    // A whole null array is a no-op, and a zero-width assignment fails in V3Width
-    if (ltype.isVector() && ltype.width == 0) {
-        lhsp->deleteTree();
-        return;
-    }
-    if (stmt.kind == Concurrent::COND_ASSIGN && concHasEdge(stmt)) {
-        emitClockedConcurrentAssign(stmt, ltype, lhsp);
-        return;
-    }
-    const bool holds = !stmt.alternatives.empty()
-                       && (stmt.alternatives.back().second
-                           || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(),
-                                          [](const std::pair<ExprP, ExprP>& alt) {
-                                              return alt.first->kind == Expr::UNAFFECTED;
-                                          }));
-    if (stmt.kind == Concurrent::COND_ASSIGN && holds) {
-        // A missing else or an unaffected branch makes the target hold its value
-        AstNodeStmt* const bodyp = lowerLatchedAlternatives(stmt, ltype, lhsp);
-        lhsp->deleteTree();
-        if (AstNodeStmt* const allp = takePendingFor(bodyp)) {
-            auditConcurrent(stmt.flp, allp, concurrentNames(stmt));
-            m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::ALWAYS_LATCH, nullptr, allp});
-        }
-        return;
-    }
-    AstNodeExpr* rhsp = nullptr;
-    if (stmt.kind == Concurrent::COND_ASSIGN) {
-        rhsp = lowerAlternatives(stmt, ltype);
-    } else {
-        rhsp = lowerValue(*stmt.value, ltype, "assignment value");
-    }
-    if (!rhsp) {
-        lhsp->deleteTree();
-        return;
-    }
-    AstAssignW* const assignp = new AstAssignW{stmt.flp, lhsp, rhsp};
+    if (!stmtsp) return;
+    const auto isWeak = [](const auto& alt) { return !weakLevels(*alt.first).empty(); };
     const std::string levels
         = stmt.kind == Concurrent::ASSIGN ? weakLevels(*stmt.value) : std::string{};
     if (!levels.empty()
-        || std::any_of(
-            stmt.alternatives.begin(), stmt.alternatives.end(),
-            [](const std::pair<ExprP, ExprP>& alt) { return !weakLevels(*alt.first).empty(); })) {
-        m_designp->weakDrivers.emplace(assignp, levels);
+        || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(), isWeak)) {
+        AstNode* lastp = stmtsp;
+        while (lastp->nextp()) lastp = lastp->nextp();
+        m_designp->weakDrivers.emplace(lastp, levels);
     }
-    AstNodeStmt* const allp = takePendingFor(assignp);
-    auditConcurrent(stmt.flp, allp, concurrentNames(stmt));
-    m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, allp});
-}
-
-void Lowering::emitClockedConcurrentAssign(const Concurrent& stmt, const VType& ltype,
-                                           AstNodeExpr* lhsp) {
-    // Register clocked by the edge the condition names
-    m_edges.clear();
-    m_initial = false;
-    // Names tested before the clocked branch, e.g. an asynchronous reset
-    std::set<std::string> levelNames;
-    for (const auto& alt : stmt.alternatives) {
-        if (alt.second && containsEdgeCall(*alt.second)) break;
-        if (alt.second) collectExprNames(*alt.second, levelNames);
-    }
-    AstNodeStmt* const bodyp = lowerClockedAlternatives(stmt, ltype, lhsp);
-    const std::vector<Edge> edges = m_edges;
-    m_edges.clear();
-    AstSenItem* itemsp = nullptr;
-    for (const Edge& edge : edges) {
-        AstSenItem* const itemp = new AstSenItem{
-            stmt.flp, edge.type, new AstVarRef{stmt.flp, edge.varp, VAccess::READ}};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
-    }
-    for (const std::string& name : levelNames) {
-        const auto it = m_scope.find(name);
-        if (it == m_scope.end()) continue;
-        if (std::any_of(edges.begin(), edges.end(),
-                        [&](const Edge& edge) { return edge.varp == it->second.varp; })) {
-            continue;
-        }
-        AstSenItem* const itemp
-            = new AstSenItem{stmt.flp, VEdgeType::ET_CHANGED,
-                             new AstVarRef{stmt.flp, it->second.varp, VAccess::READ}};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
-    }
-    if (!bodyp || !itemsp) {
-        if (bodyp) bodyp->deleteTree();
-        if (itemsp) itemsp->deleteTree();
-        lhsp->deleteTree();
-        return;
-    }
-    m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::ALWAYS, new AstSenTree{stmt.flp, itemsp},
-                                    takePendingFor(bodyp)});
-    lhsp->deleteTree();
+    std::vector<AstNodeExpr*> signalps;
+    addConcurrentSignals(stmt, signalps);
+    emitWire(stmt.flp, stmtsp, signalps, stmt.association);
 }
 
 //######################################################################

@@ -12,11 +12,12 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_comb_process_delta.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary', '--stats'])
+test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary', '--stats',
+                               '-Wno-UNOPTFLAT'])
 
 test.execute()
 
-test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 0)
-test.file_grep_count(test.run_log_filename, r'saw the glitch', 1)
+test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 15)
+test.file_grep_not(test.run_log_filename, r'saw the glitch')
 
 test.passes()

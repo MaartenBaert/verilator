@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL processes that are no function of their sensitivity list
+# DESCRIPTION: Verilator: VHDL processes that keep a value, or lack a signal in their list
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -16,7 +16,7 @@ test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--bin
 
 test.execute()
 
-test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 0)
+test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 7)
 test.file_grep_count(test.run_log_filename, r'ran with', 4)
 
 test.passes()

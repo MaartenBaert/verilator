@@ -19,9 +19,9 @@ architecture a of t is
   alias low1 : std_logic is low(1);
   signal tops, lows, ones, waits, untils : integer := 0;
 begin
-  process (top) begin tops <= tops + 1; end process;
-  process (low) begin lows <= lows + 1; end process;
-  process (low1) begin ones <= ones + 1; end process;
+  process begin tops <= tops + 1; wait on top; end process;
+  process begin lows <= lows + 1; wait on low; end process;
+  process begin ones <= ones + 1; wait on low1; end process;
   process begin wait on top; waits <= waits + 1; end process;
   process begin wait until top = '1'; untils <= untils + 1; end process;
 

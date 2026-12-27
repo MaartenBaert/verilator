@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Verilator: a conditional signal assignment whose value reads a clock edge is refusedRIPTION: DESC
+# DESCRIPTION: Verilator: VHDL clocks and resets that differ from hardware at startup
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,9 +10,12 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_cond_edge_value_unsup.vhdl'
+test.top_filename = 't/t_vhdl_synth_startup_lint.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
+test.lint(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't', '-Wwarn-VHDLSENS', '-Wwarn-VHDLCLOCK',
+    '-Wwarn-VHDLAUDIT'
+],
           fails=True,
           expect_filename=test.golden_filename)
 

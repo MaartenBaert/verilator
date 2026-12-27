@@ -1,6 +1,6 @@
 // -*- mode: C++; c-file-style: "cc-mode" -*-
 //
-// DESCRIPTION: Verilator: VHDL synchronous reset test
+// DESCRIPTION: Verilator: VHDL reset missing from the sensitivity list
 //
 // This program is free software; you can redistribute it and/or modify it
 // under the terms of either the GNU Lesser General Public License Version 3,
@@ -35,15 +35,15 @@ int main(int argc, char** argv) {
     topp->clk = 0;
     topp->eval();
 
-    // Asserting reset without a clock edge must not change the output
+    // Asserting reset changes the output without a clock edge
     topp->rst = 1;
     topp->eval();
-    if (topp->q != 0) {
+    if (topp->q != 1) {
         std::printf("%%Error: reset without edge q=%d\n", static_cast<int>(topp->q));
         ++fails;
     }
 
-    // The next clock edge applies the reset
+    // The reset has priority over the clock
     topp->d = 0;
     topp->clk = 1;
     topp->eval();

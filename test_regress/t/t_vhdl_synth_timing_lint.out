@@ -2,7 +2,7 @@
                    ... For warning description see https://verilator.org/warn/VHDLSENS?v=latest
                    ... Use "/* verilator lint_off VHDLSENS */" and lint_on around source to disable this message.
 %Warning-VHDLSENS: t/t_vhdl_synth_timing.vhdl:63:3: Process reads 'rst', missing from its sensitivity list; simulated as if listed, as synthesis does
-%Warning-VHDLSENS: t/t_vhdl_synth_timing.vhdl:70:3: Process reads 'driven', missing from its sensitivity list; simulated as written, unlike synthesis
+%Warning-VHDLSENS: t/t_vhdl_synth_timing.vhdl:70:3: Process reads 'driven', 'a', missing from its sensitivity list; simulated as if listed, as synthesis does
 %Warning-VHDLSENS: t/t_vhdl_synth_timing.vhdl:73:3: Concurrent statement reads 'b' only inside a subprogram, so VHDL does not run it when that changes; simulated as if it did, as synthesis does
 %Warning-VHDLAUDIT: t/t_vhdl_synth_timing.vhdl:128:3: Process without a clock does not assign 'latched' on every path, which infers a latch
                     ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
@@ -10,8 +10,11 @@
 %Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:120:3: Asynchronous control 'arst' is the output of logic, which may pulse between delta cycles
                     ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
                     ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.
+%Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:75:3: Clock 'clk_p' may have an event at startup, as the initial value of 'clk_p' may differ from the one that drives it
 %Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:78:3: Register on derived clock 'clk_p' samples 'q', which is not driven from that clock alone; delta cycles decide whether it gets the old or the new value
+%Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:94:3: Clock 'clk_c' may have an event at startup, as the initial value of 'clk_c' may differ from the one that drives it
 %Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:17:3: Register on derived clock 'clk_c' samples 'q', which is not driven from that clock alone; delta cycles decide whether it gets the old or the new value; in instance 'u'
+%Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:98:3: Clock 'clk_g' may have an event at startup, as the initial value of 'clk_g' may differ from the one that drives it
 %Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:98:3: Clock 'clk_g' is the output of logic, which may give it extra edges between delta cycles
 %Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:110:3: Register on derived clock 'clk_d' samples 'q', which is not driven from that clock alone; delta cycles decide whether it gets the old or the new value
 %Warning-VHDLAUDIT: t/t_vhdl_synth_timing.vhdl:37:10: Signal 'driven' may depend on itself without a clock between

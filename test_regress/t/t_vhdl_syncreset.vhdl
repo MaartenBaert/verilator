@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: VHDL synchronous reset
+-- DESCRIPTION: Verilator: VHDL reset missing from the sensitivity list
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3,
@@ -20,7 +20,7 @@ end;
 
 architecture rtl of t is
 begin
-  -- rst is NOT in the sensitivity list: the reset is synchronous
+  -- rst is not in the sensitivity list, which synthesis ignores: the reset is asynchronous
   process (clk) is
   begin
     if rst = '1' then

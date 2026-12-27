@@ -68,10 +68,9 @@ begin
     wait;
   end process;
 
-  process (high)
+  process
   begin
-    if now > 0 ns then
-      changes <= changes + 1;
-    end if;
+    wait on high;
+    changes <= changes + 1;
   end process;
 end architecture;

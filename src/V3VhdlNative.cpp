@@ -211,10 +211,10 @@ using ArchByEntity = std::map<std::string, const vhdlnative::Architecture*>;
 
 //! State shared by the elaboration steps of one frontend run
 struct EmitContext final {
-    std::vector<AstNodeModule*> topps;  // Modules no other instantiates, or the one asked for
     explicit EmitContext(AstNetlist* netlistp)
         : m_rootp{netlistp} {}
     AstNetlist* const m_rootp;  // Netlist the frontend emits into
+    std::vector<AstNodeModule*> topps;  // Modules no other instantiates, or the one asked for
     vhdlnative::DesignLibrary library;  // Design units parsed from all files
     vhdlnative::Design design;  // Design context shared by the lowering steps
     vhdlnative::PackageTable packages;  // Elaborated packages
@@ -2105,12 +2105,11 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::checkDrivers(rootp, ctx.design);
     vhdlnative::checkDrivingValues(rootp, ctx.design);
     vhdlnative::removeSelfAssigns(rootp, vhdlModules);
+    vhdlnative::auditTiming(rootp, ctx.design, ctx.topps);
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
     vhdlnative::foldHighZCompares(rootp);
     vhdlnative::resolveHighZDrivers(rootp, ctx.design);
-    vhdlnative::auditTiming(rootp, ctx.design, ctx.topps);
     vhdlnative::makeCombProcesses(rootp, ctx.design);
-    vhdlnative::replaceTimeZeroRuns(rootp, ctx.design);
     vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);

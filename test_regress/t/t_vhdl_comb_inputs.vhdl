@@ -8,18 +8,23 @@
 
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
 
 entity t is
   port (
     clk : in std_logic;
     d : in integer;
     q : out integer;
+    q_direct : out integer;
+    q_assigned : out integer;
+    q_own : out integer;
     edges : out integer
   );
 end entity;
 
 architecture rtl of t is
-  signal scaled : integer := 0;
+  signal scaled, assigned : integer := 0;
+  signal own : std_logic_vector(3 downto 0);
   signal nclk : std_logic := '0';
   signal count : integer := 0;
 begin
@@ -28,14 +33,28 @@ begin
     scaled <= d * 10;
   end process;
 
+  assigned <= d * 10;
+
+  -- Reads what it drives itself
+  chain : process (all)
+  begin
+    own(0) <= '1' when d = 2 else '0';
+    for i in 1 to 3 loop
+      own(i) <= own(i - 1);
+    end loop;
+  end process;
+
   process (clk)
   begin
     if rising_edge(clk) then
       q <= scaled;
+      q_direct <= d;
+      q_assigned <= assigned;
+      q_own <= to_integer(unsigned(own));
     end if;
   end process;
 
-  -- Drives a clock, so it stays a process with or without the option
+  -- Drives a clock
   invert : process (all)
   begin
     nclk <= not clk;

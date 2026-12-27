@@ -12,11 +12,6 @@ use ieee.std_logic_1164.all;
 entity t is end;
 architecture a of t is
   signal x, y : std_logic := '0';
-  function event_of(signal s : std_logic) return boolean is
-  begin
-    return s'event;
-  end function;
-  signal v : std_logic_vector(1 downto 0);
 begin
   process begin  -- one timed wait
     wait for 1 ns;
@@ -26,17 +21,6 @@ begin
     wait on x;
     wait for 1 ns;
     assert x'event;
-  end process;
-  process  -- a single wait resumed by another signal too, the test in a procedure
-    procedure chk is begin
-      assert rising_edge(x);
-    end procedure;
-  begin
-    wait until x = '1' or y = '1';
-    chk;
-  end process;
-  process begin  -- a condition that reads the event through a function
-    wait until event_of(x) and y = '1';
   end process;
   process begin  -- a timed wait on one branch
     wait on x;
@@ -56,9 +40,8 @@ begin
     assert x'event;
     wait on x;
   end process;
-  process begin  -- an element
-    wait on v;
-    assert v(0)'event;
-    wait on v;
+  process begin  -- one wait on another signal
+    wait until y = '1';
+    assert x'event;
   end process;
 end;

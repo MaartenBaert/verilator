@@ -84,7 +84,7 @@ begin
     end if;
   end process;
 
-  -- A later branch of a single-clock chain runs on the falling edge
+  -- A later branch of a single-clock chain is a latch
   process (clk) is
   begin
     if rising_edge(clk) then

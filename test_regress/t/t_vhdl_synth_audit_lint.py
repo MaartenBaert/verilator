@@ -14,7 +14,7 @@ test.top_filename = 't/t_vhdl_synth_audit_lint.vhdl'
 
 test.lint(verilator_flags2=[
     '--language', 'vhdl', '--top-module', 't', '-Wwarn-VHDLSENS', '-Wwarn-VHDLCLOCK',
-    '-Wwarn-VHDLAUDIT', '--vhdl-synth-timing'
+    '-Wwarn-VHDLAUDIT'
 ],
           fails=True,
           expect_filename=test.golden_filename)

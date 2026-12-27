@@ -63,16 +63,16 @@ int main(int argc, char** argv) {
     topp->eval();
     checkAll({1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1});
 
-    // The falling edge runs the later branches of a single-clock chain
+    // The latch is open, also at the falling edge
     topp->clk = 0;
     topp->eval();
     checkAll({1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1});
 
-    // The second clock drives only its own targets and variables
+    // The second clock drives only its own targets and variables. The latch follows the data.
     topp->d = 0;
     topp->clk2 = 1;
     topp->eval();
-    checkAll({1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1});
+    checkAll({1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1});
 
     // A later rising edge on the first clock updates only its own targets
     topp->clk = 1;

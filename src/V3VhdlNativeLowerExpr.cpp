@@ -43,21 +43,6 @@
 
 namespace vhdlnative {
 
-bool Lowering::containsEdgeCall(const Expr& expr, bool orEvent) const {
-    if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
-        && (expr.a->text == "rising_edge" || expr.a->text == "falling_edge")) {
-        return true;
-    }
-    if (orEvent && expr.kind == Expr::ATTR && expr.text == "event") return true;
-    if (expr.a && containsEdgeCall(*expr.a, orEvent)) return true;
-    if (expr.b && containsEdgeCall(*expr.b, orEvent)) return true;
-    if (expr.c && containsEdgeCall(*expr.c, orEvent)) return true;
-    for (const ExprP& argp : expr.args) {
-        if (argp && containsEdgeCall(*argp, orEvent)) return true;
-    }
-    return false;
-}
-
 AstNodeExpr* Lowering::lowerCharLiteral(FileLine* flp, const Expr& expr, const VType* contextp) {
     // A character can itself be an enumeration literal ('z'); resolve it to the
     // enum value before treating it as a logic value or 8-bit character code.
@@ -872,7 +857,6 @@ AstNodeExpr* Lowering::lowerExternalName(const Expr& expr) {
         refp = new AstDot{flp, false, refp, new AstParseRef{flp, steps[i]->text}};
     }
     refp->dtypep(type.dtp);
-    if (m_recordExternals) m_externalReads.push_back(refp->cloneTree(false));
     return refp;
 }
 
@@ -2679,17 +2663,11 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     return lowerVectorArithmetic(flp, expr, op, ops);
 }
 
-//! rising_edge/falling_edge register a clock edge and are true only when it fires
+//! rising_edge/falling_edge: whether the signal has an event in this run, to the given level
 AstNodeExpr* Lowering::lowerEdgeCall(const Expr& expr) {
     FileLine* const flp = expr.flp;
-    if (expr.args.size() != 1 || expr.args[0]->kind != Expr::NAME
-        || isPartAlias(expr.args[0]->text)) {
+    if (expr.args.size() != 1) {
         unsupportedError(flp, "edge function argument");
-        return nullptr;
-    }
-    AstVar* const varp = lookupVar(*expr.args[0]);
-    if (!varp) {
-        flp->v3error("VHDL: unknown signal '" + expr.args[0]->spelling + "' in an edge function.");
         return nullptr;
     }
     // std_logic_1164 defines the edge functions for a scalar std_ulogic and STANDARD
@@ -2703,61 +2681,17 @@ AstNodeExpr* Lowering::lowerEdgeCall(const Expr& expr) {
                      + " operand is not a scalar std_ulogic, bit or boolean.");
         return nullptr;
     }
-    const bool rising = expr.a->text == "rising_edge";
-    Edge edge;
-    edge.varp = varp;
-    edge.type = rising ? VEdgeType::ET_POSEDGE : VEdgeType::ET_NEGEDGE;
-    m_edges.push_back(edge);
-    // At time zero no signal has had an event
-    if (m_initial) return bitConst(flp, '0');
-    // In the body of a wait process the call is an event and the level it leaves
-    if (m_waitEvents && !m_inWaitCond) {
-        AstNodeExpr* const andp
-            = new AstAnd{flp, waitEvent(flp, varp), edgeLevel(flp, varp, rising)};
-        andp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-        return andp;
+    EventTest test;
+    if (!eventTest(*expr.args[0], test)) return nullptr;
+    AstNodeDType* const logicp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    AstNodeExpr* levelp = new AstVarRef{flp, test.levelp, VAccess::READ};
+    if (expr.a->text == "falling_edge") {
+        levelp = new AstNot{flp, levelp};
+        levelp->dtypep(logicp);
     }
-    // With one sensitivity signal the always is change sensitive and runs on both
-    // edges, so the edge call is the signal's level
-    if (m_edgeAsLevel) return edgeLevel(flp, varp, rising);
-    // With several sensitivity signals the always runs for any of them, so the edge
-    // call must check that this signal itself changed since the previous run
-    if (m_edgeAsPrev) return edgeFromChanged(flp, varp, rising);
-    // Otherwise the sensitivity item supplies the edge
-    return bitConst(flp, '1');
-}
-
-AstNodeExpr* Lowering::edgeLevel(FileLine* flp, AstVar* varp, bool rising) {
-    AstNodeExpr* const refp = new AstVarRef{flp, varp, VAccess::READ};
-    if (rising) return refp;
-    AstNot* const notp = new AstNot{flp, refp};
-    notp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    return notp;
-}
-
-//! The variable holding what a signal had when the process last ran
-AstVar* Lowering::edgePrevVar(FileLine* flp, AstVar* varp) {
-    AstVar*& prevp = m_edgePrevVars[varp];
-    if (!prevp) {
-        const std::string name = "__Vedge_" + std::to_string(++m_edgeSeq) + "__" + varp->name();
-        prevp = new AstVar{flp, VVarType::VAR, name, varp->dtypep()};
-        m_modp->addStmtsp(prevp);
-    }
-    return prevp;
-}
-
-AstNodeExpr* Lowering::edgeChanged(FileLine* flp, AstVar* varp) {
-    AstVar* const prevp = edgePrevVar(flp, varp);
-    AstNodeExpr* const changedp = new AstNeq{flp, new AstVarRef{flp, varp, VAccess::READ},
-                                             new AstVarRef{flp, prevp, VAccess::READ}};
-    changedp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    return changedp;
-}
-
-AstNodeExpr* Lowering::edgeFromChanged(FileLine* flp, AstVar* varp, bool rising) {
     AstNodeExpr* const andp
-        = new AstAnd{flp, edgeChanged(flp, varp), edgeLevel(flp, varp, rising)};
-    andp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        = new AstAnd{flp, new AstVarRef{flp, test.eventp, VAccess::READ}, levelp};
+    andp->dtypep(logicp);
     return andp;
 }
 
@@ -4278,68 +4212,6 @@ AstNodeExpr* Lowering::lowerCond(const Expr& expr) {
     }
     VType boolT = logicType(flp);
     boolT.typeName = "boolean";
-    // The classic `clk'event and clk = '1'` idiom is a clock edge. In the body of a wait
-    // process it is no sensitivity, so both terms are tested there
-    if (expr.kind == Expr::BINARY && expr.text == "and" && expr.a && expr.b
-        && (!m_waitEvents || m_inWaitCond)) {
-        for (int side = 0; side < 2; ++side) {
-            const Expr& attrExpr = side == 0 ? *expr.a : *expr.b;
-            const Expr& levelExpr = side == 0 ? *expr.b : *expr.a;
-            if (attrExpr.kind != Expr::ATTR || attrExpr.text != "event" || !attrExpr.a
-                || attrExpr.a->kind != Expr::NAME) {
-                continue;
-            }
-            if (levelExpr.kind != Expr::BINARY || (levelExpr.text != "=" && levelExpr.text != "/=")
-                || !levelExpr.a || !levelExpr.b || levelExpr.a->kind != Expr::NAME
-                || levelExpr.a->text != attrExpr.a->text) {
-                continue;
-            }
-            // The level operand must be statically '0' or '1'
-            const VType bitT = logicType(flp);
-            AstNodeExpr* const levelConstp = lowerExpr(*levelExpr.b, &bitT);
-            if (!levelConstp) continue;
-            const AstConst* const constp = VN_CAST(levelConstp, Const);
-            char level = 0;
-            if (constp && constp->num().width() == 1) {
-                if (constp->num().bitIs1(0))
-                    level = '1';
-                else if (constp->num().bitIs0(0))
-                    level = '0';
-            }
-            const char opChar = levelExpr.text == "=" ? '=' : '/';
-            levelConstp->deleteTree();
-            if (level == 0 || opChar == 0) continue;
-            if (opChar == '/') level = level == '1' ? '0' : '1';  // x /= v with a static v
-            AstVar* const varp = lookupVar(*attrExpr.a);
-            if (!varp) {
-                flp->v3error("VHDL: unknown signal '" + attrExpr.a->spelling + "' in 'event.");
-                return nullptr;
-            }
-            Edge edge;
-            edge.varp = varp;
-            edge.type = level == '1' ? VEdgeType::ET_POSEDGE : VEdgeType::ET_NEGEDGE;
-            m_edges.push_back(edge);
-            if (m_initial) return bitConst(flp, '0');
-            if (m_edgeAsLevel) return edgeLevel(flp, varp, level == '1');
-            if (m_edgeAsPrev) return edgeFromChanged(flp, varp, level == '1');
-            return bitConst(flp, '1');
-        }
-    }
-    if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
-        && (expr.a->text == "rising_edge" || expr.a->text == "falling_edge")) {
-        return lowerEdgeCall(expr);
-    }
-    if (containsEdgeCall(expr)) {
-        // A compound wait condition may test a level and one clock edge together
-        AstNodeExpr* const compoundp = lowerExpr(expr, &boolT);
-        if (!compoundp) return nullptr;
-        if (compoundp->width() != 1) {
-            flp->v3error("VHDL: condition is not a 1-bit value.");
-            compoundp->deleteTree();
-            return nullptr;
-        }
-        return compoundp;
-    }
     AstNodeExpr* condp = lowerExpr(expr, &boolT);
     if (!condp) return nullptr;
     if (condp->width() != 1) {
@@ -4499,39 +4371,6 @@ const VType* Lowering::discreteRangeType(const Expr& expr) const {
     return &typeIt->second;
 }
 
-bool Lowering::lowerIndexedEventAttr(FileLine* flp, const Expr& expr, AstNodeExpr*& resultp) {
-    // `X(i)'event` is a transaction on one element of a signal. The whole-signal event
-    // shortcut would miss a bit that did not change, so compare the element with its
-    // previous value; sensitivity still comes from registering the base signal as an edge.
-    const Expr* const basep = expr.a->a.get();
-    AstVar* const varp = basep && basep->kind == Expr::NAME ? lookupVar(*basep) : nullptr;
-    if (!varp) return false;
-    m_edges.push_back({varp, VEdgeType::ET_CHANGED});
-    if (m_initial) {
-        resultp = bitConst(flp, '0');
-        return true;
-    }
-    AstNodeExpr* const curp = lowerDesignator(*expr.a, false);
-    if (!curp) {
-        resultp = nullptr;
-        return true;
-    }
-    AstVar*& prevp = m_edgePrevVars[varp];
-    if (!prevp) {
-        const std::string name = "__Vedge_" + std::to_string(++m_edgeSeq) + "__" + varp->name();
-        prevp = new AstVar{flp, VVarType::VAR, name, varp->dtypep()};
-        m_modp->addStmtsp(prevp);
-    }
-    AstNodeExpr* const prevExprp = curp->cloneTree(false);
-    prevExprp->foreach([&](AstVarRef* const refp) {  //
-        if (refp->varp() == varp) refp->varp(prevp);
-    });
-    AstNodeExpr* const changedp = new AstNeq{flp, curp, prevExprp};
-    changedp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    resultp = changedp;
-    return true;
-}
-
 //! Whether an expression is a call of a visible function, written `f(...)` or `f`
 bool Lowering::isFunctionCall(const Expr& expr) const {
     if (expr.kind == Expr::CALL) return true;
@@ -4628,43 +4467,10 @@ void Lowering::resolveAttrNameType(FileLine* flp, const Expr& prefix, AttrTypeIn
     }
 }
 
-AstNodeExpr* Lowering::lowerEventAttr(FileLine* flp, const Expr& expr) {
-    // `X'event` is true when X had a transaction this cycle, i.e. its value differs
-    // from the previous evaluation. Register X as a sensitivity edge so the enclosing
-    // process re-runs on it, then reduce like `lowerEdgeCall`: no event at time zero,
-    // the level under a single-sensitivity always, else compare with the previous value
-    AstVar* const varp = lookupVar(*expr.a);
-    if (!varp) {
-        unsupportedError(flp, "attribute 'event' on a non-signal prefix");
-        return nullptr;
-    }
-    m_edges.push_back({varp, VEdgeType::ET_CHANGED});
-    if (m_initial) return bitConst(flp, '0');
-    if (m_waitEvents) {
-        if (m_inWaitCond) {  // Checked against the sensitivity the condition gives
-            m_waitEvents->inCondition = true;
-            return bitConst(flp, '1');
-        }
-        return waitEvent(flp, varp);
-    }
-    if (m_edgeAsLevel) return bitConst(flp, '1');
-    if (m_edgeAsPrev) return edgeChanged(flp, varp);
-    return bitConst(flp, '1');
-}
-
-//! `varp`'s 'event in a wait process. Only a repeating process has several ways to resume;
-//! see the single-wait paths
-AstNodeExpr* Lowering::waitEvent(FileLine* flp, AstVar* varp) {
-    AstVar*& flagp = m_waitEvents->flags[varp];
-    if (!m_seqWait) return bitConst(flp, '1');
-    if (!flagp) {
-        flagp = new AstVar{flp, VVarType::VAR,
-                           "__Vevent_" + std::to_string(++m_edgeSeq) + "__" + varp->name(),
-                           findBasic(flp, VBasicDTypeKwd::LOGIC)};
-        m_modp->addStmtsp(flagp);
-        m_variables.insert(flagp);
-    }
-    return new AstVarRef{flp, flagp, VAccess::READ};
+AstNodeExpr* Lowering::lowerEventAttr(const Expr& expr) {
+    EventTest test;
+    return eventTest(*expr.a, test) ? new AstVarRef{expr.flp, test.eventp, VAccess::READ}
+                                    : nullptr;
 }
 
 AstNodeExpr* Lowering::lowerLogicMarkAttr(FileLine* flp, const Expr& expr,
@@ -4988,6 +4794,8 @@ Lowering::SignalHistory& Lowering::historyOf(AstNodeExpr* signalp, AstVar* varp,
         flp, VAlwaysKwd::ALWAYS,
         new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_CHANGED, history.signalp}}, nullptr};
     m_modp->addStmtsp(history.alwaysp);
+    m_designp->processes.emplace(
+        history.alwaysp, Design::ProcessInfo{Design::ProcessInfo::OTHER, {}, {}, {}, {}, {}});
     history.beforep
         = newHistoryVar(history, "before", signalp->dtypep(), history.signalp->cloneTree(false),
                         history.signalp->cloneTree(false));
@@ -5201,15 +5009,7 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     if (attribute == "driving_value") return lowerDrivingValue(expr);
     if (attribute == "instance_name" || attribute == "path_name") return lowerPathName(expr);
     if (const ExprP literalp = valueLiteral(expr)) return lowerExpr(*literalp, nullptr);
-    if (attribute == "event" && expr.a
-        && (expr.a->kind == Expr::INDEX || expr.a->kind == Expr::SLICE)) {
-        if (m_waitEvents) {
-            unsupportedError(flp, "'event of an element in a process with wait statements");
-            return nullptr;
-        }
-        AstNodeExpr* eventp = nullptr;
-        if (lowerIndexedEventAttr(flp, expr, eventp)) return eventp;
-    }
+    if (attribute == "event" && expr.a) return lowerEventAttr(expr);
     if (expr.a && isHistoryAttribute(attribute)) return lowerHistoryAttr(expr);
     AttrTypeInfo info;
     if (!expr.a) {
@@ -5219,7 +5019,6 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     double bound = 0.0;
     if (evalRealBound(expr, bound)) return makeRealConst(flp, bound);
     if (expr.a->kind != Expr::NAME && !resolveAttrDesignator(flp, *expr.a, info)) return nullptr;
-    if (attribute == "event") return lowerEventAttr(flp, expr);
     // Otherwise the prefix is either a declared name or a type mark
     resolveAttrNameType(flp, *expr.a, info);
     if (!info.typep && attribute == "image" && expr.a->text == "time") {

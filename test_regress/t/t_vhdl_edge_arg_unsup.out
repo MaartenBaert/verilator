@@ -1,3 +1,5 @@
-%Error-UNSUPPORTED: t/t_vhdl_edge_arg_unsup.vhdl:23:8: Unsupported: VHDL edge function argument.
+%Error-UNSUPPORTED: t/t_vhdl_edge_arg_unsup.vhdl:19:29: Unsupported: VHDL event of a signal outside of a process.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_edge_arg_unsup.vhdl:22:20: Unsupported: VHDL event of anything but a static signal name.
+%Error-UNSUPPORTED: t/t_vhdl_edge_arg_unsup.vhdl:27:20: Unsupported: VHDL event of anything but a static signal name.
 %Error: Exiting due to

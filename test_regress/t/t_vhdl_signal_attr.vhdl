@@ -18,13 +18,14 @@ end entity;
 
 architecture rtl of child is
 begin
-  process (i'delayed(1 ns))
+  process
     variable sum : integer := 0;
   begin
     if now > 100 ns and i'delayed(1 ns) = '1' then
       sum := (sum * 31 + now / 1 ps + i'last_event / 1 ps) mod 1000003;
       h <= sum;
     end if;
+    wait on i'delayed(1 ns);
   end process;
 end architecture;
 
@@ -121,21 +122,21 @@ begin
   d0 <= x'delayed;
   d3 <= y'delayed(3 ns);
   ds <= s'delayed(2 ns);
-  process (stable0) begin add(sum(1), stable0); end process;
-  process (stable5) begin add(sum(2), stable5); end process;
-  process (mixed) begin add(sum(3), mixed); end process;
-  process (quiet6) begin add(sum(4), quiet6); end process;
-  process (quiet0) begin add(sum(5), quiet0); end process;
-  process (d0) begin add(sum(6), d0 = x); end process;
-  process (d3) begin add(sum(7), d3 = '1'); end process;
-  process (v'delayed(12 ns)) begin add(sum(8), v'delayed(12 ns) = v); end process;
-  process (ds) begin add(sum(9), state_t'pos(ds)); end process;
+  process begin add(sum(1), stable0); wait on stable0; end process;
+  process begin add(sum(2), stable5); wait on stable5; end process;
+  process begin add(sum(3), mixed); wait on mixed; end process;
+  process begin add(sum(4), quiet6); wait on quiet6; end process;
+  process begin add(sum(5), quiet0); wait on quiet0; end process;
+  process begin add(sum(6), d0 = x); wait on d0; end process;
+  process begin add(sum(7), d3 = '1'); wait on d3; end process;
+  process begin add(sum(8), v'delayed(12 ns) = v); wait on v'delayed(12 ns); end process;
+  process begin add(sum(9), state_t'pos(ds)); wait on ds; end process;
 
   -- As the condition and the sensitivity of a wait or a process
   process begin wait until x'stable(7 ns); add(sum(10), true); end process;
   process begin wait on v(1)'delayed(1 ns), x'delayed; add(sum(11), v(1) = '1'); end process;
   process begin wait on x until y'last_event > 3 ns for 50 ns; add(sum(12), y'last_event / 1 ps mod 1000); end process;
-  process (x'transaction) begin add(sum(13), x'active); end process;
+  process begin add(sum(13), x'active); wait on x'transaction; end process;
   process begin wait on y'transaction for 100 ns; add(sum(14), y'active); end process;
   process begin wait on v'transaction, reg'transaction; add(sum(15), v'active); end process;
 
@@ -155,13 +156,14 @@ begin
       add(sum(17), x'stable(4 ns));
     end if;
   end process;
-  process (x, y)
+  process
   begin
     if x'last_value = '1' and x'event then
       add(sum(18), y'last_value = '1');
     else
       add(sum(18), x'last_event / 1 ps mod 1000);
     end if;
+    wait on x, y;
   end process;
-  process (y, s) begin add(sum(19), y'stable); end process;
+  process begin add(sum(19), y'stable); wait on y, s; end process;
 end architecture;

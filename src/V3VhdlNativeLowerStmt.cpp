@@ -43,123 +43,13 @@
 
 namespace vhdlnative {
 
-bool Lowering::concHasEdge(const Concurrent& conc) const {
-    for (const auto& alt : conc.alternatives) {
-        if (alt.second && containsEdgeCall(*alt.second)) return true;
-    }
-    return false;
-}
-
-//! A conditional assignment gated by a clock edge is a register: if/elsif with
-//! non-blocking assignments under the edge sensitivity
-AstNodeStmt* Lowering::lowerClockedAlternatives(const Concurrent& conc, const VType& type,
-                                                AstNodeExpr* lhsp) {
-    FileLine* const flp = conc.flp;
-    // Alternatives before the clocked one are level branches, e.g. an asynchronous
-    // reset; they assign immediately, the clocked branches wait for the edge
-    std::size_t firstEdged = conc.alternatives.size();
-    for (std::size_t i = 0; i < conc.alternatives.size(); ++i) {
-        const auto& alt = conc.alternatives[i];
-        if (alt.second && containsEdgeCall(*alt.second)) {
-            firstEdged = i;
-            break;
-        }
-    }
-    const std::vector<bool> dead = maybeDead(conditionsOf(conc.alternatives));
-    AstNodeStmt* restp = nullptr;
-    for (std::size_t i = conc.alternatives.size(); i-- > 0;) {
-        const auto& alt = conc.alternatives[i];
-        AstNodeExpr* const valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
-        if (!valuep) {
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        const bool level = i < firstEdged;
-        AstNodeStmt* const assignp
-            = level ? static_cast<AstNodeStmt*>(new AstAssign{flp, lhsp->cloneTree(false), valuep})
-                    : static_cast<AstNodeStmt*>(
-                          new AstAssignDly{flp, lhsp->cloneTree(false), valuep});
-        if (!alt.second) {  // The final else
-            if (restp) restp->deleteTree();
-            restp = assignp;
-            continue;
-        }
-        AstNodeExpr* const condp = lowerCond(*alt.second);
-        if (!condp) {
-            assignp->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        restp = new AstIf{flp, condp, assignp, restp};
-    }
-    return restp;
-}
-
-//! A conditional signal assignment with no final `else` is a process that keeps the
-//! target value when no condition holds. Emit it as a latch, so the hold is explicit
-//! rather than feeding the target back into a continuous assignment.
-AstNodeStmt* Lowering::lowerLatchedAlternatives(const Concurrent& conc, const VType& type,
-                                                AstNodeExpr* lhsp) {
-    FileLine* const flp = conc.flp;
-    const std::vector<bool> dead = maybeDead(conditionsOf(conc.alternatives));
-    AstNodeStmt* restp = nullptr;
-    for (std::size_t i = conc.alternatives.size(); i-- > 0;) {
-        const auto& alt = conc.alternatives[i];
-        if (alt.first->kind == Expr::UNAFFECTED) {
-            // The branch holds the target: an empty statement under its condition
-            AstNodeStmt* const holdp = new AstComment{flp, "unaffected"};
-            if (!alt.second) {
-                if (restp) restp->deleteTree();
-                restp = holdp;
-                continue;
-            }
-            AstNodeExpr* const condp = lowerCond(*alt.second);
-            if (!condp) {
-                holdp->deleteTree();
-                if (restp) restp->deleteTree();
-                return nullptr;
-            }
-            restp = new AstIf{flp, condp, holdp, restp};
-            continue;
-        }
-        AstNodeExpr* const valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
-        if (!valuep) {
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        AstNodeStmt* const assignp = new AstAssign{flp, lhsp->cloneTree(false), valuep};
-        if (!alt.second) {
-            if (restp) restp->deleteTree();
-            restp = assignp;
-            continue;
-        }
-        AstNodeExpr* const condp = lowerCond(*alt.second);
-        if (!condp) {
-            assignp->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        restp = new AstIf{flp, condp, assignp, restp};
-    }
-    return restp;
-}
-
 AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& type) {
     FileLine* const flp = conc.flp;
     if (conc.alternatives.empty()) return nullptr;
-    if (containsEdgeCall(*conc.alternatives.front().first)) {
-        unsupportedError(flp, "conditional signal assignment gated by a clock edge");
-        return nullptr;
-    }
     const std::vector<bool> dead = maybeDead(conditionsOf(conc.alternatives));
     AstNodeExpr* restp = nullptr;  // Value when no alternative is taken
     for (std::size_t i = conc.alternatives.size(); i-- > 0;) {
         const auto& alt = conc.alternatives[i];
-        if (alt.second && containsEdgeCall(*alt.second)) {
-            unsupportedError(flp, "conditional signal assignment gated by a clock edge");
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
         AstNodeExpr* const valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
         if (!valuep) {
             if (restp) restp->deleteTree();
@@ -1079,13 +969,10 @@ class HighZVariables final {
         }
     }
     void lowerVariables() {
-        // What a time-zero run or an initial value drives is a second driver, which a release
+        // What an initial value drives is a second driver, which a release
         // would leave alone on the signal. Such a signal stays driven with '0'.
         std::unordered_set<const AstVar*> presetps;
-        std::unordered_set<const AstNode*> replacedps;  // See replaceTimeZeroRuns
-        for (const auto& entry : m_design.levelProcesses) replacedps.insert(entry.second);
         m_rootp->foreach([&](AstInitialStatic* initialp) {
-            if (replacedps.count(initialp)) return;
             initialp->foreach([&](const AstNodeAssign* assignp) {
                 if (!mayBeHighZ(assignp->rhsp(), {})) presetps.insert(targetp(assignp));
             });
@@ -1256,44 +1143,6 @@ void resolveHighZDrivers(AstNetlist* rootp, const Design& design) {
     }
 }
 
-//! The time-zero run of a process is a statement of its own, so on a signal that may be 'Z' it
-//! would be a driver that never changes again. Such a process with a sensitivity list runs at
-//! time zero on the event of a start signal instead.
-void replaceTimeZeroRuns(AstNetlist* rootp, const Design& design) {
-    std::unordered_set<const AstVar*> signalps;
-    addHighZSignals(rootp, signalps);
-    if (signalps.empty()) return;
-    for (AstNodeModule* const modp : rootp->modulespList()) {
-        AstVar* startp = nullptr;
-        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
-            const auto it = design.levelProcesses.find(nodep);
-            if (it == design.levelProcesses.end()) continue;
-            AstAlways* const alwaysp = VN_AS(nodep, Always);
-            // One that was made combinational has no time-zero run
-            if (!alwaysp->sentreep() || !alwaysp->exists([&](const AstVarRef* refp) {
-                    return refp->access().isWriteOrRW() && signalps.count(refp->varp());
-                })) {
-                continue;
-            }
-            FileLine* const flp = alwaysp->fileline();
-            if (!startp) {
-                startp = new AstVar{flp, VVarType::VAR, "__Vstart",
-                                    alwaysp->findBasicDType(VBasicDTypeKwd::LOGIC)};
-                const auto newAssign = [=](bool value) {
-                    return new AstAssign{flp, new AstVarRef{flp, startp, VAccess::WRITE},
-                                         new AstConst{flp, AstConst::BitTrue{}, value}};
-                };
-                modp->addStmtsp(startp);
-                modp->addStmtsp(new AstInitialStatic{flp, newAssign(false)});
-                modp->addStmtsp(new AstInitial{flp, newAssign(true)});
-            }
-            alwaysp->sentreep()->addSensesp(new AstSenItem{
-                flp, VEdgeType::ET_CHANGED, new AstVarRef{flp, startp, VAccess::READ}});
-            it->second->unlinkFrBack()->deleteTree();
-        }
-    }
-}
-
 //! Turn the last item into the default
 static void makeDefault(AstCaseItem* itemsp) {
     while (itemsp->nextp()) itemsp = VN_AS(itemsp->nextp(), CaseItem);
@@ -1351,23 +1200,7 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
             ctx.tristate = true;
         }
     }
-    if (selectedHolds(conc)) {
-        if (ctx.tristate) {
-            unsupportedError(flp,
-                             "'unaffected' with a high-impedance value in a selected assignment");
-            ctx.deleteValues(0);
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return nullptr;
-        }
-        return lowerSelectedLatch(ctx);
-    }
     return ctx.tristate ? lowerSelectedTristate(ctx) : lowerSelectedCase(ctx);
-}
-
-bool Lowering::selectedHolds(const Concurrent& conc) {
-    return std::any_of(conc.choices.begin(), conc.choices.end(),
-                       [](const auto& choice) { return choice.second->kind == Expr::UNAFFECTED; });
 }
 
 //! Lower each alternative's value once, checking it against the target's type
@@ -1378,10 +1211,6 @@ bool Lowering::lowerSelectedValues(SelectedLowering& ctx) {
     ctx.values.reserve(conc.choices.size());
     const bool constantSelector = !namesObject(*conc.selector);
     for (const auto& alternative : conc.choices) {
-        if (alternative.second->kind == Expr::UNAFFECTED) {  // Holds the target: no value
-            ctx.values.push_back(nullptr);
-            continue;
-        }
         AstNodeExpr* const valuep = lowerValue(*alternative.second, ctx.targetType,
                                                "selected assignment value", constantSelector);
         if (!valuep) {
@@ -1471,70 +1300,6 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
     }
     // The caller wraps this in the conditional-assignment always
     return new AstAssignW{flp, ctx.lhsp, restp};
-}
-
-//! Lower a selected assignment with a holding alternative as an if chain. Verilator reads
-//! a chain whose last branch holds, or has none, as a latch. A case whose choices cover
-//! the selector would have no latch, and always_latch would warn about it.
-AstNodeStmt* Lowering::lowerSelectedLatch(SelectedLowering& ctx) {
-    FileLine* const flp = ctx.flp;
-    const Concurrent& conc = *ctx.concp;
-    std::vector<AstNodeExpr*>& values = ctx.values;
-    AstNodeStmt* restp = nullptr;  // The branch when no choice is selected
-    bool hasOthers = false;
-    ChoiceCover covered;
-    covered.allSpelled = ctx.allSpelled;
-    bool bad = false;
-    for (std::size_t i = conc.choices.size(); i-- > 0;) {
-        AstNodeExpr* const valuep = values[i];
-        values[i] = nullptr;
-        if (deadArm(conc.choices[i].first)) {
-            if (valuep) valuep->deleteTree();
-            continue;
-        }
-        AstNodeStmt* branchp;
-        if (valuep) {
-            branchp = new AstAssign{flp, ctx.lhsp->cloneTree(false), valuep};
-        } else {
-            branchp = new AstComment{flp, "unaffected"};
-        }
-        std::vector<AstConst*> cops;
-        WideRanges wide;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops,
-                               &wide)) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-            branchp->deleteTree();
-            if (restp) restp->deleteTree();
-            ctx.deleteValues(0);
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return nullptr;
-        }
-        if (cops.empty() && wide.empty()) {  // The `others` alternative is the final branch
-            if (hasOthers) {
-                flp->v3error("VHDL: more than one 'others' choice in a selected assignment.");
-                bad = true;
-                branchp->deleteTree();
-            } else {
-                restp = branchp;
-            }
-            hasOthers = true;
-            continue;
-        }
-        if (!addChoiceValues(cops, covered, "selected assignment")) bad = true;
-        if (!addWideChoices(flp, wide, covered, "selected assignment")) bad = true;
-        AstNodeExpr* const condp = choiceCond(flp, ctx.selectorp, cops, wide);
-        restp = new AstIf{flp, condp, branchp, restp};
-    }
-    ctx.selectorp->deleteTree();
-    ctx.lhsp->deleteTree();
-    if (bad || (!hasOthers && !choicesComplete(ctx.selDtp, ctx.selectorType, covered))) {
-        flp->v3error("VHDL: selected assignment does not cover every value of its selector "
-                     "(IEEE 1076-2008 10.5.4, 10.9).");
-        if (restp) restp->deleteTree();
-        return nullptr;
-    }
-    return restp;
 }
 
 //! Lower a selected assignment without high-impedance values as a case statement
@@ -1633,7 +1398,7 @@ bool Lowering::aggregateTargetElements(const Expr& target, const Expr& value,
 }
 
 AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, const Expr& value,
-                                            bool variable, bool concurrentProc) {
+                                            bool variable, bool continuous) {
     std::vector<const Expr*> elements;
     if (!aggregateTargetElements(target, value, elements)) {
         unsupportedError(flp, "aggregate assignment target with choices");
@@ -1696,7 +1461,7 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
         AstNodeStmt* assignp = nullptr;
         if (variable) {
             assignp = newVariableAssign(flp, lhsp, partp);
-        } else if (concurrentProc) {
+        } else if (continuous) {
             assignp = new AstAssignW{flp, lhsp, partp};
         } else {
             assignp = new AstAssignDly{flp, lhsp, partp};
@@ -1707,7 +1472,7 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
     return headp;
 }
 
-AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool variable) {
+AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     // The indexes of the target are read before the value's calls change them
     VL_RESTORER(m_order);
     if (m_inProcess && callsImpure(*stmt.value)) m_order = Order::FIXED;
@@ -1718,8 +1483,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
     // A delay of zero is a delta, which every signal assignment has
     if (isDelayed(stmt.delays)) return lowerDelayedAssign(stmt);
     if (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED) {
-        return lowerAggregateAssign(stmt.flp, *stmt.target, *stmt.value, variable,
-                                    m_concurrentProc);
+        return lowerAggregateAssign(stmt.flp, *stmt.target, *stmt.value, variable, false);
     }
     // A slice whose bounds cross is a null array (IEEE 1076-2008 8.5): a loop that
     // shifts a pipeline writes `p(2 to N)` and, with N=1, `p(2 to 1)`, which assigns
@@ -1805,8 +1569,6 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
         }
         return new AstAssignForce{stmt.flp, lhsp, rhsp};
     }
-    // A concurrent procedure call drives its signal actuals as continuous assignments
-    if (m_concurrentProc) return new AstAssignW{stmt.flp, lhsp, rhsp};
     return new AstAssignDly{stmt.flp, lhsp, rhsp};
 }
 
@@ -1917,8 +1679,8 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
 }
 
 AstNodeStmt* Lowering::lowerStmt(const Stmt& stmt) {
-    if (stmt.kind == Stmt::ASSIGN) return lowerAssign(stmt, false);
-    if (stmt.kind == Stmt::VAR_ASSIGN) return lowerAssign(stmt, false, true);
+    if (stmt.kind == Stmt::ASSIGN) return lowerAssign(stmt);
+    if (stmt.kind == Stmt::VAR_ASSIGN) return lowerAssign(stmt, true);
     if (stmt.kind == Stmt::IF) return lowerIf(stmt);
     if (stmt.kind == Stmt::CASE) return lowerCase(stmt);
     if (stmt.kind == Stmt::REPORT) return lowerReport(stmt);
@@ -1935,7 +1697,7 @@ AstNodeStmt* Lowering::lowerStmt(const Stmt& stmt) {
         if (isTextioProcedure(callee.text) && !m_subprograms.count(callee.text)) {
             return lowerTextioCall(stmt, callee.text);
         }
-        return lowerProcedureCall(*stmt.value, m_concurrentProc > 0);
+        return lowerProcedureCall(*stmt.value);
     }
     if (stmt.kind == Stmt::RETURN) return lowerReturn(stmt);
     if (stmt.kind == Stmt::FOR) return lowerFor(stmt);
@@ -2458,87 +2220,128 @@ AstNodeExpr* Lowering::loopGuard(FileLine* flp) const {
 //! Lower a process that suspends on a wait statement instead of a sensitivity list
 void Lowering::lowerWaitProcess(const Process& process) {
     FileLine* const flp = process.flp;
-    WaitEvents events;
-    VL_RESTORER(m_waitEvents);
-    m_waitEvents = &events;
-    WaitProcessLowering ctx;
-    ctx.processp = &process;
-    ctx.flp = flp;
     m_deltaTogglep = nullptr;
-    ctx.waitIndex = process.body.size();
-    ctx.stopIndex = process.body.size();
+    m_suspendFlagp = nullptr;
     if (process.hasSensitivity || needsSequentialWaits(process)) {
         lowerSequentialWaitProcess(process);
         return;
     }
+    WaitProcessLowering ctx;
+    ctx.processp = &process;
+    ctx.flp = flp;
+    ctx.waitIndex = process.body.size();
+    ctx.stopIndex = process.body.size();
     ctx.waitp = findProcessWait(process, ctx.waitIndex);
-    if (!ctx.waitp) {
-        lowerWaitWithoutWait(process, flp);
+    // A process that reaches a report or assertion of severity failure ends the run there
+    // (IEEE 1076-2008 10.3, 10.4)
+    if (!ctx.waitp && !usesSeverityFailure(process.body)) {
+        unsupportedError(flp, "process without a sensitivity list or wait statement");
         return;
     }
-    if (!findTrailingWait(process, ctx)) return;
-    const std::vector<StmtP>& bodyStmts = process.body;
+    if (ctx.waitp && !findTrailingWait(process, ctx)) return;
     // A bare `wait;` in the body, other than the process's own first wait, suspends
     // the process when reached (IEEE 1076-2008 10.2): a flag gates every later
     // activation, and the reached wait sets it
-    m_suspendFlagp = nullptr;
-    ctx.bareWaitInBody = !ctx.waitp->waitForever && usesBareWait(bodyStmts);
-    if (ctx.waitp->delay) {
+    if (ctx.waitp && !ctx.waitp->waitForever && (ctx.waitp->delay || !ctx.singleShot)
+        && usesBareWait(process.body)) {
+        m_suspendFlagp = newFlag(flp, "__Vwait_" + std::to_string(++m_loopSeq) + "__done");
+    }
+    if (ctx.waitp && ctx.waitp->delay) {
         auditNote(flp, "Process waits for a time, which has no hardware");
         lowerTimedWaitProcess(ctx);
-        if (!events.flags.empty()) unsupportedError(flp, "'event after 'wait for'");
-        return;
-    }
-    // The statements before the wait run once at time zero
-    m_initial = true;
-    AstNodeStmt* const preInitp = lowerStmtRange(bodyStmts, 0, ctx.waitIndex);
-    m_initial = false;
-    if (preInitp) m_firstRuns.push_back(new AstInitialStatic{flp, preInitp});
-    if (ctx.waitp->waitForever) {
-        // A bare wait suspends the process forever
-        return;
-    }
-    UASSERT(ctx.waitp->value, "A wait on a signal list is lowered as a sequential wait");
-    m_edges.clear();
-    m_inWaitCond = true;
-    AstNodeExpr* const condp = lowerCond(*ctx.waitp->value);
-    m_inWaitCond = false;
-    if (!condp) return;
-    AstNodeStmt* condPendingp = takePendingStmts();  // Temporaries of the condition
-    const std::vector<Edge> edges = m_edges;
-    m_edges.clear();
-    AstSenItem* const itemsp = makeWaitSensitivity(*ctx.waitp->value, edges, flp,
-                                                   containsEdgeCall(*ctx.waitp->value, true));
-    if (!itemsp) {
-        unsupportedError(flp, "wait statement without a sensitivity item");
-        condp->deleteTree();
-        if (condPendingp) condPendingp->deleteTree();
-        return;
-    }
-    // Each activation runs the statements after the wait, then those before it
-    m_initial = false;
-    if (ctx.bareWaitInBody && !ctx.singleShot) makeWaitSuspendFlag(flp);
-    AstNodeStmt* bodyp = makeWaitActivationBody(ctx, condp);
-    checkConditionEvent(flp, itemsp);
-    // 'event is true only of the one signal that can have resumed the process
-    for (const auto& entry : events.flags) {
-        const AstVarRef* const refp = VN_CAST(itemsp->sensp(), VarRef);
-        if (itemsp->nextp() || !refp || refp->varp() != entry.first) {
-            unsupportedError(flp, "'event of a signal the wait is not solely sensitive to");
-            break;
-        }
-    }
-    if (condPendingp) {
-        bodyp = bodyp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(condPendingp, bodyp)
-                      : condPendingp;
-    }
-    if (bodyp) {
-        m_modp->addStmtsp(
-            new AstAlways{flp, VAlwaysKwd::ALWAYS, new AstSenTree{flp, itemsp}, bodyp});
     } else {
-        itemsp->deleteTree();
+        lowerWaitActivation(ctx);
     }
     m_suspendFlagp = nullptr;
+}
+
+//! A flag that starts as 0 and that the process being lowered keeps
+AstVar* Lowering::newFlag(FileLine* flp, const std::string& name) {
+    AstVar* const flagp = newProcessVar(flp, name, findBasic(flp, VBasicDTypeKwd::LOGIC));
+    m_modp->addStmtsp(new AstInitialStatic{
+        flp, new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE}, bitConst(flp, '0')}});
+    return flagp;
+}
+
+//! A wait condition along with an event of a signal of the wait, unless it already needs one
+AstNodeExpr* Lowering::addResumption(AstNodeExpr* condp, const Activation& activation) {
+    if (!holdsWithoutEvent(condp, activation.tests)) return condp;
+    FileLine* const flp = condp->fileline();
+    AstNodeExpr* eventsp = nullptr;
+    for (AstNodeExpr* const signalp : activation.signalps) {
+        EventTest test;
+        if (!findEventTest(signalp->cloneTree(false), test)) {
+            v3fatalSrc("The signals of a wait have static names");
+        }
+        AstNodeExpr* const eventp = new AstVarRef{flp, test.eventp, VAccess::READ};
+        eventsp = eventsp ? new AstOr{flp, eventsp, eventp} : eventp;
+        eventsp->dtypep(eventp->dtypep());
+    }
+    AstNodeExpr* const resultp = new AstAnd{flp, eventsp, condp};
+    resultp->dtypep(eventsp->dtypep());
+    return resultp;
+}
+
+//! Lower a process with one wait on a condition. The statements before the wait run at time
+//! zero, and each time the condition holds, those after the wait and then those before it.
+void Lowering::lowerWaitActivation(const WaitProcessLowering& ctx) {
+    FileLine* const flp = ctx.flp;
+    const std::vector<StmtP>& stmts = ctx.processp->body;
+    Activation activation;
+    activation.flp = flp;
+    activation.waits = true;
+    VL_RESTORER(m_eventTestsp);
+    m_eventTestsp = &activation.tests;
+    const bool resumes = ctx.waitp && !ctx.waitp->waitForever;
+    if (resumes) {
+        UASSERT(ctx.waitp->value, "A wait on a signal list is lowered as a sequential wait");
+        addWaitSignals(*ctx.waitp->value, activation.signalps);
+        if (std::any_of(
+                activation.signalps.begin(), activation.signalps.end(),
+                [](AstNodeExpr* signalp) { return !VN_IS(signalp->baseFromp(true), VarRef); })) {
+            // The variable of an external name is not known yet, so its value cannot be kept
+            activation.deleteTree();
+            lowerSequentialWaitProcess(*ctx.processp);
+            return;
+        }
+    }
+    activation.firstp = lowerStmtRange(stmts, 0, ctx.waitIndex);
+    if (!resumes) {
+        emitActivation(activation);
+        return;
+    }
+    AstNodeExpr* condp = lowerCond(*ctx.waitp->value);
+    AstNodeStmt* const pendingp = takePendingStmts();  // Temporaries of the condition
+    if (condp && activation.signalps.empty() && activation.tests.empty()) {
+        unsupportedError(flp, "wait statement without a sensitivity item");
+        VL_DO_CLEAR(condp->deleteTree(), condp = nullptr);
+    }
+    if (!condp) {
+        if (pendingp) pendingp->deleteTree();
+        activation.deleteTree();
+        return;
+    }
+    condp = addResumption(condp, activation);
+    AstNodeStmt* bodyp = lowerStmtRange(stmts, ctx.waitIndex + 1, ctx.stopIndex);
+    if (!ctx.singleShot) {
+        bodyp = AstNode::addNextNull(bodyp, lowerStmtRange(stmts, 0, ctx.waitIndex));
+    }
+    AstVar* flagp = m_suspendFlagp;  // Set when the process never resumes again
+    if (ctx.singleShot && bodyp) {
+        flagp = newFlag(flp, "__Vloop_" + std::to_string(++m_loopSeq) + "__once");
+        bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+            new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE}, bitConst(flp, '1')},
+            bodyp);
+    }
+    if (flagp && bodyp) {
+        AstNodeExpr* const activep = new AstNot{flp, new AstVarRef{flp, flagp, VAccess::READ}};
+        activep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        bodyp = new AstIf{flp, activep, bodyp};
+    }
+    if (bodyp) bodyp = new AstIf{flp, condp, bodyp};
+    if (!bodyp) condp->deleteTree();
+    activation.bodyp = AstNode::addNextNull(pendingp, bodyp);
+    emitActivation(activation);
 }
 
 //! First wait in a process body, whose surrounding statements bracket each activation
@@ -2551,22 +2354,6 @@ const Stmt* Lowering::findProcessWait(const Process& process, std::size_t& waitI
         }
     }
     return nullptr;
-}
-
-//! Lower a process with no wait, which runs once unless it ends the run itself
-void Lowering::lowerWaitWithoutWait(const Process& process, FileLine* flp) {
-    // A severity-failure report or assert, when the process reaches it, ends
-    // the run (IEEE 1076-2008 10.3, 10.4), which is a valid process stopper: the body
-    // runs once, at time zero, and the run ends at the failure
-    if (!usesSeverityFailure(process.body)) {
-        unsupportedError(flp, "process without a sensitivity list or wait statement");
-        return;
-    }
-    m_initial = true;
-    m_varVals.clear();
-    AstNodeStmt* const initp = lowerStmtList(process.body);
-    m_initial = false;
-    if (initp) m_firstRuns.push_back(new AstInitialStatic{flp, initp});
 }
 
 //! Find a trailing bare wait, which makes the process single-shot
@@ -2655,13 +2442,9 @@ bool Lowering::needsSequentialWaits(const Process& process) {
         }))
         return true;
     // One wait is handled by the activation scheme only at the top level of the body
-    const auto waitIt
-        = std::find_if(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
-              return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitForever;
-          });
-    if (waitIt == process.body.end()) return true;
-    // The activation scheme cannot test which signal had an event
-    return (*waitIt)->value && mixedEventCondition(*(*waitIt)->value);
+    return std::none_of(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
+        return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitForever;
+    });
 }
 
 //! Lower a process with several waits as one timed block that repeats its whole body
@@ -2671,97 +2454,50 @@ void Lowering::lowerSequentialWaitProcess(const Process& process) {
         auditNote(flp,
                   "Process suspends in a way that has no single clocked or combinational form");
     }
-    m_suspendFlagp = nullptr;
+    EventTests tests;
+    VL_RESTORER(m_eventTestsp);
+    m_eventTestsp = &tests;
+    m_waits.clear();
     m_seqWait = true;
     AstNodeStmt* const bodyp = lowerStmtList(process.body);
     m_seqWait = false;
-    if (!bodyp) return;
+    if (!bodyp) {
+        for (const EventTest& test : tests) test.deleteTree();
+        return;
+    }
     AstLoop* const loopp = new AstLoop{flp};
     loopp->addStmtsp(new AstLoopTest{flp, loopp, bitConst(flp, '1')});
     loopp->addStmtsp(bodyp);
+    bool ok = true;
     if (process.hasSensitivity) {
         // A process with a sensitivity list ends in a wait on it (IEEE 1076-2008 11.3)
-        std::vector<AstVar*> sensVars;
-        AstSenItem* itemsp = nullptr;
+        std::vector<AstNodeExpr*> signalps;
         if (process.sensitivityAll) {
-            sensVars = bodySignals(bodyp);
-            for (const auto& entry : m_waitEvents->flags) {
-                if (std::find(sensVars.begin(), sensVars.end(), entry.first) == sensVars.end()) {
-                    sensVars.push_back(entry.first);
-                }
-            }
-        } else if (process.equivalent) {
-            itemsp = callSensitivity(*process.body[0]->value);
-        } else if (!resolveProcessSensitivity(process, sensVars)) {
-            loopp->deleteTree();
-            return;
+            signalps = bodySignals(bodyp, tests);
+        } else {
+            ok = lowerSensitivity(process, signalps);
         }
-        if (!buildProcessSensitivity(process, sensVars, {}, itemsp)) {
-            loopp->deleteTree();
-            return;
+        AstSenItem* itemsp = nullptr;
+        for (AstNodeExpr* const signalp : signalps) {
+            itemsp = AstNode::addNextNull(itemsp,
+                                          new AstSenItem{flp, VEdgeType::ET_CHANGED, signalp});
         }
         if (itemsp) {
             AstNodeStmt* const eventp
                 = new AstEventControl{flp, new AstSenTree{flp, itemsp}, nullptr};
-            m_waitEvents->waits.emplace_back(eventp, false);
+            m_waits.emplace_back(eventp, false);
             loopp->addStmtsp(eventp);
         } else {
             loopp->addStmtsp(new AstWait{flp, bitConst(flp, '0'), nullptr});
         }
     }
-    if (!emitEventFlags(flp, *m_waitEvents, loopp)) {
+    if (!emitEventFlags(flp, tests, m_waits, loopp) || !ok) {
         loopp->deleteTree();
         return;
     }
     AstNodeStmt* const driversp = lowerDrivers(loopp);
     m_modp->addStmtsp(
         new AstInitial{flp, AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(driversp, loopp)});
-}
-
-//! An 'event a condition reads from a function it calls is lowered to true, which holds
-//! only when one signal resumes the wait
-bool Lowering::checkConditionEvent(FileLine* flp, const AstSenItem* itemsp) {
-    const bool reads = m_waitEvents->inCondition;
-    m_waitEvents->inCondition = false;
-    if (!reads || !itemsp->nextp()) return true;
-    unsupportedError(flp, "'event in a wait condition that other signals resume");
-    return false;
-}
-
-//! The terms of an `and` chain
-static void collectConjuncts(const Expr& expr, std::vector<const Expr*>& terms) {
-    if (expr.kind == Expr::PAREN) {
-        collectConjuncts(*expr.a, terms);
-    } else if (expr.kind == Expr::BINARY && expr.text == "and") {
-        collectConjuncts(*expr.a, terms);
-        collectConjuncts(*expr.b, terms);
-    } else {
-        terms.push_back(&expr);
-    }
-}
-
-//! Whether a condition tests an edge or 'event and reads more than one signal, so which
-//! of them resumed the wait is only known at run time. An `and` with one event is not
-//! mixed: only that event can make it true
-bool Lowering::mixedEventCondition(const Expr& condition) const {
-    if (!containsEdgeCall(condition, true)) return false;
-    std::vector<const Expr*> terms;
-    collectConjuncts(condition, terms);
-    size_t events = 0;
-    bool direct = true;  // Each event term is the event itself
-    for (const Expr* const termp : terms) {
-        if (!containsEdgeCall(*termp, true)) continue;
-        ++events;
-        direct = direct
-                 && ((termp->kind == Expr::ATTR && termp->text == "event")
-                     || (termp->kind == Expr::INDEX && containsEdgeCall(*termp)));
-    }
-    if (events == 1 && direct) return false;
-    std::set<std::string> names;
-    collectExprNames(condition, names);
-    return std::count_if(names.begin(), names.end(),
-                         [this](const std::string& name) { return visibleVar(name); })
-           > 1;
 }
 
 //! For each variable read, the waits that can be the last one run before a read of it.
@@ -2857,63 +2593,75 @@ public:
     }
 };
 
-//! A signal has an event in the delta that resumes a wait sensitive to it when its value
-//! differs from the one before the wait
-bool Lowering::emitEventFlags(FileLine* flp, const WaitEvents& events, const AstNode* rootp) {
-    if (events.flags.empty()) return true;
+//! Give the event tests of a process with timing controls their values, and delete them. A
+//! signal has an event in the delta that resumes a wait sensitive to it when its value differs
+//! from the one before the wait. False after a diagnostic.
+bool Lowering::emitEventFlags(FileLine* flp, EventTests& tests, const Waits& waits,
+                              AstNode* rootp) {
     std::set<const AstNode*> controls;
-    for (const auto& wait : events.waits) controls.insert(wait.first);
-    EventReach reach{controls};
-    reach.statement(rootp, {});
-    for (const auto& entry : events.flags) {
-        AstVar* const varp = entry.first;
-        AstVar* const flagp = entry.second;
-        AstVar* prevp = nullptr;
-        // Only a wait some read follows, with no other wait between, has to set the flag
-        const std::set<const AstNode*>& readAfter = reach.m_reads[flagp];
-        for (const auto& wait : events.waits) {
-            if (!readAfter.count(wait.first)) continue;
-            bool changed = wait.second;  // Any change in the delta of `wait for 0` counts
-            bool only = false;  // Every item is an edge of this signal
-            if (const AstEventControl* const eventp = VN_CAST(wait.first, EventControl)) {
-                only = true;
-                for (const AstSenItem* itemp = eventp->sentreep()->sensesp(); itemp;
-                     itemp = VN_AS(itemp->nextp(), SenItem)) {
-                    const AstVarRef* const refp = VN_CAST(itemp->sensp(), VarRef);
-                    const bool own = refp && refp->varp() == varp;
-                    if (own && itemp->edgeType() == VEdgeType::ET_CHANGED) changed = true;
-                    if (!own) only = false;
-                }
-            }
-            if (!changed && !only) {
-                unsupportedError(wait.first->fileline(),
-                                 "'event after a wait that is not sensitive to the signal");
-                return false;
-            }
-            AstNodeExpr* valuep = nullptr;
-            if (changed) {
-                if (!prevp) {
-                    prevp
-                        = new AstVar{flp, VVarType::VAR, flagp->name() + "__prev", varp->dtypep()};
-                    m_modp->addStmtsp(prevp);
-                }
-                wait.first->addHereThisAsNext(
-                    new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
-                                  new AstVarRef{flp, varp, VAccess::READ}});
-                valuep = new AstNeq{flp, new AstVarRef{flp, varp, VAccess::READ},
-                                    new AstVarRef{flp, prevp, VAccess::READ}};
-                valuep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-            } else {
-                valuep = bitConst(flp, '1');
-            }
-            wait.first->addNextHere(
-                new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE}, valuep});
-        }
-        // No event before the first wait
-        m_modp->addStmtsp(
-            new AstInitialStatic{flp, new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE},
-                                                    bitConst(flp, '0')}});
+    for (const auto& wait : waits) controls.insert(wait.first);
+    const EventTests pending = std::move(tests);
+    tests.clear();
+    std::vector<AstVar*> flagps;
+    for (const EventTest& test : pending) {
+        flagps.push_back(newFlag(flp, test.eventp->name()));
+        resolveTest(test, rootp, new AstVarRef{flp, flagps.back(), VAccess::READ},
+                    test.signalp->cloneTree(false));
     }
+    EventReach reach{controls};
+    if (!pending.empty()) reach.statement(rootp, {});
+    bool ok = true;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        // Only a wait some read follows, with no other wait between, has to set the flag
+        const std::set<const AstNode*>& readAfter = reach.m_reads[flagps[i]];
+        for (const auto& wait : waits) {
+            if (ok && readAfter.count(wait.first)) {
+                ok = setEventFlag(pending[i].signalp, flagps[i], wait);
+            }
+        }
+        pending[i].deleteTree();
+    }
+    return ok;
+}
+
+//! Set the flag of a signal's event after one wait
+bool Lowering::setEventFlag(AstNodeExpr* signalp, AstVar* flagp,
+                            const std::pair<AstNode*, bool>& wait) {
+    FileLine* const flp = wait.first->fileline();
+    bool changed = wait.second;  // Any change in the delta of `wait for 0` counts
+    bool only = false;  // Every item is an edge of this signal
+    if (const AstEventControl* const eventp = VN_CAST(wait.first, EventControl)) {
+        only = true;
+        for (const AstSenItem* itemp = eventp->sentreep()->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            const bool own = itemp->sensp()->sameTree(signalp);
+            const AstVarRef* const refp = VN_CAST(itemp->sensp(), VarRef);
+            const bool whole
+                = refp && refp->varp() == VN_AS(signalp->baseFromp(true), VarRef)->varp();
+            const VEdgeType type = itemp->edgeType();
+            if ((own || whole)
+                && (type == VEdgeType::ET_CHANGED || type == VEdgeType::ET_BOTHEDGE)) {
+                changed = true;
+            }
+            if (!own) only = false;
+        }
+    }
+    if (!changed && !only) {
+        unsupportedError(flp, "'event after a wait that is not sensitive to the signal");
+        return false;
+    }
+    AstNodeExpr* valuep = nullptr;
+    if (changed) {
+        AstVar* const prevp = newProcessVar(
+            flp, flagp->name() + "__prev" + std::to_string(++m_edgeSeq), signalp->dtypep());
+        wait.first->addHereThisAsNext(new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
+                                                    signalp->cloneTree(false)});
+        valuep = makeChanged(flp, signalp->cloneTree(false),
+                             new AstVarRef{flp, prevp, VAccess::READ});
+    } else {
+        valuep = bitConst(flp, '1');
+    }
+    wait.first->addNextHere(new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE}, valuep});
     return true;
 }
 
@@ -2937,50 +2685,47 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
         // A wait that ends in a delta is the wait on its helper
         AstNode* controlp = delayp;
         while (controlp->nextp()) controlp = controlp->nextp();
-        m_waitEvents->waits.emplace_back(controlp, VN_IS(controlp, EventControl));
+        m_waits.emplace_back(controlp, VN_IS(controlp, EventControl));
         return delayp;
     }
     AstSenItem* itemsp = nullptr;
     AstNodeExpr* condp = nullptr;
     AstNodeStmt* condPendingp = nullptr;  // Temporaries of the condition
     // Events the condition tests itself, which only this wait has to set
-    WaitEvents condEvents;
-    const bool mixed = stmt.value && (stmt.delay || mixedEventCondition(*stmt.value));
-    const bool tested = stmt.value && (mixed || !stmt.waitItems.empty());
+    EventTests tests;
+    const auto drop = [&]() {
+        for (const EventTest& test : tests) test.deleteTree();
+        if (condPendingp) condPendingp->deleteTree();
+        if (condp) condp->deleteTree();
+        if (itemsp) itemsp->deleteTree();
+    };
     if (stmt.value) {
-        VL_RESTORER(m_waitEvents);
-        if (tested) m_waitEvents = &condEvents;
-        m_edges.clear();
-        m_inWaitCond = !tested;
+        VL_RESTORER(m_eventTestsp);
+        m_eventTestsp = &tests;
         condp = lowerCond(*stmt.value);
-        m_inWaitCond = false;
         condPendingp = takePendingStmts();
-        // A mixed condition resumes on any signal it reads
-        std::vector<Edge> edges = m_edges;
-        if (mixed) edges.clear();
-        m_edges.clear();
-        if (!condp) return nullptr;
-        // `wait on` names the sensitivity; a bare `wait until` takes it from the condition
-        if (stmt.waitItems.empty()) itemsp = makeWaitSensitivity(*stmt.value, edges, flp, true);
-        if (stmt.waitItems.empty() && !itemsp) {
+        if (!condp) {
+            drop();
+            return nullptr;
+        }
+    }
+    // `wait on` names the sensitivity; a bare `wait until` takes it from the condition
+    if (stmt.waitItems.empty()) {
+        if (!stmt.delay && !condPendingp && tests.size() == 1) itemsp = takeEdge(tests, condp);
+        if (!itemsp) itemsp = makeWaitSensitivity(*stmt.value);
+        if (!itemsp) {
             unsupportedError(flp, "wait statement without a sensitivity item");
-            condp->deleteTree();
+            drop();
             return nullptr;
         }
     }
     for (const ExprP& namep : stmt.waitItems) {
         AstSenItem* const itemp = makeSensitivityItem(*namep);
         if (!itemp) {
-            if (itemsp) itemsp->deleteTree();
-            if (condp) condp->deleteTree();
+            drop();
             return nullptr;
         }
         itemsp = AstNode::addNextNull(itemsp, itemp);
-    }
-    if (condp && !tested && !checkConditionEvent(flp, itemsp)) {
-        condp->deleteTree();
-        itemsp->deleteTree();
-        return nullptr;
     }
     AstNodeStmt* startp = nullptr;  // Starts the timeout
     AstNodeStmt* snapsp = nullptr;  // Records the signals before each event
@@ -3000,8 +2745,7 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
         }
         AstNodeStmt* const delayp = lowerDelay(*stmt.delay, flp);
         if (!delayp) {
-            if (condp) condp->deleteTree();
-            itemsp->deleteTree();
+            drop();
             return nullptr;
         }
         AstNodeExpr* const nextp = new AstAdd{flp, read(seqp), makeIntConst(flp, 1)};
@@ -3035,7 +2779,7 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
             itemsp, new AstSenItem{flp, VEdgeType::ET_CHANGED, read(overp)});
     }
     AstNodeStmt* const eventp = new AstEventControl{flp, new AstSenTree{flp, itemsp}, nullptr};
-    m_waitEvents->waits.emplace_back(eventp, false);
+    m_waits.emplace_back(eventp, false);
     if (!condp) return eventp;
     // `wait until` resumes at the first event after which the condition holds
     AstLoop* const loopp = new AstLoop{flp};
@@ -3046,8 +2790,7 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     AstNodeExpr* const notp = new AstNot{flp, condp};
     notp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
     loopp->addStmtsp(new AstLoopTest{flp, loopp, notp});
-    condEvents.waits.emplace_back(eventp, false);
-    if (!emitEventFlags(flp, condEvents, loopp)) {
+    if (!emitEventFlags(flp, tests, {{eventp, false}}, loopp)) {
         loopp->deleteTree();
         if (startp) startp->deleteTree();
         return nullptr;
@@ -3055,25 +2798,20 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     return AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(startp, loopp);
 }
 
-//! Create the flag a reached bare wait sets to gate later activations
-void Lowering::makeWaitSuspendFlag(FileLine* flp) {
-    m_suspendFlagp
-        = new AstVar{flp, VVarType::VAR, "__Vwait_" + std::to_string(++m_loopSeq) + "__done",
-                     findBasic(flp, VBasicDTypeKwd::LOGIC)};
-    m_modp->addStmtsp(m_suspendFlagp);
-}
-
 //! Lower a process whose first wait is a delay, repeating its whole body each time
 void Lowering::lowerTimedWaitProcess(const WaitProcessLowering& ctx) {
     FileLine* const flp = ctx.flp;
     const Process& process = *ctx.processp;
-    if (ctx.bareWaitInBody) makeWaitSuspendFlag(flp);
+    EventTests tests;
+    VL_RESTORER(m_eventTestsp);
+    m_eventTestsp = &tests;
     // A timed wait suspends the process until the delay expires and the process then
     // runs again from the top, so its whole body repeats
     AstNodeStmt* bodyp = lowerStmtRange(process.body, 0, ctx.waitIndex);
     AstNodeStmt* const delayp = lowerDelay(*ctx.waitp->delay, flp, true);
     if (!delayp) {
-        m_suspendFlagp = nullptr;
+        if (bodyp) bodyp->deleteTree();
+        for (const EventTest& test : tests) test.deleteTree();
         return;
     }
     bodyp = bodyp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, delayp) : delayp;
@@ -3090,30 +2828,22 @@ void Lowering::lowerTimedWaitProcess(const WaitProcessLowering& ctx) {
     }
     loopp->addStmtsp(new AstLoopTest{flp, loopp, runp});
     if (bodyp) loopp->addStmtsp(bodyp);
+    if (!tests.empty()) {
+        unsupportedError(flp, "'event after 'wait for'");
+        loopp->deleteTree();
+        for (const EventTest& test : tests) test.deleteTree();
+        return;
+    }
     m_modp->addStmtsp(new AstInitial{flp, loopp});
-    m_suspendFlagp = nullptr;
 }
 
-//! Sensitivity of a wait condition: its named edges and the levels it reads
-AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue, const std::vector<Edge>& edges,
-                                          FileLine* flp, bool edgesOnly) {
-    // Sensitivity: the clock edges the condition names, plus the levels it tests
-    AstSenItem* itemsp = nullptr;
-    for (const Edge& edge : edges) {
-        AstSenItem* const itemp
-            = new AstSenItem{flp, edge.type, new AstVarRef{flp, edge.varp, VAccess::READ}};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
-    }
-    // A condition that names an edge only changes with that edge
-    if (edgesOnly && itemsp) return itemsp;
+//! Sensitivity of a wait to the signals of its condition, null if it has none
+AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue) {
     std::vector<AstNodeExpr*> signalps;
     addWaitSignals(waitValue, signalps);
+    AstSenItem* itemsp = nullptr;
     for (AstNodeExpr* const signalp : signalps) {
-        const bool edge = std::any_of(edges.begin(), edges.end(), [&](const Edge& item) {
-            const AstVarRef* const refp = VN_CAST(signalp, VarRef);
-            return refp && refp->varp() == item.varp;
-        });
-        bool listed = edge;  // Already an item
+        bool listed = false;
         for (AstSenItem* itemp = itemsp; itemp && !listed;
              itemp = VN_AS(itemp->nextp(), SenItem)) {
             listed = itemp->sensp()->sameTree(signalp);
@@ -3122,7 +2852,8 @@ AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue, const std::vect
             signalp->deleteTree();
             continue;
         }
-        itemsp = AstNode::addNextNull(itemsp, new AstSenItem{flp, VEdgeType::ET_CHANGED, signalp});
+        itemsp = AstNode::addNextNull(
+            itemsp, newChangeItem(waitValue.flp, signalp));
     }
     return itemsp;
 }
@@ -3242,7 +2973,7 @@ AstSenItem* Lowering::makeSensitivityItem(const Expr& name) {
     std::vector<AstNodeExpr*> signalps;
     addWaitSignals(name, signalps);
     if (signalps.size() == 1) {
-        return new AstSenItem{name.flp, VEdgeType::ET_CHANGED, signalps[0]};
+        return newChangeItem(name.flp, signalps[0]);
     }
     for (AstNodeExpr* const signalp : signalps) signalp->deleteTree();
     name.flp->v3error("VHDL: a wait on a name that is not a static signal name"
@@ -3259,52 +2990,6 @@ AstVar* Lowering::visibleVar(const std::string& name) const {
     }
     const auto it = m_scope.find(name);
     return it == m_scope.end() ? nullptr : it->second.varp;
-}
-
-//! Body run on each activation, with single-shot and bare-wait gating applied
-AstNodeStmt* Lowering::makeWaitActivationBody(const WaitProcessLowering& ctx, AstNodeExpr* condp) {
-    FileLine* const flp = ctx.flp;
-    const Process& process = *ctx.processp;
-    const std::vector<StmtP>& bodyStmts = process.body;
-    AstNodeStmt* const afterp = lowerStmtRange(bodyStmts, ctx.waitIndex + 1, ctx.stopIndex);
-    AstNodeStmt* const preActp
-        = ctx.singleShot ? nullptr : lowerStmtRange(bodyStmts, 0, ctx.waitIndex);
-    AstNodeStmt* bodyp = afterp;
-    if (preActp) {
-        bodyp = bodyp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, preActp) : preActp;
-    }
-    if (ctx.singleShot) {
-        // Latch that the single activation has happened
-        const std::string name = "__Vloop_" + std::to_string(++m_loopSeq) + "__once";
-        AstVar* const oncep
-            = new AstVar{flp, VVarType::VAR, name, findBasic(flp, VBasicDTypeKwd::LOGIC)};
-        m_modp->addStmtsp(oncep);
-        AstNodeExpr* const onceReadp = new AstVarRef{flp, oncep, VAccess::READ};
-        AstNodeExpr* const notOncep = new AstNot{flp, onceReadp};
-        notOncep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-        AstNodeStmt* innerp = nullptr;
-        if (bodyp) {
-            AstNodeStmt* const setp = new AstAssign{flp, new AstVarRef{flp, oncep, VAccess::WRITE},
-                                                    bitConst(flp, '1')};
-            innerp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(setp, bodyp);
-        } else {
-            innerp = new AstAssign{flp, new AstVarRef{flp, oncep, VAccess::WRITE},
-                                   bitConst(flp, '1')};
-        }
-        AstNodeStmt* const gatedp = new AstIf{flp, condp, innerp, nullptr};
-        bodyp = new AstIf{flp, notOncep, gatedp, nullptr};
-    } else if (m_suspendFlagp && bodyp) {
-        // A reached bare wait set the flag: every later activation is gated off
-        AstNodeExpr* const notDonep
-            = new AstNot{flp, new AstVarRef{flp, m_suspendFlagp, VAccess::READ}};
-        notDonep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-        bodyp = new AstIf{flp, condp, new AstIf{flp, notDonep, bodyp, nullptr}, nullptr};
-    } else if (bodyp) {
-        bodyp = new AstIf{flp, condp, bodyp, nullptr};
-    } else {
-        condp->deleteTree();
-    }
-    return bodyp;
 }
 
 //! Whether an expression mentions one of the names

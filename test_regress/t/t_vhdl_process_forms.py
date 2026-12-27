@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL 'event on a record element prefix
+# DESCRIPTION: Verilator: VHDL forms of the same register or latch
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,10 +10,11 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_event_record_elem_unsup.vhdl'
+test.top_filename = 't/t_vhdl_process_forms.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary',
+                               '-Wno-UNOPTFLAT'])
+
+test.execute()
 
 test.passes()

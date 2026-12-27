@@ -114,6 +114,9 @@ struct Design final {
     std::set<AstVar*> unresolvedSignals;
     // Static initial values of package signals, which a declaration in any unit may read
     std::map<const AstVar*, AstConst*> packageSignalValues;
+    // Declared initial values of outputs that the model leaves out, as logic drives the output
+    // from the start. Null if the value is not known.
+    std::map<const AstVar*, std::shared_ptr<V3Number>> droppedInitials;
     // The data types of null arrays. A node cannot be 0 bits wide, so they have one bit, and
     // only the type tells such a value, a constant 0, from a one-element vector.
     std::unordered_set<const AstNodeDType*> nullDtypes;
@@ -140,15 +143,32 @@ struct Design final {
     std::set<std::string> forcedExternals;  // Names of the signals that external names force
     std::set<std::string> readAttributes;  // See DesignLibrary
     std::set<std::string> subEntities;  // Entities that some architecture instantiates
-    // The always of each process with a sensitivity list that tests no edge or event -> its
-    // time-zero run
-    std::unordered_map<const AstNode*, AstInitialStatic*> levelProcesses;
-    //! What the timing audit has to know of a process that tests a clock edge
-    struct ClockedProcess final {
-        std::vector<AstVar*> clockps;  // Signals whose edges it tests
-        bool readsClock = false;  // It also reads the level of one
+    //! Bits of a variable that a process reads or drives
+    struct SignalUse final {
+        AstVar* varp;  // The variable
+        int lsb;  // Least significant bit
+        int width;  // Number of bits, or of those that an index may select
     };
-    std::unordered_map<const AstNode*, ClockedProcess> clockedProcesses;
+    //! What a process is, as decided where it is emitted
+    struct ProcessInfo final {
+        enum Kind : uint8_t {
+            LOGIC,  // Runs on every change of what it reads: combinational logic or a latch
+            REGISTER,  // Runs on the edges of its clocks and on asynchronous controls
+            ASSOCIATION,  // Connects a port to its actual, which takes no delta
+            OTHER  // Has no hardware, and is reported as such where it is found
+        } kind;
+        std::vector<AstVar*> clockps;  // Signals whose events it tests
+        // REGISTER: what it reads in a run on a clock, and drives in one
+        std::vector<SignalUse> reads;
+        std::vector<SignalUse> writes;
+        // REGISTER: the same for a run without an event of a clock
+        std::vector<SignalUse> asyncReads;
+        std::vector<SignalUse> asyncWrites;
+    };
+    //! Every process with a sensitivity. One without an entry is not known to the audit
+    std::unordered_map<const AstNode*, ProcessInfo> processes;
+    std::unordered_set<const AstVar*> sharedVariables;  // Variables declared outside processes
+    AstVar* startVarp = nullptr;  // See newStartRef
     //! A place whose simulation may differ from the synthesized logic. Reported once all
     //! instances are known, as lengthErrors.
     struct AuditNote final {
@@ -223,9 +243,6 @@ void makeInoutsFourState(AstNetlist* rootp) VL_MT_DISABLED;
 //! Let several drivers of a signal that may be 'Z' resolve
 void resolveHighZDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
-//! Make each process that drives a signal that may be 'Z' a single driver
-void replaceTimeZeroRuns(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
-
 //! Leave out `x <= x` where nothing else drives x: it keeps its value, and V3Const refuses a
 //! wire that drives itself
 void removeSelfAssigns(AstNetlist* rootp,
@@ -240,7 +257,7 @@ void auditTiming(AstNetlist* rootp, const Design& design,
                  const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
 //! Turn each process that is provably combinational into a combinational block
-void makeCombProcesses(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
+void makeCombProcesses(AstNetlist* rootp, Design& design) VL_MT_DISABLED;
 
 //! Lower one entity/architecture pair into the module created for its entity. False
 //! if the entity's generics have no defaults to elaborate, and no binding supplied

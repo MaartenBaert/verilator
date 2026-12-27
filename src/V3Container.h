@@ -100,6 +100,11 @@ public:
     }
 
     // METHODS
+    // Call 'f' with the first value and one past the last value of each interval, in order
+    template <typename T_Callable>
+    void foreach(T_Callable f) const {
+        for (const Interval& interval : m_intervals) f(interval.m_lo, interval.m_hi);
+    }
     // Add the given values
     void add(const VIntervalSet& that) {
         const size_t mid = m_intervals.size();

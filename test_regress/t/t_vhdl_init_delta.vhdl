@@ -23,11 +23,13 @@ begin
   -- The time-zero activation is a normal one: a signal assignment updates the
   -- signal only at the end of the delta (IEEE 1076-2008 14.7.5.3), so the read of
   -- aa after assigning it still sees the old value. GHDL: b_o is '0' after
-  -- the first activation and '1' after the first clock edge.
-  process (clk)
+  -- the first activation and '1' after the first clock edge. Only a process with a
+  -- wait shows that, as one with a sensitivity list follows all that it reads.
+  process
   begin
     aa <= '1';
     bb <= aa;
+    wait until clk'event;
   end process;
 
   b_o <= bb;

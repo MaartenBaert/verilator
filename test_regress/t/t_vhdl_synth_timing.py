@@ -16,7 +16,7 @@ test.pli_filename = 't/t_vhdl_synth_timing.cpp'
 test.compile(make_top_shell=False,
              make_main=False,
              verilator_flags2=[
-                 '--language', 'vhdl', '--exe', test.pli_filename, '--vhdl-synth-timing',
+                 '--language', 'vhdl', '--exe', test.pli_filename,
                  '--top-module', 't', '-Wno-VHDLSENS', '-Wno-VHDLCLOCK', '-Wno-VHDLAUDIT'
              ])
 

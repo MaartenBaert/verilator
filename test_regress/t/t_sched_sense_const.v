@@ -6,8 +6,7 @@
 
 // Change sensitivity on a constant driven net fires once at time 0, as the
 // continuous assignment is evaluated at time 0, whether or not the process
-// can suspend. So does an edge of its LSB that the constant has then, and
-// any other edge never fires.
+// can suspend. An edge of it never fires, as in synthesized logic.
 
 // verilog_format: off
 `define stop $stop
@@ -104,7 +103,7 @@ module t;
     if (never) #1;
   end
 
-  // An NBA reads the unchanged value of a variable whose only writer never fires
+  // Neither the writer of a variable nor its reader fires
   bit never_written;
   logic nba_read = 1;
   always @(posedge w_even) never_written <= 1;
@@ -124,15 +123,15 @@ module t;
     `checkd(cnt_port_s, 1);
     `checkd(a_port_n, 32);
     `checkd(a_port_s, 32);
-    `checkd(cnt_pos_odd_n, 1);
-    `checkd(cnt_pos_odd_s, 1);
-    `checkd(cnt_neg_even_n, 1);
-    `checkd(cnt_neg_even_s, 1);
+    `checkd(cnt_pos_odd_n, 0);
+    `checkd(cnt_pos_odd_s, 0);
+    `checkd(cnt_neg_even_n, 0);
+    `checkd(cnt_neg_even_s, 0);
     `checkd(cnt_pos_even_n, 0);
     `checkd(cnt_pos_even_s, 0);
     `checkd(cnt_neg_odd_n, 0);
     `checkd(cnt_neg_odd_s, 0);
-    `checkd(nba_read, 0);
+    `checkd(nba_read, 1);
     #10;
     `checkd(cnt_const_n, 1);
     `checkd(cnt_const_s, 1);
@@ -140,10 +139,10 @@ module t;
     `checkd(cnt_param_s, 1);
     `checkd(cnt_port_n, 1);
     `checkd(cnt_port_s, 1);
-    `checkd(cnt_pos_odd_n, 1);
-    `checkd(cnt_pos_odd_s, 1);
-    `checkd(cnt_neg_even_n, 1);
-    `checkd(cnt_neg_even_s, 1);
+    `checkd(cnt_pos_odd_n, 0);
+    `checkd(cnt_pos_odd_s, 0);
+    `checkd(cnt_neg_even_n, 0);
+    `checkd(cnt_neg_even_s, 0);
     `checkd(cnt_pos_even_n, 0);
     `checkd(cnt_pos_even_s, 0);
     `checkd(cnt_neg_odd_n, 0);

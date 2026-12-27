@@ -2103,7 +2103,7 @@ bool Lowering::changesVariables(const SubprogramDecl& sub) const {
 //! the callee captures; `base` is the scope its declaration is written in
 bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub,
                                      const ScopeSave& base, InlineEnv& env, AstNodeStmt*& prologsp,
-                                     AstNodeStmt*& epilogsp, bool lvalueFormals, bool concurrent) {
+                                     AstNodeStmt*& epilogsp, bool lvalueFormals) {
     std::vector<std::pair<const FormalDecl*, std::string>> slots;
     for (const FormalDecl& formal : sub.formals)
         for (const auto& name : formal.names) slots.emplace_back(&formal, name.first);
@@ -2260,11 +2260,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         }
         // An out variable is a copy that starts at its default value (IEEE 1076-2008 4.2.2.2),
         // as the body may read the actual through another name. A signal formal is the actual
-        // itself, so the elements the body leaves alone keep their values (4.2.2.3). A
-        // concurrent call's body drives the actual with continuous assignments, so a prologue
-        // would add a second driver.
-        if (asLvalue && formalp->mode == PortMode::OUT && !concurrent
-            && formalp->cls != FormalDecl::SIGNAL) {
+        // itself, so the elements the body leaves alone keep their values (4.2.2.3).
+        if (asLvalue && formalp->mode == PortMode::OUT && formalp->cls != FormalDecl::SIGNAL) {
             FileLine* const pflp = formalp->flp;
             AstVar* const copyp = newInternalVar(
                 pflp, "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + formalName,
@@ -2289,7 +2286,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         }
         // The body may change a variable that a scalar actual reads, which has been evaluated
         // before that (IEEE 1076-2008 4.2.2.2)
-        if (lvalueFormals && !asLvalue && !concurrent && !binding.type.isVector()
+        if (lvalueFormals && !asLvalue && !binding.type.isVector()
             && binding.type.kind != VType::RECORD && changesVariables(sub)
             && actualp->exists(
                 [&](const AstVarRef* refp) { return m_variables.count(refp->varp()); })) {
@@ -3022,8 +3019,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
         deleteInlineEnv(env);
         return evalFileInit(*subp, call, base);
     }
-    if (!bindSubprogramFormals(call, *subp, base, env, unusedPrologsp, unusedEpilogsp, false,
-                               false)) {
+    if (!bindSubprogramFormals(call, *subp, base, env, unusedPrologsp, unusedEpilogsp, false)) {
         deleteInlineEnv(env);
         return nullptr;
     }
@@ -3578,7 +3574,7 @@ bool Lowering::evalProcedureCall(const Stmt& stmt, int depth) {
     AstNodeStmt* unusedPrologsp = nullptr;
     AstNodeStmt* unusedEpilogsp = nullptr;
     bool ok = bindSubprogramFormals(*stmt.value, *subp, declaredScope(*refp), env, unusedPrologsp,
-                                    unusedEpilogsp, false, false);
+                                    unusedEpilogsp, false);
     const ScopeSave outer = saveScope();
     InlineEnv* const savedInlinep = m_inlinep;
     hideFormals(*subp);
@@ -4478,7 +4474,7 @@ AstNodeStmt* Lowering::lowerUniform(const Expr& callExpr) {
         AstNode::addNext<AstNodeStmt, AstNodeStmt>(seed1Stmtp, seed2Stmtp), resultStmtp);
 }
 
-AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr, bool concurrent) {
+AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr) {
     // ieee.math_real is not parsed, so its uniform is lowered here
     if (callExpr.kind == Expr::INDEX && callExpr.a && callExpr.a->text == "uniform"
         && !m_subprograms.count("uniform")) {
@@ -4504,7 +4500,7 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr, bool concurrent)
     // The captured environment supplies enclosing names; formals bind on top of them
     ScopeSave base;
     captureBaseFor(*refp, base, env);
-    if (!bindSubprogramFormals(callExpr, *subp, base, env, prologsp, epilogsp, true, concurrent)) {
+    if (!bindSubprogramFormals(callExpr, *subp, base, env, prologsp, epilogsp, true)) {
         deleteInlineEnv(env);
         if (prologsp) prologsp->deleteTree();
         if (epilogsp) epilogsp->deleteTree();

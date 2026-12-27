@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: VHDL processes whose delta delay the design observes
+-- DESCRIPTION: Verilator: VHDL processes whose delta delay a simulation could observe
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3
@@ -25,7 +25,8 @@ architecture sim of t is
   signal set, reset, sr : std_logic := '0';
   signal sr_n : std_logic := '1';
 begin
-  -- The data changes in the same delta as the clock
+  -- The data changes in the same delta as the clock, and the logic between it and a register has
+  -- settled at the edge, like an input of the top
   check : process
   begin
     for i in 1 to 6 loop
@@ -35,13 +36,13 @@ begin
     end loop;
     wait for 1 ns;
     assert q = 3 report integer'image(q) severity failure;
-    assert sampled = 40 report integer'image(sampled) severity failure;
-    assert gated = 3 report integer'image(gated) severity failure;
+    assert sampled = 50 report integer'image(sampled) severity failure;
+    assert gated = 2 report integer'image(gated) severity failure;
     assert gated_late = 20 report integer'image(gated_late) severity failure;
     assert ncount = 4 report integer'image(ncount) severity failure;
-    assert divided = 20 report integer'image(divided) severity failure;
-    assert waited = 20 report integer'image(waited) severity failure;
-    assert events = 7 report integer'image(events) severity failure;
+    assert divided = 30 report integer'image(divided) severity failure;
+    assert waited = 30 report integer'image(waited) severity failure;
+    assert events = 4 report integer'image(events) severity failure;
     assert opened = 10 report integer'image(opened) severity failure;
     assert sr = '0' and sr_n = '1' report "sr" severity failure;
     std.env.finish;
@@ -64,8 +65,7 @@ begin
     d_times10 <= d * 10;
   end process;
 
-  -- A register on a gated clock, which is one delta late, sees the new q, but not yet the
-  -- value computed from it
+  -- A gated clock has no delay, so its registers see the old q
   gate : process (all)
   begin
     gclk <= clk and en;
@@ -99,7 +99,7 @@ begin
     end if;
   end process;
 
-  -- A divided clock changes together with q
+  -- A divided clock changes together with q, so its registers see the new q
   scale_divided : process (all)
   begin
     q_divided <= q * 10;
@@ -124,7 +124,7 @@ begin
     waited <= q_waited;
   end process;
 
-  -- q and q_glitch change one delta apart, which makes two events
+  -- glitch changes once for each q
   scale_glitch : process (all)
   begin
     q_glitch <= q * 10;
@@ -142,7 +142,7 @@ begin
     events <= v;
   end process;
 
-  -- An assertion sees the value between the two deltas, as does a latch
+  -- Neither an assertion nor a latch sees a value between two deltas
   scale_latch : process (all)
   begin
     q_latch <= q * 10;

@@ -488,12 +488,14 @@ struct SubprogramDecl final {
         : kind{kind_} {}
 };
 
+struct Concurrent;
+
 struct Process final {
     FileLine* flp = nullptr;  // Source location
     bool hasSensitivity = false;  // Sensitivity list is present, including process(all)
     bool sensitivityAll = false;  // process(all): every signal the body reads
-    // Stands for the concurrent statement that is its body, and waits at its end
-    bool equivalent = false;
+    // The concurrent statement it stands for, which is its body, and whose signals resume it
+    const Concurrent* concurrentp = nullptr;
     std::vector<std::string> sensitivity;  // Folded names
     // Element designators (`rec.field`, `v(i)`, `v(hi downto lo)`): each denotes a
     // subelement signal of the process's sensitivity list (IEEE 1076-2008 10.2)
@@ -522,8 +524,6 @@ struct PortAssoc final {
     std::string formalConversionSpelling;
     bool conversionKeepsBits = false;  // A conversion between vector types of one element
 };
-
-struct Concurrent;
 
 //! A component declaration: the interface a component instantiation binds to
 struct ComponentDecl final {
@@ -591,6 +591,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     // names the entity and its architecture
     bool configurationInstantiation = false;
     DelayClause delays;  // ASSIGN/COND_ASSIGN
+    bool association = false;  // ASSIGN: connects a port to its actual, which takes no delta
     std::vector<PortAssoc> associations;  // INSTANCE and BLOCK: port map associations
     // INSTANCE and BLOCK: the `generic map` associations, formal names the generic constant
     std::vector<PortAssoc> genericAssociations;

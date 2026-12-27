@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: an unaffected selected alternative with a high-impedance value is refused
+# DESCRIPTION: Verilator: VHDL processes that read the signals they drive, and events at time zero
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,10 +10,11 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_unaffected_sel_unsup.vhdl'
+test.top_filename = 't/t_vhdl_sens_loop_bad.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary',
+                               '-Wno-UNOPTFLAT', '--converge-limit', '5'])
+
+test.execute(fails=True, expect_filename=test.golden_filename)
 
 test.passes()

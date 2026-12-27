@@ -67,8 +67,8 @@ begin
       missing_rst <= a;
     end if;
   end process;
-  process (clk) begin  -- VHDLSENS: q, which the process cannot be made sensitive to
-    driven <= driven + 1;
+  process (clk) begin  -- VHDLSENS: driven and a, a loop
+    driven <= driven or a;
   end process;
   from_function <= hidden;  -- VHDLSENS: b
 

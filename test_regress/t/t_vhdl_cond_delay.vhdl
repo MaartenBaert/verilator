@@ -101,9 +101,9 @@ begin
 
   -- Counts the events the checkers below do not wait for, e.g. a transaction that
   -- should have been replaced
-  count_gated : process (gated) begin n_gated <= n_gated + 1; end process;
-  count_o : process (o) begin n_o <= n_o + 1; end process;
-  count_q : process (q) begin n_q <= n_q + 1; end process;
+  count_gated : process begin n_gated <= n_gated + 1; wait on gated; end process;
+  count_o : process begin n_o <= n_o + 1; wait on o; end process;
+  count_q : process begin n_q <= n_q + 1; wait on q; end process;
 
   holding_p : process
   begin

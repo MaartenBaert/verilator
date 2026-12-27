@@ -40,11 +40,15 @@ int main(int argc, char** argv) {
     topp->eval();
     check("edges", topp->edges - edges, 1);
 
-    // The input changes together with the clock
+    // The input changes together with the clock. Every path from it to a register has the new
+    // value, as in SystemVerilog.
     topp->clk = 1;
     topp->d = 2;
     topp->eval();
-    check("changing q", topp->q, NEW_VALUE ? 20 : 10);
+    check("changing q", topp->q, 20);
+    check("changing q_direct", topp->q_direct, 2);
+    check("changing q_assigned", topp->q_assigned, 20);
+    check("changing q_own", topp->q_own, 15);
 
     topp->final();
     if (fails) return 1;

@@ -23,8 +23,9 @@ architecture sim of t_vhdl_force_driver is
 begin
   g <= d;
 
-  watch : process (s) begin
+  watch : process begin
     events <= events + 1;
+    wait on s;
   end process;
 
   stim : process

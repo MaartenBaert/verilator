@@ -2888,7 +2888,7 @@ List Of Warnings
    ``'stable``. Some of these, such as a latch, may be intended and synthesize
    well.
 
-   Disabled by default; enabled by :vlopt:`--vhdl-synth-timing`.
+   Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLAUDIT``.
 
 
 .. option:: VHDLCLOCK
@@ -2911,8 +2911,24 @@ List Of Warnings
    signals, which may pulse between delta cycles, and a clock whose level a
    register samples.
 
+   The start of the simulation counts as well. With
+
+   .. code-block:: vhdl
+
+      signal clk_n : std_logic := '0';
+      ...
+      clk_n <= not clk;
+
+   ``clk_n`` rises at time zero if ``clk`` starts as ``'0'``. In hardware, logic
+   has no initial value, so there is no such edge. A clock or an asynchronous
+   reset is reported if the declared initial value of a signal that logic
+   drives may differ from what the logic gives. To resolve, remove the initial
+   value. A clock that nothing changes after startup is also reported.
+
    To resolve, use one clock signal with an enable, or check that the crossing
-   is meant. Disabled by default; enabled by :vlopt:`--vhdl-synth-timing`.
+   is meant.
+
+   Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLCLOCK``.
 
 
 .. option:: VHDLSENS
@@ -2920,12 +2936,15 @@ List Of Warnings
    Warns that a VHDL process reads a signal, outside the statements a clock
    edge guards, that its sensitivity list does not name. A VHDL simulator does
    not run the process when that signal changes, whereas synthesis ignores the
-   sensitivity list. The message tells which of the two Verilator simulates; see
-   :vlopt:`--vhdl-synth-timing`. A concurrent statement that reads a signal only
-   inside a subprogram is reported as well.
+   sensitivity list. Verilator simulates the process as if the list had the
+   signal. A process that computes a bit from the value of that same bit, as a
+   counter without a clock does, is a combinational loop: the model stops with
+   :option:`DIDNOTCONVERGE` if it does not settle. A concurrent statement that
+   reads a signal only inside a subprogram is reported as well.
 
-   To resolve, add the signal to the list, or use ``process (all)``. Disabled by
-   default; enabled by :vlopt:`--vhdl-synth-timing`.
+   To resolve, add the signal to the list, or use ``process (all)``.
+
+   Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLSENS``.
 
 
 .. option:: WAITCONST

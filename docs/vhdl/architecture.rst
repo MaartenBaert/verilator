@@ -178,7 +178,6 @@ Member                                                  Meaning
 ``m_localParts``                                        The scopes of the enclosing nested parts
 ``m_packageScopes``                                     What the bodies of each package see
 ``m_loops``                                             Active loops, for ``exit`` and ``next``
-``m_initial``                                           Lowering a time-zero prefix
 ``m_varVals``                                           Inline bindings of a called subprogram
 ======================================================  ============================================
 
@@ -224,7 +223,7 @@ through ``evalInt``, reals through ``evalReal``, and a constant declared in a
 package specification but initialized by a subprogram whose body is in the
 package body is deferred to the body's pass. One that reads a signal does not
 fold: it becomes a variable set in an ``AstInitialStatic`` at its place among the
-declarations. The time-zero run of every process is emitted after all of them.
+declarations.
 
 **Scopes.** A ``ScopeSave`` holds every name table, so ``restoreScope`` changes
 what all names mean at once. A subprogram body, the types and defaults of its
@@ -276,13 +275,9 @@ two indexes of one origin compare. ``evalInt``, which everything else uses, does
 value that is relative to an origin: ``lowerExpr`` then adds the origin's run-time value.
 
 **Statements.** ``lowerStmt`` dispatches to the lowering for each form. A
-process with a sensitivity list becomes a V3 always block that runs on a change
-of each listed signal, plus an ``AstInitialStatic`` copy of the body for its
-run at time zero; a process that suspends on a wait is split at the wait, with
-the statements before it emitted as a time-zero prefix and the rest as the
-repeated body. A process with several waits, or a wait inside a compound
-statement or a called procedure, is instead one timed block that repeats the
-whole body. A bare ``wait;`` reached at run time sets a flag that gates every
+process with several waits, a wait inside a compound statement or a called
+procedure, or a timeout is one timed block that repeats the whole body; any
+other is an activation, see below. A bare ``wait;`` reached at run time sets a flag that gates every
 later activation, so the process suspends for good. A ``for`` loop whose range
 folds is unrolled with the index as a compile-time constant, unless its body
 waits and ``needsStatic`` finds no use of the index that has to be static. That
@@ -336,48 +331,92 @@ with the comparison that ``s = 'Z'`` lowers to.
 
 **Concurrent statements.** ``emitConcurrent`` lowers each statement into the module. An
 instantiation either drives the entity's base module or, when it binds generics or fixes
-unconstrained ports, a specialization cloned per binding. A concurrent assignment is a continuous
-assignment. One with a delay, or one that reads the time, is lowered by ``emitAsProcess`` as the
-process it stands for, and so is an assertion that tests an edge, and a call of a procedure that
-waits by ``emitConcurrentCall``. A conversion on the formal side of a port map drives a temporary
+unconstrained ports, a specialization cloned per binding. Every other statement is lowered by
+``emitAsProcess`` as the process it stands for (IEEE 1076-2008 11.3 to 11.6). Only an assignment
+that is a function of what it reads is emitted as a continuous assignment at once. An expression
+as the actual of an input port drives an implicit signal in the same way (IEEE 1076-2008 6.5.6.3).
+A conversion on the formal side of a port map drives a temporary
 that a concurrent assignment converts onto the actual. ``resolveFormalPart`` finds the bits that a
 formal such as ``p(1).f(3 downto 0)`` names; the actuals of the parts of an input are concatenated.
 An instance of a component first gets the order and the defaults of the component
 (``mapComponentAssocs``). A whole-port association compares the actual's type with the formal's
 before connecting it, and an unassociated or ``open`` input takes the port's declared default.
 
+**Processes.** ``lowerProcess`` describes a process with a sensitivity list, or with a single wait
+at the start or the end of its body, as an ``Activation``: the signals that start a run, what runs
+at time zero only, the body, and an ``EventTest`` for each signal whose event the body tests. A
+test is made by ``eventTest`` for ``rising_edge``, ``falling_edge`` and ``'event`` of any static
+signal name, wherever it is written, also in a called subprogram. It stands in the lowered body
+as a variable for the event and one for the level of the signal after it. What has no
+``EventTest`` to refer to is an error.
+
+``ActivationEmitter`` then decides what the process is, by evaluating the body with the events
+known to be absent or present, so that the way the source writes the tests does not matter:
+
+- A *register*: without an event, the body only runs branches that the levels of asynchronous
+  controls select, in their order of priority, and one event selects the clocked branch. It is
+  emitted as an ``always`` on the edge of the clock and of the controls, in the form that V3
+  implements as a register. Without controls it runs on the clock edge alone and has no ``if``.
+- *Logic*: the body tests no event. It is emitted on a change of what it reads, for
+  ``makeCombProcesses``. Its sensitivity list is always completed, unless it drives nothing. A
+  process that feeds itself is then a combinational loop, which settles or stops the model.
+- Anything else runs on a change of what it reads, with each test computed from the value its
+  signal had in the run before.
+
+Within a run, a read of a signal gives the value from before that run, whatever the run assigned,
+while a variable changes at once. The branch of an asynchronous control therefore selects
+constants only if it reads no signal at all.
+
+A process with a wait never gets a more complete list. An event of another signal after the wait
+is refused. An event is a change of value: each signal is compared with ``__Vprev``, which starts
+with the initial value, because V3 may also trigger a block at time zero without any change. Only a
+wait for one edge, with no statement before it, is an ``always`` on that edge. What a process waits
+for may have an event in the delta of its first run, before it reaches the wait. That run then sets
+``__Vagain``, which resumes the process one delta later. ``V3Const`` gives a signal with a constant
+driver that value from the start, and ``V3ActiveTop`` deletes the edges of a constant, for VHDL and
+Verilog alike.
+
+The body runs at time zero if that can have an effect: through ``__Vstart``, a signal of
+``$unit`` whose only event is then, or through the first evaluation of the logic. The initial
+value of a register is no part of that decision. ``Design::processes`` records what each
+``always`` became, with what it reads and drives, for the passes on the whole design.
+
 **Combinational processes.** A change-sensitive always makes the scheduler keep the
 previous value of every signal in the list and compare it in each evaluation, which
-for a memory means copying all of it. Once every unit is lowered,
-``makeCombProcesses`` therefore turns each process that is provably combinational into
-an ``ALWAYS_STAR`` block with blocking assignments and no sensitivity, and drops its
-time-zero copy, as the block settles at time zero. The process on its own must be a
-function of its sensitivity list, which ``CombBodyVisitor`` checks on the lowered body,
-where calls and aliases are already resolved:
+for a memory means copying all of it, and its outputs change a delta after its inputs. Once
+every unit is lowered, ``makeCombProcesses`` therefore turns each process that is logic into
+an ``ALWAYS_STAR`` or ``ALWAYS_LATCH`` block with blocking assignments. ``BodyVisitor`` checks the
+lowered body, where calls and aliases are already resolved:
 
-- the list covers every bit the body reads, and the body tests no edge or event;
 - the body only computes and assigns: no report, file, ``force``, external name or
   ``'Z'``, and no variable that another process uses;
-- every variable is assigned before it is read, and every bit of a signal the process
-  may drive is assigned on every path, so there is no state and no latch. An element
-  written at a run-time index counts as assigned only after a default for the whole;
-  the body of a loop that is not unrolled may not run at all;
-- the process reads no signal it drives.
+- every variable is assigned before it is read. An element written at a run-time index counts
+  as assigned only after a default for the whole; the body of a loop that is not unrolled may
+  not run at all.
 
-The outputs of a combinational block change together with its inputs, where those of a
-process change one delta later. ``CombProcesses`` keeps the always where the design can
-tell, following signals through combinational logic and port maps, for an entity and not
-for each of its instances:
+A bit of a signal that is not assigned on every path makes the block a latch. A signal that the
+process reads as well as drives, also through other logic, is replaced as a target by a variable,
+which the end of the block copies to the signal, so that the process reads the value the signal
+settles at. V3 sees such a loop, or one through several processes, as any other: it reports
+``UNOPTFLAT`` where it cannot order the logic. ``CombProcesses`` leaves a process as it is where a
+latch is on a combinational loop, as it could keep a value from before the loop settles, or where another statement drives the same bits or a clocked
+process other bits of the same signal.
 
-- an output reaches something that reacts to its events: an edge, a sensitivity list, a
-  ``wait``, a latch, or a concurrent statement with a side effect such as an assertion;
-- an output reaches a register or another event-driven statement, and either comes from
-  an input port of the top or from a timed process, which may change in the same delta
-  as the clock, or the statement runs on a signal that is itself driven on an event,
-  such as a divided clock. A register's asynchronous reset does not count, and
-  :vlopt:`--vhdl-comb-inputs` leaves out the input ports of the top;
-- an output is on a combinational loop, or another statement drives the same bits, or a
-  clocked process drives other bits of the same signal.
+**Timing audit.** ``auditTiming`` looks for what a VHDL simulator may show differently from the
+synthesized logic, if ``VHDLCLOCK`` or ``VHDLAUDIT`` is enabled. It takes every block of the
+elaborated design from ``Design::processes``, and reports one that is not there. It connects them
+into a graph of nets, where a register is two nodes: what it does on its clock, and what its
+asynchronous controls do. For each net it finds the clocks and inputs that may change it and the
+delta cycles in between, which tells the registers whose data may arrive before a derived clock,
+and the clocks and resets that may pulse. It also compares the initial values of the logic of a
+clock or a reset, declared or the default of the type, with what that logic computes from the
+initial values of its inputs, because the change from one to the other is an event that hardware
+does not have. A bit that starts as ``'U'`` is left out.
+
+An input port is connected to its actual without a delta if the source has a name there, or a
+conversion of one, and otherwise gets a signal of its own (IEEE 1076-2008 6.5.6.3). ``lowerInput``
+decides that from the source, since a name may be all that is left of an expression after
+lowering. What an association adds to the model is recorded as such in ``Design::processes``.
 
 **Self-assignments.** ``V3Const`` refuses a wire that drives itself, so
 ``removeSelfAssigns`` leaves out a concurrent ``x <= x`` that is the only driver of ``x``.
@@ -400,10 +439,6 @@ design without such a statement:
   through the variables; one whose value reaches a signal or a comparison with ``'Z'`` gets
   a mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
   assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask.
-- The time-zero run of a process would be a second driver that never changes again.
-  ``replaceTimeZeroRuns`` removes it from a process with a sensitivity list that drives a
-  signal that may be ``'Z'``, and adds a start signal to the list, which has its only event
-  at time zero.
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.
 

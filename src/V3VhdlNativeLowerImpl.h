@@ -366,6 +366,16 @@ private:
     std::set<Key> m_erased;  // Keys erased from the layers
 };
 
+//! A signal whose event a process tests. The tests refer to variables that stand for the
+//! outcome, as what resumes the process is only decided once its whole body is known.
+struct EventTest final {
+    AstNodeExpr* signalp;  // Static name of the signal
+    AstVar* eventp;  // Whether it has an event in this run
+    AstVar* levelp;  // The value it changed to, as part of a test of its edge
+    void deleteTree() const;
+};
+using EventTests = std::vector<EventTest>;
+
 class Lowering final {
     AstNetlist* const m_rootp;  // Netlist to emit into
     AstModule* m_modp = nullptr;  // Module being emitted
@@ -468,7 +478,6 @@ class Lowering final {
     LayeredMap<std::map<std::string, std::vector<SubprogramRef>>> m_subprograms;
     // Visible components by folded name
     LayeredMap<std::map<std::string, const ComponentDecl*>> m_components;
-    int m_concurrentProc = 0;  // Lowering a concurrent procedure call body
     bool m_passive = false;  // Lowering the entity statement part, which may not assign
     ScopeSave m_moduleScope;  // Module declarative part, hidden by processes
     //! Scopes of the enclosing block, generate and process declarative parts, innermost last;
@@ -545,7 +554,6 @@ class Lowering final {
         AstNodeStmt* initp;  // Assignment of a port's declared default, null for the implicit one
     };
     std::vector<DefaultObject> m_defaultObjects;  // Of the module, until its drivers are known
-    std::unordered_set<const AstNode*> m_concurrentCalls;  // Processes of concurrent calls
     // Package constants whose initialization is deferred
     std::vector<DeferredConst> m_deferredConsts;
     std::string m_unitName;  // Unit being emitted, which owns its deferred constants
@@ -604,19 +612,21 @@ class Lowering final {
     bool fileCall(const Stmt& stmt, FileVals& vals, FileReaders& files);
     LayeredMap<std::map<std::string, AstConst*>> m_enumConsts;  // Enumeration literals
     std::vector<std::unique_ptr<AstConst>> m_ownedConsts;  // Owns constants in the tables
-    struct Edge final {
-        AstVar* varp = nullptr;  // Signal whose edge is tested
-        VEdgeType type = VEdgeType::ET_CHANGED;  // Edge kind tested on varp
+    //! The tests of the process being lowered, null where no process runs
+    EventTests* m_eventTestsp = nullptr;
+    //! A process whose body is lowered, but not what resumes it
+    struct Activation final {
+        FileLine* flp = nullptr;  // Source location
+        AstNodeStmt* firstp = nullptr;  // What a process with a wait runs first
+        AstNodeStmt* bodyp = nullptr;  // What each later run executes, or each one without a wait
+        EventTests tests;  // Signals whose events the body tests
+        std::vector<AstNodeExpr*> signalps;  // Signals whose events resume it
+        bool all = false;  // It is sensitive to all that it reads
+        bool waits = false;  // It suspends in a wait statement, so its first run is another one
+        bool concurrent = false;  // It stands for a concurrent statement
+        void deleteTree();
     };
-    std::vector<Edge> m_edges;  // Clock edges collected while lowering a process
-    bool m_initial = false;  // Emitting the time-zero evaluation
-    //! The process has one sensitivity signal, so it runs on every event of that signal
-    //! and an edge call is that signal's level rather than a constant
-    bool m_edgeAsLevel = false;
-    //! The process has several sensitivity signals, so an edge call must compare the
-    //! signal with its value at the previous run of the process
-    bool m_edgeAsPrev = false;
-    //! Order previous-value variables by source position, then name, for stable emission
+    //! Order variables by source position, then name, for stable emission
     struct AstVarLess final {
         bool operator()(const AstVar* const ap, const AstVar* const bp) const {
             const int cmp = ap->fileline()->operatorCompare(*bp->fileline());
@@ -625,9 +635,7 @@ class Lowering final {
             return std::less<const AstVar*>{}(ap, bp);
         }
     };
-    std::map<AstVar*, AstVar*, AstVarLess> m_edgePrevVars;  // Edge signal -> its previous value
-    int m_edgeSeq = 0;  // Disambiguates the previous-value variables
-    bool m_prevTracked = false;  // The process body being lowered updates the previous values
+    int m_edgeSeq = 0;  // Disambiguates the variables that hold events
     //! Set while a wait process lowers its body: a bare `wait;` reached at run time
     //! sets this flag, which gates every later activation
     AstVar* m_suspendFlagp = nullptr;
@@ -635,20 +643,19 @@ class Lowering final {
     //! Set while a process with several waits lowers: each wait becomes a timing control
     //! in place
     bool m_seqWait = false;
-    //! The waits and 'event reads of the wait process being lowered
-    struct WaitEvents final {
-        std::map<AstVar*, AstVar*, AstVarLess> flags;  // Signal -> its 'event, null if constant
-        // Timing control of each wait of a repeating process, and whether it is `for 0`
-        std::vector<std::pair<AstNode*, bool>> waits;
-        bool inCondition = false;  // The wait condition being lowered reads an 'event
-    };
-    WaitEvents* m_waitEvents = nullptr;
-    bool m_inWaitCond = false;  // Lowering the condition that names a wait's sensitivity
-    //! Set each 'event flag at every wait; false after a diagnostic
-    bool emitEventFlags(FileLine* flp, const WaitEvents& events, const AstNode* rootp);
-    bool checkConditionEvent(FileLine* flp, const AstSenItem* itemsp);
-    bool mixedEventCondition(const Expr& condition) const;
-    AstNodeExpr* waitEvent(FileLine* flp, AstVar* varp);
+    //! Timing control of each wait of the process being lowered, and whether it is `for 0`
+    using Waits = std::vector<std::pair<AstNode*, bool>>;
+    Waits m_waits;
+    //! Set what each event test under `rootp` reads at every wait; false after a diagnostic
+    bool emitEventFlags(FileLine* flp, EventTests& tests, const Waits& waits, AstNode* rootp);
+    bool setEventFlag(AstNodeExpr* signalp, AstVar* flagp, const std::pair<AstNode*, bool>& wait);
+    bool findEventTest(AstNodeExpr* signalp, EventTest& test);
+    static void resolveTest(const EventTest& test, AstNode* nodesp, AstNodeExpr* eventp,
+                            AstNodeExpr* levelp);
+    static bool holdsWithoutEvent(const AstNodeExpr* condp, const EventTests& tests);
+    AstNodeExpr* addResumption(AstNodeExpr* condp, const Activation& activation);
+    AstSenItem* takeEdge(EventTests& tests, AstNodeExpr*& condp);
+    std::vector<AstNodeExpr*> bodySignals(AstNodeStmt* bodyp, const EventTests& tests);
     //! Nesting of branches that elaboration constants may keep from running, so a length
     //! mismatch in one is a run-time matter
     int m_maybeDead = 0;
@@ -717,7 +724,6 @@ class Lowering final {
     mutable std::set<const SubprogramDecl*> m_checkedReturns;  // Seen by checkReturns
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
     std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
-    std::vector<AstNode*> m_firstRuns;  // What each process does at time zero
     LayeredMap<std::map<std::string, AliasInfo>> m_aliases;  // Aliases visible in the unit
     // Generic and port associations of an instance, where they are not the ones written: those
     // of a component in its order and with its defaults, one per element of a view port
@@ -1784,10 +1790,8 @@ class Lowering final {
     //! Unary reduction `and`/`or`/`xor` and their negations
     AstNodeExpr* makeReduction(FileLine* flp, AstNodeExpr* operandp, const std::string& op);
     AstNodeExpr* lowerEdgeCall(const Expr& expr);
-    //! The clock's level, which is its edge when the process is change sensitive
-    AstNodeExpr* edgeLevel(FileLine* flp, AstVar* varp, bool rising);
-    //! Whether the signal differs from its value at the previous process run
-    AstVar* edgePrevVar(FileLine* flp, AstVar* varp);
+    //! The test of the events of a static signal name, false with a diagnostic if it is none
+    bool eventTest(const Expr& name, EventTest& test);
     //! What happened to a signal, for its attributes. Each part exists once something reads it.
     struct SignalHistory final {
         std::string prefix;  // Of the names of its variables
@@ -1826,9 +1830,6 @@ class Lowering final {
         changedp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
         return changedp;
     }
-    AstNodeExpr* edgeChanged(FileLine* flp, AstVar* varp);
-    //! The signal's edge, from its level and whether it changed
-    AstNodeExpr* edgeFromChanged(FileLine* flp, AstVar* varp, bool rising);
     AstNodeExpr* makeRotate(FileLine* flp, AstNodeExpr* valuep, AstNodeExpr* amountp, bool left);
     //! The shifted value for one direction, consuming its operands. `op` is one of
     //! sll/srl/sla/sra, already normalized to the direction the count names
@@ -1949,6 +1950,12 @@ class Lowering final {
         return casep;
     }
     void lowerWaitProcess(const Process& process);
+    //! Trigger of a wait for any change of a signal. That of a bit is either edge, which a constant
+    //! does not have, while ET_CHANGED of a constant fires at the start.
+    static AstSenItem* newChangeItem(FileLine* flp, AstNodeExpr* signalp) {
+        return new AstSenItem{
+            flp, signalp->width() == 1 ? VEdgeType::ET_BOTHEDGE : VEdgeType::ET_CHANGED, signalp};
+    }
     //! State shared by the helpers lowering a process that suspends on a wait
     struct WaitProcessLowering final {
         const Process* processp = nullptr;  // Process being lowered
@@ -1957,15 +1964,13 @@ class Lowering final {
         std::size_t stopIndex = 0;  // Index of the trailing bare wait, or the body size
         const Stmt* waitp = nullptr;  // The process's wait statement
         bool singleShot = false;  // A trailing bare wait: never resumes after the first run
-        bool bareWaitInBody = false;  // A bare `wait;` occurs in the body
     };
     const Stmt* findProcessWait(const Process& process, std::size_t& waitIndex) const;
-    void lowerWaitWithoutWait(const Process& process, FileLine* flp);
+    void lowerWaitActivation(const WaitProcessLowering& ctx);
     bool findTrailingWait(const Process& process, WaitProcessLowering& ctx) const;
-    void makeWaitSuspendFlag(FileLine* flp);
+    AstVar* newFlag(FileLine* flp, const std::string& name);
     void lowerTimedWaitProcess(const WaitProcessLowering& ctx);
-    AstSenItem* makeWaitSensitivity(const Expr& waitValue, const std::vector<Edge>& edges,
-                                    FileLine* flp, bool edgesOnly = false);
+    AstSenItem* makeWaitSensitivity(const Expr& waitValue);
     void addWaitSignals(const Expr& expr, std::vector<AstNodeExpr*>& signalps);
     AstSenItem* makeSensitivityItem(const Expr& name);
     //! The variable a name denotes: a formal of an inlined subprogram bound to one, or a
@@ -1992,14 +1997,17 @@ class Lowering final {
     struct DelayedDriver;
     AstNodeStmt* lowerDriver(AstVar* varp, DelayedDriver& driver);
     AstNodeStmt* joinScalars(AstVar* varp, const VType& type, AstNodeExpr* lsbp);
-    void emitConcurrentCall(const Concurrent& stmt);
-    AstSenItem* callSensitivity(const Expr& call);
+    void addTargetSignals(const Expr& target, std::vector<AstNodeExpr*>& signalps);
     AstDelay* makeDelay(FileLine* flp, AstNodeExpr* countp);
     void checkDelay(const AstNodeExpr* countp, const char* clause);
     AstVar* newProcessVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
+    //! Record a variable that every process of a scope may use
+    void addSharedVariable(AstVar* varp) {
+        m_variables.insert(varp);
+        m_designp->sharedVariables.insert(varp);
+    }
     void lowerSequentialWaitProcess(const Process& process);
     AstNodeStmt* lowerSequentialWait(const Stmt& stmt);
-    AstNodeStmt* makeWaitActivationBody(const WaitProcessLowering& ctx, AstNodeExpr* condp);
     ScopeSave saveScope();
     void restoreScope(const ScopeSave& saved);
     //! Restores the enclosing declaration scope on every exit path
@@ -2093,9 +2101,6 @@ class Lowering final {
                             Stmt::Severity severity, const Expr* severityExprp);
     AstNodeStmt* makeDeltaWait(FileLine* flp);
     AstNodeStmt* lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDelta = false);
-    //! Hierarchical reads of the process being lowered, which sensitize a process(all)
-    std::vector<AstNodeExpr*> m_externalReads;
-    bool m_recordExternals = false;  // A process body is being lowered
     static void collectExprNames(const Expr& expr, std::set<std::string>& names);
     //! Whether an expression has the value of a signal or variable, so constants do not fix it
     bool namesObject(const Expr& expr) const;
@@ -2113,7 +2118,6 @@ class Lowering final {
     AstNodeStmt* clearLoopFlag(FileLine* flp, AstVar* flagp);
     AstNodeStmt* setLoopFlag(FileLine* flp, AstVar* flagp, AstNodeExpr* condp);
     AstNodeExpr* lowerCond(const Expr& expr);
-    bool containsEdgeCall(const Expr& expr, bool orEvent = false) const;
     AstNodeExpr* lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeExpr* rp);
     //! Type information resolved for an attribute prefix
     struct AttrTypeInfo final {
@@ -2122,13 +2126,12 @@ class Lowering final {
         const VType* typep = nullptr;  // Type the attribute applies to, null when unknown
         bool typeMark = false;  // The prefix names a type, not an object
     };
-    bool lowerIndexedEventAttr(FileLine* flp, const Expr& expr, AstNodeExpr*& resultp);
     bool isFunctionCall(const Expr& expr) const;
     bool typeOfCall(const Expr& call, VType& out);
     bool typeOfNamedCall(const Expr& prefix, VType& out) const;
     bool resolveAttrDesignator(FileLine* flp, const Expr& prefix, AttrTypeInfo& info);
     void resolveAttrNameType(FileLine* flp, const Expr& prefix, AttrTypeInfo& info);
-    AstNodeExpr* lowerEventAttr(FileLine* flp, const Expr& expr);
+    AstNodeExpr* lowerEventAttr(const Expr& expr);
     AstNodeExpr* lowerLogicMarkAttr(FileLine* flp, const Expr& expr, const std::string& attribute,
                                     const VType& type);
     AstNodeExpr* lowerCharacterAttr(FileLine* flp, const Expr& expr, const std::string& attribute,
@@ -2192,14 +2195,7 @@ class Lowering final {
     AstNodeExpr* lowerPackageMember(const Expr& expr, const std::string& pkgName);
     VType typeOfTarget(const Expr& target, AstNodeExpr* lhsp) const;
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
-    AstNodeStmt* lowerLatchedAlternatives(const Concurrent& conc, const VType& type,
-                                          AstNodeExpr* lhsp);
-    AstNodeStmt* lowerClockedAlternatives(const Concurrent& conc, const VType& type,
-                                          AstNodeExpr* lhsp);
-    bool concHasEdge(const Concurrent& conc) const;
     AstNodeStmt* lowerSelected(const Concurrent& conc);
-    //! True when an alternative is `unaffected`, so the target holds while it is selected
-    static bool selectedHolds(const Concurrent& conc);
     //! Lowered pieces of a selected assignment, shared by its conditional and case forms
     struct SelectedLowering final {
         FileLine* flp = nullptr;  // Source location
@@ -2221,7 +2217,6 @@ class Lowering final {
     };
     bool lowerSelectedValues(SelectedLowering& ctx);
     AstNodeStmt* lowerSelectedTristate(SelectedLowering& ctx);
-    AstNodeStmt* lowerSelectedLatch(SelectedLowering& ctx);
     AstNodeStmt* lowerSelectedCase(SelectedLowering& ctx);
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);
@@ -2335,15 +2330,18 @@ class Lowering final {
     //! One concurrent assignment, with the statements an inlined call's locals produced
     void emitConcurrentAssign(const Concurrent& stmt);
     bool readsTime(const Concurrent& stmt) const;
-    bool hasEvent(const Concurrent& stmt) const;
+    AstNodeStmt* lowerWire(const Concurrent& stmt);
+    static bool holdsTarget(const Concurrent& stmt);
+    void emitWire(FileLine* flp, AstNodeStmt* stmtsp, const std::vector<AstNodeExpr*>& signalps,
+                  bool association = false);
+    void emitAssociation(FileLine* flp, AstNodeStmt* stmtsp);
     void emitAsProcess(const Concurrent& conc);
-    void emitClockedConcurrentAssign(const Concurrent& stmt, const VType& ltype,
-                                     AstNodeExpr* lhsp);
+    void addConcurrentSignals(const Concurrent& stmt, std::vector<AstNodeExpr*>& signalps);
     AstNodeStmt* lowerStmtList(const std::vector<StmtP>& stmts);
     AstNodeStmt* lowerStmtRange(const std::vector<StmtP>& stmts, std::size_t begin,
                                 std::size_t end);
     AstNodeStmt* lowerIf(const Stmt& stmt);
-    AstNodeStmt* lowerAssign(const Stmt& stmt, bool concurrent, bool variable = false);
+    AstNodeStmt* lowerAssign(const Stmt& stmt, bool variable = false);
     //! An assignment to a slice whose width is a run-time value: one guarded write per
     //! possible width, since a selection node needs a static width
     AstNodeStmt* lowerDynamicSliceAssign(const Stmt& stmt, bool variable);
@@ -2353,33 +2351,18 @@ class Lowering final {
     bool aggregateTargetElements(const Expr& target, const Expr& value,
                                  std::vector<const Expr*>& elements);
     AstNodeStmt* lowerAggregateAssign(FileLine* flp, const Expr& target, const Expr& value,
-                                      bool variable, bool concurrentProc);
+                                      bool variable, bool continuous);
     void lowerProcess(const Process& process);
-    //! Lower a process with a sensitivity list, to which the given signals are added
-    void lowerSensitiveProcess(const Process& process, const std::vector<AstVar*>& addedps);
     //! Note a construct of the module that may simulate unlike the synthesized logic
     void auditNote(FileLine* flp, const std::string& message, bool sensitivity = false) {
         m_designp->auditNotes.push_back({m_modp, sensitivity, flp, message});
     }
-    //! Note the signals a process reads outside its clocked branches without being sensitive to
-    //! them. Returns those the process can be made sensitive to.
-    std::vector<AstVar*> auditSensitivity(const Process& process, AstNodeStmt* initp,
-                                          const std::vector<AstVar*>& sensVars,
-                                          const AstSenItem* itemsp);
-    //! Note the signals a concurrent statement reads without naming them, as in a function
-    std::set<std::string> concurrentNames(const Concurrent& stmt) const;
-    void auditConcurrent(FileLine* flp, AstNodeStmt* stmtp, const std::set<std::string>& names);
-    bool resolveProcessSensitivity(const Process& process, std::vector<AstVar*>& sensVars);
-    //! The signals a lowered process body reads, calls included, which sensitize a process(all)
-    //! (IEEE 1076-2008 11.3)
-    std::vector<AstVar*> bodySignals(AstNodeStmt* bodyp) const;
-    //! Make the sensitivity items, none for a process(all) that reads no signal. False if one
-    //! is refused
-    bool buildProcessSensitivity(const Process& process, const std::vector<AstVar*>& sensVars,
-                                 const std::vector<Edge>& edges, AstSenItem*& itemsp);
-    //! Emit the asynchronous-reset flip-flop idiom as an edge-triggered always, whose
-    //! sensitivity then carries the clock. False when the process is not that idiom.
-    bool lowerFlopIdiom(const Process& process, const std::vector<AstVar*>& sensVars);
+    //! The signals of a sensitivity list. False if one is refused
+    bool lowerSensitivity(const Process& process, std::vector<AstNodeExpr*>& signalps);
+    void noteMissing(FileLine* flp, const std::vector<AstVar*>& missingps, bool concurrent);
+    //! Decide what a process is, a register, a latch, logic or a simulation, and emit it so
+    void emitActivation(Activation& activation);
+    struct ActivationEmitter;
     void registerSubprograms(const std::vector<SubprogramDecl>& decls, int frame, int part = -1);
     void registerComponents(const std::vector<ComponentDecl>& components);
     bool subprogramMatches(const Expr& call, const SubprogramDecl& sub, std::string& why) const;
@@ -2498,7 +2481,7 @@ class Lowering final {
                          std::map<const FormalDecl*, VType>& types, InlineEnv& defaults);
     bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, const ScopeSave& base,
                                InlineEnv& env, AstNodeStmt*& prologsp, AstNodeStmt*& epilogsp,
-                               bool lvalueFormals, bool concurrent);
+                               bool lvalueFormals);
     AstNodeExpr* lowerFunctionCall(const Expr& call, const VType* contextp,
                                    const SubprogramRef* forcedp = nullptr);
     bool bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env);
@@ -2549,7 +2532,7 @@ class Lowering final {
     AstNodeExpr* evalFuncWhile(const Stmt& stmt, const InlineCont& postCont, int depth);
     AstNodeExpr* updateLocalElement(FileLine* flp, AstNodeExpr* oldp, AstNodeExpr* valuep,
                                     AstNodeDType* elemDtp, AstNodeExpr* lsbp, int width);
-    AstNodeStmt* lowerProcedureCall(const Expr& callExpr, bool concurrent);
+    AstNodeStmt* lowerProcedureCall(const Expr& callExpr);
     //! Result of a function expanded as statements
     struct FnExpansion final {
         AstNodeExpr* valuep = nullptr;  // Read of the result variable
@@ -2675,6 +2658,9 @@ public:
     AstNodeExpr* instanceDeclaredDefault(const Concurrent& conc, const EntityUnit* entityp,
                                          const AstVar* portp, const VType& aggType,
                                          const VType& portType, bool& defaultError);
+    bool isObjectName(const Expr& expr);
+    bool isConvertedName(const Expr& actual);
+    AstNodeExpr* lowerInput(const Expr& actual, const VType& type);
     bool bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAssoc& assoc,
                        const VType& aggType, const VType& portType, AstNodeExpr*& actualp);
     bool bindPartialPort(InstancePortBind& ctx, AstVar* portp,
@@ -2715,6 +2701,7 @@ std::string stringTextOfConst(AstConst* constp);
 std::string logicTextOfConst(const AstConst* constp);
 bool astHasZ(AstNode* nodep);
 bool hasMetavalues(const VType& type);
+AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);

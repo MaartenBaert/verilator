@@ -278,22 +278,34 @@ is encoded as 0 is.
 Signals, variables and scheduling
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Signal assignment is a non-blocking update lowered to a delayed or continuous
-assignment; variable assignment is immediate. Verilator's settle scheduling
-approximates VHDL delta cycles, but ordering between independent processes is
-not guaranteed to match a simulator cycle for cycle. ``process(all)`` infers
-sensitivity from the signals read by the lowered body, including the subprograms it
-calls (IEEE 1076-2008 11.3); explicit sensitivity lists are honored as written. A concurrent assignment is
-combinational, so its target changes together with its inputs rather than a delta later,
-and a clock gated or buffered by one has no delta delay; a process keeps the delta where
-the VHDL design can observe it. A SystemVerilog module or C++ code around the design is
-not examined, so an output port it uses as a clock may lack the delta. ``postponed`` on
-a process or an assertion is accepted and ignored: the statement runs with the others,
-not at the end of the time step.
+The model has the timing of the synthesized logic, not that of delta cycles. A process is a
+register, a latch or combinational logic if it can be synthesized as one:
 
-:vlopt:`--vhdl-synth-timing` simulates the synthesized logic where it differs from this: it
-completes sensitivity lists, lets a clock pass a combinational process without a delta, and
-reports code whose VHDL simulation may differ from the synthesized logic.
+- A register samples what its inputs had before the clock edge, also if its clock passes a
+  concurrent assignment, a port map or a combinational process. A gated or copied clock
+  therefore has no delay. An input of the top that changes in the same evaluation as the
+  clock already has its new value, as in SystemVerilog.
+- Combinational logic and latches change together with their inputs.
+- A sensitivity list is completed with the signals the process reads outside of its clock
+  edges, as synthesis does. A process that feeds itself, such as one that counts its own runs,
+  is a combinational loop, and stops the model with ``DIDNOTCONVERGE`` unless it settles. A test
+  bench has to count events after a ``wait``. The list of a process that drives nothing and
+  only reports is kept. What a process waits for is what its ``wait`` statements name.
+- A signal with a constant driver has that value from the start, whatever its initial value, so
+  a clock tied to a constant never has an edge. A ``wait`` on a vector is the exception: if it
+  has a constant driver, the wait may resume once at time zero.
+- A process whose only edge test encloses its whole body runs on that edge alone. An
+  asynchronous control runs the branch that it selects, and never the clocked one.
+
+``process(all)`` infers sensitivity from the signals read by the lowered body, including the
+subprograms it calls (IEEE 1076-2008 11.3). A process with ``wait`` statements, delays or
+files, as in a test bench, is simulated as written, and its nonblocking updates are visible
+after a delta. The order of independent processes in one delta is not guaranteed to match
+another simulator. ``postponed`` on a process or an assertion is accepted and ignored: the
+statement runs with the others, not at the end of the time step.
+
+The warnings :option:`VHDLSENS`, :option:`VHDLCLOCK` and :option:`VHDLAUDIT` report code whose
+VHDL simulation may differ from the synthesized logic. They are disabled by default.
 
 ``wait for 0 ns`` is a delta cycle: the process resumes after the signal updates
 that are due (IEEE 1076-2008 14.7.5.3), so after ``s <= 7; wait for 0 ns;`` it
@@ -443,12 +455,11 @@ drives changes together with its inputs (see above), so a process that runs on t
 input sees the event of such a signal at once: ``w'stable`` is false there, where VHDL gives true
 in this delta and false in the next one.
 
-In a process with ``wait`` statements, or with a delayed assignment, ``x'event`` is refused where a
-test of it can follow, with no other wait between, a wait that does not determine it: a nonzero
-``wait for``, unless something in the design has a delay or a timeout, or a wait that is not
-sensitive to ``x``. It is also refused where only a subprogram reads it and other signals also
-resume the single wait, and on an element of a signal. ``rising_edge`` and ``falling_edge`` there
-follow the same rules.
+In a process with several ``wait`` statements, or with a delayed assignment, ``x'event`` is refused
+where a test of it can follow, with no other wait between, a wait that does not determine it: a
+nonzero ``wait for``, unless the process has other waits and something in the design has a delay
+or a timeout, or a wait that is not sensitive to ``x``. ``rising_edge`` and ``falling_edge``
+there follow the same rules.
 
 Inout and tristate
 ~~~~~~~~~~~~~~~~~~
@@ -574,21 +585,13 @@ Known limitations
 - An external name whose path goes through a block label is not found: the frontend flattens
   blocks into their module and does not map such a path, so ``V3LinkDot`` finds no scope.
 - A subprogram generic of a package that is left to its ``is <>`` or named default is refused.
-- ``rising_edge`` and ``falling_edge`` of an alias of part of a signal are refused.
 - A function that opens a file cannot be folded into a constant: the file is opened at
   elaboration, and one that the design only writes at run time does not exist yet.
-- A process with a sensitivity list becomes a combinational block when it provably
-  behaves like one (see :doc:`architecture`): 8000 ``process(all)`` bodies then verilate
-  in about 1 s, and one that reads a memory of 16K words simulates as fast as SystemVerilog.
-  Any other keeps the previous value of each signal in its list and compares it in every
-  evaluation, all of a memory included, and gets a time-zero initial block (IEEE
-  1076-2008 14.7.5.2). A few hundred of them, or one that reads a large memory, simulate
-  slowly, and 8000 with a latch each take about 45 s to verilate, 32 s of it in
-  ``V3Delayed``, which is quadratic in initial blocks that hold nonblocking assignments.
-  The usual reasons are a signal not assigned on every path, a signal the process both
-  reads and drives, and an output that depends on an input port of the top and is read by
-  a clocked process, unless :vlopt:`--vhdl-comb-inputs` is given. ``--stats`` counts the
-  processes made combinational.
+- A process that is neither logic nor a register, or a latch on a combinational loop (see
+  :doc:`architecture`), keeps the previous value of each signal it is sensitive to and compares
+  it in every evaluation, all of a memory included. Each change that such a process makes to its
+  own input takes an iteration, up to ``--converge-limit``. A few hundred of them, or one that reads a
+  large memory, simulate slowly. ``--stats`` counts the processes made combinational.
 - The default value of an input port of the top entity is not applied: the port is 0 until the C++
   code around the model writes it.
 - Large memories and some whole-core elaborations can exhaust memory.

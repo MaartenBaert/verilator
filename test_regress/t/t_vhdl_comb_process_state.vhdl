@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: VHDL processes that are no function of their sensitivity list
+-- DESCRIPTION: Verilator: VHDL processes that keep a value, or lack a signal in their list
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3
@@ -16,7 +16,7 @@ end entity;
 
 architecture rtl of adder is
 begin
-  -- The list leaves out an input port that another entity drives
+  -- The list leaves out an input port that another entity drives, but the logic follows it
   process (a)
   begin
     y <= a + b;
@@ -64,7 +64,7 @@ begin
     incomplete <= r + other;
   end process;
 
-  -- An element in the list does not cover the whole signal
+  -- An element in the list does not cover the whole signal, but the logic follows it all
   element_list : process (m(0))
   begin
     element <= m(0) + m(1);
@@ -140,7 +140,7 @@ begin
     assert latched = 5 and held = 42 and half = x"a0" report "initial" severity failure;
     port_b <= 10;
     wait for 1 ns;
-    assert port_y = 2 report integer'image(port_y) severity failure;
+    assert port_y = 11 report integer'image(port_y) severity failure;
     port_a <= 2;
     wait for 1 ns;
     assert port_y = 12 report integer'image(port_y) severity failure;
@@ -149,7 +149,7 @@ begin
       wait for 5 ns;
     end loop;
     assert incomplete = 59 report integer'image(incomplete) severity failure;
-    assert element = 0 report integer'image(element) severity failure;
+    assert element = 3 report integer'image(element) severity failure;
     assert latched = 3 report integer'image(latched) severity failure;
     assert held = 42 report integer'image(held) severity failure;
     assert half = x"c3" report "half" severity failure;

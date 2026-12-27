@@ -48,15 +48,511 @@
 
 namespace vhdlnative {
 
-static void noteClocked(Design::ClockedProcess& note, AstNodeStmt* bodyp,
-                        const std::vector<AstVar*>& edgeps, int perEdge, int perClock);
+namespace {
+
+//######################################################################
+// What the statements of a process do
+
+using VarBits = std::unordered_map<AstVar*, VIntervalSet<uint64_t>>;
+//! Values of one-bit variables that are known in the runs being looked at
+using KnownValues = std::unordered_map<const AstVar*, bool>;
+
+//! Bits of its variable a reference selects; `exact` is false when that is an upper bound
+VIntervalSet<uint64_t> refBits(AstVarRef* refp, bool& exact) {
+    int lsb = 0;
+    int width = 0;
+    exact = selectedBits(refp, lsb, width);
+    return {static_cast<uint64_t>(lsb), static_cast<uint64_t>(lsb) + std::max(width, 1)};
+}
+
+//! Value of a condition as far as constants and known variables decide it: 0, 1, or -1
+int constantCondition(const AstNodeExpr* exprp, const KnownValues& known = {}) {
+    if (const AstConst* const constp = VN_CAST(exprp, Const)) {
+        if (constp->num().isFourState() || constp->num().isDouble()) return -1;
+        return constp->num().isEqZero() ? 0 : 1;
+    }
+    if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+        const auto it = known.find(refp->varp());
+        return it == known.end() ? -1 : it->second;
+    }
+    if (VN_IS(exprp, LogNot) || (VN_IS(exprp, Not) && exprp->width() == 1)) {
+        const int value = constantCondition(VN_AS(exprp, NodeUniop)->lhsp(), known);
+        return value < 0 ? -1 : !value;
+    }
+    const AstNodeBiop* const biopp = VN_CAST(exprp, NodeBiop);
+    if (!biopp) return -1;
+    const bool andOp = VN_IS(exprp, And) || VN_IS(exprp, LogAnd);
+    const bool orOp = VN_IS(exprp, Or) || VN_IS(exprp, LogOr);
+    const bool eqOp = VN_IS(exprp, Eq) || VN_IS(exprp, EqCase);
+    const bool neqOp = VN_IS(exprp, Neq) || VN_IS(exprp, NeqCase);
+    if (!andOp && !orOp && !eqOp && !neqOp) return -1;
+    // Of a wider operand, a value of 1 only tells that it is not zero
+    const bool bits = biopp->lhsp()->width() == 1 && biopp->rhsp()->width() == 1;
+    if (!bits && !VN_IS(exprp, LogAnd) && !VN_IS(exprp, LogOr)) return -1;
+    const int lhs = constantCondition(biopp->lhsp(), known);
+    const int rhs = constantCondition(biopp->rhsp(), known);
+    if (andOp) return lhs == 0 || rhs == 0 ? 0 : lhs == 1 && rhs == 1 ? 1 : -1;
+    if (orOp) return lhs == 1 || rhs == 1 ? 1 : lhs == 0 && rhs == 0 ? 0 : -1;
+    if (lhs < 0 || rhs < 0) return -1;
+    return (lhs == rhs) == eqOp;
+}
+
+//! Whether a node is a name in another unit, which already has its type but is not linked yet
+bool isExternalName(const AstNode* nodep) {
+    return nodep->dtypep() && (VN_IS(nodep, Dot) || VN_IS(nodep, ParseRef));
+}
+
+//! Visit the references and external names of a statement list, but not in branches that never
+//! run with the known values
+void foreachLive(AstNode* nodep, const KnownValues& known,
+                 const std::function<void(AstNode*)>& f) {
+    for (; nodep; nodep = nodep->nextp()) {
+        if (AstIf* const ifp = VN_CAST(nodep, If)) {
+            const int value = constantCondition(ifp->condp(), known);
+            if (value < 0) foreachLive(ifp->condp(), known, f);
+            if (value != 0) foreachLive(ifp->thensp(), known, f);
+            if (value != 1) foreachLive(ifp->elsesp(), known, f);
+            continue;
+        }
+        if (VN_IS(nodep, VarRef) || isExternalName(nodep)) {
+            f(nodep);
+            continue;
+        }
+        for (AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            if (childp) foreachLive(childp, known, f);
+        }
+    }
+}
+
+//! The name of a variable as the source has it
+std::string sourceName(const AstVar* varp) {
+    const std::string name = varp->prettyName();
+    // As emitProcessDecls mangles it
+    const std::string prefix = "__Vvar_";
+    if (!VString::startsWith(name, prefix)) return varp->prettyNameQ();
+    const std::size_t pos = name.find("__", prefix.size());
+    return pos == std::string::npos ? varp->prettyNameQ() : "'" + name.substr(pos + 2) + "'";
+}
+
+//! Whether an assignment gives a signal the value it has
+bool isHold(const AstNodeAssign* assignp) {
+    const AstVarRef* const lhsp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
+    const AstVarRef* const rhsp = VN_CAST(assignp->rhsp()->baseFromp(true), VarRef);
+    if (!lhsp || !rhsp || lhsp->varp() != rhsp->varp()) return false;
+    AstNodeExpr* const targetp = assignp->lhsp()->cloneTree(false);
+    VN_AS(targetp->baseFromp(true), VarRef)->access(VAccess::READ);
+    const bool same = targetp->sameTree(assignp->rhsp());
+    targetp->deleteTree();
+    return same;
+}
+
+//! Whether a run of one statement does more than compute intermediate values. `storedps` holds
+//! the variables whose value outlives a run.
+bool hasEffect(AstNode* nodep, const KnownValues& known,
+               const std::unordered_set<const AstVar*>& storedps) {
+    const auto any = [&](AstNode* stmtsp) {
+        for (; stmtsp; stmtsp = stmtsp->nextp()) {
+            if (hasEffect(stmtsp, known, storedps)) return true;
+        }
+        return false;
+    };
+    if (VN_IS(nodep, Comment)) return false;
+    if (AstIf* const ifp = VN_CAST(nodep, If)) {
+        const int value = constantCondition(ifp->condp(), known);
+        return !ifp->condp()->isPure() || (value != 0 && any(ifp->thensp()))
+               || (value != 1 && any(ifp->elsesp()));
+    }
+    if (AstCase* const casep = VN_CAST(nodep, Case)) {
+        bool found = !casep->exprp()->isPure();
+        for (AstCaseItem* itemp = casep->itemsp(); itemp && !found;
+             itemp = VN_AS(itemp->nextp(), CaseItem)) {
+            found = any(itemp->stmtsp());
+        }
+        return found;
+    }
+    if (AstLoop* const loopp = VN_CAST(nodep, Loop)) return any(loopp->stmtsp());
+    if (AstLoopTest* const testp = VN_CAST(nodep, LoopTest)) return !testp->condp()->isPure();
+    const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign);
+    if (!assignp || assignp->timingControlp()) return true;
+    if (VN_IS(assignp, AssignDly)) return !isHold(assignp);
+    return !VN_IS(assignp, Assign) || !assignp->rhsp()->isPure()
+           || assignp->lhsp()->exists([&](const AstVarRef* refp) {
+                  return refp->access().isWriteOrRW() && storedps.count(refp->varp());
+              });
+}
+
+//! Leave out the branches that constants keep from running
+void removeDeadBranches(AstNode* nodep) {
+    while (nodep) {
+        AstNode* nextp = nodep->nextp();
+        if (AstIf* const ifp = VN_CAST(nodep, If)) {
+            const int value = constantCondition(ifp->condp());
+            if (value >= 0) {
+                AstNode* const keptp = value ? ifp->thensp() : ifp->elsesp();
+                if (keptp) {
+                    ifp->addNextHere(keptp->unlinkFrBackWithNext());
+                    nextp = keptp;
+                }
+                ifp->unlinkFrBack()->deleteTree();
+            } else {
+                removeDeadBranches(ifp->thensp());
+                removeDeadBranches(ifp->elsesp());
+            }
+        } else if (AstCase* const casep = VN_CAST(nodep, Case)) {
+            for (AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                removeDeadBranches(itemp->stmtsp());
+            }
+        } else if (AstLoop* const loopp = VN_CAST(nodep, Loop)) {
+            removeDeadBranches(loopp->stmtsp());
+        }
+        nodep = nextp;
+    }
+}
+
+//######################################################################
+// Follow a process body in execution order, to find what it reads before assigning it and what
+// some path leaves unassigned
+
+class BodyVisitor final : public VNVisitorConst {
+    // STATE
+    const bool m_auditing;  // Look at the logic only, and leave out what never runs
+    const KnownValues m_known;  // Variables whose value is known in these runs
+    bool m_pure = true;  // The body only computes and assigns
+    bool m_accumulates = false;  // The next run starts from other values than this one did
+    bool m_inTarget = false;  // Under the target of an assignment
+    std::vector<AstVarRef*> m_targetps;  // References the current assignment writes
+    std::vector<VarBits> m_assigned;  // Bits assigned on the current path, by enclosing branch
+    std::unordered_set<AstVar*> m_heldps;  // Read before being assigned on the current path
+    std::unordered_set<AstVar*> m_signalps;  // Signals the body drives
+    std::unordered_set<AstVar*> m_variableps;  // Variables and temporaries the body assigns
+    std::unordered_set<AstVar*> m_readps;  // Everything the body reads
+    VarBits m_written;  // Bits the body may assign
+    VarBits m_early;  // Bits the body may read before assigning them
+
+    // METHODS
+    //! Bits every branch assigns are assigned after the statement
+    void mergeBranches(std::vector<VarBits>& branches) {
+        for (const auto& entry : branches.front()) {
+            VIntervalSet<uint64_t> common = entry.second;
+            for (std::size_t i = 1; i < branches.size(); ++i) {
+                const auto it = branches[i].find(entry.first);
+                if (it == branches[i].end()) {
+                    common = {};
+                    break;
+                }
+                common = common.minus(common.minus(it->second));
+            }
+            if (!common.empty()) m_assigned.back()[entry.first].add(common);
+        }
+    }
+    //! Follow each of the branches from the present state
+    void iterateBranches(const std::vector<AstNode*>& stmtps) {
+        const std::unordered_set<AstVar*> before = m_heldps;
+        std::unordered_set<AstVar*> after;
+        std::vector<VarBits> branches;
+        for (AstNode* const stmtp : stmtps) {
+            m_heldps = before;
+            m_assigned.emplace_back();
+            iterateAndNextConstNull(stmtp);
+            branches.push_back(std::move(m_assigned.back()));
+            m_assigned.pop_back();
+            after.insert(m_heldps.begin(), m_heldps.end());
+        }
+        m_heldps = std::move(after);
+        if (!branches.empty()) mergeBranches(branches);
+    }
+
+    // VISITORS
+    void visit(AstVarRef* nodep) override {
+        if (nodep->access().isWriteOrRW()) {
+            if (!m_inTarget) m_pure = false;
+            m_targetps.push_back(nodep);
+            return;
+        }
+        m_readps.insert(nodep->varp());
+        bool exact = false;
+        VIntervalSet<uint64_t> bits = refBits(nodep, exact);
+        // A signal keeps the value from before the run, only a variable changes at once
+        if (!m_signalps.count(nodep->varp())) {
+            for (const VarBits& assigned : m_assigned) {
+                const auto it = assigned.find(nodep->varp());
+                if (it != assigned.end()) bits = bits.minus(it->second);
+            }
+        }
+        if (bits.empty()) return;
+        m_early[nodep->varp()].add(bits);
+        m_heldps.insert(nodep->varp());
+    }
+    void visit(AstNodeAssign* nodep) override {
+        if (nodep->timingControlp() || !(VN_IS(nodep, Assign) || VN_IS(nodep, AssignDly))) {
+            m_pure = false;
+            return;
+        }
+        iterateConst(nodep->rhsp());
+        {
+            VL_RESTORER(m_inTarget);
+            m_inTarget = true;
+            iterateConst(nodep->lhsp());
+        }
+        for (AstVarRef* const refp : m_targetps) {
+            AstVar* const varp = refp->varp();
+            (VN_IS(nodep, AssignDly) ? m_signalps : m_variableps).insert(varp);
+            if (VN_IS(nodep, Assign) && m_heldps.count(varp)) m_accumulates = true;
+            bool exact = false;
+            const VIntervalSet<uint64_t> bits = refBits(refp, exact);
+            m_written[varp].add(bits);
+            if (exact) m_assigned.back()[varp].add(bits);
+        }
+        m_targetps.clear();
+    }
+    void visit(AstIf* nodep) override {
+        const int value = m_auditing ? constantCondition(nodep->condp(), m_known) : -1;
+        if (value >= 0) {
+            iterateAndNextConstNull(value ? nodep->thensp() : nodep->elsesp());
+            return;
+        }
+        iterateConst(nodep->condp());
+        iterateBranches({nodep->thensp(), nodep->elsesp()});
+    }
+    void visit(AstCase* nodep) override {
+        iterateConst(nodep->exprp());
+        // The choices cover every value of the selector (IEEE 1076-2008 10.9)
+        std::vector<AstNode*> stmtps;
+        for (AstCaseItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), CaseItem)) {
+            stmtps.push_back(itemp->stmtsp());
+        }
+        iterateBranches(stmtps);
+    }
+    void visit(AstLoop* nodep) override {
+        // It may run no iteration, and one iteration may read what the one before left
+        for (int i = 0; i < 2; ++i) iterateBranches({nodep->stmtsp(), nullptr});
+    }
+    void visit(AstLoopTest* nodep) override { iterateConst(nodep->condp()); }
+    void visit(AstComment*) override {}
+    void visit(AstNodeStmt* nodep) override {
+        // A message, or the end of the simulation, is no logic
+        if (m_auditing && (VN_IS(nodep, Display) || VN_IS(nodep, Stop) || VN_IS(nodep, Finish))) {
+            return;
+        }
+        m_pure = false;
+    }
+    void visit(AstConst* nodep) override {
+        if (nodep->num().hasZ()) m_pure = false;  // Tristate driver
+    }
+    void visit(AstBufIf1*) override { m_pure = false; }  // Tristate driver
+    void visit(AstNode* nodep) override {
+        if (!nodep->isPure() || !nodep->isPredictOptimizable() || isExternalName(nodep)) {
+            m_pure = false;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    // CONSTRUCTORS
+    explicit BodyVisitor(AstNode* stmtsp, bool auditing = false, const KnownValues& known = {})
+        : m_auditing{auditing}
+        , m_known{known} {
+        m_assigned.emplace_back();
+        iterateAndNextConstNull(stmtsp);
+    }
+    ~BodyVisitor() override = default;
+
+    // ACCESSORS
+    const std::unordered_set<AstVar*>& signalps() const { return m_signalps; }
+    const std::unordered_set<AstVar*>& variableps() const { return m_variableps; }
+    const std::unordered_set<AstVar*>& readps() const { return m_readps; }
+    const VarBits& written() const { return m_written; }
+    const VarBits& early() const { return m_early; }
+    bool isPure() const { return m_pure; }
+    //! Whether another run with the same signals leaves everything as it is
+    bool isRepeatable() const { return m_pure && !m_accumulates; }
+    //! Whether every path assigns all bits of the signal that any path does
+    bool assigns(AstVar* varp) const {
+        const auto it = m_assigned.back().find(varp);
+        return it != m_assigned.back().end() && m_written.at(varp).minus(it->second).empty();
+    }
+    //! A signal that some path leaves as it is, null if none
+    AstVar* latchp() const {
+        for (AstVar* const varp : m_signalps) {
+            if (!assigns(varp)) return varp;
+        }
+        return nullptr;
+    }
+    //! A variable that is read before it is assigned, and so keeps its value, null if none
+    AstVar* storagep() const {
+        for (AstVar* const varp : m_variableps) {
+            if (m_early.count(varp)) return varp;
+        }
+        return nullptr;
+    }
+    //! Whether what each run drives only depends on what other statements drive, and on the
+    //! value it had if some path keeps that
+    bool isLogic() const {
+        return m_pure && !storagep()
+               && std::none_of(m_signalps.begin(), m_signalps.end(), [this](AstVar* varp) {
+                      return varp->direction().isInout() || m_variableps.count(varp);
+                  });
+    }
+};
+
+//######################################################################
+// Tell the tests of an edge from other uses of a clock
+//
+// `clk'event and clk = '1'` is the test of an edge, and so is a condition on the level of clk
+// under one that only tests its event. What the level is compared with there is the value the
+// event gave the signal, which no register samples.
+
+class EdgeTests final {
+    // STATE
+    const std::vector<EventTest>& m_tests;  // Tests of the process
+    std::set<const EventTest*> m_plainps;  // Tests of an event that is no edge
+
+    // METHODS
+    static bool reads(const AstNode* nodep, const AstVar* varp) {
+        return nodep && nodep->existsAndNext([varp](const AstVarRef* refp) {
+            return refp->varp() == varp;
+        });
+    }
+    static void addTerms(AstNodeExpr* exprp, std::vector<AstNodeExpr*>& termps) {
+        if (VN_IS(exprp, And) || VN_IS(exprp, LogAnd)) {
+            addTerms(VN_AS(exprp, NodeBiop)->lhsp(), termps);
+            addTerms(VN_AS(exprp, NodeBiop)->rhsp(), termps);
+        } else {
+            termps.push_back(exprp);
+        }
+    }
+    static void useLevel(AstNodeExpr* exprp, const EventTest& test) {
+        std::vector<AstNodeExpr*> readps;
+        exprp->foreach([&](AstNodeExpr* nodep) {
+            if (nodep->sameTree(test.signalp)) readps.push_back(nodep);
+        });
+        for (AstNodeExpr* const readp : readps) {
+            AstVarRef* const levelp = new AstVarRef{readp->fileline(), test.levelp, VAccess::READ};
+            readp->replaceWith(levelp);
+            VL_DO_DANGLING(readp->deleteTree(), readp);
+        }
+    }
+    static bool isTerm(const std::vector<AstNodeExpr*>& termps, const AstVar* varp) {
+        return std::any_of(termps.begin(), termps.end(), [varp](const AstNodeExpr* termp) {
+            const AstVarRef* const refp = VN_CAST(termp, VarRef);
+            return refp && refp->varp() == varp;
+        });
+    }
+    //! Handle an expression, and add the tests of an event it does not combine with a level
+    void expression(AstNodeExpr* exprp, std::set<const EventTest*>& eventps) {
+        std::vector<AstNodeExpr*> termps;
+        addTerms(exprp, termps);
+        for (const EventTest& test : m_tests) {
+            if (!isTerm(termps, test.eventp)) continue;
+            useLevel(exprp, test);
+            if (!reads(exprp, test.levelp)) eventps.insert(&test);
+        }
+        termps.clear();
+        addTerms(exprp, termps);
+        for (AstNodeExpr* const termp : termps) children(termp, eventps);
+    }
+    void children(AstNode* nodep, std::set<const EventTest*>& eventps) {
+        for (AstNode* childp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (; childp; childp = childp->nextp()) {
+                if (AstNodeExpr* const exprp = VN_CAST(childp, NodeExpr)) {
+                    expression(exprp, eventps);
+                }
+            }
+        }
+    }
+    void statements(AstNode* nodep, const std::set<const EventTest*>& outerps) {
+        for (; nodep; nodep = nodep->nextp()) {
+            std::set<const EventTest*> eventps;
+            if (AstIf* const ifp = VN_CAST(nodep, If)) {
+                for (const EventTest* const testp : outerps) useLevel(ifp->condp(), *testp);
+                expression(ifp->condp(), eventps);
+                std::vector<AstNodeExpr*> termps;
+                addTerms(ifp->condp(), termps);
+                std::set<const EventTest*> innerps;
+                for (const EventTest* const testp : outerps) {
+                    if (!reads(ifp->condp(), testp->levelp)) innerps.insert(testp);
+                }
+                for (const EventTest* const testp : eventps) {
+                    if (isTerm(termps, testp->eventp)) innerps.insert(testp);
+                }
+                statements(ifp->thensp(), innerps);
+                statements(ifp->elsesp(), outerps);
+                for (const EventTest* const testp : eventps) {
+                    if (!reads(ifp->thensp(), testp->levelp)) m_plainps.insert(testp);
+                }
+                continue;
+            }
+            children(nodep, eventps);
+            m_plainps.insert(eventps.begin(), eventps.end());
+            if (AstCase* const casep = VN_CAST(nodep, Case)) {
+                for (AstCaseItem* itemp = casep->itemsp(); itemp;
+                     itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                    statements(itemp->stmtsp(), outerps);
+                }
+            } else if (AstLoop* const loopp = VN_CAST(nodep, Loop)) {
+                statements(loopp->stmtsp(), outerps);
+            }
+        }
+    }
+
+public:
+    // CONSTRUCTORS
+    EdgeTests(const std::vector<EventTest>& tests, AstNode* stmtsp)
+        : m_tests{tests} {
+        if (!tests.empty()) statements(stmtsp, {});
+    }
+    ~EdgeTests() = default;
+
+    // ACCESSORS
+    bool allEdges() const { return m_plainps.empty(); }
+};
+
+}  // namespace
+
+//######################################################################
+// Processes
+//
+// Everything that VHDL defines as a process is lowered to an Activation: its statements, the
+// signals whose events resume it, and the signals whose events it tests. The tests refer to
+// stand-in variables. ActivationEmitter then looks at what the statements do in a run without any
+// event of a tested signal, called an off run below. That tells what the process is, for the code
+// that is emitted as well as for the audit:
+//
+// - Without a test, it is logic that follows all it reads. The sensitivity is completed.
+// - With the test of one clock and an off run without effect, all it does is under an edge of
+//   that clock, and it runs on that edge only.
+// - An off run may instead choose between constants, ahead of the clocked statements, as
+//   `if rst = '1' then q <= '0'; elsif rising_edge(clk)` does. Such a choice is an asynchronous
+//   control. The process also runs when the condition of a choice with an effect becomes true,
+//   and then does not get to the clocked statements.
+// - Any other process runs on each event of what an off run reads and of the clocks, and
+//   compares the clocks with their previous values.
+//
+// The first run, at time zero, is an off run. An event of the start signal causes it, where it
+// may have an effect.
+
+void Lowering::Activation::deleteTree() {
+    if (firstp) firstp->deleteTree();
+    if (bodyp) bodyp->deleteTree();
+    firstp = bodyp = nullptr;
+    for (AstNodeExpr* const signalp : signalps) signalp->deleteTree();
+    signalps.clear();
+    for (const EventTest& test : tests) test.deleteTree();
+    tests.clear();
+}
+
+void EventTest::deleteTree() const {
+    signalp->deleteTree();
+    eventp->deleteTree();
+    levelp->deleteTree();
+}
 
 void Lowering::lowerProcess(const Process& process) {
     VL_RESTORER(m_inProcess);
     m_inProcess = true;
-    m_edgeAsLevel = false;
-    m_edgeAsPrev = false;
-    m_edgePrevVars.clear();
     // Tracked variable values hold only within one process
     struct VarValsScope final {
         std::map<std::string, ExprP>& vals;  // Process variable values, cleared on entry
@@ -71,132 +567,40 @@ void Lowering::lowerProcess(const Process& process) {
     emitProcessDecls(part, process);
     TimedStmts timed;
     if (process.hasSensitivity) findTimedStmts(process.body, timed);
-    if (!process.hasSensitivity || process.equivalent || timed.delays) {
-        if (timed.delays) auditNote(process.flp, "Synthesis ignores the delay of an assignment");
+    if (timed.delays) auditNote(process.flp, "Synthesis ignores the delay of an assignment");
+    if (!process.hasSensitivity || timed.delays
+        || (process.concurrentp && (timed.waits || timed.bareWait))) {
         lowerWaitProcess(process);
         return;
     }
-    lowerSensitiveProcess(process, {});
-}
-
-void Lowering::lowerSensitiveProcess(const Process& process, const std::vector<AstVar*>& addedps) {
-    std::vector<AstVar*> sensVars;
-    if (!resolveProcessSensitivity(process, sensVars)) return;
-    sensVars.insert(sensVars.end(), addedps.begin(), addedps.end());
-    // A process runs on every event of its sensitivity list, so an edge call must not
-    // become a constant. A whole-signal edge is the signal's level when it is the only
-    // sensitivity; a signal-element event and multi-sensitivity edges compare with the
-    // previous value, which needs the previous-value variables maintained below.
-    std::size_t sensCount = sensVars.size() + process.sensitivityElems.size();
-    for (const std::string& name : process.sensitivity) sensCount += isPartAlias(name);
-    m_edgeAsLevel = sensCount == 1;
-    m_edgeAsPrev = !m_edgeAsLevel;  // A process(all) may be sensitive to any number of signals
-    if (addedps.empty() && lowerFlopIdiom(process, sensVars)) return;
-
-    m_edges.clear();
-    m_initial = false;
-    m_varVals.clear();
-    for (AstNodeExpr* const readp : m_externalReads) readp->deleteTree();
-    m_externalReads.clear();
-    m_recordExternals = true;
-    m_prevTracked = true;
-    AstNodeStmt* bodyp = lowerStmtList(process.body);
-    m_prevTracked = false;
-    m_recordExternals = false;
-    const std::vector<Edge> edges = m_edges;
-    m_edges.clear();
-    // Record the current signal values for the next run's edge detection
-    AstNodeStmt* initPrevsp = nullptr;
-    for (const auto& entry : m_edgePrevVars) {
-        AstNodeExpr* const lhsp = new AstVarRef{process.flp, entry.second, VAccess::WRITE};
-        AstNodeExpr* const rhsp = new AstVarRef{process.flp, entry.first, VAccess::READ};
-        initPrevsp = initPrevsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-                                      initPrevsp, new AstAssign{process.flp, lhsp, rhsp})
-                                : new AstAssign{process.flp, lhsp, rhsp};
+    Activation activation;
+    activation.flp = process.flp;
+    activation.all = process.sensitivityAll;
+    activation.concurrent = process.concurrentp;
+    {
+        VL_RESTORER(m_eventTestsp);
+        m_eventTestsp = &activation.tests;
+        activation.bodyp = lowerStmtList(process.body);
     }
-    if (!m_edgePrevVars.empty() && bodyp && initPrevsp) {
-        bodyp = AstNode::addNext(bodyp, initPrevsp->cloneTree(true));
-    }
-    m_initial = true;
-    m_prevTracked = true;
-    m_varVals.clear();
-    AstNodeStmt* initp = lowerStmtList(process.body);
-    m_prevTracked = false;
-    m_initial = false;
-    if (!m_edgePrevVars.empty() && initp && initPrevsp) {
-        initp = AstNode::addNext(initp, initPrevsp);
-        initPrevsp = nullptr;
-    }
-    if (initPrevsp) initPrevsp->deleteTree();
-
-    if (process.sensitivityAll && bodyp) sensVars = bodySignals(bodyp);
-    if (!process.sensitivityAll && !m_externalReads.empty()) {
-        auditNote(process.flp,
-                  "Process reads an object of another design unit that its"
-                  " sensitivity list does not name",
-                  true);
-    }
-    bool bad = false;
-    for (const Edge& edge : edges) {
-        if (std::find(sensVars.begin(), sensVars.end(), edge.varp) == sensVars.end()) {
-            unsupportedError(process.flp, "clock edge on a signal outside the sensitivity list");
-            bad = true;
-        }
-    }
-    if (bad) {
-        if (bodyp) bodyp->deleteTree();
-        if (initp) initp->deleteTree();
+    if (!lowerSensitivity(process, activation.signalps)) {
+        activation.deleteTree();
         return;
     }
-
-    AstSenItem* itemsp = nullptr;
-    if (!buildProcessSensitivity(process, sensVars, edges, itemsp)) {
-        if (bodyp) bodyp->deleteTree();
-        if (initp) initp->deleteTree();
-        return;
-    }
-    if (!process.sensitivityAll && addedps.empty()) {
-        const std::vector<AstVar*> missingps = auditSensitivity(process, initp, sensVars, itemsp);
-        if (!missingps.empty()) {
-            if (itemsp) itemsp->deleteTree();
-            if (bodyp) bodyp->deleteTree();
-            if (initp) initp->deleteTree();
-            m_edgePrevVars.clear();
-            lowerSensitiveProcess(process, missingps);
-            return;
-        }
-    }
-    AstAlways* alwaysp = nullptr;
-    if (bodyp && itemsp) {
-        alwaysp = new AstAlways{process.flp, VAlwaysKwd::ALWAYS,
-                                new AstSenTree{process.flp, itemsp}, bodyp};
-        if (!edges.empty()) {
-            std::vector<AstVar*> edgeps;
-            for (const Edge& edge : edges) edgeps.push_back(edge.varp);
-            noteClocked(m_designp->clockedProcesses[alwaysp], bodyp, edgeps, m_edgeAsPrev ? 2 : 1,
-                        m_edgeAsPrev ? 1 : 0);
-            if (std::any_of(edges.begin(), edges.end(),
-                            [](const Edge& edge) { return edge.type == VEdgeType::ET_CHANGED; })) {
-                auditNote(process.flp, "Process tests an event that is no clock edge");
-            }
-        }
-        m_modp->addStmtsp(alwaysp);
-    } else if (itemsp) {
-        itemsp->deleteTree();
-    } else if (bodyp) {
-        bodyp->deleteTree();  // A process(all) that reads no signal never resumes
-    }
-    if (!initp) return;
-    // VHDL executes a process once at time zero, before any sensitivity event, and the
-    // initial combination is visible to the testbench after the first eval
-    AstInitialStatic* const initialp = new AstInitialStatic{process.flp, initp};
-    m_firstRuns.push_back(initialp);
-    if (alwaysp && edges.empty()) m_designp->levelProcesses.emplace(alwaysp, initialp);
+    emitActivation(activation);
 }
 
-bool Lowering::resolveProcessSensitivity(const Process& process, std::vector<AstVar*>& sensVars) {
+bool Lowering::lowerSensitivity(const Process& process, std::vector<AstNodeExpr*>& signalps) {
+    if (process.concurrentp) {
+        addConcurrentSignals(*process.concurrentp, signalps);
+        return true;
+    }
     for (const std::string& name : process.sensitivity) {
-        if (isPartAlias(name)) continue;  // Its item is the part, as of an element
+        if (isPartAlias(name)) {
+            AstNodeExpr* const signalp = lowerSignalName(process.flp, name);
+            if (!signalp) return false;
+            signalps.push_back(signalp);
+            continue;
+        }
         Expr nameExpr{Expr::NAME};
         nameExpr.flp = process.flp;
         nameExpr.text = name;
@@ -207,12 +611,121 @@ bool Lowering::resolveProcessSensitivity(const Process& process, std::vector<Ast
             return false;
         }
         // A variable is not a signal, so it never becomes a sensitivity item
-        if (!m_variables.count(varp)) sensVars.push_back(varp);
+        if (m_variables.count(varp)) continue;
+        signalps.push_back(new AstVarRef{process.flp, varp, VAccess::READ});
+    }
+    // An element designator denotes a subelement signal: the process runs when that element
+    // changes, so the element expression is its sensitivity item
+    for (const ExprP& elemp : process.sensitivityElems) {
+        const Expr* namep = elemp.get();
+        while (namep && namep->kind != Expr::NAME) namep = namep->a.get();
+        if (namep && m_variables.count(lookupVar(*namep))) {
+            process.flp->v3error("VHDL: sensitivity element '" + elemp->spelling
+                                 + "' is not a signal.");
+            return false;
+        }
+        AstNodeExpr* const signalp = elemp->kind == Expr::ATTR ? lowerExpr(*elemp, nullptr)
+                                                               : lowerDesignator(*elemp, false);
+        if (!signalp) return false;
+        signalps.push_back(signalp);
     }
     return true;
 }
 
-std::vector<AstVar*> Lowering::bodySignals(AstNodeStmt* bodyp) const {
+bool Lowering::eventTest(const Expr& name, EventTest& test) {
+    if (!m_eventTestsp) {
+        unsupportedError(name.flp, "event of a signal outside of a process");
+        return false;
+    }
+    AstNodeExpr* const signalp = lowerDesignator(name, false);
+    if (!signalp) return false;
+    if (findEventTest(signalp, test)) return true;
+    unsupportedError(name.flp, "event of anything but a static signal name");
+    return false;
+}
+
+//! Find or add the test of the signal, which is taken. False if the name is not static.
+bool Lowering::findEventTest(AstNodeExpr* signalp, EventTest& test) {
+    AstVarRef* const refp = VN_CAST(signalp->baseFromp(true), VarRef);
+    int lsb = 0;
+    int width = 0;
+    if (!refp || m_variables.count(refp->varp()) || refp->varp()->isParam()
+        || !selectedBits(refp, lsb, width)) {
+        signalp->deleteTree();
+        return false;
+    }
+    for (const EventTest& known : *m_eventTestsp) {
+        if (!known.signalp->sameTree(signalp)) continue;
+        signalp->deleteTree();
+        test = known;
+        return true;
+    }
+    FileLine* const flp = signalp->fileline();
+    const std::string suffix = std::to_string(++m_edgeSeq) + "__" + refp->varp()->name();
+    test.signalp = signalp;
+    test.eventp = new AstVar{flp, VVarType::VAR, "__Vevent_" + suffix,
+                             findBasic(flp, VBasicDTypeKwd::LOGIC)};
+    test.levelp = new AstVar{flp, VVarType::VAR, "__Vlevel_" + suffix, signalp->dtypep()};
+    m_eventTestsp->push_back(test);
+    return true;
+}
+
+//! Give the stand-ins of a test their values. Takes the expressions.
+void Lowering::resolveTest(const EventTest& test, AstNode* nodesp, AstNodeExpr* eventp,
+                           AstNodeExpr* levelp) {
+    std::vector<AstVarRef*> refps;
+    if (nodesp) {
+        nodesp->foreachAndNext([&](AstVarRef* refp) {
+            if (refp->varp() == test.eventp || refp->varp() == test.levelp) refps.push_back(refp);
+        });
+    }
+    for (AstVarRef* const refp : refps) {
+        AstNodeExpr* const valuep = refp->varp() == test.eventp ? eventp : levelp;
+        refp->replaceWith(valuep->cloneTree(false));
+        VL_DO_DANGLING(refp->deleteTree(), refp);
+    }
+    eventp->deleteTree();
+    levelp->deleteTree();
+}
+
+//! Whether a condition may hold in a run without any of the tested events
+bool Lowering::holdsWithoutEvent(const AstNodeExpr* condp, const EventTests& tests) {
+    KnownValues known;
+    for (const EventTest& test : tests) known.emplace(test.eventp, false);
+    return constantCondition(condp, known) != 0;
+}
+
+//! If a wait condition only holds on an event of the one signal it tests, the item for that,
+//! and the condition for when it resumed the wait. Else null, with nothing changed.
+AstSenItem* Lowering::takeEdge(EventTests& tests, AstNodeExpr*& condp) {
+    const EventTest test = tests[0];
+    FileLine* const flp = condp->fileline();
+    if (test.signalp->width() != 1 || holdsWithoutEvent(condp, tests)) return nullptr;
+    AstIf* const holderp = new AstIf{flp, condp};
+    const EdgeTests edges{tests, holderp};
+    const auto holds = [&](bool level) {
+        return constantCondition(holderp->condp(), {{test.eventp, true}, {test.levelp, level}})
+               != 0;
+    };
+    const bool rising = holds(true);
+    const bool falling = holds(false);
+    const bool edge = rising != falling;
+    resolveTest(test, holderp, bitConst(flp, '1'),
+                edge ? bitConst(flp, rising ? '1' : '0') : test.signalp->cloneTree(false));
+    condp = holderp->condp()->unlinkFrBack();
+    holderp->deleteTree();
+    AstSenItem* const itemp = new AstSenItem{flp,
+                                             !edge    ? VEdgeType::ET_BOTHEDGE
+                                             : rising ? VEdgeType::ET_POSEDGE
+                                                      : VEdgeType::ET_NEGEDGE,
+                                             test.signalp->cloneTree(false)};
+    test.deleteTree();
+    tests.clear();
+    return itemp;
+}
+
+//! The signals that a process(all) with timing controls reads
+std::vector<AstNodeExpr*> Lowering::bodySignals(AstNodeStmt* bodyp, const EventTests& tests) {
     // The body only assigns its own temporaries immediately, besides variables
     std::unordered_set<const AstVar*> seen;
     bodyp->foreachAndNext([&](AstAssign* assignp) {
@@ -226,365 +739,583 @@ std::vector<AstVar*> Lowering::bodySignals(AstNodeStmt* bodyp) const {
         if (!assignp->timingControlp()) return;
         assignp->timingControlp()->foreach([&](AstVarRef* refp) { timeps.insert(refp); });
     });
-    std::vector<AstVar*> signals;
+    std::vector<AstNodeExpr*> signalps;
+    for (const EventTest& test : tests) {
+        seen.insert(test.eventp);
+        seen.insert(test.levelp);
+        signalps.push_back(test.signalp->cloneTree(false));
+    }
     bodyp->foreachAndNext([&](AstVarRef* refp) {
         if (!refp->access().isReadOrRW() || m_variables.count(refp->varp())) return;
         if (timeps.count(refp)) return;
-        if (seen.insert(refp->varp()).second) signals.push_back(refp->varp());
+        if (seen.insert(refp->varp()).second) signalps.push_back(refp->cloneTree(false));
     });
-    return signals;
+    return signalps;
 }
 
-bool Lowering::buildProcessSensitivity(const Process& process,
-                                       const std::vector<AstVar*>& sensVars,
-                                       const std::vector<Edge>& edges, AstSenItem*& itemsp) {
-    for (AstVar* const varp : sensVars) {
-        VEdgeType type = VEdgeType::ET_CHANGED;
-        if (!m_edgeAsLevel && !m_edgeAsPrev) {
-            for (const Edge& edge : edges) {
-                if (edge.varp == varp) type = edge.type;
+//! Refer to a signal that is 0 while the design is initialized and 1 from then on. What is
+//! sensitive to it runs once, before time passes, along with what the events of the initial blocks
+//! resume.
+static AstVarRef* newStartRef(AstNetlist* rootp, Design& design, FileLine* flp) {
+    AstPackage* const packagep = rootp->dollarUnitPkgp();
+    AstVar*& startp = design.startVarp;
+    if (!startp) {
+        startp = new AstVar{flp, VVarType::VAR, "__Vstart",
+                            rootp->typeTablep()->findBasicDType(flp, VBasicDTypeKwd::BIT)};
+        const auto newAssign = [&](bool value) {
+            AstVarRef* const lhsp = new AstVarRef{flp, startp, VAccess::WRITE};
+            lhsp->classOrPackagep(packagep);
+            return new AstAssign{flp, lhsp, new AstConst{flp, AstConst::BitTrue{}, value}};
+        };
+        packagep->addStmtsp(startp);
+        packagep->addStmtsp(new AstInitialStatic{flp, newAssign(false)});
+        packagep->addStmtsp(new AstInitial{flp, newAssign(true)});
+    }
+    AstVarRef* const refp = new AstVarRef{flp, startp, VAccess::READ};
+    refp->classOrPackagep(packagep);
+    return refp;
+}
+
+//! Bits that a list of signal names denotes, as far as their indexes are static
+static VarBits selectedBits(const std::vector<AstNodeExpr*>& signalps) {
+    VarBits result;
+    for (AstNodeExpr* const signalp : signalps) {
+        signalp->foreach([&](AstVarRef* refp) {
+            bool exact = false;
+            const VIntervalSet<uint64_t> bits = refBits(refp, exact);
+            if (exact) result[refp->varp()].add(bits);
+        });
+    }
+    return result;
+}
+
+//! Add the variable of a reference if it reads other bits than the listed ones
+static void addMissing(std::vector<AstVar*>& missingps, VarBits& listed, AstVarRef* refp) {
+    AstVar* const varp = refp->varp();
+    bool exact = false;
+    if (refBits(refp, exact).minus(listed[varp]).empty()) return;
+    if (std::find(missingps.begin(), missingps.end(), varp) == missingps.end()) {
+        missingps.push_back(varp);
+    }
+}
+
+struct Lowering::ActivationEmitter final {
+    // STATE
+    Lowering& m_lower;  // The unit being lowered
+    Activation& m_act;  // The process
+    FileLine* const m_flp;  // Its source location
+    KnownValues m_off;  // No tested signal has an event
+    std::unordered_set<const AstVar*> m_storedps;  // Variables whose value outlives a run
+    std::unordered_set<const AstVar*> m_ownps;  // Stand-ins, and what the process assigns at once
+    AstSenItem* m_itemsp = nullptr;  // Sensitivity of the block to emit
+    Design::ProcessInfo m_info{Design::ProcessInfo::LOGIC, {}, {}, {}, {}, {}};
+
+    // METHODS
+    ActivationEmitter(Lowering& lowering, Activation& activation)
+        : m_lower{lowering}
+        , m_act{activation}
+        , m_flp{activation.flp} {}
+
+    bool isVariable(const AstVar* varp) const {
+        return m_lower.m_variables.count(varp) || m_ownps.count(varp);
+    }
+    void addItem(VEdgeType type, AstNodeExpr* exprp) {
+        for (AstSenItem* itemp = m_itemsp; itemp; itemp = VN_AS(itemp->nextp(), SenItem)) {
+            if (itemp->edgeType() == type && itemp->sensp()->sameTree(exprp)) {
+                exprp->deleteTree();
+                return;
             }
         }
-        AstSenItem* const itemp
-            = new AstSenItem{process.flp, type, new AstVarRef{process.flp, varp, VAccess::READ}};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
+        m_itemsp = AstNode::addNextNull(m_itemsp, new AstSenItem{m_flp, type, exprp});
     }
-    // An element designator denotes a subelement signal: the process runs when that
-    // element changes, so the element expression is its sensitivity item
-    bool sensBad = false;
-    for (const std::string& name : process.sensitivity) {
-        if (!isPartAlias(name)) continue;
-        AstNodeExpr* const exprp = lowerSignalName(process.flp, name);
-        if (!exprp) {
-            sensBad = true;
-            break;
+    void addChanged(const std::vector<AstNodeExpr*>& signalps) {
+        for (AstNodeExpr* const signalp : signalps) {
+            addItem(VEdgeType::ET_CHANGED, signalp->cloneTree(false));
         }
-        AstSenItem* const itemp = new AstSenItem{process.flp, VEdgeType::ET_CHANGED, exprp};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
     }
-    for (const ExprP& elemp : process.sensitivityElems) {
-        const Expr* namep = elemp.get();
-        while (namep && namep->kind != Expr::NAME) namep = namep->a.get();
-        if (namep && m_variables.count(lookupVar(*namep))) {
-            process.flp->v3error("VHDL: sensitivity element '" + elemp->spelling
-                                 + "' is not a signal.");
-            sensBad = true;
-            break;
-        }
-        AstNodeExpr* const exprp = elemp->kind == Expr::ATTR ? lowerExpr(*elemp, nullptr)
-                                                             : lowerDesignator(*elemp, false);
-        if (!exprp) {
-            sensBad = true;
-            break;
-        }
-        AstSenItem* const itemp = new AstSenItem{process.flp, VEdgeType::ET_CHANGED, exprp};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
-    }
-    // process(all) also runs when an object it reads in another unit changes
-    for (AstNodeExpr* const readp : m_externalReads) {
-        if (!process.sensitivityAll || sensBad) {
-            readp->deleteTree();
-            continue;
-        }
-        AstSenItem* const itemp = new AstSenItem{process.flp, VEdgeType::ET_CHANGED, readp};
-        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
-    }
-    m_externalReads.clear();
-    if (sensBad) {
-        if (itemsp) itemsp->deleteTree();
-        return false;
-    }
-    return true;
-}
-
-//! The clock of `rising_edge(clk)` or `clk'event and clk = '1'`, null for anything else
-static const Expr* clockEdge(const Expr& expr, bool& rising) {
-    if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME && expr.args.size() == 1
-        && expr.args[0] && expr.args[0]->kind == Expr::NAME) {
-        rising = expr.a->text == "rising_edge";
-        return rising || expr.a->text == "falling_edge" ? expr.args[0].get() : nullptr;
-    }
-    if (expr.kind != Expr::BINARY || expr.text != "and") return nullptr;
-    const bool eventFirst = expr.a->kind == Expr::ATTR;
-    const Expr& event = eventFirst ? *expr.a : *expr.b;
-    const Expr& level = eventFirst ? *expr.b : *expr.a;
-    if (event.kind != Expr::ATTR || event.text != "event" || event.a->kind != Expr::NAME
-        || level.kind != Expr::BINARY || level.text != "=" || level.a->kind != Expr::NAME
-        || level.a->text != event.a->text || level.b->kind != Expr::CHAR_LIT
-        || (level.b->charValue != '0' && level.b->charValue != '1')) {
-        return nullptr;
-    }
-    rising = level.b->charValue == '1';
-    return event.a.get();
-}
-
-//! The asynchronous-reset flip-flop idiom a process writes:
-//! `if rst = <active> then <reset values> elsif rising_edge(clk) then <clocked> end if`.
-//! Emitting it as an edge-triggered always puts the clock in the block's sensitivity,
-//! where the scheduler keeps it, and the level test inside the body cannot be folded away.
-bool Lowering::lowerFlopIdiom(const Process& process, const std::vector<AstVar*>& sensVars) {
-    if (process.body.size() != 1 || !process.body[0]) return false;
-    const Stmt& ifStmt = *process.body[0];
-    if (ifStmt.kind != Stmt::IF || ifStmt.branches.size() != 2) return false;
-    // The test and the edge are usually written in parentheses: `if (rst = '0') then`
-    const auto unwrap = [](const Expr* exprp) {
-        while (exprp && exprp->kind == Expr::PAREN && exprp->a) exprp = exprp->a.get();
+    AstVarRef* start() const { return newStartRef(m_lower.m_rootp, *m_lower.m_designp, m_flp); }
+    void addStart() { addItem(VEdgeType::ET_CHANGED, start()); }
+    AstNodeExpr* newLogic(AstNodeExpr* exprp) const {
+        exprp->dtypep(m_lower.findBasic(m_flp, VBasicDTypeKwd::LOGIC));
         return exprp;
-    };
-    const Expr* const testp = unwrap(ifStmt.branches[0].first.get());  // `rst = '0'`
-    const Expr* const edgep = unwrap(ifStmt.branches[1].first.get());  // See clockEdge
-    if (!testp || !edgep) return false;
-    bool rising = false;
-    const Expr* const clockp = clockEdge(*edgep, rising);
-    if (!clockp) return false;
-    if (testp->kind != Expr::BINARY || (testp->text != "=" && testp->text != "/=") || !testp->a
-        || !testp->b) {
+    }
+    AstVarRef* read(AstVar* varp) const { return new AstVarRef{m_flp, varp, VAccess::READ}; }
+    AstNodeStmt* assign(AstVar* varp, AstNodeExpr* valuep) const {
+        return new AstAssign{m_flp, new AstVarRef{m_flp, varp, VAccess::WRITE}, valuep};
+    }
+    //! Add a flag that is 0 at first
+    AstVar* newFlag(const std::string& prefix) {
+        return m_lower.newFlag(m_flp, prefix + std::to_string(++m_lower.m_edgeSeq));
+    }
+    //! Assign at the end of the delta
+    AstNodeStmt* assignLater(AstVar* varp, AstNodeExpr* valuep) const {
+        return new AstAssignDly{m_flp, new AstVarRef{m_flp, varp, VAccess::WRITE}, valuep};
+    }
+    AstNodeExpr* one() const { return m_lower.bitConst(m_flp, '1'); }
+
+    AstNodeExpr* levelOf(const EventTest& test, int level) const {
+        return level < 0 ? test.signalp->cloneTree(false)
+                         : m_lower.bitConst(m_flp, level ? '1' : '0');
+    }
+    //! Leave out what never runs, which may be all of the statements
+    static AstNodeStmt* reduce(AstNodeStmt* stmtsp) {
+        AstInitial* const holderp = new AstInitial{stmtsp->fileline(), stmtsp};
+        removeDeadBranches(holderp->stmtsp());
+        AstNode* const restp
+            = holderp->stmtsp() ? holderp->stmtsp()->unlinkFrBackWithNext() : nullptr;
+        holderp->deleteTree();
+        return VN_CAST(restp, NodeStmt);
+    }
+    //! Drop the tests that no statement refers to any more
+    void removeUnusedTests() {
+        std::unordered_set<const AstVar*> usedps;
+        for (AstNodeStmt* const stmtsp : {m_act.firstp, m_act.bodyp}) {
+            if (!stmtsp) continue;
+            stmtsp->foreachAndNext([&](const AstVarRef* refp) { usedps.insert(refp->varp()); });
+        }
+        EventTests tests;
+        for (const EventTest& test : m_act.tests) {
+            if (usedps.count(test.eventp) || usedps.count(test.levelp)) {
+                tests.push_back(test);
+            } else {
+                test.deleteTree();
+            }
+        }
+        m_act.tests = std::move(tests);
+    }
+
+    //! What a process reads and drives in runs with these values, apart from its own variables
+    void addUses(const KnownValues& known, std::vector<Design::SignalUse>& reads,
+                 std::vector<Design::SignalUse>& writes) const {
+        foreachLive(m_act.bodyp, known, [&](AstNode* nodep) {
+            AstVarRef* const refp = VN_CAST(nodep, VarRef);
+            if (!refp || refp->varp()->isParam()) return;
+            AstVar* const varp = refp->varp();
+            if (isVariable(varp) && !m_lower.m_designp->sharedVariables.count(varp)) return;
+            int lsb = 0;
+            int width = 0;
+            selectedBits(refp, lsb, width);
+            if (refp->access().isReadOrRW()) reads.push_back({varp, lsb, width});
+            if (refp->access().isWriteOrRW()) writes.push_back({varp, lsb, width});
+        });
+    }
+
+    bool any(AstNode* stmtsp, const KnownValues& known) const {
+        for (; stmtsp; stmtsp = stmtsp->nextp()) {
+            if (hasEffect(stmtsp, known, m_storedps)) return true;
+        }
         return false;
     }
-    const Expr* namep = nullptr;
-    const Expr* levelp = nullptr;
-    if (unwrap(testp->a.get())->kind == Expr::NAME) {
-        namep = unwrap(testp->a.get());
-        levelp = unwrap(testp->b.get());
-    } else if (unwrap(testp->b.get())->kind == Expr::NAME) {
-        namep = unwrap(testp->b.get());
-        levelp = unwrap(testp->a.get());
-    } else {
-        return false;
+    bool testsEvent(const AstNode* nodep, bool list) const {
+        const auto isTest = [&](const AstVarRef* refp) { return m_off.count(refp->varp()) != 0; };
+        return nodep && (list ? nodep->existsAndNext(isTest) : nodep->exists(isTest));
     }
-    if (levelp->kind != Expr::CHAR_LIT || (levelp->charValue != '0' && levelp->charValue != '1')) {
-        return false;
-    }
-    // The process must be sensitive to exactly the reset and the clock, so that those two
-    // edges are all it can be woken by
-    const std::string& resetName = namep->text;
-    const std::string& clockName = clockp->text;
-    if (process.sensitivity.size() != 2 || resetName == clockName
-        || std::find(process.sensitivity.begin(), process.sensitivity.end(), resetName)
-               == process.sensitivity.end()
-        || std::find(process.sensitivity.begin(), process.sensitivity.end(), clockName)
-               == process.sensitivity.end()) {
-        return false;
-    }
-    Expr resetNameExpr{Expr::NAME};
-    resetNameExpr.flp = process.flp;
-    resetNameExpr.text = resetName;
-    resetNameExpr.spelling = namep->spelling;
-    AstVar* const resetVarp = lookupVar(resetNameExpr);
-    Expr clockNameExpr{Expr::NAME};
-    clockNameExpr.flp = process.flp;
-    clockNameExpr.text = clockName;
-    clockNameExpr.spelling = clockp->spelling;
-    AstVar* const clockVarp = lookupVar(clockNameExpr);
-    if (!resetVarp || !clockVarp) return false;
-    // `rst = '0'` and `rst /= '1'` test the active level, `rst = '1'` and `rst /= '0'` the
-    // other one
-    const bool activeLow = (levelp->charValue == '0') == (testp->text == "=");
-    // The edge test is the sensitivity now, so the branches never see it; an edge call
-    // that remains in a branch is that signal's level on the edge
-    m_edgeAsLevel = true;
-    m_edgeAsPrev = false;
-    m_initial = false;
-    m_varVals.clear();
-    AstNodeStmt* const clockedp = lowerStmtList(ifStmt.branches[1].second);
-    AstNodeStmt* const resetp = lowerStmtList(ifStmt.branches[0].second);
-    AstNodeExpr* const condp = lowerCond(*testp);
-    if (!clockedp || !resetp || !condp) {
-        if (clockedp) clockedp->deleteTree();
-        if (resetp) resetp->deleteTree();
-        if (condp) condp->deleteTree();
-        return true;  // The failure is reported; the caller must not lower the body again
-    }
-    AstSenItem* itemsp
-        = new AstSenItem{process.flp, rising ? VEdgeType::ET_POSEDGE : VEdgeType::ET_NEGEDGE,
-                         new AstVarRef{process.flp, clockVarp, VAccess::READ}};
-    itemsp = AstNode::addNext<AstSenItem, AstSenItem>(
-        itemsp,
-        new AstSenItem{process.flp, activeLow ? VEdgeType::ET_NEGEDGE : VEdgeType::ET_POSEDGE,
-                       new AstVarRef{process.flp, resetVarp, VAccess::READ}});
-    AstNodeStmt* const bodyp = new AstIf{process.flp, condp, resetp, clockedp};
-    AstAlways* const alwaysp = new AstAlways{process.flp, VAlwaysKwd::ALWAYS,
-                                             new AstSenTree{process.flp, itemsp}, bodyp};
-    m_modp->addStmtsp(alwaysp);
-    noteClocked(m_designp->clockedProcesses[alwaysp], bodyp, {clockVarp}, 0, 0);
-    // A VHDL process runs once at time zero, when the clock has not had an edge: only a
-    // reset that is already active assigns anything
-    m_initial = true;
-    m_varVals.clear();
-    AstNodeStmt* const initp = lowerStmtList(process.body);
-    m_initial = false;
-    const std::vector<AstVar*> missingps = auditSensitivity(process, initp, sensVars, nullptr);
-    if (!missingps.empty()) {
-        // Reset values that change while the reset is active
-        m_designp->clockedProcesses.erase(alwaysp);
-        alwaysp->unlinkFrBack()->deleteTree();
-        initp->deleteTree();
-        lowerSensitiveProcess(process, missingps);
+
+    //! Add what an off run reads to the sensitivity. A synthesized process follows that,
+    //! whatever its sensitivity list names. False after a diagnostic.
+    bool completeSensitivity() {
+        if (!m_act.bodyp) return true;
+        VarBits listed = selectedBits(m_act.signalps);
+        for (const EventTest& test : m_act.tests) {
+            AstVarRef* const refp = VN_AS(test.signalp->baseFromp(true), VarRef);
+            bool exact = false;
+            if (!m_act.all && !refBits(refp, exact).minus(listed[refp->varp()]).empty()) {
+                unsupportedError(
+                    m_flp, m_act.waits ? "'event after a wait that is not sensitive to the signal"
+                                       : "clock edge on a signal outside the sensitivity list");
+                return false;
+            }
+        }
+        // A process resumes on what its wait names, and on nothing else
+        if (m_act.waits) return true;
+        std::vector<AstVar*> missingps;
+        std::vector<AstNodeExpr*> externalps;
+        foreachLive(m_act.bodyp, m_off, [&](AstNode* nodep) {
+            AstVarRef* const refp = VN_CAST(nodep, VarRef);
+            if (!refp) {
+                externalps.push_back(VN_AS(nodep, NodeExpr));
+                return;
+            }
+            AstVar* const varp = refp->varp();
+            if (!refp->access().isReadOrRW() || isVariable(varp) || varp->isParam()) return;
+            // What an attribute keeps of a signal, which is reported as such
+            if (!m_act.all && VString::startsWith(varp->name(), "__Vhist_")) return;
+            addMissing(missingps, listed, refp);
+        });
+        if (m_act.all) {
+            for (AstVar* const varp : missingps) m_act.signalps.push_back(read(varp));
+            for (AstNodeExpr* const externalp : externalps) {
+                m_act.signalps.push_back(externalp->cloneTree(false));
+            }
+            return true;
+        }
+        if (!externalps.empty()) {
+            m_lower.auditNote(m_flp,
+                              "Process reads an object of another design unit that its"
+                              " sensitivity list does not name",
+                              true);
+        }
+        if (missingps.empty() || !drives()) return true;
+        for (AstVar* const varp : missingps) m_act.signalps.push_back(read(varp));
+        m_lower.noteMissing(m_flp, missingps, m_act.concurrent);
         return true;
     }
-    if (initp) m_firstRuns.push_back(new AstInitialStatic{process.flp, initp});
-    return true;
-}
-
-//######################################################################
-// Timing audit
-//
-// VHDL simulates delta cycles and sensitivity lists, and synthesis neither. The two agree where
-// every process is a function of what it is sensitive to, or a register whose clock and data do
-// not change in an order that delta cycles decide. The audit reports what it cannot show to be
-// so, which leaves false alarms, but not silence, where it knows too little.
-
-//! The name of a variable as the source has it
-static std::string sourceName(const AstVar* varp) {
-    const std::string name = varp->prettyName();
-    // As emitProcessDecls mangles it
-    const std::string prefix = "__Vvar_";
-    if (!VString::startsWith(name, prefix)) return varp->prettyNameQ();
-    const std::size_t pos = name.find("__", prefix.size());
-    return pos == std::string::npos ? varp->prettyNameQ() : "'" + name.substr(pos + 2) + "'";
-}
-
-//! Value of a condition as far as constants decide it: 0, 1, or -1 for unknown
-static int constantCondition(const AstNodeExpr* exprp) {
-    if (const AstConst* const constp = VN_CAST(exprp, Const)) {
-        if (constp->num().isFourState() || constp->num().isDouble()) return -1;
-        return constp->num().isEqZero() ? 0 : 1;
+    //! Whether an off run may change what the process drives. One that only reports is a test
+    //! bench, and no logic that follows its inputs.
+    bool drives() const {
+        const BodyVisitor off{m_act.bodyp, true, m_off};
+        const bool reports = BodyVisitor{m_act.bodyp}.signalps().empty();
+        const std::unordered_set<const AstVar*>& sharedps = m_lower.m_designp->sharedVariables;
+        return !off.signalps().empty()
+               || std::any_of(off.variableps().begin(), off.variableps().end(),
+                              [&](const AstVar* varp) {
+                                  return (reports ? sharedps : m_storedps).count(varp) != 0;
+                              });
     }
-    if (VN_IS(exprp, And) || VN_IS(exprp, LogAnd)) {
-        const AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
-        const int lhs = constantCondition(biopp->lhsp());
-        const int rhs = constantCondition(biopp->rhsp());
-        // A wider And of two nonzero operands may be zero
-        return lhs == 0 || rhs == 0 ? 0 : -1;
-    }
-    if (VN_IS(exprp, Or) || VN_IS(exprp, LogOr)) {
-        const AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
-        const int lhs = constantCondition(biopp->lhsp());
-        const int rhs = constantCondition(biopp->rhsp());
-        return lhs == 1 || rhs == 1 ? 1 : lhs == 0 && rhs == 0 ? 0 : -1;
-    }
-    if (const AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
-        const int value = constantCondition(notp->lhsp());
-        return value < 0 ? -1 : !value;
-    }
-    return -1;
-}
 
-//! Visit what a statement list reads, leaving out what a constant condition skips
-static void foreachLiveRead(AstNode* nodep, const std::function<void(AstVarRef*)>& f) {
-    for (; nodep; nodep = nodep->nextp()) {
-        if (AstIf* const ifp = VN_CAST(nodep, If)) {
-            const int value = constantCondition(ifp->condp());
-            if (value < 0) foreachLiveRead(ifp->condp(), f);
-            if (value != 0) foreachLiveRead(ifp->thensp(), f);
-            if (value != 1) foreachLiveRead(ifp->elsesp(), f);
-            continue;
+    //! The condition for a run on an event of the asynchronous controls. False if an off run is
+    //! no choice between constants ahead of the clocked statements, which are in `clockedp`.
+    bool findControls(std::vector<AstNodeExpr*>& controlps, AstNode*& clockedp) const {
+        AstNodeExpr* noneBeforep = nullptr;  // No earlier choice is taken
+        AstNode* stmtsp = m_act.bodyp;
+        bool ok = true;
+        while (ok && any(stmtsp, m_off)) {
+            AstIf* const ifp = findChoice(stmtsp);
+            ok = ifp && isControl(ifp->condp()) && !testsEvent(ifp->thensp(), true);
+            if (!ok) break;
+            const auto both = [&](AstNodeExpr* condp) {
+                if (!noneBeforep) return condp;
+                return newLogic(new AstAnd{m_flp, noneBeforep->cloneTree(false), condp});
+            };
+            if (any(ifp->thensp(), m_off)) {
+                ok = isConstant(ifp->thensp());
+                controlps.push_back(both(ifp->condp()->cloneTree(false)));
+            }
+            AstNodeExpr* const laterp
+                = both(newLogic(new AstNot{m_flp, ifp->condp()->cloneTree(false)}));
+            if (noneBeforep) noneBeforep->deleteTree();
+            noneBeforep = laterp;
+            stmtsp = ifp->elsesp();
         }
-        if (AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-            if (refp->access().isReadOrRW()) f(refp);
-            continue;
+        if (noneBeforep) noneBeforep->deleteTree();
+        clockedp = stmtsp;
+        return ok;
+    }
+    //! The only statement that has an effect or a test of an event, null if it is no `if`
+    AstIf* findChoice(AstNode* stmtsp) const {
+        AstIf* foundp = nullptr;
+        for (; stmtsp; stmtsp = stmtsp->nextp()) {
+            if (!hasEffect(stmtsp, m_off, m_storedps) && !testsEvent(stmtsp, false)) continue;
+            if (foundp || !VN_IS(stmtsp, If)) return nullptr;
+            foundp = VN_AS(stmtsp, If);
         }
-        for (AstNode* const childp :
-             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
-            if (childp) foreachLiveRead(childp, f);
-        }
+        return foundp;
     }
-}
-
-//! Record which signals clock a process, and whether it reads one of them apart from its edge.
-//! `perEdge` references stand for each edge test, and `perClock` more for each signal.
-static void noteClocked(Design::ClockedProcess& note, AstNodeStmt* bodyp,
-                        const std::vector<AstVar*>& edgeps, int perEdge, int perClock) {
-    std::map<AstVar*, int> expected;
-    for (AstVar* const varp : edgeps) {
-        if (expected.emplace(varp, perClock).second) note.clockps.push_back(varp);
-        expected[varp] += perEdge;
-    }
-    bodyp->foreachAndNext([&](AstVarRef* refp) {
-        const auto it = expected.find(refp->varp());
-        if (it != expected.end() && refp->access().isReadOrRW()) --it->second;
-    });
-    for (const auto& entry : expected) note.readsClock |= entry.second < 0;
-}
-
-//! Whether running a process body again leaves what it drives alone: it only computes, and
-//! no variable passes a value on to the next run
-static bool isRepeatable(AstNodeStmt* bodyp);
-
-std::vector<AstVar*> Lowering::auditSensitivity(const Process& process, AstNodeStmt* initp,
-                                                const std::vector<AstVar*>& sensVars,
-                                                const AstSenItem* itemsp) {
-    if (!initp) return {};
-    std::unordered_map<AstVar*, VIntervalSet<uint64_t>> listed;
-    const auto range = [](AstVarRef* refp, bool& exact) {
-        int lsb = 0;
-        int width = 0;
-        exact = selectedBits(refp, lsb, width);
-        return VIntervalSet<uint64_t>{static_cast<uint64_t>(lsb),
-                                      static_cast<uint64_t>(lsb) + std::max(width, 1)};
-    };
-    for (AstVar* const varp : sensVars) {
-        listed[varp].add({0, static_cast<uint64_t>(std::max(varp->width(), 1))});
-    }
-    for (; itemsp; itemsp = VN_AS(itemsp->nextp(), SenItem)) {
-        itemsp->foreach([&](const AstVarRef* refp) {
+    //! Whether a condition only depends on signals, other than a clock
+    bool isControl(AstNodeExpr* condp) const {
+        std::vector<AstNodeExpr*> clockps;
+        for (const EventTest& test : m_act.tests) clockps.push_back(test.signalp);
+        VarBits clocks = selectedBits(clockps);
+        bool ok = condp->isPure()
+                  && !condp->exists([](const AstNode* nodep) { return isExternalName(nodep); });
+        condp->foreach([&](AstVarRef* refp) {
             bool exact = false;
-            const auto bits = range(const_cast<AstVarRef*>(refp), exact);
-            if (exact) listed[refp->varp()].add(bits);
+            const VIntervalSet<uint64_t> bits = refBits(refp, exact);
+            if (isVariable(refp->varp()) || !(bits.minus(clocks[refp->varp()]) == bits))
+                ok = false;
+        });
+        return ok;
+    }
+    static bool isConstant(AstNodeStmt* stmtsp) {
+        const BodyVisitor body{stmtsp, true};
+        return body.isPure()
+               && std::all_of(body.early().begin(), body.early().end(), [](const auto& entry) {
+                      return entry.second.empty() || entry.first->isParam();
+                  });
+    }
+
+    //! Emit a process that runs on the edges of one clock and on asynchronous controls, false if
+    //! it is none
+    bool emitRegister() {
+        if (m_act.tests.size() != 1) return false;
+        const EventTest test = m_act.tests[0];
+        std::vector<AstNodeExpr*> controlps;
+        AstNode* clockedp = nullptr;
+        if (test.signalp->width() != 1 || !findControls(controlps, clockedp)
+            || (m_act.waits && !controlps.empty()) || m_act.firstp) {
+            for (AstNodeExpr* const controlp : controlps) controlp->deleteTree();
+            return false;
+        }
+        const bool rising = any(clockedp, {{test.eventp, true}, {test.levelp, true}});
+        const bool falling = any(clockedp, {{test.eventp, true}, {test.levelp, false}});
+        if (rising || falling) {
+            addItem(rising && falling ? VEdgeType::ET_BOTHEDGE
+                    : rising          ? VEdgeType::ET_POSEDGE
+                                      : VEdgeType::ET_NEGEDGE,
+                    test.signalp->cloneTree(false));
+        }
+        for (AstNodeExpr* const controlp : controlps) {
+            // One that is active from the start has no edge
+            addItem(VEdgeType::ET_POSEDGE, newLogic(new AstAnd{m_flp, controlp, start()}));
+        }
+        const int level = rising && falling ? -1 : rising ? 1 : 0;
+        m_lower.resolveTest(test, m_act.bodyp, m_lower.bitConst(m_flp, '1'), levelOf(test, level));
+        AstNodeStmt* const bodyp = m_act.bodyp ? reduce(m_act.bodyp) : nullptr;
+        m_act.bodyp = nullptr;
+        emitBlock(bodyp);
+        return true;
+    }
+    //! Emit a process that finds out itself which signals have an event
+    void emitGeneral() {
+        addChanged(m_act.signalps);
+        for (const EventTest& test : m_act.tests) {
+            addItem(VEdgeType::ET_CHANGED, test.signalp->cloneTree(false));
+        }
+        AstNodeStmt* savesp = nullptr;  // Keep the present values for the next run
+        AstNodeStmt* eventsp = nullptr;  // Compare with those of the run before
+        AstNodeExpr* anyp = nullptr;  // Whether any signal has an event
+        AstVar* const ranp = m_act.waits && !m_act.firstp ? nullptr : newFlag("__Vran_");
+        for (const EventTest& test : m_act.tests) {
+            const std::string suffix = test.eventp->name().substr(std::strlen("__Vevent_"));
+            AstVar* const prevp
+                = m_lower.newProcessVar(m_flp, "__Vprev_" + suffix, test.signalp->dtypep());
+            AstVar* const eventp
+                = m_lower.newProcessVar(m_flp, test.eventp->name(), test.eventp->dtypep());
+            savesp = AstNode::addNextNull(savesp, assign(prevp, test.signalp->cloneTree(false)));
+            AstNodeExpr* changedp
+                = m_lower.makeChanged(m_flp, test.signalp->cloneTree(false), read(prevp));
+            // The first run without a wait has no event, so it is an off run
+            if (!m_act.waits) changedp = newLogic(new AstAnd{m_flp, read(ranp), changedp});
+            eventsp = AstNode::addNextNull(eventsp, assign(eventp, changedp));
+            anyp = anyp ? newLogic(new AstOr{m_flp, anyp, read(eventp)}) : read(eventp);
+            m_lower.resolveTest(test, m_act.bodyp, read(eventp), levelOf(test, -1));
+        }
+        AstNodeStmt* bodyp = savesp;
+        if (m_act.waits) {
+            // The values that the signals have before any process runs
+            m_lower.m_modp->addStmtsp(new AstInitialStatic{m_flp, savesp->cloneTree(true)});
+        } else {
+            bodyp = AstNode::addNext(bodyp, assign(ranp, one()));
+        }
+        bodyp = AstNode::addNext(bodyp, m_act.bodyp);
+        m_act.bodyp = nullptr;
+        if (m_act.firstp) {
+            // What a wait names may have an event in the very delta of the first run. In VHDL that
+            // run comes before, so the process resumes in the next delta, which still sees it.
+            AstVar* const againp = newFlag("__Vagain_");
+            addItem(VEdgeType::ET_CHANGED, read(againp));
+            AstNodeStmt* const firstp
+                = AstNode::addNext(AstNode::addNext(m_act.firstp, assignLater(ranp, one())),
+                                   assignLater(againp, anyp->cloneTree(false)));
+            m_act.firstp = nullptr;
+            bodyp = new AstIf{m_flp, read(ranp), bodyp, firstp};
+        }
+        anyp->deleteTree();
+        if (ranp) addStart();
+        emitBlock(AstNode::addNext(eventsp, bodyp));
+    }
+    void emitLogic() {
+        // Without an event to test, nothing happens after a wait
+        AstNodeStmt*& stmtsp = m_act.waits ? m_act.firstp : m_act.bodyp;
+        if (!m_act.waits) addChanged(m_act.signalps);
+        addStart();
+        AstNodeStmt* const bodyp = stmtsp;
+        stmtsp = nullptr;
+        emitBlock(bodyp);
+    }
+    void emitBlock(AstNodeStmt* bodyp) {
+        if (!bodyp || !m_itemsp) {
+            if (bodyp) bodyp->deleteTree();
+            if (m_itemsp) m_itemsp->deleteTree();
+            return;
+        }
+        AstAlways* const alwaysp
+            = new AstAlways{m_flp, VAlwaysKwd::ALWAYS, new AstSenTree{m_flp, m_itemsp}, bodyp};
+        m_lower.m_modp->addStmtsp(alwaysp);
+        m_lower.m_designp->processes.emplace(alwaysp, std::move(m_info));
+    }
+
+    //! Report what the audit cannot see in the block
+    void note() const {
+        const auto readsSignal = [&](AstNodeStmt* stmtsp) {
+            return stmtsp && stmtsp->existsAndNext([&](const AstVarRef* refp) {
+                return refp->access().isReadOrRW() && !isVariable(refp->varp())
+                       && !refp->varp()->isParam();
+            });
+        };
+        if (!m_act.bodyp) {
+            if (readsSignal(m_act.firstp)) {
+                m_lower.auditNote(m_flp, "Process runs once, and does not follow what it reads");
+            }
+            return;
+        }
+        if (m_act.tests.empty()) return;
+        const BodyVisitor off{m_act.bodyp, true, m_off};
+        if (off.isPure() && !off.isRepeatable()) {
+            m_lower.auditNote(m_flp,
+                              "Process changes a variable it keeps outside of a clock edge");
+        }
+        std::unordered_set<const AstNode*> offps;  // References that off runs reach
+        foreachLive(m_act.bodyp, m_off, [&](AstNode* nodep) { offps.insert(nodep); });
+        std::set<const AstVar*> clockedps;
+        foreachLive(m_act.bodyp, {}, [&](AstNode* nodep) {
+            AstVarRef* const refp = VN_CAST(nodep, VarRef);
+            if (refp && refp->access().isWriteOrRW() && !offps.count(refp)
+                && !isVariable(refp->varp()) && off.assigns(refp->varp())
+                && clockedps.insert(refp->varp()).second) {
+                m_lower.auditNote(m_flp, "Signal " + refp->varp()->prettyNameQ()
+                                             + " does not keep the value that a clock edge gives"
+                                               " it, as a register does");
+            }
+        });
+        foreachLiveAssign(m_act.bodyp, [&](AstNodeAssign* assignp) {
+            const AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
+            const bool kept
+                = VN_IS(assignp, AssignDly) || (refp && m_storedps.count(refp->varp()));
+            if (!refp || !kept || off.assigns(refp->varp()) || isHold(assignp)
+                || !assignp->rhsp()->exists([&](const AstVarRef* readp) {
+                       return !readp->varp()->isParam() && !isVariable(readp->varp());
+                   })) {
+                return false;
+            }
+            m_lower.auditNote(
+                assignp->fileline(),
+                (VN_IS(assignp, AssignDly) ? "Signal " : "Variable ") + sourceName(refp->varp())
+                    + " takes the value of other signals outside of a clock edge, but"
+                      " not on every path, which infers a latch");
+            return true;
         });
     }
-    // Only the temporaries and variables of the process have an immediate assignment
-    std::unordered_set<const AstVar*> ownps;
-    std::unordered_set<const AstVar*> drivenps;
-    initp->foreachAndNext([&](AstNodeAssign* assignp) {
-        assignp->lhsp()->foreach([&](const AstVarRef* refp) {
-            if (!refp->access().isWriteOrRW()) return;
-            (VN_IS(assignp, Assign) ? ownps : drivenps).insert(refp->varp());
-        });
-    });
-    std::vector<AstVar*> missingps;
-    // With the edges of its clocks false, what is left of the body is what other events run
-    foreachLiveRead(initp, [&](AstVarRef* refp) {
-        AstVar* const varp = refp->varp();
-        if (m_variables.count(varp) || ownps.count(varp) || varp->isParam()) return;
-        // What an attribute keeps of a signal, which is reported as such
-        if (VString::startsWith(varp->name(), "__Vhist_")) return;
-        bool exact = false;
-        if (range(refp, exact).minus(listed[varp]).empty()) return;
-        if (std::find(missingps.begin(), missingps.end(), varp) == missingps.end()) {
-            missingps.push_back(varp);
+    //! Visit the assignments of off runs until one is accepted
+    bool foreachLiveAssign(AstNode* nodep, const std::function<bool(AstNodeAssign*)>& f) const {
+        for (; nodep; nodep = nodep->nextp()) {
+            if (AstIf* const ifp = VN_CAST(nodep, If)) {
+                const int value = constantCondition(ifp->condp(), m_off);
+                if (value != 0 && foreachLiveAssign(ifp->thensp(), f)) return true;
+                if (value != 1 && foreachLiveAssign(ifp->elsesp(), f)) return true;
+            } else if (AstCase* const casep = VN_CAST(nodep, Case)) {
+                for (AstCaseItem* itemp = casep->itemsp(); itemp;
+                     itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                    if (foreachLiveAssign(itemp->stmtsp(), f)) return true;
+                }
+            } else if (AstLoop* const loopp = VN_CAST(nodep, Loop)) {
+                if (foreachLiveAssign(loopp->stmtsp(), f)) return true;
+            } else if (AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
+                if (f(assignp)) return true;
+            }
         }
-    });
-    if (missingps.empty()) return {};
-    // A signal the process drives itself would make it run for ever
-    const bool add = v3Global.opt.vhdlSynthTiming() && isRepeatable(initp)
-                     && std::none_of(missingps.begin(), missingps.end(),
-                                     [&](const AstVar* varp) { return drivenps.count(varp); });
+        return false;
+    }
+
+    void emit() {
+        const EdgeTests edges{m_act.tests, m_act.bodyp};
+        if (m_act.firstp) {
+            // No signal has an event at time zero
+            for (const EventTest& test : m_act.tests) {
+                m_lower.resolveTest(test, m_act.firstp, m_lower.bitConst(m_flp, '0'),
+                                    levelOf(test, -1));
+            }
+            m_act.firstp = reduce(m_act.firstp);
+        }
+        removeUnusedTests();
+        if (!edges.allEdges()) {
+            m_lower.auditNote(m_flp, "Process tests an event that is no clock edge");
+        }
+        for (const EventTest& test : m_act.tests) {
+            m_off.emplace(test.eventp, false);
+            m_ownps.insert(test.eventp);
+            m_ownps.insert(test.levelp);
+        }
+        if (m_act.bodyp) {
+            m_act.bodyp->foreachAndNext([&](const AstAssign* assignp) {
+                assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+                    if (refp->access().isWriteOrRW()) m_ownps.insert(refp->varp());
+                });
+            });
+            const std::unordered_set<const AstVar*>& sharedps = m_lower.m_designp->sharedVariables;
+            m_storedps.insert(sharedps.begin(), sharedps.end());
+            const BodyVisitor body{m_act.bodyp};
+            for (const auto& entry : body.early()) {
+                if (body.variableps().count(entry.first)) m_storedps.insert(entry.first);
+            }
+        }
+        if (!completeSensitivity()) {
+            m_act.deleteTree();
+            return;
+        }
+        note();
+        if (m_act.tests.empty()) {
+            if (m_act.waits) m_info.kind = Design::ProcessInfo::OTHER;
+            emitLogic();
+        } else {
+            m_info.kind = m_act.waits && !edges.allEdges() ? Design::ProcessInfo::OTHER
+                                                           : Design::ProcessInfo::REGISTER;
+            for (const EventTest& test : m_act.tests) {
+                m_info.clockps.push_back(VN_AS(test.signalp->baseFromp(true), VarRef)->varp());
+            }
+            addUses({}, m_info.reads, m_info.writes);
+            if (any(m_act.bodyp, m_off)) addUses(m_off, m_info.asyncReads, m_info.asyncWrites);
+            if (!emitRegister()) emitGeneral();
+        }
+        m_act.deleteTree();
+    }
+};
+
+void Lowering::emitActivation(Activation& activation) {
+    ActivationEmitter{*this, activation}.emit();
+}
+
+//! Report the signals that a process or concurrent statement reads without being sensitive to
+void Lowering::noteMissing(FileLine* flp, const std::vector<AstVar*>& missingps, bool concurrent) {
     std::string names;
     for (const AstVar* const varp : missingps) {
         names += (names.empty() ? "" : ", ") + varp->prettyNameQ();
     }
-    auditNote(process.flp,
-              "Process reads " + names + ", missing from its sensitivity list; "
-                  + (add ? "simulated as if listed, as synthesis does"
-                         : "simulated as written, unlike synthesis"),
+    auditNote(flp,
+              concurrent ? "Concurrent statement reads " + names
+                               + " only inside a subprogram, so VHDL does not run it when that"
+                                 " changes; simulated as if it did, as synthesis does"
+                         : "Process reads " + names
+                               + ", missing from its sensitivity list; simulated as if listed, as"
+                                 " synthesis does",
               true);
-    if (!add) missingps.clear();
-    return missingps;
 }
 
-void Lowering::auditConcurrent(FileLine* flp, AstNodeStmt* stmtp,
-                               const std::set<std::string>& names) {
-    std::set<const AstVar*> namedps;
-    for (const std::string& name : names) namedps.insert(visibleVar(name));
-    for (const AstVar* const varp : bodySignals(stmtp)) {
-        if (varp->isParam() || namedps.count(varp)) continue;
-        auditNote(flp,
-                  "Concurrent statement reads " + varp->prettyNameQ()
-                      + " only inside a subprogram, so VHDL does not run it when that changes;"
-                        " simulated as if it did, as synthesis does",
-                  true);
+//! Emit a concurrent assignment without an event as a continuous one. `signalps` are the
+//! signals it is sensitive to, which are deleted.
+void Lowering::emitWire(FileLine* flp, AstNodeStmt* stmtsp,
+                        const std::vector<AstNodeExpr*>& signalps, bool association) {
+    VarBits listed = selectedBits(signalps);
+    for (AstNodeExpr* const signalp : signalps) signalp->deleteTree();
+    std::unordered_set<const AstVar*> ownps;
+    stmtsp->foreachAndNext([&](const AstAssign* assignp) {
+        assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) ownps.insert(refp->varp());
+        });
+    });
+    std::vector<AstVar*> missingps;
+    stmtsp->foreachAndNext([&](AstVarRef* refp) {
+        AstVar* const varp = refp->varp();
+        if (!refp->access().isReadOrRW() || varp->isParam() || ownps.count(varp)
+            || m_variables.count(varp)) {
+            return;
+        }
+        addMissing(missingps, listed, refp);
+    });
+    if (!missingps.empty()) noteMissing(flp, missingps, true);
+    if (association) {
+        emitAssociation(flp, stmtsp);
+    } else {
+        m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, stmtsp});
     }
+}
+
+//! Emit what connects a port to its actual, such as a conversion. It takes no delta in VHDL.
+void Lowering::emitAssociation(FileLine* flp, AstNodeStmt* stmtsp) {
+    AstAlways* const alwaysp = new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, stmtsp};
+    m_modp->addStmtsp(alwaysp);
+    m_designp->processes.emplace(
+        alwaysp, Design::ProcessInfo{Design::ProcessInfo::ASSOCIATION, {}, {}, {}, {}, {}});
 }
 
 Lowering::ScopeSave Lowering::saveScope() {
@@ -738,7 +1469,7 @@ AstNodeStmt* Lowering::lowerDelayedAssign(const Stmt& stmt) {
         }
         previous = fs;
         timesStatic = isStatic;
-        AstNodeStmt* const assignsp = takePendingFor(lowerAssign(*newAssign(value), false));
+        AstNodeStmt* const assignsp = takePendingFor(lowerAssign(*newAssign(value)));
         if (!assignsp) return true;
         stmtsp = AstNode::addNextNull(stmtsp, assignsp);
         if (first && isStatic && fs == 0) return true;  // Due in the next delta
@@ -1243,247 +1974,68 @@ AstNodeStmt* Lowering::lowerDriver(AstVar* varp, DelayedDriver& driver) {
     return initsp;
 }
 
-//! What a concurrent procedure call runs again on: the signals in the actuals of its formals
-//! that it can read (IEEE 1076-2008 11.4). Null if there are none.
-AstSenItem* Lowering::callSensitivity(const Expr& call) {
-    const SubprogramRef* refp = nullptr;
-    const SubprogramDecl* const subp = resolveCall(call, false, &refp);
-    if (!subp) return nullptr;
-    const auto slots = formalSlots(*subp);
-    std::vector<AstNodeExpr*> signalps;
-    for (std::size_t i = 0; i < call.args.size(); ++i) {
-        const bool named = i < call.formalNames.size() && !call.formalNames[i].empty();
-        for (std::size_t slot = 0; slot < slots.size(); ++slot) {
-            if (named ? slots[slot].second != call.formalNames[i] : slot != i) continue;
-            if (slots[slot].first->mode != PortMode::OUT) addWaitSignals(*call.args[i], signalps);
-        }
-    }
-    AstSenItem* itemsp = nullptr;
-    for (AstNodeExpr* const signalp : signalps) {
-        itemsp = AstNode::addNextNull(itemsp,
-                                      new AstSenItem{call.flp, VEdgeType::ET_CHANGED, signalp});
-    }
-    return itemsp;
-}
-
-//! A concurrent procedure call. One that takes time is the process it stands for (IEEE
-//! 1076-2008 11.4); any other is one combinational process, so its locals are intermediates
-//! and the signal actuals are driven continuously.
-void Lowering::emitConcurrentCall(const Concurrent& stmt) {
-    Process process;
-    process.flp = stmt.flp;
-    StmtP callStmt = std::make_unique<Stmt>(Stmt::CALL);
-    callStmt->flp = stmt.flp;
-    callStmt->value = cloneExpr(*stmt.value);
-    process.body.push_back(std::move(callStmt));
-    TimedStmts timed;
-    findTimedStmts(process.body, timed);
-    if (timed.waits || timed.bareWait || timed.delays) {
-        process.hasSensitivity = true;
-        process.equivalent = true;
-        lowerProcess(process);
+//! Add the signals that the indexes of a target read
+void Lowering::addTargetSignals(const Expr& target, std::vector<AstNodeExpr*>& signalps) {
+    if (target.kind == Expr::AGG_POSITIONAL || target.kind == Expr::AGG_NAMED) {
+        for (const ExprP& argp : target.args) addTargetSignals(*argp, signalps);
         return;
     }
-    ++m_concurrentProc;
-    AstNodeStmt* const callp = lowerProcedureCall(*stmt.value, true);
-    --m_concurrentProc;
-    if (!callp) return;
-    AstAlways* const alwaysp = new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, callp};
-    m_modp->addStmtsp(alwaysp);
-    m_concurrentCalls.insert(alwaysp);
+    if (target.kind == Expr::EXTERNAL) return;
+    if (target.a) addTargetSignals(*target.a, signalps);
+    for (const ExprP& argp : target.args) addWaitSignals(*argp, signalps);
+    for (const Expr* const boundp : {target.b.get(), target.c.get()}) {
+        if (boundp) addWaitSignals(*boundp, signalps);
+    }
+}
+
+//! Add the signals that resume the process a concurrent statement stands for: those that its
+//! expressions name, or of a call, the actuals of the formals it can read (IEEE 1076-2008 11.4
+//! to 11.6)
+void Lowering::addConcurrentSignals(const Concurrent& stmt, std::vector<AstNodeExpr*>& signalps) {
+    if (stmt.kind == Concurrent::CALL) {
+        const Expr& call = *stmt.value;
+        const SubprogramRef* refp = nullptr;
+        const SubprogramDecl* const subp = resolveCall(call, false, &refp);
+        if (!subp) return;
+        const auto slots = formalSlots(*subp);
+        for (std::size_t i = 0; i < call.args.size(); ++i) {
+            const bool named = i < call.formalNames.size() && !call.formalNames[i].empty();
+            for (std::size_t slot = 0; slot < slots.size(); ++slot) {
+                if (named ? slots[slot].second != call.formalNames[i] : slot != i) continue;
+                if (slots[slot].first->mode != PortMode::OUT) {
+                    addWaitSignals(*call.args[i], signalps);
+                }
+            }
+        }
+        return;
+    }
+    const auto add = [&](const ExprP& exprp) {
+        if (exprp) addWaitSignals(*exprp, signalps);
+    };
+    if (stmt.kind == Concurrent::ASSERT) {
+        add(stmt.target);
+        add(stmt.severityExpr);
+    } else {
+        addTargetSignals(*stmt.target, signalps);
+    }
+    add(stmt.value);
+    add(stmt.selector);
+    for (const auto& alternative : stmt.alternatives) {
+        add(alternative.first);
+        add(alternative.second);
+    }
+    for (const auto& choice : stmt.choices) add(choice.second);
 }
 
 //######################################################################
-// Combinational processes
+// Timing audit
 //
-// A process that is a pure function of the signals it is sensitive to can be a combinational
-// block, which the scheduler orders and runs without comparing each signal with its previous
-// value. Its outputs then change together with its inputs rather than one delta later, so it
-// also must not matter to the rest of the design when, within a time step, they change.
+// VHDL simulates delta cycles and sensitivity lists, and synthesis neither. The two agree where
+// every process is a function of what it is sensitive to, or a register whose clock and data do
+// not change in an order that delta cycles decide. The audit reports what it cannot show to be
+// so, which leaves false alarms, but not silence, where it knows too little.
 
 namespace {
-
-using VarBits = std::unordered_map<AstVar*, VIntervalSet<uint64_t>>;
-
-//! Bits of its variable a reference selects; `exact` is false when that is an upper bound
-VIntervalSet<uint64_t> refBits(AstVarRef* refp, bool& exact) {
-    int lsb = 0;
-    int width = 0;
-    exact = selectedBits(refp, lsb, width);
-    return {static_cast<uint64_t>(lsb), static_cast<uint64_t>(lsb) + std::max(width, 1)};
-}
-
-//######################################################################
-// Follow a process body in execution order, to find what it reads before assigning it and what
-// some path leaves unassigned
-
-class CombBodyVisitor final : public VNVisitorConst {
-    // STATE
-    const bool m_auditing;  // Look at the logic only, and leave out what never runs
-    bool m_pure = true;  // The body only computes and assigns
-    bool m_inTarget = false;  // Under the target of an assignment
-    std::vector<AstVarRef*> m_targetps;  // References the current assignment writes
-    std::vector<VarBits> m_assigned;  // Bits assigned on the current path, by enclosing branch
-    std::unordered_set<AstVar*> m_signalps;  // Signals the body drives
-    std::unordered_set<AstVar*> m_variableps;  // Variables and temporaries the body assigns
-    std::unordered_set<AstVar*> m_readps;  // Everything the body reads
-    VarBits m_written;  // Bits the body may assign
-    VarBits m_early;  // Bits the body may read before assigning them
-
-    // METHODS
-    //! Bits every branch assigns are assigned after the statement
-    void mergeBranches(std::vector<VarBits>& branches) {
-        for (const auto& entry : branches.front()) {
-            VIntervalSet<uint64_t> common = entry.second;
-            for (std::size_t i = 1; i < branches.size(); ++i) {
-                const auto it = branches[i].find(entry.first);
-                if (it == branches[i].end()) {
-                    common = {};
-                    break;
-                }
-                common = common.minus(common.minus(it->second));
-            }
-            if (!common.empty()) m_assigned.back()[entry.first].add(common);
-        }
-    }
-    VarBits iterateBranch(AstNode* nodep) {
-        m_assigned.emplace_back();
-        iterateAndNextConstNull(nodep);
-        VarBits result = std::move(m_assigned.back());
-        m_assigned.pop_back();
-        return result;
-    }
-
-    // VISITORS
-    void visit(AstVarRef* nodep) override {
-        if (nodep->access().isWriteOrRW()) {
-            if (!m_inTarget) m_pure = false;
-            m_targetps.push_back(nodep);
-            return;
-        }
-        m_readps.insert(nodep->varp());
-        bool exact = false;
-        VIntervalSet<uint64_t> bits = refBits(nodep, exact);
-        for (const VarBits& assigned : m_assigned) {
-            const auto it = assigned.find(nodep->varp());
-            if (it != assigned.end()) bits = bits.minus(it->second);
-        }
-        if (!bits.empty()) m_early[nodep->varp()].add(bits);
-    }
-    void visit(AstNodeAssign* nodep) override {
-        if (nodep->timingControlp() || !(VN_IS(nodep, Assign) || VN_IS(nodep, AssignDly))) {
-            m_pure = false;
-            return;
-        }
-        iterateConst(nodep->rhsp());
-        {
-            VL_RESTORER(m_inTarget);
-            m_inTarget = true;
-            iterateConst(nodep->lhsp());
-        }
-        for (AstVarRef* const refp : m_targetps) {
-            AstVar* const varp = refp->varp();
-            (VN_IS(nodep, AssignDly) ? m_signalps : m_variableps).insert(varp);
-            bool exact = false;
-            const VIntervalSet<uint64_t> bits = refBits(refp, exact);
-            m_written[varp].add(bits);
-            if (exact) m_assigned.back()[varp].add(bits);
-        }
-        m_targetps.clear();
-    }
-    void visit(AstIf* nodep) override {
-        const int value = m_auditing ? constantCondition(nodep->condp()) : -1;
-        if (value >= 0) {
-            iterateAndNextConstNull(value ? nodep->thensp() : nodep->elsesp());
-            return;
-        }
-        iterateConst(nodep->condp());
-        std::vector<VarBits> branches;
-        branches.push_back(iterateBranch(nodep->thensp()));
-        branches.push_back(iterateBranch(nodep->elsesp()));
-        mergeBranches(branches);
-    }
-    void visit(AstCase* nodep) override {
-        iterateConst(nodep->exprp());
-        // The choices cover every value of the selector (IEEE 1076-2008 10.9)
-        std::vector<VarBits> branches;
-        for (AstCaseItem* itemp = nodep->itemsp(); itemp;
-             itemp = VN_AS(itemp->nextp(), CaseItem)) {
-            branches.push_back(iterateBranch(itemp->stmtsp()));
-        }
-        mergeBranches(branches);
-    }
-    void visit(AstLoop* nodep) override {
-        iterateBranch(nodep->stmtsp());  // May run no iteration
-    }
-    void visit(AstLoopTest* nodep) override { iterateConst(nodep->condp()); }
-    void visit(AstNodeStmt* nodep) override {
-        // A message, or the end of the simulation, is no logic
-        if (m_auditing && (VN_IS(nodep, Display) || VN_IS(nodep, Stop) || VN_IS(nodep, Finish))) {
-            return;
-        }
-        m_pure = false;
-    }
-    void visit(AstConst* nodep) override {
-        if (nodep->num().hasZ()) m_pure = false;  // Tristate driver
-    }
-    void visit(AstBufIf1*) override { m_pure = false; }  // Tristate driver
-    void visit(AstNode* nodep) override {
-        // The signal an external name denotes is not known yet
-        if (!nodep->isPure() || !nodep->isPredictOptimizable() || VN_IS(nodep, ParseRef)) {
-            m_pure = false;
-        }
-        iterateChildrenConst(nodep);
-    }
-
-public:
-    // CONSTRUCTORS
-    explicit CombBodyVisitor(AstNode* stmtsp, bool auditing = false)
-        : m_auditing{auditing} {
-        m_assigned.emplace_back();
-        iterateAndNextConstNull(stmtsp);
-    }
-    ~CombBodyVisitor() override = default;
-
-    // ACCESSORS
-    const std::unordered_set<AstVar*>& signalps() const { return m_signalps; }
-    const std::unordered_set<AstVar*>& variableps() const { return m_variableps; }
-    const VarBits& written() const { return m_written; }
-    const VarBits& early() const { return m_early; }
-    bool isPure() const { return m_pure; }
-    //! A signal that some path leaves as it is, null if none
-    AstVar* latchp() const {
-        const VarBits& assigned = m_assigned.back();
-        for (AstVar* const varp : m_signalps) {
-            const auto it = assigned.find(varp);
-            if (it == assigned.end() || !m_written.at(varp).minus(it->second).empty()) return varp;
-        }
-        return nullptr;
-    }
-    //! A variable that is read before it is assigned, and so keeps its value, null if none
-    AstVar* storagep() const {
-        for (AstVar* const varp : m_variableps) {
-            if (m_early.count(varp)) return varp;
-        }
-        return nullptr;
-    }
-
-    //! Whether each run computes every signal it drives anew from what other statements drive
-    bool isFunction() const {
-        if (!m_pure) return false;
-        const VarBits& assigned = m_assigned.back();
-        for (AstVar* const varp : m_signalps) {
-            if (varp->direction().isInout() || m_variableps.count(varp) || m_readps.count(varp)) {
-                return false;
-            }
-            const auto it = assigned.find(varp);
-            if (it == assigned.end()) return false;
-            if (!m_written.at(varp).minus(it->second).empty()) return false;  // Latch
-        }
-        return std::none_of(m_variableps.begin(), m_variableps.end(),
-                            [this](AstVar* varp) { return m_early.count(varp); });
-    }
-};
 
 //######################################################################
 // Find the registers that delta cycles may decide the value of
@@ -1498,13 +2050,17 @@ public:
 
 class TimingAudit final {
     // TYPES
-    enum class Kind : uint8_t { COMB, REGISTER, PIN };
+    enum class Kind : uint8_t {
+        COMB,  // Runs when what it reads changes
+        REGISTER,  // What a process does on an event of its clocks
+        ASYNC,  // What the same process does without one
+        PIN  // An association that adds no delta
+    };
     //! A statement of a module, or a port association with an expression
     struct Block final {
         Kind kind = Kind::COMB;
         AstNode* nodep = nullptr;  // The statement
         std::vector<AstVar*> clockps;  // Clocks of a register
-        std::vector<AstVar*> asyncps;  // Other signals that resume a register
         std::vector<AstVar*> readps;  // What it reads, without the edges of its clocks
         std::vector<AstVar*> writeps;  // What it drives
         std::vector<VIntervalSet<uint64_t>> readRanges;  // Bits of each of readps
@@ -1524,7 +2080,6 @@ class TimingAudit final {
             kind = old.kind;
             nodep = old.nodep;
             clockps = old.clockps;
-            asyncps = old.asyncps;
             readBits = old.readBits;
             for (std::size_t i = 0; i < old.readps.size(); ++i) {
                 if (!f(old.readps[i])) addRead(old.readps[i], old.readRanges[i]);
@@ -1544,13 +2099,14 @@ class TimingAudit final {
         std::vector<Block> blocks;  // Statements that drive something
         std::vector<Port> instances;  // Instances of modules of this frontend
         std::vector<AstVar*> outsideps;  // Input ports, and signals timed statements drive
+        // Signals of packages, and the bits that the statements of the module drive
+        std::vector<std::pair<AstVar*, VIntervalSet<uint64_t>>> packageDrives;
     };
     //! A block of one instance, with its signals replaced by nets
     struct Node final {
         const Block* blockp;
         int instance;  // Index of the instance
         std::vector<int> clocks;
-        std::vector<int> asyncs;
         std::vector<int> reads;
         std::vector<int> writes;
         std::vector<std::pair<int, VIntervalSet<uint64_t>>> readRanges;
@@ -1558,13 +2114,24 @@ class TimingAudit final {
     };
     //! When a net may change in a time step
     struct Arrival final {
-        int source = -1;  // Net of the clock or input that starts it
-        int depth = 0;  // Deltas since
-        bool mixed = false;  // From several sources, or over paths of different length
-        bool constant = false;  // Never changes
-        bool operator==(const Arrival& that) const {
-            return source == that.source && depth == that.depth && mixed == that.mixed
-                   && constant == that.constant;
+        std::map<int, int> depths;  // Net of a clock or input that starts it -> deltas since
+        bool pulses = false;  // It may change more than once
+        void add(const Arrival& that, int delta) {
+            for (const auto& entry : that.depths) {
+                const auto pair = depths.emplace(entry.first, entry.second + delta);
+                if (!pair.second && pair.first->second != entry.second + delta) pulses = true;
+            }
+        }
+        //! Add what other inputs of the same logic do. The logic settles at once if they change
+        //! together, and also if one of them only follows some of the sources.
+        void join(const Arrival& that, int delta) {
+            const auto within = [](const Arrival& a, const Arrival& b) {
+                return std::all_of(a.depths.begin(), a.depths.end(), [&](const auto& entry) {
+                    return b.depths.count(entry.first) != 0;
+                });
+            };
+            if (that.pulses || (!within(*this, that) && !within(that, *this))) pulses = true;
+            add(that, delta);
         }
     };
 
@@ -1579,6 +2146,8 @@ class TimingAudit final {
     std::map<std::pair<int, AstVar*>, int> m_nets;  // Net of a variable of an instance
     std::vector<Node> m_nodes;  // Blocks of all instances
     int m_instances = 0;  // Number of instances so far
+    // Bits of each package signal that an instance drives
+    std::map<AstVar*, std::vector<VIntervalSet<uint64_t>>> m_packageDrives;
     std::vector<std::string> m_names;  // Hierarchical name of each instance, empty for a top
     // Statement and text of each report -> first instance, number of instances
     std::map<std::pair<const AstNode*, std::string>, std::pair<std::string, int>> m_reports;
@@ -1587,6 +2156,8 @@ class TimingAudit final {
     std::vector<std::vector<int>> m_readers;  // Nodes reading each net
     std::vector<Arrival> m_arrivals;  // Of each net
     std::vector<uint8_t> m_state;  // Of each net while finding m_arrivals
+    std::unordered_map<const AstVar*, AstNodeExpr*> m_initialps;  // Declared initial values
+    std::map<int, AstConst*> m_settledps;  // See settled(). Owned.
 
     // METHODS
     int find(int net) {
@@ -1629,56 +2200,63 @@ class TimingAudit final {
             return VN_IS(subp, Delay) || VN_IS(subp, EventControl) || VN_IS(subp, Wait);
         });
     }
+    static void addOutside(Module& module, AstNode* nodep) {
+        nodep->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) module.outsideps.push_back(refp->varp());
+        });
+    }
+    static Block makeBlock(Kind kind, AstNode* nodep, const std::vector<Design::SignalUse>& reads,
+                           const std::vector<Design::SignalUse>& writes) {
+        const auto bits = [](const Design::SignalUse& use) {
+            const uint64_t lsb = use.lsb;
+            return VIntervalSet<uint64_t>{lsb, lsb + std::max(use.width, 1)};
+        };
+        Block block;
+        block.kind = kind;
+        block.nodep = nodep;
+        for (const Design::SignalUse& use : reads) {
+            block.addRead(use.varp, bits(use));
+            block.readBits += std::max(use.width, 1);
+        }
+        for (const Design::SignalUse& use : writes) block.addWrite(use.varp, bits(use));
+        return block;
+    }
     void addAlways(Module& module, AstAlways* alwaysp) {
-        if (isTimed(alwaysp)) {
-            alwaysp->foreach([&](const AstVarRef* refp) {
-                if (refp->access().isWriteOrRW()) module.outsideps.push_back(refp->varp());
-            });
+        const auto it = m_design.processes.find(alwaysp);
+        const bool logic
+            = alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN
+              || (it != m_design.processes.end() && it->second.kind == Design::ProcessInfo::LOGIC);
+        if (logic) {
+            Block block;
+            block.nodep = alwaysp;
+            addRefs(block, alwaysp->stmtsp());
+            if (it != m_design.processes.end()) {
+                if (it->second.kind == Design::ProcessInfo::ASSOCIATION) {
+                    block.kind = Kind::PIN;
+                } else {
+                    auditBody(alwaysp);
+                }
+            }
+            if (!block.writeps.empty()) module.blocks.push_back(std::move(block));
             return;
         }
-        Block block;
-        block.nodep = alwaysp;
-        if (alwaysp->sentreep() && !m_design.levelProcesses.count(alwaysp)) {
-            block.kind = Kind::REGISTER;
-            std::vector<AstVar*> triggerps;
-            bool edge = false;
-            for (AstSenItem* itemp = alwaysp->sentreep()->sensesp(); itemp;
-                 itemp = VN_AS(itemp->nextp(), SenItem)) {
-                edge |= itemp->edgeType() != VEdgeType::ET_CHANGED;
+        if (it == m_design.processes.end() || it->second.kind == Design::ProcessInfo::OTHER) {
+            if (it == m_design.processes.end() && !isTimed(alwaysp)) {
+                alwaysp->v3warn(VHDLAUDIT, "Block is not classified, and not part of the audit");
             }
-            const auto it = m_design.clockedProcesses.find(alwaysp);
-            for (AstSenItem* itemp = alwaysp->sentreep()->sensesp(); itemp;
-                 itemp = VN_AS(itemp->nextp(), SenItem)) {
-                const bool changed = itemp->edgeType() == VEdgeType::ET_CHANGED;
-                itemp->foreach([&](AstVarRef* refp) {
-                    AstVar* const varp = refp->varp();
-                    // Without a note all that may be a clock is taken for one
-                    const bool clock = it != m_design.clockedProcesses.end()
-                                           ? std::count(it->second.clockps.begin(),
-                                                        it->second.clockps.end(), varp)
-                                           : !edge || !changed;
-                    (clock ? block.clockps : block.asyncps).push_back(varp);
-                });
-            }
-            addRefs(block, alwaysp->stmtsp());
-            // A note tells the edge of a clock from its level
-            if (it == m_design.clockedProcesses.end() || !it->second.readsClock) {
-                const std::vector<AstVar*> clockps = block.clockps;
-                block.remove([&](AstVar* varp) {
-                    return std::count(clockps.begin(), clockps.end(), varp) != 0;
-                });
-            }
-        } else {
-            addRefs(block, alwaysp->stmtsp());
-            if (alwaysp->sentreep() || alwaysp->keyword() == VAlwaysKwd::ALWAYS_LATCH) {
-                auditBody(alwaysp);
-            }
+            addOutside(module, alwaysp);
+            return;
         }
-        if (!block.writeps.empty()) module.blocks.push_back(std::move(block));
+        const Design::ProcessInfo& info = it->second;
+        module.blocks.push_back(makeBlock(Kind::REGISTER, alwaysp, info.reads, info.writes));
+        module.blocks.back().clockps = info.clockps;
+        if (info.asyncWrites.empty()) return;
+        module.blocks.push_back(
+            makeBlock(Kind::ASYNC, alwaysp, info.asyncReads, info.asyncWrites));
     }
     //! Report a process without a clock that is not a function of what it reads
     static void auditBody(AstAlways* alwaysp) {
-        const CombBodyVisitor body{alwaysp->stmtsp(), true};
+        const BodyVisitor body{alwaysp->stmtsp(), true};
         if (!body.isPure()) {
             alwaysp->v3warn(VHDLAUDIT, "Process without a clock holds statements that the audit"
                                        " cannot follow");
@@ -1764,7 +2342,12 @@ class TimingAudit final {
                 }
                 continue;
             }
-            if (VN_IS(nodep, InitialStatic)) continue;
+            if (const AstInitialStatic* const initp = VN_CAST(nodep, InitialStatic)) {
+                const AstNodeAssign* const assignp = VN_CAST(initp->stmtsp(), NodeAssign);
+                const AstVarRef* const refp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+                if (refp) m_initialps.emplace(refp->varp(), assignp->rhsp());
+                continue;
+            }
             AstAlways* const alwaysp = VN_CAST(nodep, Always);
             if (!alwaysp && !VN_IS(nodep, Initial) && !VN_IS(nodep, NodeAssign)) continue;
             nodep->foreach([&](AstNodeAssign* assignp) {
@@ -1784,10 +2367,7 @@ class TimingAudit final {
             if (alwaysp) {
                 addAlways(module, alwaysp);
             } else if (VN_IS(nodep, Initial)) {
-                if (!isTimed(nodep)) continue;
-                nodep->foreach([&](const AstVarRef* refp) {
-                    if (refp->access().isWriteOrRW()) module.outsideps.push_back(refp->varp());
-                });
+                if (isTimed(nodep)) addOutside(module, nodep);
             } else {
                 Block block;
                 block.nodep = nodep;
@@ -1811,18 +2391,29 @@ class TimingAudit final {
                                                           " order VHDL does not define");
         }
         for (const auto& entry : drives) {
-            if (users.count(entry.first) && immediateps.count(entry.first)) continue;
-            VIntervalSet<uint64_t> seen;
-            std::unordered_map<AstNode*, VIntervalSet<uint64_t>> perDriver;
+            if (immediateps.count(entry.first)) continue;
+            std::unordered_map<const AstNode*, VIntervalSet<uint64_t>> perDriver;
             for (const auto& drive : entry.second) perDriver[drive.first].add(drive.second);
-            for (const auto& drive : perDriver) {
-                if (!(drive.second.minus(seen) == drive.second)) {
-                    entry.first->v3warn(VHDLAUDIT, "Signal " << entry.first->prettyNameQ()
-                                                             << " has several drivers");
-                    break;
-                }
-                seen.add(drive.second);
+            std::vector<VIntervalSet<uint64_t>> bits;
+            for (const auto& driver : perDriver) bits.push_back(driver.second);
+            auditDrivers(entry.first, bits);
+            const auto it = m_ownerps.find(entry.first);
+            if (it != m_ownerps.end() && it->second == modp) continue;
+            VIntervalSet<uint64_t> all;
+            for (const VIntervalSet<uint64_t>& driver : bits) all.add(driver);
+            module.packageDrives.emplace_back(entry.first, all);
+        }
+    }
+    //! Report a signal if several drivers, each with the bits it drives, share a bit
+    static void auditDrivers(AstVar* varp, const std::vector<VIntervalSet<uint64_t>>& drivers) {
+        VIntervalSet<uint64_t> seen;
+        for (const VIntervalSet<uint64_t>& bits : drivers) {
+            if (!(bits.minus(seen) == bits)) {
+                varp->v3warn(VHDLAUDIT,
+                             "Signal " << varp->prettyNameQ() << " has several drivers");
+                return;
             }
+            seen.add(bits);
         }
     }
 
@@ -1848,11 +2439,13 @@ class TimingAudit final {
             return result;
         };
         for (AstVar* const varp : module.outsideps) m_outside[net(instance, modp, varp)] = true;
+        for (const auto& drive : module.packageDrives) {
+            m_packageDrives[drive.first].push_back(drive.second);
+        }
         for (const Block& block : module.blocks) {
             m_nodes.push_back({&block,
                                instance,
                                nets(block.clockps),
-                               nets(block.asyncps),
                                nets(block.readps),
                                nets(block.writeps),
                                {},
@@ -1868,14 +2461,9 @@ class TimingAudit final {
                 if (m_outside[inner]) m_outside[outer] = true;
             }
             for (const auto& pin : port.pins) {
-                Node node{&pin.second,
-                          instance,
-                          {},
-                          {},
-                          nets(pin.second.readps),
-                          nets(pin.second.writeps),
-                          {},
-                          {}};
+                Node node{
+                    &pin.second, instance, {}, nets(pin.second.readps), nets(pin.second.writeps),
+                    {},          {}};
                 addRanges(node);
                 const int inner = net(child, port.modp, pin.first);
                 const uint64_t width = std::max(pin.first->width(), 1);
@@ -1906,57 +2494,54 @@ class TimingAudit final {
         Arrival& result = m_arrivals[net];
         if (m_state[net] == 2) return result;
         if (m_state[net] == 1) {  // A loop
-            result.mixed = true;
+            result.pulses = true;
             return result;
         }
         m_state[net] = 1;
-        Arrival found;
-        found.constant = true;
-        const auto join = [&found](const Arrival& that) {
-            if (that.constant) return;
-            if (found.constant) {
-                found = that;
-            } else if (!(found == that)) {
-                found.mixed = true;
-            }
-        };
-        if (m_outside[net]) join({net, 0, false, false});
+        std::map<const AstNode*, Arrival> found;  // By statement that drives the net
+        if (m_outside[net]) found[nullptr].depths.emplace(net, 0);
         for (const int index : m_drivers[net]) {
             const Node& node = m_nodes[index];
+            Arrival& own = found[node.blockp->nodep];
+            // The parts of a register that a clock and an asynchronous control update each
+            // change once
             if (node.blockp->kind == Kind::REGISTER) {
-                join({node.clocks.empty() ? net : node.clocks[0], 1, node.clocks.size() > 1,
-                      false});
-                continue;
-            }
-            for (const int read : node.reads) {
-                if (read == net) {
-                    found.mixed = true;
-                    found.constant = false;
-                    continue;
+                for (const int clock : node.clocks) own.add(arrival(clock), 1);
+                if (node.clocks.size() > 1) own.pulses = true;
+            } else if (node.blockp->kind == Kind::ASYNC) {
+                for (const int read : node.reads) {
+                    if (read != net) own.add(arrival(read), 1);
                 }
-                Arrival next = arrival(read);
-                if (node.blockp->kind == Kind::COMB) ++next.depth;
-                join(next);
+            } else {
+                const Arrival inputs = joined(node);
+                own.add(inputs, node.blockp->kind == Kind::COMB);
+                if (inputs.pulses) own.pulses = true;
             }
         }
-        if (m_state[net] == 1 && m_arrivals[net].mixed) found.mixed = true;
-        if (found.mixed) found.constant = false;
+        Arrival sum;
+        for (const auto& entry : found) sum.join(entry.second, 0);
+        if (m_arrivals[net].pulses) sum.pulses = true;
         m_state[net] = 2;
-        m_arrivals[net] = found;
+        m_arrivals[net] = std::move(sum);
         return m_arrivals[net];
+    }
+    //! When the inputs of a node change
+    Arrival joined(const Node& node) {
+        Arrival result;
+        for (const int read : node.reads) {
+            if (!isConstant(read)) result.join(arrival(read), 0);
+        }
+        return result;
     }
 
     //! Mark each net that logic without a clock computes from a marked one
-    void spread(std::vector<bool>& marked, std::vector<int> todo, int clock) {
+    void spread(std::vector<bool>& marked, std::vector<int> todo) {
         while (!todo.empty()) {
             const int from = todo.back();
             todo.pop_back();
             for (const int index : m_readers[from]) {
                 const Node& node = m_nodes[index];
-                if (node.blockp->kind == Kind::REGISTER
-                    && (clock < 0 || !std::count(node.asyncs.begin(), node.asyncs.end(), from))) {
-                    continue;
-                }
+                if (node.blockp->kind == Kind::REGISTER) continue;
                 for (const int to : node.writes) {
                     if (marked[to]) continue;
                     marked[to] = true;
@@ -1985,6 +2570,180 @@ class TimingAudit final {
     }
     std::string name(int net) const { return sourceName(m_varps[net]); }
 
+    //! The initial value of a signal, null if it is not known. It is X where the signal starts as
+    //! 'U', which is no level of a clock.
+    AstConst* initial(const AstVar* varp) const {
+        const auto it = m_initialps.find(varp);
+        if (it != m_initialps.end()) return Lowering::foldStatic(it->second);
+        const auto droppedIt = m_design.droppedInitials.find(varp);
+        if (droppedIt != m_design.droppedInitials.end()) {
+            return droppedIt->second ? new AstConst{varp->fileline(), *droppedIt->second}
+                                     : nullptr;
+        }
+        const auto typeIt = m_design.signalTypes.find(varp);
+        if (typeIt != m_design.signalTypes.end()) {
+            return makeStartValue(varp->fileline(), *typeIt->second);
+        }
+        V3Number num{varp->fileline(), varp->width(), 0u};
+        num.setAllBitsX();
+        return new AstConst{varp->fileline(), num};
+    }
+    static bool isLogic(const Node& node) {
+        return node.blockp->kind == Kind::COMB || node.blockp->kind == Kind::PIN;
+    }
+    //! The variable by which a node drives a net
+    const AstVar* written(const Node& node, int net) {
+        for (std::size_t i = 0; i < node.blockp->writeps.size(); ++i) {
+            if (find(node.writeRanges[i].first) == net) return node.blockp->writeps[i];
+        }
+        return m_varps[net];  // A port, of the instance that a pin belongs to
+    }
+    //! The value a net gets from the initial values before anything changes, null if unknown
+    AstConst* settled(int net) {
+        const auto pair = m_settledps.emplace(net, nullptr);
+        if (!pair.second) return pair.first->second;  // Which is null on a loop
+        AstConst* valuep = nullptr;
+        std::set<const AstNode*> driverps;
+        for (const int index : m_drivers[net]) driverps.insert(m_nodes[index].blockp->nodep);
+        if (driverps.empty()) {
+            if (!m_outside[net]) valuep = initial(m_varps[net]);
+        } else if (driverps.size() == 1 && !m_outside[net]) {
+            const Node& node = m_nodes[m_drivers[net][0]];
+            valuep = isLogic(node) ? computed(node) : initial(written(node, net));
+            if (valuep && valuep->width() != m_varps[net]->width()) {  // Drives a part
+                VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
+            }
+        }
+        m_settledps[net] = valuep;
+        return valuep;
+    }
+    //! The value that logic without a clock drives then, null if unknown
+    AstConst* computed(const Node& node) {
+        AstNodeExpr* valuep = nullptr;
+        if (AstPin* const pinp = VN_CAST(node.blockp->nodep, Pin)) {
+            if (!pinp->modVarp()->isWritable()) valuep = VN_CAST(pinp->exprp(), NodeExpr);
+        } else {
+            AstAlways* const alwaysp = VN_CAST(node.blockp->nodep, Always);
+            AstNode* const stmtp = alwaysp ? alwaysp->stmtsp() : node.blockp->nodep;
+            AstNodeAssign* const assignp = VN_CAST(stmtp, NodeAssign);
+            if (assignp && (!alwaysp || !assignp->nextp())) valuep = assignp->rhsp();
+        }
+        if (!valuep) return nullptr;
+        // The holder lets the expression itself be a reference
+        AstNodeExpr* const clonep = valuep->cloneTree(false);
+        AstInitial* const holderp
+            = new AstInitial{clonep->fileline(), new AstStmtExpr{clonep->fileline(), clonep}};
+        std::vector<AstVarRef*> refps;
+        holderp->foreach([&](AstVarRef* refp) { refps.push_back(refp); });
+        bool known = true;
+        for (AstVarRef* const refp : refps) {
+            const auto& readps = node.blockp->readps;
+            const auto it = std::find(readps.begin(), readps.end(), refp->varp());
+            AstConst* const constp
+                = it == readps.end() ? nullptr
+                                     : settled(find(node.readRanges[it - readps.begin()].first));
+            if (!constp || constp->num().isAnyXZ()) {
+                known = false;
+                break;
+            }
+            refp->replaceWith(constp->cloneTree(false));
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        AstConst* const resultp
+            = known ? Lowering::foldStatic(VN_AS(holderp->stmtsp(), StmtExpr)->exprp()) : nullptr;
+        holderp->deleteTree();
+        return resultp;
+    }
+    //! Whether the bits of a net that a node drives start with the values that it gives them, as
+    //! far as they are no 'U'
+    bool startsSettled(const Node& node, int net) {
+        AstConst* const initialp = initial(written(node, net));
+        if (!initialp) return false;
+        AstConst* const valuep = m_outside[net] ? nullptr : computed(node);
+        bool same = true;
+        for (const auto& range : node.writeRanges) {
+            if (find(range.first) != net) continue;
+            range.second.foreach([&](uint64_t lo, uint64_t hi) {
+                const int width = static_cast<int>(hi - lo);
+                const bool known = valuep && valuep->width() == width;
+                for (int bit = 0; bit < width; ++bit) {
+                    const int at = static_cast<int>(lo) + bit;
+                    if (initialp->num().bitIsXZ(at)) continue;
+                    if (!known || valuep->num().bitIsXZ(bit)
+                        || valuep->num().bitIs1(bit) != initialp->num().bitIs1(at)) {
+                        same = false;
+                    }
+                }
+            });
+        }
+        if (valuep) valuep->deleteTree();
+        initialp->deleteTree();
+        return same;
+    }
+    //! Report the logic between registers or inputs and a clock or an asynchronous control if a
+    //! signal of it may start with another value than the logic gives. The change to that is an
+    //! event in simulation, while hardware only has the second value.
+    void auditStartup(int from, const std::string& what) {
+        std::vector<int> todo{from};
+        std::set<int> seen{from};
+        while (!todo.empty()) {
+            const int at = todo.back();
+            todo.pop_back();
+            for (const int index : m_drivers[at]) {
+                const Node& node = m_nodes[index];
+                if (!isLogic(node)) continue;
+                for (const int read : node.reads) {
+                    if (seen.insert(read).second) todo.push_back(read);
+                }
+                if (node.blockp->kind == Kind::PIN) continue;
+                if (startsSettled(node, at)) continue;
+                report(node, what + " " + name(from)
+                                 + " may have an event at startup, as the initial value of "
+                                 + sourceName(written(node, at))
+                                 + " may differ from the one that drives it");
+                return;
+            }
+        }
+    }
+    //! Report the registers of a clock that nothing changes after startup
+    void auditFixedClock(int clock) {
+        std::vector<int> todo{clock};
+        std::set<int> seen{clock};
+        while (!todo.empty()) {
+            const int at = todo.back();
+            todo.pop_back();
+            if (m_outside[at]) return;
+            for (const int index : m_drivers[at]) {
+                const Node& node = m_nodes[index];
+                const bool clocked = node.blockp->kind == Kind::REGISTER;
+                for (const int source : clocked ? node.clocks : node.reads) {
+                    if (seen.insert(source).second) todo.push_back(source);
+                }
+            }
+        }
+        for (const Node& node : m_nodes) {
+            if (!std::count(node.clocks.begin(), node.clocks.end(), clock)) continue;
+            report(node, "Clock " + name(clock) + " never changes after startup");
+        }
+    }
+    //! Report the asynchronous controls of a register that may have extra pulses
+    void auditControls(const Node& node) {
+        if (node.blockp->kind != Kind::ASYNC) return;
+        bool pulses = false;
+        for (const int read : node.reads) {
+            if (!arrival(read).pulses) continue;
+            pulses = true;
+            report(node, "Asynchronous control " + name(read)
+                             + " is the output of logic, which may pulse"
+                               " between delta cycles");
+        }
+        if (pulses || !joined(node).pulses) return;
+        std::string names;
+        for (const int read : node.reads) names += (names.empty() ? "" : ", ") + name(read);
+        report(node, "Asynchronous controls " + names
+                         + " may change in different delta cycles, which may give a pulse");
+    }
+
     //! Report the logic of a derived clock that may give it extra edges
     void auditClockLogic(int clock) {
         std::vector<int> todo{clock};
@@ -1992,16 +2751,19 @@ class TimingAudit final {
         while (!todo.empty()) {
             const int at = todo.back();
             todo.pop_back();
-            const bool several = m_drivers[at].size() > 1;
+            std::set<const AstNode*> driverps;
+            for (const int index : m_drivers[at]) driverps.insert(m_nodes[index].blockp->nodep);
+            const bool several = driverps.size() > 1;
             for (const int index : m_drivers[at]) {
                 const Node& node = m_nodes[index];
                 if (node.blockp->kind == Kind::REGISTER) continue;
+                if (node.blockp->kind == Kind::ASYNC && node.blockp->readBits <= 1) continue;
                 std::set<int> sources;
                 for (const int read : node.reads) {
                     if (!isConstant(read)) sources.insert(read);
                 }
                 if (several || sources.size() > 1
-                    || (node.blockp->kind == Kind::COMB && node.blockp->readBits > 1)) {
+                    || (node.blockp->kind != Kind::PIN && node.blockp->readBits > 1)) {
                     report(node, "Clock " + name(clock)
                                      + " is the output of logic, which may give it extra edges"
                                        " between delta cycles");
@@ -2032,14 +2794,12 @@ class TimingAudit final {
             if (node.clocks.size() == 1 && node.clocks[0] == clock) continue;
             for (const int write : node.writes) mark(write);
         }
-        spread(marked, todo, clock);
+        spread(marked, todo);
         for (const Node& node : m_nodes) {
             if (!std::count(node.clocks.begin(), node.clocks.end(), clock)) continue;
-            std::vector<int> samples = node.reads;
-            samples.insert(samples.end(), node.asyncs.begin(), node.asyncs.end());
-            const auto it = std::find_if(samples.begin(), samples.end(),
+            const auto it = std::find_if(node.reads.begin(), node.reads.end(),
                                          [&](int read) { return marked[read]; });
-            if (it == samples.end()) continue;
+            if (it == node.reads.end()) continue;
             report(node, "Register on derived clock " + name(clock) + " samples " + name(*it)
                              + ", which is not driven from that clock alone; delta cycles decide"
                                " whether it gets the old or the new value");
@@ -2054,19 +2814,13 @@ class TimingAudit final {
         std::set<int> clocks;
         for (std::size_t i = 0; i < m_nodes.size(); ++i) {
             Node& node = m_nodes[i];
-            for (std::vector<int>* const listp :
-                 {&node.clocks, &node.asyncs, &node.reads, &node.writes}) {
+            for (std::vector<int>* const listp : {&node.clocks, &node.reads, &node.writes}) {
                 for (int& net : *listp) net = find(net);
                 std::sort(listp->begin(), listp->end());
                 listp->erase(std::unique(listp->begin(), listp->end()), listp->end());
             }
             for (const int net : node.writes) m_drivers[net].push_back(i);
             for (const int net : node.reads) m_readers[net].push_back(i);
-            for (const int net : node.asyncs) {
-                if (!std::count(node.reads.begin(), node.reads.end(), net)) {
-                    m_readers[net].push_back(i);
-                }
-            }
             clocks.insert(node.clocks.begin(), node.clocks.end());
         }
         for (std::size_t i = 0; i < nets; ++i) {
@@ -2080,7 +2834,7 @@ class TimingAudit final {
             marked[clock] = true;
             todo.push_back(clock);
         }
-        spread(marked, todo, -1);
+        spread(marked, todo);
         for (const Node& node : m_nodes) {
             if (node.blockp->kind != Kind::REGISTER) continue;
             for (const int read : node.reads) {
@@ -2089,14 +2843,15 @@ class TimingAudit final {
                                  + ", which is or depends on the level of a clock");
                 break;
             }
-            for (const int async : node.asyncs) {
-                if (!arrival(async).mixed) continue;
-                report(node, "Asynchronous control " + name(async)
-                                 + " is the output of logic, which may pulse"
-                                   " between delta cycles");
-            }
+        }
+        for (const Node& node : m_nodes) auditControls(node);
+        for (const Node& node : m_nodes) {
+            if (node.blockp->kind != Kind::ASYNC) continue;
+            for (const int read : node.reads) auditStartup(read, "Asynchronous control");
         }
         for (const int clock : clocks) {
+            auditFixedClock(clock);
+            auditStartup(clock, "Clock");
             if (!isPrimary(clock)) auditDerivedClock(clock);
         }
         flushReports();
@@ -2178,9 +2933,15 @@ public:
             }
             addInstance(topp, "", 0);
         }
+        for (const auto& entry : m_packageDrives) auditDrivers(entry.first, entry.second);
         audit();
     }
-    ~TimingAudit() = default;
+    ~TimingAudit() {
+        for (const auto& entry : m_settledps) {
+            if (entry.second) entry.second->deleteTree();
+        }
+    }
+    VL_UNCOPYABLE(TimingAudit);
 };
 
 //######################################################################
@@ -2191,14 +2952,8 @@ class CombProcesses final {
     //! A statement of a module, or a port association, which connects like an assignment
     struct Block final {
         AstNode* nodep;  // The statement or pin
-        AstInitialStatic* initp = nullptr;  // The time-zero run of a level-sensitive process
-        std::unique_ptr<CombBodyVisitor> bodyp;  // Set while the process is a candidate
+        std::unique_ptr<BodyVisitor> bodyp;  // Set while the process is a candidate
         bool comb = false;  // Combinational as emitted
-        bool event = false;  // An event resumes it
-        bool timed = false;  // A delay resumes it, or it runs once after time zero starts
-        bool delta = false;  // A delay that may be zero resumes it
-        bool observer = false;  // Every event of what it reads matters
-        std::vector<AstVar*> triggerps;  // Signals whose events resume it
         std::vector<AstVar*> readps;  // Variables it reads
         std::vector<AstVar*> writeps;  // Variables it writes
         explicit Block(AstNode* nodep_)
@@ -2209,43 +2964,24 @@ class CombProcesses final {
     struct Write final {
         std::size_t block;  // Index of the writing block
         VIntervalSet<uint64_t> bits;  // Bits it may write
-        bool immediate;  // By a variable assignment, unless a delay applies
-    };
-    //! What a variable is connected to through combinational logic
-    enum Mark : uint8_t {
-        FROM_EVENT = 1,  // Driven by a statement that an event resumes
-        FROM_TIME = 2,  // Driven from outside the design, or by a statement a delay resumes
-        TO_TRIGGER = 4,  // Its events matter
-        TO_SAMPLE = 8,  // Read by a statement that an event resumes
-        TO_LATE_SAMPLE = 16  // Read by a statement that a signal driven on an event resumes
     };
 
     // STATE
-    const Design& m_design;  // Records the level-sensitive processes
+    AstNetlist* const m_rootp;  // The design
+    Design& m_design;  // What the lowering found
     std::vector<Block> m_blocks;  // Statements of the design
     std::unordered_map<AstVar*, std::vector<Write>> m_writes;  // Writes of each variable
-    std::unordered_map<AstVar*, std::size_t> m_userBlock;  // The first block using a variable
-    std::unordered_set<AstVar*> m_sharedps;  // Variables several blocks use
-    std::unordered_set<AstVar*> m_initializedps;  // Variables with a declared initial value
-    std::unordered_set<AstVar*> m_inputps;  // Input ports no instance in the design drives
-    std::unordered_set<std::string> m_externalNames;  // Objects that external names denote
-    std::vector<AstVar*> m_externalps;  // Variables with such a name
-    V3Graph m_graph;  // Combinational connections of the variables
-    std::unordered_map<AstVar*, V3GraphVertex*> m_vertexps;  // Vertex of each variable
     std::size_t m_converted = 0;  // Statistic
+    int m_nexts = 0;  // Number of variables added
 
     // METHODS
-    void addRef(AstVarRef* refp, bool write, bool immediate) {
+    void addRef(AstVarRef* refp, bool read, bool write) {
         AstVar* const varp = refp->varp();
-        const std::size_t index = m_blocks.size() - 1;
-        if (m_userBlock.emplace(varp, index).first->second != index) m_sharedps.insert(varp);
-        if (!write) {
-            m_blocks.back().readps.push_back(varp);
-            return;
-        }
+        if (read) m_blocks.back().readps.push_back(varp);
+        if (!write) return;
         m_blocks.back().writeps.push_back(varp);
         bool exact = false;
-        m_writes[varp].push_back({index, refBits(refp, exact), immediate});
+        m_writes[varp].push_back({m_blocks.size() - 1, refBits(refp, exact)});
     }
     void addPin(AstPin* pinp) {
         AstVar* const portp = pinp->modVarp();
@@ -2254,247 +2990,138 @@ class CombProcesses final {
         const bool out = portp->isWritable();
         m_blocks.emplace_back(pinp);
         Block& block = m_blocks.back();
-        // Any statement may drive either side of an inout, at any time
-        block.comb = !(in && out);
-        block.event = block.timed = block.observer = in && out;
+        block.comb = !(in && out);  // Any statement may drive either side of an inout
         if (in) {
-            m_inputps.erase(portp);
             block.writeps.push_back(portp);
             const uint64_t width = std::max(portp->width(), 1);
-            m_writes[portp].push_back({m_blocks.size() - 1, {0, width}, false});
+            m_writes[portp].push_back({m_blocks.size() - 1, {0, width}});
         }
         if (out) block.readps.push_back(portp);
-        pinp->exprp()->foreach([&](AstVarRef* refp) {
-            if (in) addRef(refp, false, false);
-            if (out) addRef(refp, true, false);
-        });
-    }
-    void addDelay(Block& block, const AstDelay* delayp) const {
-        const AstTimeImport* const timep = VN_CAST(delayp->lhsp(), TimeImport);
-        const AstConst* const constp = timep ? VN_CAST(timep->lhsp(), Const) : nullptr;
-        block.timed = true;
-        if (!constp || constp->num().toDouble() <= 0) block.event = block.delta = true;
+        pinp->exprp()->foreach([&](AstVarRef* refp) { addRef(refp, in, out); });
     }
     void addStmt(AstNode* nodep) {
         m_blocks.emplace_back(nodep);
-        Block& block = m_blocks.back();
-        const auto it = m_design.levelProcesses.find(nodep);
-        if (it != m_design.levelProcesses.end()) block.initp = it->second;
-        bool pure = true;
-        bool immediate = false;  // Under a variable assignment
-        nodep->foreach([&](AstNode* subp) {
-            if (VN_IS(subp, NodeStmt)) immediate = VN_IS(subp, Assign);
-            if (AstVarRef* const refp = VN_CAST(subp, VarRef)) {
-                if (refp->access().isReadOrRW()) addRef(refp, false, false);
-                if (refp->access().isWriteOrRW()) addRef(refp, true, immediate);
-            } else if (AstSenItem* const itemp = VN_CAST(subp, SenItem)) {
-                block.event = true;
-                itemp->foreach([&](AstVarRef* refp) { block.triggerps.push_back(refp->varp()); });
-            } else if (const AstDelay* const delayp = VN_CAST(subp, Delay)) {
-                addDelay(block, delayp);
-            } else if (subp->dtypep() && (VN_IS(subp, Dot) || VN_IS(subp, ParseRef))) {
-                // Only an external name already has its type before linking
-                const AstDot* const dotp = VN_CAST(subp, Dot);
-                m_externalNames.insert((dotp ? dotp->rhsp() : subp)->name());
-            } else if (!subp->isPure()) {
-                pure = false;
-            }
+        nodep->foreach([&](AstVarRef* refp) {
+            addRef(refp, refp->access().isReadOrRW(), refp->access().isWriteOrRW());
         });
-        const AstAlways* const alwaysp = VN_CAST(nodep, Always);
-        block.comb = alwaysp && !block.event && !block.timed;
-        block.observer = block.comb && (!pure || alwaysp->keyword() == VAlwaysKwd::ALWAYS_LATCH);
-        // A time-zero run is over before the first event
-        if (!block.comb && !block.event && !VN_IS(nodep, InitialStatic)) block.timed = true;
+        AstAlways* const alwaysp = VN_CAST(nodep, Always);
+        if (!alwaysp) return;
+        Block& block = m_blocks.back();
+        block.comb = alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN;
+        const auto it = m_design.processes.find(alwaysp);
+        if (it == m_design.processes.end() || it->second.kind != Design::ProcessInfo::LOGIC) {
+            return;
+        }
+        std::unique_ptr<BodyVisitor> bodyp{new BodyVisitor{alwaysp->stmtsp()}};
+        // A shared variable has no events
+        if (bodyp->isLogic() && alwaysp->forall([&](const AstVarRef* refp) {
+                return !m_design.sharedVariables.count(refp->varp());
+            })) {
+            block.bodyp = std::move(bodyp);
+        }
     }
     void collect(AstNetlist* rootp) {
-        std::unordered_set<const AstNode*> initps;
-        for (const auto& entry : m_design.levelProcesses) initps.insert(entry.second);
-        const auto isInitialValue = [](const AstNode* nodep) {
-            return VN_IS(nodep, InitialStatic)
-                   && !nodep->exists([](const AstAssignDly*) { return true; });
-        };
-        rootp->foreach([this](AstVar* varp) {
-            if (varp->isNonOutput()) m_inputps.insert(varp);
-        });
         for (AstNodeModule* const modp : rootp->modulespList()) {
             for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
                 if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
                     for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
                         addPin(pinp);
                     }
-                } else if (VN_IS(nodep, Var) || initps.count(nodep)) {
-                    continue;
-                } else if (isInitialValue(nodep)) {
-                    nodep->foreach(
-                        [this](AstVarRef* refp) { m_initializedps.insert(refp->varp()); });
-                } else {
+                } else if (!VN_IS(nodep, Var) && !VN_IS(nodep, InitialStatic)) {
                     addStmt(nodep);
                 }
             }
         }
-        if (m_externalNames.empty()) return;
-        rootp->foreach([this](AstVar* varp) {
-            if (m_externalNames.count(varp->name())) m_externalps.push_back(varp);
-        });
     }
-
-    //! Whether a variable never changes after time zero
-    bool isConstant(AstVar* varp) const {
-        if (m_inputps.count(varp)) return false;
-        if (std::count(m_externalps.begin(), m_externalps.end(), varp)) return false;
-        const auto it = m_writes.find(varp);
-        return it == m_writes.end()
-               || std::all_of(it->second.begin(), it->second.end(), [this](const Write& write) {
-                      const Block& writer = m_blocks[write.block];
-                      return writer.comb && writer.readps.empty();
-                  });
-    }
-    //! Whether the process alone is a function of the signals it is sensitive to
-    bool isCandidate(const Block& block) const {
-        const CombBodyVisitor& body = *block.bodyp;
-        if (!body.isFunction()) return false;
-        for (AstVar* const varp : body.variableps()) {
-            if (m_sharedps.count(varp)) return false;
-        }
-        VarBits listed;  // Bits whose events the sensitivity list names
-        VN_AS(block.nodep, Always)->sentreep()->foreach([&](AstVarRef* refp) {
-            bool exact = false;
-            const VIntervalSet<uint64_t> bits = refBits(refp, exact);
-            if (exact) listed[refp->varp()].add(bits);
-        });
-        for (const auto& entry : body.early()) {
-            const auto it = m_writes.find(entry.first);
-            // A shared variable has no events
-            if (it != m_writes.end()
-                && std::any_of(it->second.begin(), it->second.end(), [this](const Write& write) {
-                       return write.immediate && !m_blocks[write.block].comb;
-                   })) {
-                return false;
-            }
-            if (!entry.second.minus(listed[entry.first]).empty() && !isConstant(entry.first)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    V3GraphVertex* vertexp(AstVar* varp) {
-        V3GraphVertex*& vtxp = m_vertexps[varp];
-        if (!vtxp) vtxp = new V3GraphVertex{&m_graph};
-        return vtxp;
-    }
-    //! Mark the variables, and all they connect to in the given direction
-    template <GraphWay::en N_Way>
-    void mark(const std::vector<AstVar*>& varps, Mark bit) {
-        std::vector<V3GraphVertex*> todo;
-        const auto visit = [&](V3GraphVertex* vtxp) {
-            if (vtxp->user() & bit) return;
-            vtxp->user(vtxp->user() | bit);
-            todo.push_back(vtxp);
+    //! The variables that depend on themselves through the combinational blocks
+    std::unordered_set<const AstVar*> findLoops() const {
+        V3Graph graph;
+        std::unordered_map<const AstVar*, V3GraphVertex*> vertexps;
+        const auto vertexp = [&](const AstVar* varp) {
+            V3GraphVertex*& vtxp = vertexps[varp];
+            if (!vtxp) vtxp = new V3GraphVertex{&graph};
+            return vtxp;
         };
-        for (AstVar* const varp : varps) visit(vertexp(varp));
-        while (!todo.empty()) {
-            V3GraphVertex* const vtxp = todo.back();
-            todo.pop_back();
-            for (V3GraphEdge& edge : vtxp->edges<N_Way>()) visit(edge.furtherp<N_Way>());
-        }
-    }
-    void makeGraph() {
-        m_graph.clear();
-        m_vertexps.clear();
         for (const Block& block : m_blocks) {
             if (!block.isComb()) continue;
-            V3GraphVertex* const blockVtxp = new V3GraphVertex{&m_graph};
-            for (AstVar* const varp : block.readps) {
-                new V3GraphEdge{&m_graph, vertexp(varp), blockVtxp, 1};
+            V3GraphVertex* const blockVtxp = new V3GraphVertex{&graph};
+            for (const AstVar* const varp : block.readps) {
+                new V3GraphEdge{&graph, vertexp(varp), blockVtxp, 1};
             }
-            for (AstVar* const varp : block.writeps) {
-                new V3GraphEdge{&m_graph, blockVtxp, vertexp(varp), 1};
+            for (const AstVar* const varp : block.writeps) {
+                new V3GraphEdge{&graph, blockVtxp, vertexp(varp), 1};
             }
         }
-        m_graph.stronglyConnected(&V3GraphEdge::followAlwaysTrue);  // Colors the loops
-        for (V3GraphVertex& vtx : m_graph.vertices()) vtx.user(0);
+        graph.stronglyConnected(&V3GraphEdge::followAlwaysTrue);
+        std::unordered_set<const AstVar*> resultps;
+        for (const auto& entry : vertexps) {
+            if (entry.second->color()) resultps.insert(entry.first);
+        }
+        return resultps;
     }
-    //! What the block reads when this signal resumes it: an asynchronous reset selects the
-    //! reset values, so what the clocked branch reads is not sampled on it
-    static std::vector<AstVar*> sampledOn(const Block& block, const AstVar* triggerp) {
-        const AstAlways* const alwaysp = VN_CAST(block.nodep, Always);
-        AstIf* const ifp = alwaysp ? VN_CAST(alwaysp->stmtsp(), If) : nullptr;
-        if (!ifp || ifp->nextp() || !ifp->condp()->forall([&](const AstVarRef* refp) {
-                return refp->varp() == triggerp;
-            })
-            || alwaysp->sentreep()->exists([&](const AstSenItem* itemp) {
-                   return itemp->edgeType() == VEdgeType::ET_CHANGED;
-               })) {
-            return block.readps;
-        }
-        std::vector<AstVar*> varps;
-        for (AstNode* stmtp = ifp->thensp(); stmtp; stmtp = stmtp->nextp()) {
-            stmtp->foreach([&](AstVarRef* refp) { varps.push_back(refp->varp()); });
-        }
-        return varps;
-    }
-    void markGraph() {
-        if (!v3Global.opt.vhdlCombInputs()) {
-            mark<GraphWay::FORWARD>({m_inputps.begin(), m_inputps.end()}, FROM_TIME);
-        }
-        for (const Block& block : m_blocks) {
-            if (block.isComb()) continue;
-            if (block.event) mark<GraphWay::FORWARD>(block.writeps, FROM_EVENT);
-            if (block.timed) mark<GraphWay::FORWARD>(block.writeps, FROM_TIME);
-        }
-        mark<GraphWay::REVERSE>(m_externalps, TO_TRIGGER);
-        for (const Block& block : m_blocks) {
-            if (block.observer) mark<GraphWay::REVERSE>(block.readps, TO_TRIGGER);
-            if (block.isComb() || !block.event) continue;
-            mark<GraphWay::REVERSE>(block.triggerps, TO_TRIGGER);
-            mark<GraphWay::REVERSE>(block.readps, TO_SAMPLE);
-            if (block.delta) mark<GraphWay::REVERSE>(block.readps, TO_LATE_SAMPLE);
-            for (AstVar* const varp : block.triggerps) {
-                if (!(vertexp(varp)->user() & FROM_EVENT)) continue;
-                mark<GraphWay::REVERSE>(sampledOn(block, varp), TO_LATE_SAMPLE);
-            }
-        }
-    }
-    //! Whether the design can tell the process from a combinational block
-    bool isObservable(std::size_t index) {
-        for (const auto& entry : m_blocks[index].bodyp->written()) {
-            if (!m_blocks[index].bodyp->signalps().count(entry.first)) continue;
-            const V3GraphVertex* const vtxp = vertexp(entry.first);
-            const uint32_t marks = vtxp->user();
-            if (vtxp->color()) return true;  // Loops settle by deltas
-            if (v3Global.opt.vhdlSynthTiming()) {
-                // Hardware has no delta cycles, so a clock passes through with no delay
-                if ((marks & (TO_TRIGGER | TO_SAMPLE | FROM_TIME)) == (TO_SAMPLE | FROM_TIME)) {
-                    return true;
-                }
-            } else {
-                if (marks & (TO_TRIGGER | TO_LATE_SAMPLE)) return true;
-                if ((marks & TO_SAMPLE) && (marks & FROM_TIME)) return true;
-            }
-            // Another driver of the same bits, or one that a clock updates
-            for (const Write& write : m_writes[entry.first]) {
+    //! Whether something else than a combinational block drives a bit the block does
+    bool hasOtherDriver(const Block& block) const {
+        const std::size_t index = &block - m_blocks.data();
+        for (AstVar* const varp : block.bodyp->signalps()) {
+            for (const Write& write : m_writes.at(varp)) {
                 if (write.block == index) continue;
                 if (!m_blocks[write.block].isComb()) return true;
-                if (!(write.bits.minus(entry.second) == write.bits)) return true;
+                if (!(write.bits.minus(block.bodyp->written().at(varp)) == write.bits))
+                    return true;
             }
         }
         return false;
     }
-    bool dropObservable() {
-        makeGraph();
-        markGraph();
+    //! Drop the candidates whose value depends on the order of events. True if there is any.
+    bool dropCandidates() {
+        const std::unordered_set<const AstVar*> loopps = findLoops();
         std::vector<Block*> dropps;
-        for (std::size_t i = 0; i < m_blocks.size(); ++i) {
-            if (m_blocks[i].bodyp && isObservable(i)) dropps.push_back(&m_blocks[i]);
+        for (Block& block : m_blocks) {
+            if (!block.bodyp) continue;
+            const auto& signalps = block.bodyp->signalps();
+            // Without a latch, a loop settles whatever the order is
+            if ((block.bodyp->latchp()
+                 && std::any_of(signalps.begin(), signalps.end(),
+                                [&](const AstVar* varp) { return loopps.count(varp); }))
+                || hasOtherDriver(block)) {
+                dropps.push_back(&block);
+            }
         }
         for (Block* const blockp : dropps) blockp->bodyp.reset();
         return !dropps.empty();
     }
-
-    void convert(const Block& block) {
+    //! Let the process assign a variable instead of a signal that it also reads, maybe through
+    //! other logic, and give that to the signal at the end. No run then reads a value that a
+    //! later assignment replaces, as it could where V3Coalesce makes one variable of a signal and
+    //! its copy.
+    void separateTarget(AstAlways* alwaysp, AstVar* varp, const VIntervalSet<uint64_t>& bits) {
+        FileLine* const flp = alwaysp->fileline();
+        AstVar* const nextp
+            = new AstVar{flp, VVarType::MODULETEMP, "__Vnext" + cvtToStr(m_nexts++), varp};
+        alwaysp->foreach([&](AstVarRef* refp) {
+            if (refp->varp() != varp || !refp->access().isWriteOrRW()) return;
+            refp->replaceWith(new AstVarRef{refp->fileline(), nextp, VAccess::WRITE});
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        });
+        bits.foreach([&](uint64_t lo, uint64_t hi) {
+            const auto select = [&](AstVar* fromp, VAccess access) -> AstNodeExpr* {
+                AstVarRef* const refp = new AstVarRef{flp, fromp, access};
+                const int width = static_cast<int>(hi - lo);
+                if (width == varp->width()) return refp;
+                return new AstSel{flp, refp, new AstConst{flp, static_cast<uint32_t>(lo)}, width};
+            };
+            alwaysp->addStmtsp(
+                new AstAssign{flp, select(varp, VAccess::WRITE), select(nextp, VAccess::READ)});
+        });
+        alwaysp->addHereThisAsNext(nextp);
+    }
+    void convert(const Block& block, const std::unordered_set<const AstVar*>& loopps) {
         ++m_converted;
         AstAlways* const alwaysp = VN_AS(block.nodep, Always);
+        for (AstVar* const varp : block.bodyp->signalps()) {
+            if (!loopps.count(varp)) continue;
+            separateTarget(alwaysp, varp, block.bodyp->written().at(varp));
+        }
         std::vector<AstAssignDly*> assignps;
         alwaysp->foreach([&](AstAssignDly* assignp) { assignps.push_back(assignp); });
         for (AstAssignDly* const assignp : assignps) {
@@ -2504,31 +3131,25 @@ class CombProcesses final {
             assignp->deleteTree();
         }
         alwaysp->keyword(VAlwaysKwd::ALWAYS_STAR);
+        if (block.bodyp->latchp()) {
+            // The source has no word that says whether a latch is meant
+            FileLine* const flp = new FileLine{alwaysp->fileline()};
+            flp->warnOff(V3ErrorCode::NOLATCH, true);
+            alwaysp->fileline(flp);
+            alwaysp->keyword(VAlwaysKwd::ALWAYS_LATCH);
+        }
         alwaysp->sentreep()->unlinkFrBack()->deleteTree();
-        // The block settles at time zero, so its time-zero run goes, with its temporaries
-        std::set<AstVar*> tempps;
-        block.initp->foreach([&](AstVarRef* refp) {
-            if (!m_userBlock.count(refp->varp()) && !m_initializedps.count(refp->varp())) {
-                tempps.insert(refp->varp());
-            }
-        });
-        block.initp->unlinkFrBack()->deleteTree();
-        for (AstVar* const varp : tempps) varp->unlinkFrBack()->deleteTree();
     }
-
 public:
     // CONSTRUCTORS
-    CombProcesses(AstNetlist* rootp, const Design& design)
-        : m_design{design} {
+    CombProcesses(AstNetlist* rootp, Design& design)
+        : m_rootp{rootp}
+        , m_design{design} {
         collect(rootp);
-        for (Block& block : m_blocks) {
-            if (!block.initp) continue;
-            block.bodyp.reset(new CombBodyVisitor{VN_AS(block.nodep, Always)->stmtsp()});
-            if (!isCandidate(block)) block.bodyp.reset();
-        }
-        while (dropObservable()) {}
+        while (dropCandidates()) {}
+        const std::unordered_set<const AstVar*> loopps = findLoops();
         for (const Block& block : m_blocks) {
-            if (block.bodyp) convert(block);
+            if (block.bodyp) convert(block, loopps);
         }
         V3Stats::addStat("VHDL, processes made combinational", m_converted);
     }
@@ -2537,18 +3158,11 @@ public:
 
 }  // namespace
 
-bool isRepeatable(AstNodeStmt* bodyp) {
-    const CombBodyVisitor body{bodyp, true};
-    return body.isPure() && !body.storagep();
-}
-
 void auditTiming(AstNetlist* rootp, const Design& design,
                  const std::vector<AstNodeModule*>& topps) {
     TimingAudit{rootp, design, topps};
 }
 
-void makeCombProcesses(AstNetlist* rootp, const Design& design) {
-    if (!design.levelProcesses.empty()) CombProcesses{rootp, design};
-}
+void makeCombProcesses(AstNetlist* rootp, Design& design) { CombProcesses{rootp, design}; }
 
 }  // namespace vhdlnative

@@ -1278,19 +1278,22 @@ V3Number realBits(FileLine* flp, double value) {
     return num;
 }
 
-//! Set the bits of `num` from `lsb` up to the default value of `type`; they are 0 before
-static void fillDefault(V3Number& num, int lsb, const VType& type) {
-    if (nonzeroDefaults(type) == NonzeroDefaults::NONE) return;
+//! Set the bits of `num` from `lsb` up to the default value of `type`; they are 0 before.
+//! 'U' is 0 in the model, or X if `undefined` asks for it.
+static void fillDefault(V3Number& num, int lsb, const VType& type, bool undefined) {
+    if (!undefined && nonzeroDefaults(type) == NonzeroDefaults::NONE) return;
     if (type.kind == VType::RECORD) {
         for (const VField& field : type.fields.data()) {
-            fillDefault(num, lsb + field.offset, *field.type);
+            fillDefault(num, lsb + field.offset, *field.type, undefined);
         }
     } else if (type.kind == VType::ARRAY) {
         V3Number elem{num.fileline(), type.elemWidth, 0u};
-        fillDefault(elem, 0, *type.elemp);
+        fillDefault(elem, 0, *type.elemp, undefined);
         for (int offset = 0; offset < type.width; offset += type.elemWidth) {
             num.opSelInto(elem, lsb + offset, type.elemWidth);
         }
+    } else if (undefined && hasMetavalues(type)) {
+        for (int bit = lsb; bit < lsb + type.width; ++bit) num.setBit(bit, 'x');
     } else if (type.kind == VType::REAL) {
         num.opSelInto(realBits(num.fileline(), type.leftValue), lsb, type.width);
     } else if (type.isPhysical()) {
@@ -1304,6 +1307,13 @@ static void fillDefault(V3Number& num, int lsb, const VType& type) {
     }
 }
 
+//! The value that an object of the type starts with, where 'U' is X
+AstConst* makeStartValue(FileLine* flp, const VType& type) {
+    V3Number num{flp, type.width, 0u};
+    fillDefault(num, 0, type, true);
+    return new AstConst{flp, num};
+}
+
 AstNodeExpr* Lowering::makeDefaultValue(FileLine* flp, const VType& type) const {
     if (type.kind == VType::REAL) {
         AstConst* const constp = new AstConst{flp, AstConst::RealDouble{}, type.leftValue};
@@ -1311,7 +1321,7 @@ AstNodeExpr* Lowering::makeDefaultValue(FileLine* flp, const VType& type) const 
         return constp;
     }
     V3Number num{flp, type.width, 0u};
-    fillDefault(num, 0, type);
+    fillDefault(num, 0, type, false);
     AstConst* const constp = new AstConst{flp, num};
     constp->dtypep(type.dtp);
     return signedConst(constp);
@@ -1479,16 +1489,14 @@ void Lowering::emitDefaultValues(AstNodeModule* modp) {
             return;
         }
         const AstAlways* const alwaysp = VN_CAST(stmtp, Always);
-        // An assignment under a condition, or one with a delay, leaves the default visible.
-        // Only the case of a selected assignment is known to write in every choice.
-        const bool called = m_concurrentCalls.count(stmtp);
-        const bool continuous = alwaysp && alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN
-                                && !stmtp->exists([called](const AstNode* nodep) {
-                                       const AstNodeAssign* const assignp
-                                           = VN_CAST(nodep, NodeAssign);
-                                       return VN_IS(nodep, If) || (called && VN_IS(nodep, Case))
-                                              || (assignp && assignp->timingControlp());
-                                   });
+        // An assignment under a condition, or one with a delay, leaves the default visible. The
+        // case of a selected assignment writes in every choice.
+        const bool continuous
+            = alwaysp && alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN
+              && !stmtp->exists([](const AstNode* nodep) {
+                     const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign);
+                     return VN_IS(nodep, If) || (assignp && assignp->timingControlp());
+                 });
         stmtp->foreach([&](AstVarRef* refp) {
             if (refp->access() != VAccess::WRITE) return;
             if (continuous) {
@@ -1500,13 +1508,18 @@ void Lowering::emitDefaultValues(AstNodeModule* modp) {
         });
     };
     for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) addWrites(stmtp);
-    for (AstNode* const runp : m_firstRuns) addWrites(runp);
     for (const DefaultObject& object : m_defaultObjects) {
         AstVar* const varp = object.varp;
         const auto it = drivers.find(varp);
         if (it == drivers.end()) continue;
         Drivers& driver = it->second;
         if (object.initp && driver.continuousOnly()) {
+            std::shared_ptr<V3Number>& valuep = m_designp->droppedInitials[varp];
+            AstNodeAssign* const assignp = VN_CAST(object.initp, NodeAssign);
+            if (AstConst* const constp = assignp ? foldStatic(assignp->rhsp()) : nullptr) {
+                valuep = std::make_shared<V3Number>(constp->num());
+                constp->deleteTree();
+            }
             object.initp->deleteTree();
             continue;
         }
@@ -1520,12 +1533,10 @@ void Lowering::emitDefaultValues(AstNodeModule* modp) {
             modp->addStmtsp(
                 new AstAlways{varp->fileline(), VAlwaysKwd::CONT_ASSIGN, nullptr, stmtsp});
         } else {
-            // Ahead of the time-zero run of the processes, which may read it
             varp->addNextHere(new AstInitialStatic{varp->fileline(), stmtsp});
         }
     }
     m_defaultObjects.clear();
-    m_concurrentCalls.clear();
 }
 
 AstNodeDType* Lowering::enumDType(FileLine* flp, const TypeDecl& decl, int width) {

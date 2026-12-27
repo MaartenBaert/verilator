@@ -3603,16 +3603,7 @@ class ConstVisitor final : public VNVisitor {
         iterateChildren(nodep);
         if (!m_doNConst) return;
         if (AstConst* const constp = VN_CAST(nodep->sensp(), Const)) {
-            // posedge/negedge on an expression that folded to constant either
-            // never triggers (posedge 0/negedge 1), or might trigger precisely
-            // once at time 0 (posedge 1/negedge 0), if the static initialization
-            // state of the expression was not that value. We can't check the
-            // latter easily so fire them once regardless by changing them to
-            // a 'change' sensitivity. V3ActiveTop deletes the never cases.
-            if ((nodep->edgeType() == VEdgeType::ET_POSEDGE && constp->num().bitIs1(0))
-                || (nodep->edgeType() == VEdgeType::ET_NEGEDGE && constp->num().bitIs0(0))) {
-                nodep->edgeType(VEdgeType::ET_CHANGED);
-            }
+            // V3ActiveTop deletes the edges of a constant, which never occur.
             if (nodep->edgeType() == VEdgeType::ET_CHANGED
                 && !(constp->dtypep() == constp->findBitDType() && constp->num().isEqOne())) {
                 // A change sensitivity behaves the same on any constant, so use the same constant
