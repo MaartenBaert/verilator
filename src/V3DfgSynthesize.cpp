@@ -1699,11 +1699,21 @@ class AstToDfgSynthesize final {
         m_bbToOSymTab = cfg.makeBlockMap<SymTab>();
         m_bbToCondp = cfg.makeBlockMap<DfgVertexVar*>();
 
+        // Bound quadratic growth: each block has its own tables of all variables assigned so far,
+        // which are many if a long vector was split into its bits
+        static constexpr size_t MAX_SYMBOLS = 2000000;
+        size_t nSymbols = 0;
+
         // Synthesize all blocks
         for (const V3GraphVertex& vtx : cfg.vertices()) {
             const CfgBlock& bb = static_cast<const CfgBlock&>(vtx);
             // Prepare the input symbol table of this block (enter, or join predecessor blocks)
             if (!createInputSymbolTable(bb)) return false;
+            nSymbols += m_bbToISymTab[bb].size();
+            if (nSymbols > MAX_SYMBOLS) {
+                ++m_ctx.m_synt.nonSynSymTab;
+                return false;
+            }
             // Synthesize this block
             DfgVertex* condp = nullptr;
             if (!synthesizeBasicBlock(m_bbToOSymTab[bb], condp, bb.stmtps(), m_bbToISymTab[bb])) {

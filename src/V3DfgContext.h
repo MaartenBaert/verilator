@@ -325,6 +325,7 @@ public:
         VDouble0 nonSynLatch;  // Non-synthesizable: maybe latch
         VDouble0 nonSynJoinInput;  // Non-synthesizable: needing to join input variable
         VDouble0 nonSynFalseWrite;  // Non-synthesizable: does not write output
+        VDouble0 nonSynSymTab;  // Non-synthesizable: symbol tables too large
         // Reverted
         VDouble0 revertNonSyn;  // Reverted due to being driven from non-synthesizable vertex
         VDouble0 revertMultidrive;  // Reverted due to multiple drivers
@@ -381,6 +382,7 @@ private:
         addStat("synt / non-synthesizable (latch)", m_synt.nonSynLatch);
         addStat("synt / non-synthesizable (join input)", m_synt.nonSynJoinInput);
         addStat("synt / non-synthesizable (false write)", m_synt.nonSynFalseWrite);
+        addStat("synt / non-synthesizable (symbol table)", m_synt.nonSynSymTab);
         addStat("synt / reverted (non-synthesizable)", m_synt.revertNonSyn);
         addStat("synt / reverted (multidrive)", m_synt.revertMultidrive);
 
@@ -394,6 +396,7 @@ private:
         nSyntNonSyn += m_synt.nonSynLatch;
         nSyntNonSyn += m_synt.nonSynJoinInput;
         nSyntNonSyn += m_synt.nonSynFalseWrite;
+        nSyntNonSyn += m_synt.nonSynSymTab;
         VDouble0 nSyntExpect;
         nSyntExpect += m_synt.inputAlways;
         nSyntExpect += m_synt.inputAssign;
