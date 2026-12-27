@@ -1647,9 +1647,10 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
         if (source.first && !evalCond(*source.first, branch.taken)) {
             branch.condp = lowerCond(*source.first);
             branch.pendingp = takePendingStmts();
-            const AstConst* const constp = VN_CAST(branch.condp, Const);
+            AstConst* const constp = foldStatic(branch.condp);
             fixed = constp && constp->num().width() == 1 && !constp->num().isFourState();
             branch.taken = fixed && constp->num().toUInt() != 0;
+            if (constp) constp->deleteTree();
             if (fixed) VL_DO_CLEAR(branch.condp->deleteTree(), branch.condp = nullptr);
         }
         // A condition that is fixed decides its branch before it is lowered: a branch that
@@ -1659,6 +1660,8 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
         m_maybeDead += dead[i];
         branch.bodyp = lowerStmtList(source.second);
         m_maybeDead -= dead[i];
+        // What follows never runs. A recursion ends here.
+        if (fixed) break;
     }
     AstNodeStmt* elsesp = nullptr;
     for (std::size_t i = branches.size(); i-- > 0;) {
@@ -2035,7 +2038,6 @@ AstNodeStmt* Lowering::lowerStmtRange(const std::vector<StmtP>& stmts, std::size
         if (alwaysJumps(nodep)) break;
         // A wait suspends the process at once: the rest of this list never runs
         if (stmt.kind == Stmt::WAIT && !m_seqWait) break;
-        if (stmt.kind == Stmt::RETURN) break;
     }
     if (endp) headp = closeBlock(endp, headp);
     m_materializeLocals = savedMaterialize;
@@ -2142,19 +2144,6 @@ AstNodeStmt* Lowering::closeBlock(AstJumpBlock* blockp, AstNodeStmt* stmtsp) {
     if (restp) restp->unlinkFrBackWithNext();
     blockp->deleteTree();
     return restp;
-}
-
-AstVar* Lowering::newLoopFlag(FileLine* flp, const char* what) {
-    const std::string name = std::string{"__Vloop_"} + std::to_string(++m_loopSeq) + "__" + what;
-    AstVar* const varp
-        = new AstVar{flp, VVarType::VAR, name, findBasic(flp, VBasicDTypeKwd::LOGIC)};
-    m_modp->addStmtsp(varp);
-    return varp;
-}
-
-AstNodeStmt* Lowering::setLoopFlag(FileLine* flp, AstVar* flagp, bool value) {
-    return new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE},
-                         bitConst(flp, value ? '1' : '0')};
 }
 
 //! Collect the names an expression mentions

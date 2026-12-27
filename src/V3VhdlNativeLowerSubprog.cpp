@@ -4600,13 +4600,18 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
                                         InlineEnv& env, ScopeSave& base, AstNodeStmt* prologsp,
                                         FnExpansion* fnp) {
     const SubprogramDecl* const subp = &subpRef;
-    // An actual may call this same subprogram again: nesting is not recursion
-    if (!m_inlineBodies.insert(subp).second) {
+    // An actual may call this same subprogram again: nesting is not recursion. The end of a
+    // recursion has to be static, as each call is expanded.
+    if (m_inlineFrames.empty()) m_recursiveCalls = 0;
+    int& depth = m_functionDepth[subp];
+    if (depth >= MAX_RECURSION_DEPTH || (depth > 0 && ++m_recursiveCalls > MAX_FOLD_ITERATIONS)) {
         deleteInlineEnv(env);
         if (prologsp) prologsp->deleteTree();
-        unsupportedError(callExpr.flp, "recursive call of procedure '" + subp->spelling + "'");
+        unsupportedError(callExpr.flp, std::string{"recursive call of "} + (fnp ? "function" : "procedure") + " '" + subp->spelling
+                                           + "' that does not end on a static condition");
         return nullptr;
     }
+    ++depth;
     VL_RESTORER(m_order);
     m_order = Order::UNKNOWN;
     // The statements of the enclosing expression's earlier calls stay out of this body
@@ -4628,7 +4633,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
         m_inlineFrames.pop_back();
         m_inlinep = savedInlinep;
         restoreScope(outer);
-        m_inlineBodies.erase(subp);
+        --m_functionDepth[subp];
         if (prologsp) prologsp->deleteTree();
         return nullp;
     };
@@ -4759,27 +4764,14 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     registerAliasesBefore(INT_MAX);
     frameRef.liveScope = saveScope();  // A nested subprogram sees all of this part
 
-    bool fallsThrough = true;
-    m_retFrames.push_back(
-        ReturnFrame{retVarp, retType, nullptr, m_loops.size(), fnp != nullptr, retSized});
-    AstNodeStmt* bodysp = lowerProcChain(rawPtrs(subp->body), 0, fallsThrough);
+    AstJumpBlock* const endp = new AstJumpBlock{subp->flp, nullptr};
+    m_retFrames.push_back(ReturnFrame{retVarp, retType, endp, fnp != nullptr, retSized});
+    AstNodeStmt* bodysp = lowerStmtList(subp->body);
     if (fnp) {
         retVarp = m_retFrames.back().resultp;
         retType = m_retFrames.back().type;
     }
-    // A return from inside a loop latches a flag the statements after the loop test
-    if (AstVar* const flagp = m_retFrames.back().flagp) {
-        bodysp
-            = AstNode::addNext<AstNodeStmt, AstNodeStmt>(setLoopFlag(subp->flp, flagp, false), bodysp);
-        // The flag guards the writes of the result, which liveness analysis cannot follow, so
-        // it would count the result as read before it is written
-        if (fnp && retVarp) {
-            bodysp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-                new AstAssign{subp->flp, new AstVarRef{subp->flp, retVarp, VAccess::WRITE},
-                              makeVectorConst(subp->flp, retType, 0)},
-                bodysp);
-        }
-    }
+    bodysp = closeBlock(endp, bodysp);
     m_retFrames.pop_back();
     AstNodeStmt* resultp = prologsp;
     prologsp = nullptr;
@@ -4806,247 +4798,6 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     return resultp;
 }
 
-std::vector<const Stmt*> Lowering::rawPtrs(const std::vector<StmtP>& stmts) {
-    std::vector<const Stmt*> out;
-    out.reserve(stmts.size());
-    for (const StmtP& stmtp : stmts) out.push_back(stmtp.get());
-    return out;
-}
-
-//! Lower a procedure statement chain. `fallsThroughp` is false when every path returns
-AstNodeStmt* Lowering::lowerProcChain(const std::vector<const Stmt*>& stmts, std::size_t index,
-                                      bool& fallsThroughp) {
-    const KnownScope scope{*this};
-    AstNodeStmt* headp = nullptr;
-    const auto add = [&headp](AstNodeStmt* nodep) {
-        if (nodep)
-            headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, nodep) : nodep;
-    };
-    for (std::size_t i = index; i < stmts.size(); ++i) {
-        const Stmt& stmt = *stmts[i];
-        if (stmt.kind == Stmt::RETURN) {
-            add(lowerReturn(stmt));
-            fallsThroughp = false;
-            return headp;
-        }
-        if (stmt.kind == Stmt::IF) {
-            AstNodeStmt* const ifp
-                = lowerProcIf(stmt, 0, {stmts.begin() + i + 1, stmts.end()}, fallsThroughp);
-            add(ifp);
-            return headp;
-        }
-        if (stmt.kind == Stmt::CASE) {
-            AstNodeStmt* const casep
-                = lowerProcCase(stmt, {stmts.begin() + i + 1, stmts.end()}, fallsThroughp);
-            add(casep);
-            return headp;
-        }
-        const bool savedMaterialize = m_materializeLocals;
-        m_materializeLocals = true;
-        AstNodeStmt* pendingp = nullptr;
-        AstNodeStmt* const stmtNodep = lowerNoted(stmt, pendingp);
-        m_materializeLocals = savedMaterialize;
-        if (pendingp) {
-            add(stmtNodep ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, stmtNodep)
-                          : pendingp);
-        } else {
-            add(stmtNodep);
-        }
-        if (alwaysJumps(headp)) {  // It ends the run of the process
-            fallsThroughp = false;
-            return headp;
-        }
-        // A return inside the loop latched its flag: the rest of the body runs without it
-        if (containsReturn(stmt) && m_retFrames.back().flagp) {
-            bool restFalls = true;
-            AstNodeStmt* const restp = lowerProcChain(stmts, i + 1, restFalls);
-            if (restp) {
-                AstNodeExpr* const notp = new AstNot{
-                    stmt.flp, new AstVarRef{stmt.flp, m_retFrames.back().flagp, VAccess::READ}};
-                notp->dtypep(findBasic(stmt.flp, VBasicDTypeKwd::LOGIC));
-                add(new AstIf{stmt.flp, notp, restp, nullptr});
-            }
-            fallsThroughp = true;
-            return headp;
-        }
-    }
-    fallsThroughp = true;
-    return headp;
-}
-
-//! Lower the statements and then `tail`, so a return truncates the tail in that path only
-AstNodeStmt* Lowering::lowerProcChainWithTail(const std::vector<StmtP>& stmts,
-                                              const std::vector<const Stmt*>& tail,
-                                              bool& fallsThroughp) {
-    std::vector<const Stmt*> combined = rawPtrs(stmts);
-    combined.insert(combined.end(), tail.begin(), tail.end());
-    return lowerProcChain(combined, 0, fallsThroughp);
-}
-
-//! Lower an if/elsif/else statement, appending the following statements to each branch
-AstNodeStmt* Lowering::lowerProcIf(const Stmt& stmt, std::size_t branchIndex,
-                                   const std::vector<const Stmt*>& tail, bool& fallsThroughp) {
-    FileLine* const flp = stmt.flp;
-    const auto& branch = stmt.branches[branchIndex];
-    VL_RESTORER(m_materializeLocals);
-    m_materializeLocals = true;
-    AstNodeExpr* const condp = branch.first ? lowerCond(*branch.first) : nullptr;
-    if (branch.first && !condp) {
-        fallsThroughp = false;
-        return nullptr;
-    }
-    AstNodeStmt* const condPendingp = takePendingStmts();
-    if (!condp) {
-        // The final else has no condition, so its statements are appended as they are
-        return lowerProcChainWithTail(branch.second, tail, fallsThroughp);
-    }
-    // A static condition picks its branch before it is lowered: a branch that cannot run
-    // may hold an out-of-range slice, a run-time check (IEEE 1076-2008 8.5)
-    if (AstConst* const foldedp = foldStatic(condp)) {
-        const bool decided = foldedp->num().width() == 1 && !foldedp->num().isFourState();
-        const bool taken = decided && foldedp->num().toUInt() != 0;
-        foldedp->deleteTree();
-        if (decided) {
-            condp->deleteTree();
-            if (condPendingp) condPendingp->deleteTree();
-            if (taken) return lowerProcChainWithTail(branch.second, tail, fallsThroughp);
-            return branchIndex + 1 < stmt.branches.size()
-                       ? lowerProcIf(stmt, branchIndex + 1, tail, fallsThroughp)
-                       : lowerProcChain(tail, 0, fallsThroughp);
-        }
-    }
-    VL_RESTORER(m_maybeDead);
-    const int outerDead = m_maybeDead;
-    m_maybeDead = outerDead + maybeFixed(*branch.first, false);
-    bool thenFalls = true;
-    AstNodeStmt* const thensp = lowerProcChainWithTail(branch.second, tail, thenFalls);
-    m_maybeDead = outerDead + maybeFixed(*branch.first, true);
-    bool elseFalls = true;
-    AstNodeStmt* elsesp = nullptr;
-    if (branchIndex + 1 < stmt.branches.size()) {
-        elsesp = lowerProcIf(stmt, branchIndex + 1, tail, elseFalls);
-    } else {
-        // A missing else falls through to the following statements
-        elsesp = lowerProcChain(tail, 0, elseFalls);
-    }
-    fallsThroughp = thenFalls || elseFalls;
-    m_pendingStmtp = condPendingp;
-    return takePendingFor(new AstIf{flp, condp, thensp, elsesp});
-}
-
-//! Lower a case statement, appending the following statements to each alternative
-AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const Stmt*>& tail,
-                                     bool& fallsThroughp) {
-    FileLine* const flp = stmt.flp;
-    VL_RESTORER(m_materializeLocals);
-    m_materializeLocals = true;
-    AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
-    if (!selectorp) {
-        fallsThroughp = false;
-        return nullptr;
-    }
-    AstNodeStmt* const selPendingp = takePendingStmts();
-    const VType selType = selectorType(*stmt.selector, selectorp->dtypep());
-    // The alternatives, as case items, or as a chain of conditions when a choice range is
-    // too wide to expand
-    struct Alternative final {
-        std::vector<AstConst*> cops;
-        WideRanges wide;
-        AstNodeStmt* bodyp = nullptr;
-    };
-    std::vector<Alternative> alternatives;
-    bool anyWide = false;
-    fallsThroughp = false;
-    AstConst* const selConstp = foldStatic(selectorp);
-    bool found = false;
-    ChoiceCover covered;
-    VL_RESTORER(m_maybeDead);
-    m_maybeDead += !selConstp && !namesObject(*stmt.selector);
-    bool failed = !classifyArms(stmt.caseItems, selectorp, selType, covered);
-    for (const auto& item : stmt.caseItems) {
-        if (failed) break;
-        if (deadArm(item.first)) continue;
-        Alternative alt;
-        if (!lowerChoiceConsts(item.first, selectorp, selType, alt.cops, &alt.wide)) {
-            for (AstConst* const cop : alt.cops) cop->deleteTree();
-            failed = true;
-            break;
-        }
-        anyWide = anyWide || !alt.wide.empty();
-        const bool runs
-            = !selConstp || wideContains(alt.wide, selConstp)
-              || std::any_of(alt.cops.begin(), alt.cops.end(), [&](const AstConst* cop) {
-                     return cop->num().isCaseEq(selConstp->num());
-                 });
-        found = found || runs;
-        // As in lowerCase, an alternative that cannot run is not lowered
-        if (runs || (alt.cops.empty() && alt.wide.empty() && !found)) {
-            bool altFalls = true;
-            alt.bodyp = lowerProcChainWithTail(item.second, tail, altFalls);
-            fallsThroughp = fallsThroughp || altFalls;
-        }
-        alternatives.push_back(std::move(alt));
-    }
-    if (selConstp) selConstp->deleteTree();
-    if (!failed && hasMetavalues(selType) && !covered.allSpelled
-        && std::none_of(alternatives.begin(), alternatives.end(),
-                        [](const Alternative& alt) { return alt.cops.empty(); })) {
-        errorCaseCoverage(flp);
-        failed = true;
-    }
-    if (failed) {
-        for (Alternative& alt : alternatives) {
-            for (AstConst* const cop : alt.cops) cop->deleteTree();
-            if (alt.bodyp) alt.bodyp->deleteTree();
-        }
-        selectorp->deleteTree();
-        if (selPendingp) selPendingp->deleteTree();
-        return nullptr;
-    }
-    m_pendingStmtp = selPendingp;
-    if (anyWide) {
-        AstNodeStmt* chainp = nullptr;
-        for (std::size_t i = alternatives.size(); i-- > 0;) {
-            Alternative& alt = alternatives[i];
-            if (alt.cops.empty() && alt.wide.empty()) {  // The others alternative ends the chain
-                if (chainp) chainp->deleteTree();
-                chainp = alt.bodyp;
-                continue;
-            }
-            AstNodeExpr* const condp = choiceCond(flp, selectorp, alt.cops, alt.wide);
-            chainp = new AstIf{flp, condp, alt.bodyp, chainp};
-        }
-        selectorp->deleteTree();
-        return takePendingFor(chainp);
-    }
-    AstCaseItem* itemsp = nullptr;
-    for (Alternative& alt : alternatives) {
-        AstCaseItem* const itemp = alt.cops.empty()
-                                       ? new AstCaseItem{flp, nullptr, alt.bodyp}
-                                       : new AstCaseItem{flp, alt.cops.front(), alt.bodyp};
-        for (std::size_t i = 1; i < alt.cops.size(); ++i) itemp->addCondsp(alt.cops[i]);
-        itemsp = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, itemp) : itemp;
-    }
-    return takePendingFor(makeCase(flp, selectorp, itemsp));
-}
-
-//! Whether a statement list (recursively) contains a return
-bool Lowering::containsReturn(const Stmt& stmt) {
-    if (stmt.kind == Stmt::RETURN) return true;
-    const auto inList = [](const std::vector<StmtP>& list) {
-        return std::any_of(list.begin(), list.end(),
-                           [](const StmtP& stmtp) { return stmtp && containsReturn(*stmtp); });
-    };
-    if (inList(stmt.body)) return true;
-    for (const auto& branch : stmt.branches) {
-        if (inList(branch.second)) return true;
-    }
-    for (const auto& item : stmt.caseItems) {
-        if (inList(item.second)) return true;
-    }
-    return false;
-}
-
 AstVar* Lowering::newResultVar(FileLine* flp, const std::string& name, const VType& type) {
     // The function may be an operator, `"="`
     AstVar* const varp = new AstVar{
@@ -5056,8 +4807,7 @@ AstVar* Lowering::newResultVar(FileLine* flp, const std::string& name, const VTy
     return varp;
 }
 
-//! A return: the value goes to the result variable, and a return inside loops of this
-//! body also latches the flag and ends the outermost of those loops
+//! A return: the value goes to the result variable, and the rest of the body does not run
 AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     UASSERT(!m_retFrames.empty(), "Return outside a subprogram passed the rule checks");
@@ -5095,12 +4845,8 @@ AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
     } else {
         UASSERT(!stmt.value, "Procedure return with a value passed the rule checks");
     }
-    const std::size_t loopBase = m_retFrames[frameIndex].loopBase;
-    if (m_loops.size() <= loopBase) return headp;
-    if (!m_retFrames[frameIndex].flagp) m_retFrames[frameIndex].flagp = newLoopFlag(flp, "return");
-    headp = AstNode::addNextNull(headp, setLoopFlag(flp, m_retFrames[frameIndex].flagp, true));
-    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-        headp, new AstJumpGo{flp, m_loops[loopBase].exitp});
+    return AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
+        headp, new AstJumpGo{flp, m_retFrames[frameIndex].endp});
 }
 
 }  // namespace vhdlnative

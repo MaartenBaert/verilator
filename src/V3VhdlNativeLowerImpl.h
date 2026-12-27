@@ -520,8 +520,8 @@ class Lowering final {
     }
     // Loops of the active static function inlinings, innermost last
     std::vector<FuncLoopTarget> m_funcLoopTargets;
-    std::set<const SubprogramDecl*> m_inlineBodies;  // Recursion guard of procedures
-    std::map<const SubprogramDecl*, int> m_functionDepth;  // Active inlinings of a function
+    std::set<const SubprogramDecl*> m_inlineBodies;  // Recursion guard of procedures in a fold
+    std::map<const SubprogramDecl*, int> m_functionDepth;  // Active inlinings of a subprogram
     std::set<std::string> m_foldedLines;  // Names of the line locals of folded functions
     int m_recursiveCalls = 0;  // Recursive inlinings under the outermost call
     //! Cost of the element writes folded into one inlined body; each rebuilds the local value
@@ -773,14 +773,13 @@ class Lowering final {
     struct ReturnFrame final {
         AstVar* resultp;  // Result variable of a function, null for a procedure
         VType type;  // Type of the result
-        AstVar* flagp;  // Set by a return inside a loop of this body, once one is lowered
-        std::size_t loopBase;  // Loops of this body start at this depth of m_loops
+        AstJumpBlock* endp;  // Holds the statements of the body, a return arrives at its end
         bool function;  // The body returns a value
         bool sized;  // The result type is the declared one
     };
     AstVar* newResultVar(FileLine* flp, const std::string& name, const VType& type);
     std::vector<ReturnFrame> m_retFrames;
-    int m_loopSeq = 0;  // Disambiguates the loop flag variables
+    int m_loopSeq = 0;  // Disambiguates internal variables
     int m_genSeq = 0;  // Disambiguates sibling generate bodies
     std::string m_genSuffix;  // Suffix for names created inside a generate
     std::set<std::string> m_cellNames;  // Names of the instances of the module
@@ -1985,9 +1984,7 @@ class Lowering final {
     static bool usesBareWait(const std::vector<StmtP>& stmts);
     static bool usesSeverityFailure(const std::vector<StmtP>& stmts);
     AstNodeStmt* lowerWhile(const Stmt& stmt);
-    AstVar* newLoopFlag(FileLine* flp, const char* what);
     LoopFrame* findLoop(const std::string& label);
-    AstNodeStmt* setLoopFlag(FileLine* flp, AstVar* flagp, bool value);
     AstNodeStmt* lowerExit(const Stmt& stmt);
     AstNodeStmt* endRun(FileLine* flp) const;
     static bool alwaysJumps(const AstNode* stmtsp);
@@ -2432,7 +2429,6 @@ class Lowering final {
     AstNodeStmt* expandSubprogram(const Expr& callExpr, const SubprogramDecl& subp, InlineEnv& env,
                                   ScopeSave& base, AstNodeStmt* prologsp, FnExpansion* fnp);
     AstNodeStmt* lowerReturn(const Stmt& stmt);
-    static bool containsReturn(const Stmt& stmt);
     //! What a function body needs the statement form for: a report, an assert or what an impure
     //! function changes only happens when the call does, and a loop or conditional element write
     //! only stays small that way
@@ -2446,17 +2442,8 @@ class Lowering final {
     bool materializeActuals(const SubprogramDecl& subp, InlineEnv& env, AstNodeStmt*& prologsp);
     //! `uniform` of ieee.math_real: its seed steps and the real result
     AstNodeStmt* lowerUniform(const Expr& callExpr);
-    AstNodeStmt* lowerProcChain(const std::vector<const Stmt*>& stmts, std::size_t index,
-                                bool& fallsThroughp);
-    AstNodeStmt* lowerProcChainWithTail(const std::vector<StmtP>& stmts,
-                                        const std::vector<const Stmt*>& tail, bool& fallsThroughp);
-    AstNodeStmt* lowerProcIf(const Stmt& stmt, std::size_t branchIndex,
-                             const std::vector<const Stmt*>& tail, bool& fallsThroughp);
-    AstNodeStmt* lowerProcCase(const Stmt& stmt, const std::vector<const Stmt*>& tail,
-                               bool& fallsThroughp);
     static void deleteInlineEnv(InlineEnv& env);
     static InlineEnv cloneInlineEnv(const InlineEnv& env);
-    static std::vector<const Stmt*> rawPtrs(const std::vector<StmtP>& stmts);
 
 public:
     //! Whether an index range of a port comes from the instance rather than the entity
