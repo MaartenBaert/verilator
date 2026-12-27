@@ -163,7 +163,7 @@ std::vector<const Lowering::SubprogramRef*> Lowering::namedSubprograms(const Exp
 
 //! Whether an expression may call an impure function, by its name or as an operator
 bool Lowering::callsImpure(const Expr& expr) const {
-    if (expr.shared && m_shared.count(expr.shared)) return false;  // They have run
+    if (expr.shared && m_shared.count(expr.source)) return false;  // They have run
     const TypeMemo memo{*this, expr};
     if (expr.kind == Expr::NAME || expr.kind == Expr::CALL || expr.kind == Expr::SELECTED
         || expr.kind == Expr::UNARY || expr.kind == Expr::BINARY) {
@@ -2046,6 +2046,7 @@ AstNodeExpr* Lowering::lowerUserOperator(const Expr& expr, const VType* contextp
     call.flp = expr.flp;
     call.text = expr.text;
     call.spelling = expr.spelling;
+    call.source = expr.source;
     call.args.push_back(cloneExpr(*expr.a));
     if (expr.b) call.args.push_back(cloneExpr(*expr.b));
     return lowerFunctionCall(call, contextp, matches.front());
@@ -2817,7 +2818,11 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
         if (prologsp) prologsp->deleteTree();
         return nullptr;
     }
-    if (!canRun) return evaluate(call, *refp, env, base);
+    if (!canRun) {
+        AstNodeExpr* const valuep = evaluate(call, *refp, env, base);
+        if (valuep) noteCall(call, *refp);
+        return valuep;
+    }
     const auto isKnown = [&](const FormalDecl& formal) {
         return std::all_of(formal.names.begin(), formal.names.end(),
                            [&](const auto& name) { return knowsValue(env.at(name.first).exprp); });
@@ -2848,6 +2853,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     FnExpansion fn;
     AstNodeStmt* const stmtsp = runBody(call, subp, env, base, prologsp, copies, &fn);
     if (stmtsp) addPendingStmt(stmtsp);
+    noteCall(call, *refp);
     return fn.valuep;
 }
 
@@ -2905,6 +2911,8 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
     const std::size_t lengthErrors = m_designp->lengthErrors.size();
     VL_RESTORER(m_order);
     m_order = Order::UNKNOWN;
+    VL_RESTORER(m_callCheckp);
+    m_callCheckp = nullptr;
     VL_RESTORER(m_materializeLocals);
     m_materializeLocals = false;
     // Those of the expression around the call stay
@@ -2951,8 +2959,10 @@ AstConst* Lowering::evalConst(FileLine* flp, AstNodeExpr* valuep) {
 
 //! Value of a condition
 bool Lowering::evalTest(const Expr& cond, bool& value) {
+    const CallCheck check{*this, {&cond}};
     AstConst* const constp = evalConst(cond.flp, lowerCond(cond));
     if (!constp) return false;
+    check.finish();
     value = constp->num().isTrue();
     constp->deleteTree();
     return true;
@@ -3084,6 +3094,7 @@ void Lowering::evalStore(const EvalPlace& place, AstConst* valuep) {
 }
 
 bool Lowering::evalAssign(const Stmt& stmt) {
+    const CallCheck check{*this, expressionsOf(stmt)};
     FileLine* const flp = stmt.flp;
     EvalPlace place;
     AstNodeExpr* const readp = evalPlace(*stmt.target, place);
@@ -3103,11 +3114,13 @@ bool Lowering::evalAssign(const Stmt& stmt) {
         return false;
     }
     evalStore(place, constp);
+    check.finish();
     return true;
 }
 
 bool Lowering::evalProcedure(const Stmt& stmt, int depth) {
     if (isLineOutput(stmt)) return evalReport(stmt);
+    const CallCheck check{*this, expressionsOf(stmt)};
     const Expr& call = *stmt.value;
     const SubprogramRef* refp = nullptr;
     const SubprogramDecl* const subp = resolveCall(call, false, &refp);
@@ -3125,6 +3138,8 @@ bool Lowering::evalProcedure(const Stmt& stmt, int depth) {
     }
     EvalEnd end = EvalEnd::ERROR;
     {
+        VL_RESTORER(m_callCheckp);
+        m_callCheckp = nullptr;
         const BodyScope body{*this, call.flp, *subp, env, base};
         m_retFrames.emplace_back();
         AstNodeStmt* initsp = nullptr;
@@ -3135,6 +3150,7 @@ bool Lowering::evalProcedure(const Stmt& stmt, int depth) {
     }
     if (end == EvalEnd::ERROR) return false;
     for (const auto& back : backs) evalStore(back.second, back.first->valuep->cloneTree(false));
+    check.finish();
     return true;
 }
 
@@ -3161,8 +3177,13 @@ bool Lowering::evalReport(const Stmt& stmt) {
         unsupportedError(stmt.flp, "report, where elaboration needs the value");
         return false;
     }
-    return std::all_of(parts.begin(), parts.end(),
-                       [&](const Expr* partp) { return lowerUnseen(*partp, nullptr); });
+    const CallCheck check{*this, parts};
+    if (!std::all_of(parts.begin(), parts.end(),
+                     [&](const Expr* partp) { return lowerUnseen(*partp, nullptr); })) {
+        return false;
+    }
+    check.finish();
+    return true;
 }
 
 //! Run the calls in an expression whose value nobody uses. False after an error.
@@ -3176,19 +3197,26 @@ bool Lowering::lowerUnseen(const Expr& expr, const VType* contextp) {
 
 Lowering::EvalEnd Lowering::evalReturn(const Stmt& stmt) {
     if (!m_retFrames.back().function) return EvalEnd::RETURN;
+    const CallCheck check{*this, expressionsOf(stmt)};
     VType type;
     AstNodeExpr* const valuep = returnValue(stmt, type);
     AstConst* const constp
         = evalConst(stmt.flp, valuep ? resizeExpr(valuep, type, stmt.flp) : nullptr);
     if (!constp) return EvalEnd::ERROR;
+    check.finish();
     m_evalResultp = constp;
     m_evalResultType = type;
     return EvalEnd::RETURN;
 }
 
 Lowering::EvalEnd Lowering::evalCase(const Stmt& stmt, int depth) {
-    AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
-    if (!selectorp) return EvalEnd::ERROR;
+    AstNodeExpr* selectorp = nullptr;
+    {
+        const CallCheck check{*this, {stmt.selector.get()}};
+        selectorp = lowerExpr(*stmt.selector, nullptr);
+        if (!selectorp) return EvalEnd::ERROR;
+        check.finish();
+    }
     const VType selType = selectorType(*stmt.selector, selectorp->dtypep());
     AstConst* const constp = evalConst(stmt.flp, selectorp->cloneTree(false));
     bool ok = constp && !constp->num().isFourState();
@@ -3870,10 +3898,13 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
             if (decl.kind == Decl::FILE && !decl.init) continue;  // Not open
             AstNodeExpr* valuep = nullptr;
             if (decl.init) {
+                CallCheck check{*this, {decl.init.get()}};
                 // What a file declaration has is the name of the file, not a value
                 valuep = decl.kind == Decl::FILE ? lowerExpr(*decl.init, &type)
                                                  : lowerValue(*decl.init, type, "initial value");
                 if (!valuep && evaluated) return false;
+                check.add(m_pendingStmtp);
+                check.finish();
             }
             if (!valuep) valuep = makeDefaultValue(decl.flp, type);
             if (!evaluated) {
@@ -3898,6 +3929,8 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
                                         InlineEnv& env, ScopeSave& base, FnExpansion* fnp) {
     VL_RESTORER(m_order);
     m_order = Order::UNKNOWN;
+    VL_RESTORER(m_callCheckp);
+    m_callCheckp = nullptr;
     const StatementSink sink{*this};
     // The statements of the enclosing expression's earlier calls stay out of this body
     AstNodeStmt* const outerPendingp = takePendingStmts();

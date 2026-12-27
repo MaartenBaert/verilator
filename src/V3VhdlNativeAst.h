@@ -249,9 +249,8 @@ struct Expr final {
     //! Names this expression in tables. Its address does not, as an expression that is made
     //! later can have the same one.
     uint64_t serial = nextSerial();
-    //! Not zero: copies of one expression of the source, which its statement evaluates once. Each
-    //! has the same number.
-    uint64_t shared = 0;
+    uint64_t source = serial;  // Of the expression that this is a copy of, or its own
+    bool shared = false;  // The statement evaluates the source once, for all copies
 
     static uint64_t nextSerial() {
         static uint64_t s_serial = 0;
@@ -288,6 +287,7 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->formalNames = expr.formalNames;
     out->typeSpec = expr.typeSpec;
     out->predefined = expr.predefined;
+    out->source = expr.source;
     out->shared = expr.shared;
     out->a = expr.a ? cloneExpr(*expr.a) : ExprP{};
     out->b = expr.b ? cloneExpr(*expr.b) : ExprP{};

@@ -220,6 +220,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
             call.text = expr.text;
             call.spelling = expr.spelling;
             call.serial = expr.serial;  // Under which the type of the result is noted
+            call.source = expr.source;
             return lowerFunctionCall(call, contextp);
         }
         // A control character such as NUL is a literal of the character type, which a
@@ -523,6 +524,7 @@ ExprP Lowering::indexOfNoFormalCall(const Expr& expr) const {
     indexed->a->flp = expr.a->flp;
     indexed->a->text = expr.a->text;
     indexed->a->spelling = expr.a->spelling;
+    indexed->a->source = expr.a->source;
     for (const ExprP& argp : expr.args) indexed->args.push_back(argp ? cloneExpr(*argp) : ExprP{});
     return indexed;
 }
@@ -887,7 +889,7 @@ AstNodeExpr* Lowering::lowerExternalName(const Expr& expr) {
 
 //! The value that a copy of `expr` had in the same statement, null if none is lowered yet
 AstNodeExpr* Lowering::sharedValue(const Expr& expr) {
-    const auto it = m_shared.find(expr.shared);
+    const auto it = expr.shared ? m_shared.find(expr.source) : m_shared.end();
     if (it == m_shared.end()) return nullptr;
     AstNodeExpr* const valuep = it->second.valuep->cloneTree(false);
     m_exprTypes[expr.serial] = LoweredType{valuep, it->second.type};
@@ -898,7 +900,7 @@ AstNodeExpr* Lowering::sharedValue(const Expr& expr) {
 AstNodeExpr* Lowering::shareValue(const Expr& expr, AstNodeExpr* valuep) {
     const VType type = typeOfLowered(expr, valuep);
     if (!VN_IS(valuep, Const)) valuep = holdInTemp(expr.flp, "shared", valuep);
-    m_shared[expr.shared] = SharedValue{
+    m_shared[expr.source] = SharedValue{
         {valuep->cloneTree(false), [](AstNodeExpr* nodep) { nodep->deleteTree(); }}, type};
     m_exprTypes[expr.serial] = LoweredType{valuep, type};
     return valuep;
@@ -2568,6 +2570,8 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr, const VType& type) {
         if (valuep && valuep->num().isTrue() == conjunction) {
             valuep->deleteTree();
             valuep = evalConst(flp, lowerTypedOperand(*expr.b, &type));
+        } else {
+            noteSkipped(*expr.b);
         }
         if (!valuep) return nullptr;
         const bool value = valuep->num().isTrue() != (expr.text[0] == 'n');
@@ -2612,7 +2616,7 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     // the built-in operator of the same symbol
     if (expr.a && expr.b) {
         bool relation = false;
-        if (isUniversalRelation(expr) && evalCond(expr, relation)) {
+        if (isUniversalRelation(expr) && foldCond(expr, relation)) {
             return bitConst(flp, relation ? '1' : '0');
         }
         bool userFound = false;
@@ -2631,7 +2635,7 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
         VType type;
         const Skips skips = skipsOperand(expr, contextp, type);
         bool value = false;
-        if (skips == Skips::DECIDED && evalCond(expr, value)) {
+        if (skips == Skips::DECIDED && foldCond(expr, value)) {
             return bitConst(flp, value ? '1' : '0');
         }
         if (skips == Skips::DECIDED && (m_evaluating || hasEffects(*expr.b))) {
@@ -4256,7 +4260,7 @@ AstNodeExpr* Lowering::lowerCond(const Expr& expr) {
     // A condition that is static folds to a constant, so the body of a pure function
     // used as an elaboration-time check is never lowered
     bool condValue = false;
-    if (evalCond(expr, condValue)) {
+    if (foldCond(expr, condValue)) {
         return makeVectorConst(flp, logicType(flp), condValue ? 1 : 0);
     }
     VType boolT = logicType(flp);

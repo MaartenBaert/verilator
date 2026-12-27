@@ -1473,6 +1473,19 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
     return headp;
 }
 
+//! An assignment to a null array changes nothing, but its expressions are evaluated
+AstNodeStmt* Lowering::lowerNullAssign(const Stmt& stmt) {
+    const Expr& value = *stmt.value;
+    if (!lowerUnseen(*stmt.target, nullptr)) return nullptr;
+    if (value.kind == Expr::AGG_POSITIONAL || value.kind == Expr::AGG_NAMED
+        || value.kind == Expr::AGG_OTHERS) {
+        noteSkipped(value);  // It has no elements
+    } else {
+        lowerUnseen(value, nullptr);
+    }
+    return nullptr;
+}
+
 AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     // The indexes of the target are read before the value's calls change them
     VL_RESTORER(m_order);
@@ -1500,7 +1513,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
             sized = sliceWidth(*stmt.target->b, *stmt.target->c, stmt.target->text != "downto",
                                count);
         }
-        if (sized && count <= 0) return nullptr;
+        if (sized && count <= 0) return lowerNullAssign(stmt);
     }
     // A whole null array is likewise a no-op; skip it before its aggregate value is
     // lowered into a zero-width expression
@@ -1508,7 +1521,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
         VType targetType;
         if (actualType(*stmt.target, targetType) && targetType.isVector()
             && targetType.width == 0) {
-            return nullptr;
+            return lowerNullAssign(stmt);
         }
     }
     VL_RESTORER(m_forcing);
@@ -1655,7 +1668,7 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
         Branch& branch = branches[i];
         bool fixed = true;
         branch.taken = true;
-        if (source.first && !evalCond(*source.first, branch.taken)) {
+        if (source.first && !foldCond(*source.first, branch.taken)) {
             branch.condp = lowerCond(*source.first);
             branch.pendingp = takePendingStmts();
             AstConst* const constp = foldStatic(branch.condp);
@@ -1672,7 +1685,11 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
         branch.bodyp = lowerStmtList(source.second);
         m_maybeDead -= dead[i];
         // What follows never runs. A recursion ends here.
-        if (fixed) break;
+        if (fixed) {
+            while (++i < branches.size()) {
+                if (stmt.branches[i].first) noteSkipped(*stmt.branches[i].first);
+            }
+        }
     }
     AstNodeStmt* elsesp = nullptr;
     for (std::size_t i = branches.size(); i-- > 0;) {
@@ -2009,13 +2026,172 @@ AstNodeStmt* Lowering::lowerStmtList(const std::vector<StmtP>& stmts) {
     return lowerStmtRange(stmts, 0, stmts.size());
 }
 
+//######################################################################
+// Check with --debug-check that each expression is lowered as often as it is evaluated
+
+//! The expressions that a statement evaluates itself
+std::vector<const Expr*> Lowering::expressionsOf(const Stmt& stmt) {
+    std::vector<const Expr*> out{
+        stmt.target.get(), stmt.value.get(),   stmt.selector.get(),     stmt.delay.get(),
+        stmt.b.get(),      stmt.c.get(),       stmt.severityExpr.get(), stmt.message.get(),
+        stmt.delays.reject.get()};
+    for (const Waveform& waveform : stmt.delays.waveforms) {
+        out.push_back(waveform.after.get());
+        for (const auto& element : waveform.more) {
+            out.push_back(element.first.get());
+            out.push_back(element.second.get());
+        }
+    }
+    for (const auto& branch : stmt.branches) out.push_back(branch.first.get());
+    out.erase(std::remove(out.begin(), out.end(), nullptr), out.end());
+    return out;
+}
+
+static const char* const CALL_MARK = "VHDL call ";
+
+//! How often each marked call runs in the path through these statements that has the most
+Lowering::CallCheck::Counts Lowering::CallCheck::countCalls(const AstNode* nodesp) {
+    Counts sum;
+    const auto add = [&](const Counts& counts) {
+        for (const auto& entry : counts) sum[entry.first] += entry.second;
+    };
+    const auto addMost = [&](const std::vector<const AstNode*>& paths) {
+        Counts most;
+        for (const AstNode* const pathp : paths) {
+            for (const auto& entry : countCalls(pathp)) {
+                most[entry.first] = std::max(most[entry.first], entry.second);
+            }
+        }
+        add(most);
+    };
+    for (const AstNode* nodep = nodesp; nodep; nodep = nodep->nextp()) {
+        if (const AstComment* const markp = VN_CAST(nodep, Comment)) {
+            if (VString::startsWith(markp->name(), CALL_MARK)) {
+                ++sum[std::stoull(markp->name().substr(std::strlen(CALL_MARK)))];
+            }
+        } else if (const AstIf* const ifp = VN_CAST(nodep, If)) {
+            add(countCalls(ifp->condp()));
+            addMost({ifp->thensp(), ifp->elsesp()});
+        } else if (const AstCase* const casep = VN_CAST(nodep, Case)) {
+            add(countCalls(casep->exprp()));
+            std::vector<const AstNode*> paths;
+            for (const AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                paths.push_back(itemp->stmtsp());
+            }
+            addMost(paths);
+        } else {
+            for (const AstNode* const childp :
+                 {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+                if (childp) add(countCalls(childp));
+            }
+        }
+    }
+    return sum;
+}
+
+//! Add the calls in `expr` that a run evaluates exactly once, unless an operator skips them
+void Lowering::CallCheck::expect(const Expr& expr) {
+    if (expr.shared && m_lowering.m_shared.count(expr.source)) return;
+    if (expr.kind != Expr::INDEX) {
+        const std::vector<const SubprogramRef*> refs = m_lowering.namedSubprograms(expr);
+        const bool certain
+            = !refs.empty() && std::all_of(refs.begin(), refs.end(), [&](const auto* refp) {
+                  return refp->declp->kind == SubprogramDecl::FUNCTION && m_lowering.varies(*refp);
+              });
+        if (certain) m_calls.emplace(expr.source, &expr);
+    }
+    if (expr.kind == Expr::AGG_OTHERS) return;  // Once for each element
+    if (expr.a && expr.kind != Expr::ATTR) expect(*expr.a);  // It may only need the type
+    if (expr.b) expect(*expr.b);
+    if (expr.c) expect(*expr.c);
+    for (std::size_t i = 0; i < expr.args.size(); ++i) {
+        if (!expr.args[i]) continue;
+        if (i < expr.choices.size() && !expr.choices[i].empty()) {
+            const Expr* const choicep = expr.choices[i][0].get();
+            if (expr.choices[i].size() > 1 || !choicep || choicep->kind == Expr::SLICE
+                || choicep->kind == Expr::ATTR || choicep->text == "others") {
+                continue;
+            }
+        }
+        expect(*expr.args[i]);
+    }
+}
+
+Lowering::CallCheck::CallCheck(Lowering& lowering, const std::vector<const Expr*>& exprps)
+    : m_lowering{lowering}
+    , m_outerp{lowering.m_callCheckp} {
+    lowering.m_callCheckp = nullptr;
+    if (!v3Global.opt.debugCheck()) return;
+    for (const Expr* const exprp : exprps) {
+        if (lowering.callsImpure(*exprp)) expect(*exprp);
+    }
+    if (!m_calls.empty()) lowering.m_callCheckp = this;
+}
+
+//! Count the calls among these statements, and drop the marks
+void Lowering::CallCheck::add(AstNodeStmt*& stmtsp) {
+    if (m_calls.empty()) return;
+    for (const auto& entry : countCalls(stmtsp)) m_counts[entry.first] += entry.second;
+    std::vector<AstNode*> marks;
+    for (AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
+        nodep->foreach([&](AstComment* markp) {
+            if (VString::startsWith(markp->name(), CALL_MARK)) marks.push_back(markp);
+        });
+    }
+    for (AstNode* const markp : marks) {
+        if (markp == stmtsp) stmtsp = VN_AS(markp->nextp(), NodeStmt);
+        markp->unlinkFrBack()->deleteTree();
+    }
+}
+
+void Lowering::CallCheck::finish() const {
+    if (Speculation::errorCount()) return;
+    for (const auto& entry : m_calls) {
+        const auto it = m_counts.find(entry.first);
+        const int count = it == m_counts.end() ? 0 : it->second;
+        if (count == 1 || (!count && m_skipped.count(entry.first))) continue;
+        entry.second->flp->v3fatalSrc("A call of '" << entry.second->text << "' is lowered "
+                                                    << count << " times");
+    }
+}
+
+//! Add a call that may have an effect, once its statements are pending or it is evaluated
+void Lowering::noteCall(const Expr& call, const SubprogramRef& ref) {
+    if (!m_callCheckp || !varies(ref)) return;
+    const bool prefixed
+        = call.a && (call.kind == Expr::INDEX || call.a->kind == Expr::SELECTED);
+    const uint64_t source = prefixed ? call.a->source : call.source;
+    if (m_evaluating) {
+        ++m_callCheckp->m_counts[source];
+    } else {
+        addPendingStmt(new AstComment{call.flp, CALL_MARK + std::to_string(source)});
+    }
+}
+
+//! Elaboration decides that the calls in `expr` do not run
+void Lowering::noteSkipped(const Expr& expr) {
+    if (!m_callCheckp) return;
+    m_callCheckp->m_skipped.insert(expr.source);
+    for (const Expr* const partp : {expr.a.get(), expr.b.get(), expr.c.get()}) {
+        if (partp) noteSkipped(*partp);
+    }
+    for (const ExprP& argp : expr.args) {
+        if (argp) noteSkipped(*argp);
+    }
+}
+
 //! Lower a statement of a list, and note what it writes for the ones after it
 AstNodeStmt* Lowering::lowerNoted(const Stmt& stmt, AstNodeStmt*& pendingp) {
     AstNodeStmt* stmtp = nullptr;
     {
         const KnownScope scope{*this};
+        CallCheck check{*this, expressionsOf(stmt)};
         stmtp = lowerStmt(stmt);
         pendingp = takePendingStmts();
+        check.add(pendingp);
+        check.add(stmtp);
+        check.finish();
     }
     noteWrites(pendingp);
     noteWrites(stmtp, stmt.kind == Stmt::VAR_ASSIGN ? stmt.value.get() : nullptr);

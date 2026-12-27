@@ -517,6 +517,27 @@ class Lowering final {
     //! and the values of its formals. A null value is a failure.
     std::map<std::string, std::pair<std::shared_ptr<EvalVar>, VType>> m_evalResults;
     bool m_evaluating = false;  // Within `evaluate`
+    //! With --debug-check: each call that may have an effect, in the expressions of one statement,
+    //! has to be lowered once in the longest path
+    class CallCheck final {
+        friend class Lowering;
+        using Counts = std::map<uint64_t, int>;  // By Expr::source
+        Lowering& m_lowering;
+        CallCheck* const m_outerp;
+        std::map<uint64_t, const Expr*> m_calls;
+        Counts m_counts;  // Of those that were evaluated
+        std::set<uint64_t> m_skipped;
+        static Counts countCalls(const AstNode* nodesp);
+        void expect(const Expr& expr);
+
+    public:
+        CallCheck(Lowering& lowering, const std::vector<const Expr*>& exprps);
+        ~CallCheck() { m_lowering.m_callCheckp = m_outerp; }
+        void add(AstNodeStmt*& stmtsp);
+        void finish() const;
+        VL_UNCOPYABLE(CallCheck);
+    };
+    CallCheck* m_callCheckp = nullptr;  // Of the statement being lowered, if it has such calls
     //! The value of an expression that has copies (Expr::shared) and calls that may have an effect
     struct SharedValue final {
         std::shared_ptr<AstNodeExpr> valuep;  // A constant, or a read of a temporary
@@ -529,6 +550,7 @@ class Lowering final {
     class TypeProbe final {
         Lowering& m_lowering;
         TypeProbe* const m_outerp;
+        CallCheck* const m_callCheckp;
         AstNodeStmt* const m_outerPendingp;
         std::vector<std::pair<std::shared_ptr<EvalVar>, AstConst*>> m_values;  // Before a change
         const std::map<uint64_t, SharedValue> m_shared;  // Those before
@@ -537,12 +559,15 @@ class Lowering final {
         explicit TypeProbe(Lowering& lowering)
             : m_lowering{lowering}
             , m_outerp{lowering.m_typeProbep}
+            , m_callCheckp{lowering.m_callCheckp}
             , m_outerPendingp{lowering.takePendingStmts()}
             , m_shared{lowering.m_shared} {
             m_lowering.m_typeProbep = this;
+            m_lowering.m_callCheckp = nullptr;
         }
         ~TypeProbe() {
             m_lowering.m_typeProbep = m_outerp;
+            m_lowering.m_callCheckp = m_callCheckp;
             m_lowering.m_shared = m_shared;
             m_lowering.discardPendingStmts();
             m_lowering.m_pendingStmtp = m_outerPendingp;
@@ -1826,6 +1851,15 @@ class Lowering final {
                                        BinaryOperands& ops);
     AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);
     bool callsImpure(const Expr& expr) const;
+    static std::vector<const Expr*> expressionsOf(const Stmt& stmt);
+    void noteSkipped(const Expr& expr);
+    void noteCall(const Expr& call, const SubprogramRef& ref);
+    //! Value of a condition that is static, whose calls are then not lowered
+    bool foldCond(const Expr& expr, bool& value) {
+        if (!evalCond(expr, value)) return false;
+        noteSkipped(expr);
+        return true;
+    }
     AstNodeExpr* sharedValue(const Expr& expr);
     AstNodeExpr* shareValue(const Expr& expr, AstNodeExpr* valuep);
     bool shareSelector(const Stmt& stmt);
@@ -1927,6 +1961,7 @@ class Lowering final {
     };
     void findTimedStmts(const std::vector<StmtP>& stmts, TimedStmts& found) const;
     bool isDelayed(const DelayClause& delays, const TimedStmts* foundp = nullptr) const;
+    AstNodeStmt* lowerNullAssign(const Stmt& stmt);
     AstNodeStmt* lowerDelayedAssign(const Stmt& stmt);
     AstNodeStmt* lowerDrivers(AstNode* processp);
     struct DelayedDriver;

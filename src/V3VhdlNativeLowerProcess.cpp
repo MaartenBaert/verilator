@@ -1592,7 +1592,7 @@ void Lowering::shareIndexes(Expr& target) const {
         if (!indexp || !callsImpure(*indexp)) return;
         Expr* exprp = indexp.get();
         while (exprp->kind == Expr::PAREN) exprp = exprp->a.get();
-        exprp->shared = Expr::nextSerial();
+        exprp->shared = true;
     };
     const bool aggregate = target.kind == Expr::AGG_POSITIONAL || target.kind == Expr::AGG_NAMED;
     for (const ExprP& argp : target.args) {
