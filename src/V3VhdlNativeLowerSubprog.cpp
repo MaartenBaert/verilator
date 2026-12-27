@@ -2013,7 +2013,20 @@ Lowering::userOperators(const Expr& expr, const VType* contextp, bool withoutBod
     const std::size_t count = expr.b ? 2 : 1;
     std::array<VType, 2> actuals;
     std::array<bool, 2> known{};
-    for (std::size_t i = 0; i < count; ++i) known[i] = actualType(*operands[i], actuals[i]);
+    // A literal that only one enumeration declares has that type
+    const auto literalType = [&](const Expr& operand, VType& out) {
+        const Expr* exprp = &operand;
+        while (exprp->kind == Expr::PAREN && exprp->a) exprp = exprp->a.get();
+        if (exprp->kind != Expr::NAME || isObject(exprp->text)
+            || m_ambiguousLiterals.count(exprp->text)) {
+            return false;
+        }
+        const auto it = m_enumConsts.find(exprp->text);
+        return it != m_enumConsts.end() && enumTypeOfDType(it->second->dtypep(), out);
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        known[i] = actualType(*operands[i], actuals[i]) || literalType(*operands[i], actuals[i]);
+    }
     // Two untyped operands are resolvable only when both are sized literals; a
     // pair of conversions or calls keeps its built-in operator.
     const auto sized = [](const Expr* operandp) {

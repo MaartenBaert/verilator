@@ -2093,7 +2093,13 @@ Lowering::CallCheck::Counts Lowering::CallCheck::countCalls(const AstNode* nodes
 //! Add the calls in `expr` that a run evaluates exactly once, unless an operator skips them
 void Lowering::CallCheck::expect(const Expr& expr) {
     if (expr.shared && m_lowering.m_shared.count(expr.source)) return;
-    if (expr.kind != Expr::INDEX) {
+    // An operator on operands without a known type may also be the predefined one
+    VType type;
+    const bool symbol = expr.kind == Expr::UNARY || expr.kind == Expr::BINARY;
+    const bool known = !symbol
+                       || (m_lowering.actualType(*expr.a, type)
+                           && (!expr.b || m_lowering.actualType(*expr.b, type)));
+    if (expr.kind != Expr::INDEX && known) {
         const std::vector<const SubprogramRef*> refs = m_lowering.namedSubprograms(expr);
         const bool certain
             = !refs.empty() && std::all_of(refs.begin(), refs.end(), [&](const auto* refp) {
