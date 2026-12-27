@@ -1,0 +1,4 @@
+%Error-UNSUPPORTED: t/t_vhdl_call_attribute_unsup.vhdl:30:12: Unsupported: VHDL attribute of a prefix whose calls may have an effect.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_call_attribute_unsup.vhdl:31:12: Unsupported: VHDL attribute of a prefix whose calls may have an effect.
+%Error: Exiting due to

@@ -77,7 +77,8 @@ parameter as ``'0'`` or ``'1'`` too.
 
 The attributes of a function call, ``f(x)'range``, ``'length``, ``'left`` and ``'right``, take the bounds of the
 returned value. This is an extension that GHDL accepts only with ``-frelaxed``, as an attribute prefix
-should be an object or a type.
+should be an object or a type. It is refused if the call, or one in the bounds of a slice, may have an
+effect.
 
 The attributes ``'pos``, ``'val``, ``'succ``, ``'pred``, ``'leftof`` and ``'rightof`` apply to
 integer and enumeration types. The bound check of one of them on a run-time value is part of the
@@ -130,7 +131,7 @@ An impure function may change the variables of the process or the subprogram tha
 runs once per call. The operands of an expression are evaluated from left to right, and the actuals
 in the order of the formals; VHDL leaves both open, and other tools may differ. The right operand
 of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and ``boolean`` is only evaluated if it decides
-the result. If it has an effect and the type of the operands is not known, for example because the
+the result. So ``i /= 0 and 100 / i > 10`` never divides by zero. If it has an effect and the type of the operands is not known, for example because the
 design has an operator of that name too, it is refused. The message and the severity of an assertion
 are only evaluated if it fails. A function that changes a signal or a shared variable is refused
 outside a process.
