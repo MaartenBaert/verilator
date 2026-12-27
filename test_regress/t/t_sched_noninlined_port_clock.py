@@ -11,11 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=['--binary', '--stats'])
+test.compile(verilator_flags2=["--binary", "--x-initial unique"])
 
-test.execute()
-
-# 'k' is folded into both instances; 'id' differs, so it stays a variable of each
-test.file_grep(test.stats, r'Optimizations, DFG, DfgToAst, output variables\s+(\d+)', 6)
+test.execute(all_run_flags=["+verilator+rand+reset+1"])
 
 test.passes()

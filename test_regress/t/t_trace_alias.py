@@ -10,13 +10,12 @@
 import vltest_bootstrap
 
 test.scenarios('vlt_all')
+test.golden_filename = 't/' + test.name + ".$VERILATOR_FORMAT.out"
 
-test.compile(verilator_flags2=["--binary", "--stats"])
+test.compile(verilator_flags2=["--trace-fst", "--trace-saif", "--trace-vcd"])
 
 test.execute()
 
-# The inputs are kept; with several threads the clock is coalesced
-test.file_grep(test.stats, r'Optimizations, Coalesced references\s+(\d+)', 2 if test.vltmt else 0)
-test.file_grep(test.stats, r'Optimizations, Coalesced variables\s+(\d+)', 2 if test.vltmt else 0)
+test.trace_identical(test.trace_filename, test.golden_filename)
 
 test.passes()

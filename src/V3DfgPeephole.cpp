@@ -300,6 +300,18 @@ class V3DfgPeephole final : public DfgVisitor {
         vInfo.m_iterListIndex = 0;
     }
 
+    // Drop removed entries from the iter list, keeping the order
+    void compactIterList() {
+        size_t size = 1;
+        for (size_t i = 1; i < m_iterList.size(); ++i) {
+            DfgVertex* const vtxp = m_iterList[i];
+            if (!vtxp) continue;
+            m_vInfo[vtxp].m_iterListIndex = size;
+            m_iterList[size++] = vtxp;
+        }
+        m_iterList.resize(size);
+    }
+
     void deleteVertex(DfgVertex* vtxp) {
         UASSERT_OBJ(!m_vInfo[vtxp].m_workListIndex, vtxp, "Deleted Vertex is in work list");
         UASSERT_OBJ(!vtxp->hasSinks(), vtxp, "Should not delete used vertex");
@@ -311,6 +323,9 @@ class V3DfgPeephole final : public DfgVisitor {
 
         // It might be in the iter list, remove it
         removeFromIterList(vtxp);
+        // Replacements can add and remove many vertices in one iteration
+        // of the work list. Compact the iter list if mostly removed vtxps.
+        if (m_iterList.size() > 2 * m_dfg.size()) compactIterList();
 
         // Gather source vertices - they might be duplicates, make unique using generation number
         incrementGeneration();
@@ -328,6 +343,9 @@ class V3DfgPeephole final : public DfgVisitor {
             vInfo.m_generation = m_currentGeneration;
             return false;
         });
+
+        // Release its VertexInfo for reuse, as replacements can create many vertices
+        m_vInfo.erase(*vtxp);
 
         // This pass only removes variables that are either not driven in this graph,
         // or are not observable outside the graph.
@@ -1385,9 +1403,10 @@ class V3DfgPeephole final : public DfgVisitor {
                 const auto pair = varp->driverOfRange(lsb, width);
                 DfgVertex* const driverp = pair.first;
                 const uint32_t driverLsb = pair.second;
-                UASSERT_OBJ(
-                    !driverp || driverp != varp->srcp(), varp,
-                    "'varp' should be partially driven, otherwise should have been inlined");
+                // Driver may not move into the logic of another scope
+                if (driverp && !varp->mayReplaceReadsWith(*driverp)) break;
+                // Driven whole, so kept for logic in another scope
+                if (driverp == varp->srcp()) break;
                 if (driverp) {
                     if (driverp == varp->defaultp()) {
                         APPLYING(PUSH_SEL_THROUGH_DEFAULT) {
@@ -2136,6 +2155,8 @@ class V3DfgPeephole final : public DfgVisitor {
             if (DfgVertexVar* const dvarp = uap->srcp()->cast<DfgVertexVar>()) {
                 if (dvarp->srcp()) return;
             }
+            // Driver may not move into the logic of another scope
+            if (!varp->mayReplaceReadsWith(*uap->srcp())) return;
             APPLYING(INLINE_ARRAYSEL_SPLICE) {
                 replace(uap->srcp());
                 return;
@@ -2149,6 +2170,8 @@ class V3DfgPeephole final : public DfgVisitor {
             if (DfgVertexVar* const dvarp = uap->srcp()->cast<DfgVertexVar>()) {
                 if (dvarp->srcp()) return;
             }
+            // Driver may not move into the logic of another scope
+            if (!varp->mayReplaceReadsWith(*uap->srcp())) return;
             APPLYING(INLINE_ARRAYSEL_UNIT) {
                 replace(uap->srcp());
                 return;
