@@ -43,18 +43,6 @@
 
 namespace vhdlnative {
 
-void Lowering::scanBodyIntConsts(const std::vector<PackageUnit>& packages) {
-    for (const PackageUnit& pkg : packages) {
-        if (!pkg.isBody || !pkg.generics.empty()) continue;
-        for (const Decl& decl : pkg.decls) {
-            if (decl.kind != Decl::CONSTANT || !decl.init) continue;
-            int64_t value = 0;
-            if (!evalInt(*decl.init, value)) continue;
-            for (const auto& name : decl.names) m_bodyIntConsts[pkg.name][name.first] = value;
-        }
-    }
-}
-
 void Lowering::preScanIntConstants(const std::vector<Decl>& decls) {
     for (const Decl& decl : decls) {
         if (decl.kind != Decl::CONSTANT || !decl.init) continue;
@@ -172,10 +160,9 @@ bool Lowering::deferUnresolvedConstant(
     const std::vector<std::pair<std::string, std::string>>& names, const TypeSpec& type,
     const Expr& init, FileLine* flp) {
     // A call whose body this pass cannot read: the body's pass completes the constant
-    // rather than reporting the call. The specifications are
-    // emitted before any body, so a call to a function another package defines in its
-    // body has none yet. A name with arguments parses as an indexed name and becomes a
-    // call once the prefix names a subprogram.
+    // rather than reporting the call. Only a function of the package itself has none yet.
+    // A name with arguments parses as an indexed name and becomes a call once the prefix
+    // names a subprogram.
     std::string callName;
     const Expr* namep = nullptr;
     if (init.kind == Expr::CALL) {

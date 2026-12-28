@@ -1380,9 +1380,6 @@ class Lowering final {
         FileLine* flp = nullptr;  // Source location
     };
     //! Emit a constant; a non-static value goes to `runtimeOut` when given, else is refused
-    //! Integer constants of package bodies by package name, folded before any package is
-    //! emitted so a type that names a deferred constant resolves before its body is read
-    std::map<std::string, std::map<std::string, int64_t>> m_bodyIntConsts;
     void emitConstant(const std::vector<std::pair<std::string, std::string>>& names,
                       const TypeSpec& type, const Expr* initp, FileLine* flp, bool deferredOk,
                       std::vector<RuntimeConst>* runtimeOut = nullptr);
@@ -2692,17 +2689,11 @@ public:
     bool resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, const Expr& part,
                            const VType& portType, VType& type, int& lsb);
     bool bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t portIndex, AstPin*& pinsp);
-    bool hasDeferredConsts() const { return !m_deferredConsts.empty(); }
-    void scanBodyIntConsts(const std::vector<PackageUnit>& packages);
-    std::string deferredOwner() const {
-        return m_deferredConsts.empty() ? std::string{} : m_deferredConsts.front().owner;
-    }
 
     void emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
                      const GenericBindings* bindingsp = nullptr,
                      const std::string& publishName = {});
-    void emitPackageSignal(const PackageUnit& pkg, const Decl& decl, const std::string& pubName,
-                           const PackageTable::Impl& table);
+    void emitPackageSignal(const PackageUnit& pkg, const Decl& decl, const std::string& pubName);
     void completeDeferredConsts();
     PackageInfo publishedInfo(const PackageUnit& pkg, const PackageInfo* specp);
     void instantiatePackage(const std::vector<PackageUnit>& packages, const PackageInstance& inst,

@@ -241,6 +241,108 @@ bool mentionsRealValue(const Expr& expr) {
     return false;
 }
 
+//! The order in which the packages of a library elaborate: one that names another comes after
+//! it, and after its body, which may have the value of a constant or the function that gives
+//! one (IEEE 1076-2008 14.4). The order of the files does not matter then.
+class PackageOrder final {
+    //! A specification, a body or an instance
+    struct Unit final {
+        const PackageUnit* pkgp = nullptr;  // Specification or body, or
+        const PackageInstance* instp = nullptr;  // Instance of a generic package
+        std::set<std::string> names;  // Folded names it mentions
+        enum : uint8_t { WAITING, STARTED, DONE } state = WAITING;
+    };
+    std::map<std::string, Unit*> m_specps;  // Specification or instance of a name
+    std::map<std::string, Unit*> m_bodyps;  // Body of a name
+    std::deque<Unit> m_units;  // In source order
+    std::vector<const Unit*> m_order;  // In the order of elaboration
+
+    //! The units that have to be there before this one: the specifications it names
+    std::vector<Unit*> neededps(const Unit& unit) const {
+        std::vector<Unit*> resultps;
+        const auto add = [&](const std::string& name) {
+            const auto it = m_specps.find(name);
+            if (it != m_specps.end() && it->second != &unit) resultps.push_back(it->second);
+        };
+        if (unit.pkgp && unit.pkgp->isBody) add(unit.pkgp->name);
+        for (const std::string& name : unit.names) add(name);
+        return resultps;
+    }
+    //! Whether the unit needs one that is not complete yet
+    bool blocked(const Unit& unit, std::set<const Unit*>& seen) const {
+        if (unit.state == Unit::STARTED) return true;
+        if (unit.state == Unit::DONE || !seen.insert(&unit).second) return false;
+        for (const Unit* const neededp : neededps(unit)) {
+            if (blocked(*neededp, seen)) return true;
+        }
+        return false;
+    }
+    void visit(Unit& unit) {
+        if (unit.state != Unit::WAITING) return;
+        unit.state = Unit::STARTED;
+        for (Unit* const neededp : neededps(unit)) {
+            visit(*neededp);
+            const PackageUnit* const pkgp = neededp->pkgp;
+            const auto bodyIt = pkgp ? m_bodyps.find(pkgp->name) : m_bodyps.end();
+            if (bodyIt == m_bodyps.end()) continue;
+            // Two packages may use each other in their bodies
+            std::set<const Unit*> seen;
+            if (!blocked(*bodyIt->second, seen)) visit(*bodyIt->second);
+        }
+        unit.state = Unit::DONE;
+        m_order.push_back(&unit);
+    }
+
+public:
+    //! Reports a second unit of a name, which does not elaborate
+    explicit PackageOrder(const DesignLibrary& library) {
+        std::map<std::pair<ScopeUnit::Kind, std::string>, const ScopeUnit*> scopeps;
+        for (const ScopeUnit& unit : library.scopes) {
+            scopeps.emplace(std::make_pair(unit.kind, unit.name), &unit);
+        }
+        const auto add = [&](std::map<std::string, Unit*>& unitps, const auto& unit,
+                             ScopeUnit::Kind kind, const char* what) -> Unit* {
+            m_units.emplace_back();
+            Unit* const newp = &m_units.back();
+            if (!unitps.emplace(unit.name, newp).second) {
+                m_units.pop_back();
+                unit.flp->v3error("Duplicate VHDL " + std::string{what} + ": '" + unit.spelling
+                                  + "'.");
+                return nullptr;
+            }
+            for (const UseClause& use : unit.uses) newp->names.insert(use.pkg);
+            const auto it = scopeps.find({kind, unit.name});
+            if (it == scopeps.end()) return newp;  // An instance within another unit
+            for (const ScopeEvent& event : it->second->events) {
+                if (event.kind != ScopeEvent::REFER && event.kind != ScopeEvent::USE) continue;
+                newp->names.insert(event.names.begin(), event.names.end());
+            }
+            return newp;
+        };
+        for (const PackageUnit& pkg : library.packages) {
+            Unit* const unitp = pkg.isBody
+                                    ? add(m_bodyps, pkg, ScopeUnit::PACKAGE_BODY, "package body")
+                                    : add(m_specps, pkg, ScopeUnit::PACKAGE, "package");
+            if (unitp) unitp->pkgp = &pkg;
+        }
+        for (const PackageInstance& inst : library.packageInstances) {
+            Unit* const unitp = add(m_specps, inst, ScopeUnit::PACKAGE_INSTANCE, "package");
+            if (!unitp) continue;
+            unitp->instp = &inst;
+            unitp->names.insert(inst.baseName);
+        }
+        for (Unit& unit : m_units) visit(unit);
+        // A body completes a specification; without one it has no declarative region to extend
+        for (const auto& entry : m_bodyps) {
+            if (m_specps.count(entry.first)) continue;
+            const PackageUnit& pkg = *entry.second->pkgp;
+            pkg.flp->v3error("VHDL: package body '" + pkg.spelling
+                             + "' has no package specification.");
+        }
+    }
+    const std::vector<const Unit*>& order() const { return m_order; }
+};
+
 void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable& table,
                    Design& design) {
     // The table under construction is also what a package may import: a package's `use`
@@ -253,44 +355,14 @@ void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable
         if (!pkg.generics.empty()) templates.insert(pkg.name);
     }
     // Libraries are not a namespace here, so two units of one name would silently
-    // replace each other in the table; report the second, as for a duplicate entity
-    std::set<std::string> specNames;
-    std::set<std::string> bodyNames;
-    lowering.scanBodyIntConsts(library.packages);
-    for (const PackageUnit& pkg : library.packages) {
-        std::set<std::string>& names = pkg.isBody ? bodyNames : specNames;
-        if (!names.insert(pkg.name).second) {
-            pkg.flp->v3error(
-                (pkg.isBody ? "Duplicate VHDL package body: '" : "Duplicate VHDL package: '")
-                + pkg.spelling + "'.");
-            continue;
+    // replace each other in the table; the order reports the second, as for a duplicate entity
+    const PackageOrder order{library};
+    for (const auto* const unitp : order.order()) {
+        if (unitp->instp) {
+            lowering.instantiatePackage(library.packages, *unitp->instp, table.impl());
+        } else if (!templates.count(unitp->pkgp->name)) {
+            lowering.emitPackage(*unitp->pkgp, table.impl());
         }
-        if (templates.count(pkg.name)) continue;
-        lowering.emitPackage(pkg, table.impl());
-    }
-    for (const PackageInstance& inst : library.packageInstances) {
-        if (!specNames.insert(inst.name).second) {
-            inst.flp->v3error("Duplicate VHDL package: '" + inst.spelling + "'.");
-            continue;
-        }
-        lowering.instantiatePackage(library.packages, inst, table.impl());
-    }
-    // A body completes a specification; without one it has no declarative region to extend
-    for (const PackageUnit& pkg : library.packages) {
-        if (pkg.isBody && !specNames.count(pkg.name)) {
-            pkg.flp->v3error("VHDL: package body '" + pkg.spelling
-                             + "' has no package specification.");
-        }
-    }
-    // A specification constant whose call had no body when the specification was emitted
-    // is completed by a second pass over the specifications, now that every body is read
-    for (int pass = 0; pass < 4 && lowering.hasDeferredConsts(); ++pass) {
-        const std::string owner = lowering.deferredOwner();
-        const auto it = std::find_if(
-            library.packages.begin(), library.packages.end(),
-            [&](const PackageUnit& pkg) { return !pkg.isBody && pkg.name == owner; });
-        if (it == library.packages.end()) break;
-        lowering.emitPackage(*it, table.impl());
     }
 }
 

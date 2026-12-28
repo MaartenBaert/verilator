@@ -483,7 +483,7 @@ void Lowering::completeDeferredConsts() {
     }
     m_deferredConsts = std::move(others);
     for (const DeferredConst& deferred : owned) {
-        // A later pass may already have emitted it now that the bodies are read
+        // The package body may declare it
         bool present = false;
         for (const auto& name : deferred.names) {
             if (m_consts.count(name.first) || m_constValues.count(name.first)) present = true;
@@ -499,37 +499,26 @@ void Lowering::completeDeferredConsts() {
     if (!stillDeferred) finishDeferredTypes();
 }
 
-//! Declare a signal of a package specification. The first emission creates the variable in
-//! a package of its own; a later one (for deferred constants) reuses the variable already
-//! published, so the signal is never declared twice.
+//! Declare a signal of a package specification, as a variable in a package of its own
 void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
-                                 const std::string& pubName, const PackageTable::Impl& table) {
+                                 const std::string& pubName) {
     VType type;
     if (!resolveType(decl.type, type)) return;
     if (rejectUnmodelledObject(type, decl.flp)) return;
-    const auto pkgIt = table.packages.find(pubName);
     for (const auto& name : decl.names) {
         if (!reserveName(name.first, name.second, decl.flp)) continue;
-        const bool reused
-            = pkgIt != table.packages.end() && pkgIt->second.signals.count(name.first);
-        PackageSignal signal;
-        if (reused) {
-            signal = pkgIt->second.signals.at(name.first);
-        } else {
-            if (!m_pkgp) {
-                m_pkgp = new AstPackage{pkg.flp, pubName, pkg.libname};
-                m_pkgp->inLibrary(pkg.inLibrary);
-                m_rootp->addModulesp(m_pkgp);
-            }
-            AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, name.first, type.dtp};
-            traceDeclared(varp);
-            m_pkgp->addStmtsp(varp);
-            if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
-            signal = PackageSignal{varp, m_pkgp, type};
+        if (!m_pkgp) {
+            m_pkgp = new AstPackage{pkg.flp, pubName, pkg.libname};
+            m_pkgp->inLibrary(pkg.inLibrary);
+            m_rootp->addModulesp(m_pkgp);
         }
-        m_packageSignals[name.first] = signal;
-        m_scope[name.first] = VarInfo{signal.varp, type};
-        if (!reused) emitInitialValue(m_pkgp, signal.varp, type, decl.init.get());
+        AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, name.first, type.dtp};
+        traceDeclared(varp);
+        m_pkgp->addStmtsp(varp);
+        if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
+        m_packageSignals[name.first] = PackageSignal{varp, m_pkgp, type};
+        m_scope[name.first] = VarInfo{varp, type};
+        emitInitialValue(m_pkgp, varp, type, decl.init.get());
     }
     if (!m_pkgp) return;
     emitDefaultValues(m_pkgp);
@@ -678,8 +667,8 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_packageSignals.clear();
     // A body is nested in its specification, so what the specification declares, and what
     // its `use` clauses made visible to it, is visible in the body too. The specification
-    // is always published first: lowerPackages runs a pass over the specifications before
-    // any body, and an instance emits its specification directly before its body.
+    // is always published first, see lowerPackages(); an instance emits it directly before
+    // its body.
     const auto specIt = table.packages.find(pubName);
     const PackageInfo* const specp
         = pkg.isBody && specIt != table.packages.end() ? &specIt->second : nullptr;
@@ -713,25 +702,8 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_moduleScope = saveScope();
     for (const Decl& decl : pkg.decls) {
         if (decl.kind == Decl::SIGNAL) {
-            emitPackageSignal(pkg, decl, pubName, table);
+            emitPackageSignal(pkg, decl, pubName);
             continue;
-        }
-        // A deferred integer constant takes the value its package body gives it, so that
-        // a type declared before the body is read can name it
-        if (!decl.init && !pkg.isBody) {
-            const auto bodyIt = m_bodyIntConsts.find(pkg.name);
-            VType constType;
-            if (bodyIt != m_bodyIntConsts.end() && resolveType(decl.type, constType)
-                && constType.isInt()) {
-                for (const auto& name : decl.names) {
-                    const auto valueIt = bodyIt->second.find(name.first);
-                    if (valueIt == bodyIt->second.end()
-                        || !reserveName(name.first, name.second, decl.flp))
-                        continue;
-                    m_consts[name.first] = valueIt->second;
-                    m_constTypes[name.first] = constType;
-                }
-            }
         }
         emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, !pkg.isBody);
         // A subprogram of this unit evaluates against what the unit has declared before
