@@ -2187,8 +2187,25 @@ static bool isPredefinedUnconstrained(const TypeSpec& spec) {
                || mark == "u_signed");
 }
 
-//! Give the binding of a formal with a constrained type what this says, rather than the value.
-//! Returns whether that is the bounds of an array.
+//! Take the bounds of each level of an array that `formalType` has. One that it leaves open keeps
+//! those of the actual (IEEE 1076-2008 5.3.2.2). Returns whether it has those of the outer level.
+static bool takeArrayBounds(const VType& formalType, VType& type) {
+    if (!type.isVector() || !formalType.isVector()) return false;
+    const bool own = formalType.dtp && formalType.length() == type.length();
+    if (own) type.takeBounds(formalType);
+    if (type.elemp && formalType.elemp) {
+        VType element = *formalType.elemp;
+        if (!element.isConstrained() || element.width != type.elemWidth) {
+            element = *type.elemp;
+            takeArrayBounds(*formalType.elemp, element);
+        }
+        type.elemp = std::make_shared<VType>(element);
+    }
+    return own;
+}
+
+//! Give the binding of a formal what its type says, rather than the value. Returns whether that is
+//! the bounds of an array.
 bool Lowering::takeFormalType(const VType& formalType, bool named, VType& type) {
     if (!formalType.isVector()) {
         // A scalar formal keeps its declared subtype: case coverage and attributes see
@@ -2199,15 +2216,7 @@ bool Lowering::takeFormalType(const VType& formalType, bool named, VType& type) 
         if (!open) type = formalType;
         return false;
     }
-    // A constrained array formal indexes by its own bounds, whatever the actual's are
-    // (IEEE 1076-2008 5.3.2.2); an unconstrained one takes the actual's
-    if (!type.isVector() || formalType.length() != type.length()) return false;
-    type.takeBounds(formalType);
-    if (type.elemp && formalType.elemp && formalType.elemp->isConstrained()
-        && formalType.elemWidth == type.elemWidth) {
-        type.elemp = formalType.elemp;  // Which may be an array with bounds of its own
-    }
-    return true;
+    return takeArrayBounds(formalType, type);
 }
 
 //! Resolve the types of the formals and lower the defaults of those without an actual, in
@@ -2233,9 +2242,9 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
             UASSERT_OBJ(formal.init, formal.flp, "Formal without an actual or a default");
             // An aggregate or a literal default takes its shape from the formal's own type
             VType formalType;
-            const bool constrained = !isPredefinedUnconstrained(formal.type)
-                                     && resolveType(formal.type, formalType)
-                                     && formalType.isConstrained();
+            const bool resolved
+                = !isPredefinedUnconstrained(formal.type) && resolveType(formal.type, formalType);
+            const bool constrained = resolved && formalType.isConstrained();
             if (constrained && !valueConforms(formalType, *formal.init, "default value")) {
                 return false;
             }
@@ -2255,7 +2264,9 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
                            : isLiteralSizedVector(formal.type, formal.init.get())
                                ? sizedLiteralType(formal.flp, formal.type.mark, valueWidth(initp))
                                : typeOfLowered(*formal.init, initp);
-            if (constrained) takeFormalType(formalType, false, binding.type);
+            if (constrained || (resolved && formalType.isVector())) {
+                takeFormalType(formalType, false, binding.type);
+            }
             bindName(defaults, name.first, std::move(binding));
         }
     }
@@ -2422,7 +2433,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             }
         }
         const bool ownBounds
-            = haveFormalType && takeFormalType(formalType, haveActualType, binding.type);
+            = (haveFormalType || (resolvedIt != formalTypes.end() && formalType.isVector()))
+              && takeFormalType(formalType, haveActualType, binding.type);
         if (!ownBounds && !takeOrigin(actual, binding.type)) {
             binding.exprp->deleteTree();
             return false;
