@@ -107,8 +107,12 @@ struct TypeDef final {
 //! What a use of a name can denote
 struct Declaration final {
     struct Formal final {
+        // What a generic is. An object may have a generic type too.
+        enum Kind : uint8_t { OBJECT, TYPE, SUBPROGRAM } kind = OBJECT;
         std::string name;  // Folded
-        const TypeDef* typep;  // Null if it is unknown
+        const TypeDef* typep = nullptr;  // Null if it is unknown, and for a subprogram
+        const Declaration* declp = nullptr;  // SUBPROGRAM: as the generic clause declares it
+        const Declaration* defaultp = nullptr;  // SUBPROGRAM: the default, if it has a name
         FileLine* flp = nullptr;  // Null for a standard package
         FormalDecl::Class cls = FormalDecl::CONSTANT;
         PortMode mode = PortMode::IN;
@@ -123,11 +127,13 @@ struct Declaration final {
     const TypeDef* typep = nullptr;
     std::vector<Formal> formals;  // FUNCTION, PROCEDURE; COMPONENT: ports; ENTITY: ports
     std::vector<Formal> generics;  // COMPONENT, ENTITY, PACKAGE
-    bool implicit = false;  // The type declaration declares it
+    bool implicit = false;  // A type declaration or package STANDARD declares it
+    bool deferred = false;  // A constant whose value is in the package body
     bool standard = false;  // Of a standard package, or implicit
     bool generic = false;  // A subprogram that an instance gives
     const TypeDef* ofTypep = nullptr;  // The type whose declaration declares it implicitly
     const Declaration* aliasOfp = nullptr;  // The same thing under its own name
+    const Expr* initp = nullptr;  // CONSTANT: its value, once that is bound
     // Table: the function that this one is another name of, and how the bounds of its result
     // follow from the operands (see V3VhdlNativeStd.h)
     std::string implementation;
@@ -155,6 +161,24 @@ struct Declaration final {
 };
 
 using DeclarationList = std::vector<const Declaration*>;
+
+//! Declarations by their profiles
+class ProfileSet final {
+    struct Hash final {
+        std::size_t operator()(const Declaration* declp) const;
+    };
+    struct Equal final {
+        bool operator()(const Declaration* ap, const Declaration* bp) const {
+            return ap->sameProfile(*bp);
+        }
+    };
+    std::unordered_set<const Declaration*, Hash, Equal> m_set;
+
+public:
+    void add(const Declaration* declp) { m_set.insert(declp); }
+    //! Whether it has one with the same profile
+    bool contains(const Declaration* declp) const { return !m_set.empty() && m_set.count(declp); }
+};
 
 //! Owns the declarations, types and regions of a design
 class Declarations final {
@@ -211,19 +235,24 @@ class Region final {
 public:
     const std::string name;  // Of the package, subprogram, block or process
     Region* const parentp;  // The region around it
-    // The declaration of this package body, or the entity of this architecture: one region with it
+    // The declaration of this package body, or the entity of this architecture: one region with
+    // it, in which nothing can be declared twice
     Region* extendsp = nullptr;
     struct Use final {  // A use clause
         Region* regionp;
         std::string name;  // The one name it makes visible, or empty for all
         const Declaration* unitp;  // The package itself, if that is what it makes visible
         const TypeDef* typep;  // The type of that name, which comes with its operations
+        std::string library;  // `use library.all;`: all units of this one are visible
     };
     std::vector<Use> uses;
+    std::vector<std::string> libraries;  // The names that library clauses declare
     const Declaration* packagep = nullptr;  // The package that this is the region of
     std::map<std::string, bool> pending;  // Names whose declaration has not ended yet
     // Lookups with their results, until something is declared here
     std::unordered_map<std::string, DeclarationList> visible;
+    // What the use clauses of this region and those around it make visible, if it has any
+    std::unordered_map<std::string, DeclarationList> used;
 
     Region(Declarations& all, const std::string& name_, Region* parentp_)
         : m_all{all}
@@ -232,7 +261,7 @@ public:
     void fillFrom(const StdPackageTable* tablep) { m_tablep = tablep; }
     void declare(const Declaration* declp) {
         m_decls[declp->name].push_back(declp);
-        visible.clear();
+        visible.erase(declp->name);
     }
     void addType(const TypeDef* typep) {
         m_types.push_back(typep);
@@ -252,6 +281,11 @@ public:
     void use(const Use& use) {
         uses.push_back(use);
         visible.clear();
+        used.clear();
+    }
+    void addLibrary(const std::string& libraryName) {
+        libraries.push_back(libraryName);
+        visible.erase(libraryName);
     }
     //! What it declares under a name, in source order
     const DeclarationList& declared(const std::string& name);

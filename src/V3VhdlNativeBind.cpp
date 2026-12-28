@@ -32,6 +32,8 @@
 
 #include "V3VhdlNativeBind.h"
 
+#include "V3VhdlNativeStd.h"
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 namespace vhdlnative {
@@ -70,6 +72,7 @@ struct Denoted final {
 //! The types of an instance by those of the generic unit
 struct TypeMap final {
     std::map<const TypeDef*, const TypeDef*> types;  // Null until it is asked for
+    std::map<const Declaration*, const Declaration*> decls;  // Generic subprograms and copies
     Region* regionp = nullptr;  // Of the instance, which declares the copies
 };
 
@@ -88,28 +91,35 @@ class Binder final {
     Region* m_regionp = nullptr;  // The innermost one
     const TypeDef* m_returnp = nullptr;  // Result of the function around a statement
     std::vector<const Expr*> m_alternatives;  // Values of the assignment around a statement
-    std::unordered_map<const Expr*, Options> m_options;  // Of the complete expression at hand
+    // Of the complete expression at hand. Whatever binds another one has a VL_RESTORER_CLEAR of
+    // this, also when that happens in the middle of an expression, so a reference to an element
+    // is valid until the end of its own expression. Never clear it otherwise.
+    std::unordered_map<const Expr*, Options> m_options;
     std::unordered_set<std::string> m_reported;  // Messages with their place, each only once
     std::size_t m_bound = 0;  // Expressions with a type
     std::size_t m_unknown = 0;  // Without one, after a message
 
     struct EntityInfo final {
         EntityUnit* unitp = nullptr;
-        Region* regionp = nullptr;
         Declaration* declp = nullptr;
-        bool busy = false;
+        bool started = false;
     };
     std::map<std::string, EntityInfo> m_entities;
     struct PackageInfo final {
         PackageUnit* unitp = nullptr;
         PackageInstance* instancep = nullptr;
-        Region* regionp = nullptr;
         Declaration* declp = nullptr;
         bool started = false;
     };
     std::map<std::string, PackageInfo> m_packages;
-    std::map<const Region*, std::set<const Declaration*>> m_withBody;  // Subprograms with a body
-    std::map<std::string, const ContextUnit*> m_contexts;
+    std::set<const Declaration*> m_withBody;  // Subprograms with a body
+    std::map<const Declaration*, Region*> m_componentRegionps;  // Their generics and ports
+    std::map<std::string, ContextUnit*> m_contexts;
+    std::map<const ContextUnit*, const Region*> m_contextRegions;  // Null while it is being made
+    // The units of the design. Their files do not tell in which library they are, so they are in
+    // every library.
+    Region* const m_unitsp = m_all.newRegion("work", nullptr);
+    std::map<std::string, const Declaration*> m_libraries;  // As they are used
 
     const TypeDef* const m_booleanp = m_all.predefinedp("boolean");
     const TypeDef* const m_integerp = m_all.predefinedp("integer");
@@ -181,6 +191,28 @@ class Binder final {
         VL_UNCOPYABLE(RegionScope);
     };
 
+    //! A design unit. It may be bound because of a name in the middle of another one.
+    class UnitScope final {
+        Binder& m_binder;  // Its state is that of the unit
+        const RegionScope m_region;
+        const TypeDef* m_returnp = nullptr;  // The rest of the state of the other unit
+        std::vector<const Expr*> m_alternatives;
+
+        void swap() {
+            std::swap(m_returnp, m_binder.m_returnp);
+            m_alternatives.swap(m_binder.m_alternatives);
+        }
+
+    public:
+        UnitScope(Binder& binder, Region* const regionp)
+            : m_binder{binder}
+            , m_region{binder, regionp} {
+            swap();
+        }
+        ~UnitScope() { swap(); }
+        VL_UNCOPYABLE(UnitScope);
+    };
+
     //! The names of a declaration that has begun but not ended
     class Pending final {
         Region* const m_regionp;  // Where the declaration is
@@ -192,11 +224,13 @@ class Binder final {
         void add(const std::string& name) {
             m_names.push_back(name);
             m_regionp->pending[name] = true;
-            m_regionp->visible.clear();
+            m_regionp->visible.erase(name);
         }
         ~Pending() {
-            for (const std::string& name : m_names) m_regionp->pending.erase(name);
-            m_regionp->visible.clear();
+            for (const std::string& name : m_names) {
+                m_regionp->pending.erase(name);
+                m_regionp->visible.erase(name);
+            }
         }
         VL_UNCOPYABLE(Pending);
     };
@@ -208,15 +242,13 @@ class Binder final {
             = std::any_of(list.begin(), list.end(), [](const auto* p) { return p->implicit; })
               && std::any_of(list.begin(), list.end(), [](const auto* p) { return !p->implicit; });
         if (!both) return list;
+        ProfileSet explicits;
+        for (const Declaration* const declp : list) {
+            if (!declp->implicit) explicits.add(declp);
+        }
         DeclarationList out;
         for (const Declaration* const declp : list) {
-            if (declp->implicit
-                && std::any_of(list.begin(), list.end(), [&](const Declaration* const otherp) {
-                       return !otherp->implicit && otherp->sameProfile(*declp);
-                   })) {
-                continue;
-            }
-            out.push_back(declp);
+            if (!declp->implicit || !explicits.contains(declp)) out.push_back(declp);
         }
         return out;
     }
@@ -228,11 +260,12 @@ class Binder final {
         const auto it = regionp->visible.find(name);
         if (it != regionp->visible.end()) return it->second;
         const bool pending = regionp->pending.count(name);
-        if (regionp->parentp && regionp->uses.empty() && !pending
+        if (regionp->parentp && regionp->uses.empty() && regionp->libraries.empty() && !pending
             && regionp->declared(name).empty()) {
             return lookup(regionp->parentp, name);
         }
         DeclarationList out;
+        ProfileSet hiding;  // Those in `out`
         bool complete = false;  // Whatever is declared further out is hidden
         for (Region* scopep = regionp; scopep && !complete; scopep = scopep->parentp) {
             if (scopep->pending.count(name)) break;
@@ -244,36 +277,65 @@ class Binder final {
                     complete = true;
                     continue;
                 }
-                const bool hidden = std::any_of(
-                    out.begin(), out.begin() + static_cast<std::ptrdiff_t>(inner),
-                    [&](const Declaration* const p) { return p->sameProfile(*declp); });
-                if (!hidden && !complete) out.push_back(declp);
+                if (!complete && !hiding.contains(declp)) out.push_back(declp);
             }
+            for (std::size_t i = inner; i < out.size(); ++i) hiding.add(out[i]);
             if (scopep->pending.count(name)) complete = true;
         }
         for (Region* scopep = regionp; scopep; scopep = scopep->parentp) {
             if (scopep->pending.count(name)) complete = true;
         }
-        if (!complete) addUsed(regionp, name, out);
+        if (!complete) {
+            if (out.empty() && isLibrary(regionp, name)) {
+                out.push_back(libraryDeclp(name));
+            } else {
+                // Something that is declared here hides what is visible by use
+                const bool direct = !out.empty();
+                for (const Declaration* const declp : used(regionp, name)) {
+                    if (!direct || (declp->isOverloadable() && !hiding.contains(declp))) {
+                        out.push_back(declp);
+                    }
+                }
+            }
+        }
         return regionp->visible[name] = std::move(out);
     }
-    //! Add the declarations that use clauses make visible (12.4)
-    void addUsed(Region* const regionp, const std::string& name, DeclarationList& out) {
-        DeclarationList used;
+    //! Whether a library clause of the unit or its primary unit declares a name (13.2)
+    static bool isLibrary(const Region* const regionp, const std::string& name) {
+        if (name == "std" || name == "work") return true;
+        for (const Region* scopep = regionp; scopep; scopep = scopep->parentp) {
+            const std::vector<std::string>& libraries = scopep->libraries;
+            if (std::find(libraries.begin(), libraries.end(), name) != libraries.end()) {
+                return true;
+            }
+        }
+        return false;
+    }
+    const Declaration* libraryDeclp(const std::string& name) {
+        const Declaration*& declp = m_libraries[name];
+        if (!declp) declp = m_all.newDecl(NameClass::LIBRARY, name);
+        return declp;
+    }
+    //! The declarations that use clauses make visible, before those that are declared around the
+    //! place hide any (12.4)
+    const DeclarationList& used(Region* regionp, const std::string& name) {
+        while (regionp->uses.empty() && regionp->parentp) regionp = regionp->parentp;
+        const auto it = regionp->used.find(name);
+        if (it != regionp->used.end()) return it->second;
+        DeclarationList out;
+        std::unordered_set<const Declaration*> targets;
         const auto add = [&](const Declaration* const declp) {
             // The same thing by two ways is one
-            if (std::none_of(used.begin(), used.end(), [&](const Declaration* const p) {
-                    return p->targetp() == declp->targetp();
-                })) {
-                used.push_back(declp);
-            }
+            if (targets.insert(declp->targetp()).second) out.push_back(declp);
         };
         const auto addRegion = [&](Region* const packagep) {
             for (const Declaration* const declp : unhidden(packagep->declared(name))) add(declp);
         };
         for (const Region* scopep = regionp; scopep; scopep = scopep->parentp) {
             for (const Region::Use& use : scopep->uses) {
-                if (use.unitp) {
+                if (!use.library.empty()) {
+                    if (const Declaration* const unitp = unitDeclp(use.library, name)) add(unitp);
+                } else if (use.unitp) {
                     if (use.name == name) add(use.unitp);
                 } else if (use.name.empty() || use.name == name) {
                     addRegion(use.regionp);
@@ -286,18 +348,12 @@ class Binder final {
             }
         }
         addRegion(m_all.standardp("standard"));
-        if (used.size() > 1 && std::any_of(used.begin(), used.end(), [](const auto* p) {
+        if (out.size() > 1 && std::any_of(out.begin(), out.end(), [](const auto* p) {
                 return !p->isOverloadable();
             })) {
-            return;  // They hide each other
+            out.clear();  // They hide each other
         }
-        const std::size_t direct = out.size();
-        for (const Declaration* const declp : unhidden(used)) {
-            const bool hidden
-                = std::any_of(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(direct),
-                              [&](const auto* p) { return p->isHomograph(*declp); });
-            if (!hidden) out.push_back(declp);
-        }
+        return regionp->used[name] = unhidden(out);
     }
     //! Why a name denotes nothing
     std::string whyInvisible(const std::string& name) {
@@ -309,7 +365,7 @@ class Binder final {
         std::string packages;
         for (const Region* scopep = m_regionp; scopep; scopep = scopep->parentp) {
             for (const Region::Use& use : scopep->uses) {
-                if (use.unitp || (!use.name.empty() && use.name != name)) continue;
+                if (!use.regionp || (!use.name.empty() && use.name != name)) continue;
                 if (use.regionp->declared(name).empty()) continue;
                 if (packages.find("'" + use.regionp->name + "'") != std::string::npos) continue;
                 packages += (packages.empty() ? "'" : " and '") + use.regionp->name + "'";
@@ -320,6 +376,10 @@ class Binder final {
                    + " both declare it";
         }
         return "no declaration of '" + name + "' is visible here";
+    }
+    std::string whyInvisible(const std::vector<std::string>& names) {
+        if (names.size() == 1 || lookup(names[0]).empty()) return whyInvisible(names[0]);
+        return "no declaration of '" + dotted(names) + "' is visible here";
     }
 
     //==================================================================
@@ -334,15 +394,31 @@ class Binder final {
         }
         return regionp->packagep;
     }
-    //! The region of a package by its name in a library
-    Region* packageRegionp(const std::string& library, const std::string& name) {
-        const bool standardFirst = library == "ieee" || library == "std";
-        if (standardFirst) {
-            if (Region* const regionp = m_all.standardp(name)) return regionp;
+    //! A design unit by its name in a library, or null
+    const Declaration* unitDeclp(const std::string& library, const std::string& name) {
+        if (library == "ieee" || library == "std") {
+            const StdPackageTable* const tablep = StdPackageTable::findPackage(name);
+            if (tablep && library == tablep->library) return packageDeclp(m_all.standardp(name));
         }
-        const auto it = m_packages.find(name);
-        if (it != m_packages.end()) return declarePackage(it->second);
-        return standardFirst ? nullptr : m_all.standardp(name);
+        const DeclarationList& decls = m_unitsp->declared(name);
+        return decls.empty() ? nullptr : decls[0];
+    }
+    //! The declarations within what a name denotes, or null. A package that is not bound yet is
+    //! bound now.
+    Region* regionOf(const Declaration* const declp) {
+        if (!declp->regionp && declp->cls == NameClass::PACKAGE) {
+            const auto it = m_packages.find(declp->name);
+            if (it != m_packages.end() && it->second.declp == declp) {
+                return declarePackage(it->second);
+            }
+        }
+        return declp->regionp;
+    }
+    bool isAround(const Region* const regionp) const {
+        for (const Region* scopep = m_regionp; scopep; scopep = scopep->parentp) {
+            if (scopep == regionp) return true;
+        }
+        return false;
     }
 
     //! The things that a chain of names denotes; none of both if nothing is found
@@ -352,34 +428,39 @@ class Binder final {
             out = i ? select(out, names[i], names[i - 1]) : denoteRoot(names[0]);
         return out;
     }
+    //! A construct around this place, by its name
+    Region* enclosing(const std::string& name) {
+        for (Region* scopep = m_regionp; scopep && !name.empty(); scopep = scopep->parentp) {
+            if (scopep->name == name) return scopep;
+        }
+        return nullptr;
+    }
     Denoted denoteRoot(const std::string& name) {
         Denoted out;
         out.decls = lookup(name);
-        if (out.decls.empty()) {
-            out.library = true;
-        } else if (out.decls.size() == 1) {
-            out.regionp = out.decls[0]->regionp;
+        if (out.decls.size() == 1) {
+            out.library = out.decls[0]->cls == NameClass::LIBRARY;
+            out.regionp = regionOf(out.decls[0]);
+        } else if (out.decls.empty()) {
+            out.regionp = enclosing(name);
         }
         return out;
     }
     Denoted select(const Denoted& prefix, const std::string& name, const std::string& prefixName) {
         Denoted out;
-        Region* regionp = prefix.regionp;
         if (prefix.library) {
-            if (Region* const packagep = packageRegionp(prefixName, name)) {
-                out.regionp = packagep;
-                out.decls.push_back(packageDeclp(packagep));
-                return out;
+            if (const Declaration* const unitp = unitDeclp(prefixName, name)) {
+                out.regionp = regionOf(unitp);
+                out.decls.push_back(unitp);
             }
+            return out;
         }
-        if (!regionp) {  // A construct around this place, by its name
-            for (Region* scopep = m_regionp; scopep; scopep = scopep->parentp) {
-                if (scopep->name == prefixName && !prefixName.empty()) {
-                    regionp = scopep;
-                    break;
-                }
-            }
+        Region* regionp = prefix.regionp;
+        if (regionp && !prefix.decls.empty() && !prefix.decls[0]->generics.empty()
+            && prefix.decls[0]->cls == NameClass::PACKAGE && !isAround(regionp)) {
+            return out;  // Only an instance of a generic package has declarations
         }
+        if (!regionp) regionp = enclosing(prefixName);
         for (; regionp; regionp = regionp->extendsp) {
             for (const Declaration* const declp : unhidden(regionp->declared(name))) {
                 if (std::none_of(out.decls.begin(), out.decls.end(),
@@ -388,7 +469,7 @@ class Binder final {
                 }
             }
         }
-        if (out.decls.size() == 1) out.regionp = out.decls[0]->regionp;
+        if (out.decls.size() == 1) out.regionp = regionOf(out.decls[0]);
         return out;
     }
     //! What an expression denotes if it is a name of a declaration, else nothing
@@ -422,9 +503,7 @@ class Binder final {
     const TypeDef* typeOfMark(const std::vector<std::string>& names, FileLine* const flp) {
         const Denoted denoted = denote(names);
         if (denoted.decls.empty()) {
-            error(flp, names.size() == 1
-                           ? whyInvisible(names[0])
-                           : "no declaration of '" + dotted(names) + "' is visible here");
+            error(flp, whyInvisible(names));
             return nullptr;
         }
         const Declaration* const declp = denoted.decls[0];
@@ -627,22 +706,80 @@ class Binder final {
     }
 
     //! The functions that an operator can denote
-    DeclarationList operatorDecls(const Expr& expr) {
+    DeclarationList operatorDecls(const Expr& expr, Expr& left) {
         if (!expr.prefix.empty()) return denote(joined(expr.prefix, expr.text)).decls;
-        const DeclarationList& decls = lookup(expr.text);
-        if (!expr.implied) return decls;
+        return expr.implied ? predefined(expr.text, options(left)) : lookup(expr.text);
+    }
+    //! The operations that come with the types of an operand, visible or not
+    static DeclarationList predefined(const std::string& op, const Options& operand) {
         DeclarationList out;
-        for (const Declaration* const declp : decls) {
-            if (declp->standard) out.push_back(declp);
+        std::set<const TypeDef*> done;
+        for (const Option& option : operand.list) {
+            const TypeDef* const typep = option.typep;
+            if (!typep || !typep->regionp || !done.insert(typep).second) continue;
+            const DeclarationList& decls = typep->regionp->declared(op);
+            const auto add = [&](const bool implicit) {
+                for (const Declaration* const declp : decls) {
+                    const std::vector<Declaration::Formal>& formals = declp->formals;
+                    if (declp->standard && declp->implicit == implicit
+                        && std::all_of(formals.begin(), formals.end(), [&](const auto& formal) {
+                               return formal.typep == typep;
+                           })) {
+                        out.push_back(declp);
+                    }
+                }
+            };
+            const std::size_t before = out.size();
+            add(true);
+            // Only a function of the package itself, such as "or" of std_logic_1164
+            if (out.size() == before) add(false);
         }
         return out;
     }
+    //! The type of a selector follows from the selector itself and from what one can be (10.9).
+    //! Null after a message.
+    const TypeDef* selectorTypep(Expr& expr) {
+        const Options& found = options(expr);
+        if (found.any == Options::UNKNOWN) return nullptr;
+        const TypeDef* typep = nullptr;
+        int cost = -1;
+        bool ambiguous = false;
+        for (const Option& option : found.list) {
+            if (!option.typep->isDiscrete() && !option.typep->isString()) continue;
+            if (cost >= 0 && option.conversions > cost) continue;
+            ambiguous = option.conversions == cost && option.typep != typep;
+            cost = option.conversions;
+            typep = option.typep;
+        }
+        if (typep && !ambiguous) return typep;
+        error(expr.flp, ambiguous
+                            ? "ambiguous selector: " + typesOf(&expr)
+                            : "a selector of " + typesOf(&expr)
+                                  + ", which is neither discrete nor an array of characters");
+        return nullptr;
+    }
     Options operatorOptions(Expr& expr) {
+        // The parser makes comparisons with the selector for the choices
+        const bool comparison = expr.implied && expr.text != "or" && expr.text != "and";
+        if (comparison) {
+            const TypeDef* const typep = selectorTypep(*expr.a);
+            if (!typep) return Options::unknown();
+            // The predefined one for this type; then the choice cannot make it another one
+            const DeclarationList decls = predefined(expr.text, one(typep));
+            if (decls.empty()) {
+                error(expr.flp, "no '" + expr.text + "' for a selector of " + typeName(typep));
+                return Options::unknown();
+            }
+            Options out = one(decls[0]->typep, decls[0]);
+            out.list[0].role = Expr::ROLE_CALL;
+            return out;
+        }
         std::vector<ExprP> operands;
         // Lend the operands to the call
         operands.push_back(std::move(expr.a));
         if (expr.b) operands.push_back(std::move(expr.b));
-        Options out = callOptions(expr.flp, expr.text, operatorDecls(expr), operands, {});
+        const DeclarationList decls = operatorDecls(expr, *operands[0]);
+        Options out = callOptions(expr.flp, expr.text, decls, operands, {});
         expr.a = std::move(operands[0]);
         if (operands.size() > 1) expr.b = std::move(operands[1]);
         return out;
@@ -760,6 +897,72 @@ class Binder final {
         return out;
     }
 
+    //! The value of a bound expression of an integer type, if literals and constants make it
+    static bool staticInteger(const Expr& expr, int64_t& out) {
+        static constexpr int64_t LIMIT = int64_t{1} << 31;
+        int64_t a = 0;
+        int64_t b = 0;
+        const bool predefined = expr.declp && expr.declp->ofTypep;
+        switch (expr.kind) {
+        case Expr::INT_LIT: out = expr.intValue; break;
+        case Expr::PAREN:
+        case Expr::QUAL: return staticInteger(*expr.a, out);
+        case Expr::NAME:
+        case Expr::SELECTED: {
+            const Declaration* const declp = expr.declp ? expr.declp->targetp() : nullptr;
+            if (!declp || declp->cls != NameClass::CONSTANT || !declp->initp) return false;
+            return staticInteger(*declp->initp, out);
+        }
+        case Expr::ATTR: {
+            if (expr.text != "pos" || expr.args.empty()) return false;
+            const Expr& arg = *expr.args[0];
+            if (!arg.basep) return false;
+            if (arg.basep->kind != TypeDef::ENUM) return staticInteger(arg, out);
+            if (!arg.declp || arg.declp->cls != NameClass::LITERAL) return false;
+            const std::vector<std::string>& literals = arg.basep->literals;
+            out = std::find(literals.begin(), literals.end(), arg.declp->targetp()->name)
+                  - literals.begin();
+            break;
+        }
+        case Expr::UNARY:
+            if (!predefined || !staticInteger(*expr.a, a)) return false;
+            if (expr.text == "abs") {
+                out = std::abs(a);
+            } else {
+                out = expr.text == "-" ? -a : a;
+            }
+            break;
+        case Expr::BINARY:
+            if (!predefined || !staticInteger(*expr.a, a) || !staticInteger(*expr.b, b)) {
+                return false;
+            }
+            if (expr.text == "+") {
+                out = a + b;
+            } else if (expr.text == "-") {
+                out = a - b;
+            } else if (expr.text == "*") {
+                out = a * b;
+            } else if (expr.text == "**") {
+                out = 1;
+                for (int64_t i = 0; i < b && std::abs(out) <= LIMIT; ++i) out *= a;
+                return b >= 0 && b <= 64 && std::abs(out) <= LIMIT;
+            } else if (!b) {
+                return false;
+            } else if (expr.text == "/") {
+                out = a / b;
+            } else if (expr.text == "rem") {
+                out = a % b;
+            } else if (expr.text == "mod") {
+                out = (a % b + b) % b;
+            } else {
+                return false;
+            }
+            break;
+        default: return false;
+        }
+        return std::abs(out) <= LIMIT;
+    }
+
     //! The type of the values between the bounds that an attribute gives: of a scalar type, or
     //! the index of one dimension of an array
     const TypeDef* rangeOf(const Expr& attr, const TypeDef& type) {
@@ -768,9 +971,16 @@ class Binder final {
             error(attr.flp, "'" + attr.text + " of " + typeName(&type) + ", which is no array");
             return nullptr;
         }
-        const int64_t dimension = attr.args.empty() || attr.args[0]->kind != Expr::INT_LIT
-                                      ? 1
-                                      : attr.args[0]->intValue;
+        int64_t dimension = 1;
+        if (!attr.args.empty() && !staticInteger(*attr.args[0], dimension)) {
+            const bool same = std::all_of(type.indexes.begin(), type.indexes.end(),
+                                          [&](const auto* p) { return p == type.indexes[0]; });
+            if (attr.args[0]->basep && !same) {
+                unsupported(attr.args[0]->flp, "the value of this dimension of " + typeName(&type)
+                                                   + ", whose indexes have different types");
+            }
+            return same ? type.indexes[0] : nullptr;
+        }
         if (dimension < 1 || dimension > static_cast<int64_t>(type.indexes.size())) {
             error(attr.flp, typeName(&type) + " has no dimension " + std::to_string(dimension));
             return nullptr;
@@ -844,12 +1054,7 @@ class Binder final {
         // What the prefix names is no value, so this is not a record element
         const Denoted prefix = denote(*expr.a);
         if (prefix.regionp || prefix.library) {
-            const Expr* rootp = &expr;
-            while (rootp->a) rootp = rootp->a.get();
-            const bool root = lookup(rootp->text).empty() && rootp == expr.a.get();
-            error(expr.flp, root && !packageRegionp("", rootp->text)
-                                ? whyInvisible(rootp->text)
-                                : "'" + expr.a->text + "' declares no '" + expr.text + "'");
+            error(expr.flp, "'" + expr.a->text + "' declares no '" + expr.text + "'");
             return Options::unknown();
         }
         const Options& prefixes = options(*expr.a);
@@ -1122,13 +1327,23 @@ class Binder final {
         }
     }
 
+    //! The literals of its characters have to exist, and to be visible (9.3.2)
     void checkString(const Expr& expr, const TypeDef& want) {
-        for (const char c : expr.spelling) {
+        const TypeDef* const elementp = want.elementp;
+        const auto& literals = elementp->literals;
+        for (const char c : std::set<char>{expr.spelling.begin(), expr.spelling.end()}) {
             const std::string literal = std::string{"'"} + c + "'";
-            const auto& literals = want.elementp->literals;
-            if (std::find(literals.begin(), literals.end(), literal) != literals.end()) continue;
+            const DeclarationList& decls = lookup(literal);
+            if (std::any_of(decls.begin(), decls.end(),
+                            [&](const Declaration* p) { return p->typep == elementp; })) {
+                continue;
+            }
+            const bool exists
+                = std::find(literals.begin(), literals.end(), literal) != literals.end();
             error(expr.flp,
-                  "the character " + literal + " is not a value of " + typeName(want.elementp));
+                  "the character " + literal
+                      + (exists ? " is not visible as a value of " : " is not a value of ")
+                      + typeName(elementp));
             return;
         }
     }
@@ -1188,18 +1403,34 @@ class Binder final {
     }
     void settleRecord(Expr& expr, const TypeDef& type) {
         std::vector<bool> given(type.fields.size());
-        const auto element = [&](Expr& value, const std::size_t field) {
-            if (given[field]) {
-                error(value.flp,
-                      "the aggregate gives two values for '" + type.fields[field].first + "'");
+        // One value for one element, or for several of one type (9.3.3.2)
+        const auto elements = [&](Expr& value, const std::vector<std::size_t>& fields) {
+            if (fields.empty()) return;
+            const TypeDef* const typep = type.fields[fields[0]].second;
+            for (const std::size_t field : fields) {
+                if (given[field]) {
+                    error(value.flp,
+                          "the aggregate gives two values for '" + type.fields[field].first + "'");
+                }
+                given[field] = true;
+                const TypeDef* const otherp = type.fields[field].second;
+                if (typep && otherp && typep != otherp) {
+                    error(value.flp, "one value for elements of " + typeName(typep) + " and of "
+                                         + typeName(otherp));
+                    return;
+                }
             }
-            given[field] = true;
-            settle(value, type.fields[field].second);
+            settle(value, typep);
         };
-        if (expr.kind == Expr::AGG_OTHERS) {
-            if (!type.fields.empty()) element(*expr.a, 0);
-            return;
-        }
+        const auto others = [&](Expr& value) {
+            std::vector<std::size_t> fields;
+            for (std::size_t i = 0; i < given.size(); ++i) {
+                if (!given[i]) fields.push_back(i);
+            }
+            elements(value, fields);
+            given.assign(given.size(), true);
+        };
+        if (expr.kind == Expr::AGG_OTHERS) return others(*expr.a);
         for (std::size_t i = 0; i < expr.args.size(); ++i) {
             const bool named = expr.kind == Expr::AGG_NAMED && !expr.choices[i].empty();
             if (!named) {
@@ -1207,16 +1438,13 @@ class Binder final {
                     error(expr.args[i]->flp, typeName(&type) + " has no more elements");
                     return;
                 }
-                element(*expr.args[i], i);
+                elements(*expr.args[i], {i});
                 continue;
             }
+            std::vector<std::size_t> fields;
             for (ExprP& choicep : expr.choices[i]) {
                 if (isOthers(*choicep)) {
-                    const auto it = std::find(given.begin(), given.end(), false);
-                    if (it != given.end()) {
-                        element(*expr.args[i], static_cast<std::size_t>(it - given.begin()));
-                    }
-                    given.assign(given.size(), true);
+                    others(*expr.args[i]);
                     continue;
                 }
                 const std::size_t field = type.fieldIndex(choicep->text);
@@ -1227,8 +1455,9 @@ class Binder final {
                 }
                 choicep->role = Expr::ROLE_FIELD;
                 choicep->basep = type.fields[field].second;
-                element(*expr.args[i], field);
+                fields.push_back(field);
             }
+            elements(*expr.args[i], fields);
         }
         for (std::size_t i = 0; i < given.size(); ++i) {
             if (given[i]) continue;
@@ -1243,13 +1472,13 @@ class Binder final {
     //! Bind an expression whose context gives a type, or null if it gives none
     void bind(const ExprP& exprp, const TypeDef* const wantp) {
         if (!exprp) return;
-        m_options.clear();
+        VL_RESTORER_CLEAR(m_options);
         settle(*exprp, wantp);
     }
     //! An expression whose type is known from the context, but which could not be found
     void bindIgnored(const ExprP& exprp) {
         if (!exprp) return;
-        m_options.clear();
+        VL_RESTORER_CLEAR(m_options);
         (void)options(*exprp);
     }
     void bindOr(const ExprP& exprp, const TypeDef* const wantp) {
@@ -1262,12 +1491,13 @@ class Binder final {
     //! A condition: boolean, or another type through `??` (9.2.9)
     void bindCondition(const ExprP& exprp) {
         if (!exprp) return;
-        m_options.clear();
+        VL_RESTORER_CLEAR(m_options);
         const Options& found = options(*exprp);
         if (found.any == Options::UNKNOWN) return;
         if (fits(found, m_booleanp) >= 0) return settle(*exprp, m_booleanp);
         std::vector<const Declaration*> decls;
-        for (const Declaration* const declp : lookup("??")) {
+        for (const Declaration* const declp :
+             exprp->implied ? predefined("??", found) : lookup("??")) {
             if (declp->formals.size() == 1 && declp->typep == m_booleanp
                 && fits(found, declp->formals[0].typep) >= 0) {
                 decls.push_back(declp);
@@ -1314,7 +1544,7 @@ class Binder final {
     //! are integers (5.3.2.2).
     const TypeDef* bindRange(const ExprP& leftp, const ExprP& rightp, const TypeDef* wantp) {
         if (!leftp) return wantp;
-        m_options.clear();
+        VL_RESTORER_CLEAR(m_options);
         if (!rightp) {
             const TypeDef* const typep = bindRangeName(*leftp, wantp);
             if (typep && !typep->isDiscrete() && typep->kind != TypeDef::GENERIC) {
@@ -1380,7 +1610,6 @@ class Binder final {
 
     //! A subtype indication: its base type, after binding its constraints
     const TypeDef* bindType(TypeSpec& type) {
-        m_options.clear();
         const TypeDef* typep = nullptr;
         const DeclarationList resolutions
             = type.resolution.empty()
@@ -1401,6 +1630,7 @@ class Binder final {
                 }
                 objectp = namep.get();
             }
+            VL_RESTORER_CLEAR(m_options);
             typep = attributePrefix(*objectp).typep;
             if (type.elementMark && typep) {
                 if (typep->kind != TypeDef::ARRAY) {
@@ -1408,7 +1638,6 @@ class Binder final {
                 }
                 typep = typep->kind == TypeDef::ARRAY ? typep->elementp : nullptr;
             }
-            m_options.clear();
         } else if (!type.mark.empty()) {
             typep = typeOfMark(joined(type.prefix, type.mark), type.flp);
         }
@@ -1417,21 +1646,26 @@ class Binder final {
         bindConstraint(type, typep);
         return typep;
     }
-    //! The resolution function of a subtype takes an array of its values (4.6). Written without
-    //! parentheses, it is for the whole value.
+    //! The resolution function of a subtype takes an array of its values, or in parentheses one
+    //! of the values of its elements (4.6, 6.3)
     void checkResolution(const TypeSpec& type, const DeclarationList& decls,
                          const TypeDef* const typep) {
         if (decls.empty()) return error(type.flp, whyInvisible(type.resolution));
+        if (!typep) return;
+        if (type.resolvesElements && typep->kind != TypeDef::ARRAY) {
+            return error(type.flp, typeName(typep) + " is no array with elements to resolve");
+        }
+        const TypeDef* const valuep = type.resolvesElements ? typep->elementp : typep;
         const bool found = std::any_of(decls.begin(), decls.end(), [&](const auto* const declp) {
             if (declp->cls != NameClass::FUNCTION || declp->formals.size() != 1) return false;
             const TypeDef* const formalp = declp->formals[0].typep;
-            return !typep || !formalp
-                   || (declp->typep == typep && formalp->kind == TypeDef::ARRAY
-                       && formalp->indexes.size() == 1 && formalp->elementp == typep);
+            return !valuep || !formalp
+                   || (declp->typep == valuep && formalp->isVector()
+                       && formalp->elementp == valuep);
         });
         if (!found) {
             error(type.flp,
-                  "'" + type.resolution + "' is no resolution function for " + typeName(typep));
+                  "'" + type.resolution + "' is no resolution function for " + typeName(valuep));
         }
     }
     void bindConstraint(TypeSpec& type, const TypeDef* const typep) {
@@ -1497,7 +1731,7 @@ class Binder final {
         const TypeDef* const indexp
             = typep && typep->kind == TypeDef::ARRAY ? typep->indexes[0] : nullptr;
         if (member.range) {
-            m_options.clear();
+            VL_RESTORER_CLEAR(m_options);
             (void)bindRangeName(*member.range, indexp);
         }
         if (member.lo) (void)bindRange(member.lo, member.hi, indexp);
@@ -1519,13 +1753,19 @@ class Binder final {
     }
     //! Declare something in the innermost region, which may have no homograph of it (12.3)
     void add(const Declaration* const declp) {
-        for (const Declaration* const otherp : m_regionp->declared(declp->name)) {
-            if (otherp->implicit || m_regionp->isBorrowed(otherp)
-                || !otherp->isHomograph(*declp)) {
-                continue;
+        for (Region* scopep = m_regionp; scopep; scopep = scopep->extendsp) {
+            for (const Declaration* const otherp : scopep->declared(declp->name)) {
+                if (otherp->implicit || scopep->isBorrowed(otherp)
+                    || !otherp->isHomograph(*declp)) {
+                    continue;
+                }
+                if (otherp->deferred && scopep != m_regionp && declp->cls == NameClass::CONSTANT) {
+                    continue;
+                }
+                if (declp->isOverloadable() && otherp->targetp() == declp->targetp()) return;
+                error(declp->flp, declp->describe() + " is declared twice in this region");
+                return;
             }
-            error(declp->flp, declp->describe() + " is declared twice in this region");
-            return;
         }
         m_regionp->declare(declp);
     }
@@ -1543,12 +1783,21 @@ class Binder final {
             if (decl.init) bindOr(decl.init, decl.kind == Decl::FILE ? m_stringp : typep);
         }
         for (const auto& name : decl.names) {
-            Declaration* const declp = declare(cls, name.first, decl.flp, typep);
-            if (cls != NameClass::CONSTANT || !m_regionp->extendsp) continue;
-            // The full declaration of a deferred constant is the same constant (6.4.2.2)
-            for (const Declaration* const p : m_regionp->extendsp->declared(name.first)) {
-                if (p->cls == cls) declp->aliasOfp = p;
+            Declaration* const declp = m_all.newDecl(cls, name.first);
+            declp->flp = decl.flp;
+            declp->typep = typep;
+            if (cls == NameClass::CONSTANT) {
+                declp->initp = decl.init.get();
+                declp->deferred = !decl.init;
+                // The full declaration of a deferred constant is the same constant (6.4.2.2)
+                for (const Region* p = m_regionp->extendsp; p; p = p->extendsp) {
+                    for (const Declaration* const earlierp :
+                         const_cast<Region*>(p)->declared(name.first)) {
+                        if (earlierp->deferred) declp->aliasOfp = earlierp;
+                    }
+                }
             }
+            add(declp);
         }
     }
 
@@ -1604,7 +1853,6 @@ class Binder final {
             break;
         case TypeDecl::SUBTYPE: {
             if (!decl.isNumeric) return bindType(decl.base);
-            m_options.clear();
             // Of any integer or of any floating-point type (5.2.3.1, 5.2.5.1)
             bool real = false;
             for (const ExprP* const boundp : {&decl.base.left, &decl.base.right}) {
@@ -1655,9 +1903,9 @@ class Binder final {
             if (!alias.hasSignature && !operation) pending.add(name);
             Expr& designator = *alias.designator;
             const TypeDef* typep = alias.mark.mark.empty() ? nullptr : bindType(alias.mark);
-            m_options.clear();
             const bool converse = designator.kind == Expr::ATTR && designator.text == "converse";
             const Denoted denoted = denote(converse ? *designator.a : designator);
+            VL_RESTORER_CLEAR(m_options);
             if (alias.hasSignature) {
                 std::vector<const TypeDef*> formals;
                 for (TypeSpec& type : alias.signature) formals.push_back(bindType(type));
@@ -1665,7 +1913,8 @@ class Binder final {
                                                    ? nullptr
                                                    : bindType(alias.signatureReturn);
                 const Declaration* const targetp
-                    = findProfile(denoted.decls, formals, resultp, true);
+                    = findProfile(denoted.decls, formals, resultp,
+                                  resultp ? NameClass::FUNCTION : NameClass::PROCEDURE);
                 if (!targetp) {
                     error(alias.flp,
                           "no declaration of '" + designator.text + "' has this signature");
@@ -1677,8 +1926,11 @@ class Binder final {
                 declp->typep = targetp->typep;
                 declp->standard = targetp->standard;
                 declp->aliasOfp = targetp;
-            } else if (denoted.decls.empty() || denoted.decls[0]->isObject()
-                       || denoted.decls[0]->isOverloadable()) {
+            } else if (!denoted.decls.empty() && denoted.decls[0]->isOverloadable()) {
+                error(alias.flp, "an alias of " + denoted.decls[0]->describe()
+                                     + " needs a signature (IEEE 1076-2008 6.6.3)");
+                return;
+            } else if (denoted.decls.empty() || denoted.decls[0]->isObject()) {
                 if (typep) {
                     settle(designator, typep);
                 } else {
@@ -1708,22 +1960,19 @@ class Binder final {
         add(declp);
         if (declp->cls == NameClass::TYPE && declp->typep) m_regionp->addAliased(declp->typep);
     }
-    //! The declaration with these parameter types, and this result unless `anyResult` leaves it
-    //! open
+    //! The subprogram with these parameter types and this result. A function without parameters
+    //! can also be an enumeration literal.
     static const Declaration* findProfile(const DeclarationList& decls,
                                           const std::vector<const TypeDef*>& formals,
-                                          const TypeDef* const resultp, const bool exact) {
+                                          const TypeDef* const resultp, const NameClass cls) {
         for (const Declaration* const declp : decls) {
-            if (declp->cls == NameClass::LITERAL && formals.empty() && declp->typep == resultp) {
-                return declp;
-            }
-            if (!declp->isSubprogram() || declp->formals.size() != formals.size()) continue;
-            if (exact && declp->typep != resultp) continue;
-            const bool same
-                = std::equal(formals.begin(), formals.end(), declp->formals.begin(),
-                             [](const TypeDef* const ap, const Declaration::Formal& b) {
-                                 return ap == b.typep;
-                             });
+            const bool literal = declp->cls == NameClass::LITERAL && cls == NameClass::FUNCTION;
+            if ((declp->cls != cls && !literal) || declp->typep != resultp) continue;
+            const bool same = std::equal(
+                formals.begin(), formals.end(), declp->formals.begin(), declp->formals.end(),
+                [](const TypeDef* const ap, const Declaration::Formal& b) {
+                    return ap == b.typep;
+                });
             if (same) return declp;
         }
         return nullptr;
@@ -1789,16 +2038,17 @@ class Binder final {
             }
         }
         if (earlierp) {
-            const bool twice = !subp.hasBody || !m_withBody[nullptr].insert(earlierp).second;
+            const bool twice = !subp.hasBody || !m_withBody.insert(earlierp).second;
             if (twice) {
                 error(subp.flp, earlierp->describe() + " is declared twice in this region");
             }
         } else {
-            m_regionp->declare(declp);
-            if (subp.hasBody) m_withBody[nullptr].insert(declp);
+            add(declp);
+            if (subp.hasBody) m_withBody.insert(declp);
         }
         subp.declp = earlierp ? earlierp : declp;
         if (!subp.hasBody) return;
+        regionp->visible.clear();  // The body sees the subprogram itself
         RegionScope scope{*this, regionp};
         VL_RESTORER(m_returnp);
         m_returnp = declp->typep;
@@ -1859,72 +2109,93 @@ class Binder final {
     }
 
     void bindUse(const UseClause& use) {
-        Region::Use out{nullptr, use.decl, nullptr, nullptr};
-        // A package that is declared here, as an instance
-        const DeclarationList& local = lookup(use.pkg);
-        if (use.lib.empty() && local.size() == 1 && local[0]->cls == NameClass::PACKAGE) {
-            out.regionp = local[0]->regionp;
-        } else {
-            out.regionp = packageRegionp(use.lib, use.pkg);
-        }
-        if (!out.regionp && use.lib.empty()) {  // `use library.package;`
-            Region* const packagep = packageRegionp(use.pkg, use.decl);
-            if (packagep) {
-                out.regionp = packagep;
-                out.unitp = packageDeclp(packagep);
-                m_regionp->use(out);
-                return;
+        const std::string& root = use.lib.empty() ? use.pkg : use.lib;
+        Denoted prefix = denoteRoot(root);
+        if (prefix.decls.empty()) return error(use.flp, whyInvisible(root));
+        if (!use.lib.empty()) prefix = select(prefix, use.pkg, use.lib);
+        if (prefix.library) {
+            if (use.decl.empty()) return m_regionp->use({nullptr, "", nullptr, nullptr, root});
+            const Declaration* const unitp = unitDeclp(root, use.decl);
+            if (!unitp) {
+                return error(use.flp, "library '" + root + "' has no unit '" + use.decl + "'");
             }
-            // Entities of a library are named with the library
-            if (m_entities.count(use.decl) || use.decl.empty()) return;
+            return m_regionp->use({nullptr, use.decl, unitp, nullptr, ""});
         }
-        if (!out.regionp) {
-            error(use.flp, "no package '" + use.pkg + "'");
-            return;
+        if (prefix.decls.empty() || prefix.decls[0]->cls != NameClass::PACKAGE) {
+            return error(use.flp, "no package '" + use.pkg + "'");
         }
+        if (!prefix.decls[0]->generics.empty() && !isAround(prefix.regionp)) {
+            return error(use.flp, "'" + use.pkg + "' is a generic package, not an instance");
+        }
+        if (!prefix.regionp) return;  // A circle of packages, or reported already
+        Region::Use out{prefix.regionp, use.decl, nullptr, nullptr, ""};
         if (!use.decl.empty()) {
             const DeclarationList& decls = out.regionp->declared(use.decl);
             if (decls.empty()) {
-                error(use.flp, "package '" + use.pkg + "' declares no '" + use.decl + "'");
-                return;
+                return error(use.flp, "package '" + use.pkg + "' declares no '" + use.decl + "'");
             }
             if (decls[0]->cls == NameClass::TYPE) out.typep = decls[0]->typep;
         }
         m_regionp->use(out);
     }
-    void bindContexts(const std::vector<std::string>& names, std::set<std::string>& seen) {
-        for (const std::string& name : names) {
-            if (!seen.insert(name).second) continue;
-            const auto it = m_contexts.find(name);
-            if (it == m_contexts.end()) {
-                // The IEEE library has two (16.8)
-                static const std::map<std::string, std::vector<const char*>> standard
-                    = {{"ieee_std_context", {"std_logic_1164", "numeric_std"}},
-                       {"ieee_bit_context", {"numeric_bit"}}};
-                const auto standardIt = standard.find(name);
-                if (standardIt == standard.end()) {
-                    error(nullptr, "no context '" + name + "'");
-                    continue;
-                }
-                for (const char* const packagep : standardIt->second) {
-                    m_regionp->use({m_all.standardp(packagep), "", nullptr, nullptr});
-                }
-                continue;
-            }
-            for (const UseClause& use : it->second->uses) bindUse(use);
-            bindContexts(it->second->contextNames, seen);
+    //! `context lib.name;` stands for the clauses of that context, which are bound in a region of
+    //! their own (13.3)
+    void bindContext(const ContextReference& reference) {
+        const std::string& library = reference.names.front();
+        const std::string& name = reference.names.back();
+        if (lookup(library).empty()) return error(reference.flp, whyInvisible(library));
+        if (library == "ieee" && (name == "ieee_std_context" || name == "ieee_bit_context")) {
+            m_regionp->addLibrary("ieee");
+            // The IEEE library has two (16.8)
+            const auto use = [&](const char* const packagep) {
+                m_regionp->use({m_all.standardp(packagep), "", nullptr, nullptr, ""});
+            };
+            if (name == "ieee_bit_context") return use("numeric_bit");
+            use("std_logic_1164");
+            return use("numeric_std");
         }
+        const auto it = m_contexts.find(name);
+        if (it == m_contexts.end()) return error(reference.flp, "no context '" + name + "'");
+        const Region* const regionp = regionOf(*it->second);
+        if (!regionp) return error(reference.flp, "context '" + name + "' refers to itself");
+        for (const std::string& libraryName : regionp->libraries) {
+            m_regionp->addLibrary(libraryName);
+        }
+        for (const Region::Use& use : regionp->uses) m_regionp->use(use);
     }
-    //! The region of a design unit around its own, with what its context clause makes visible
-    template <typename T_Unit>
-    Region* contextRegionp(T_Unit& unit) {
+    //! The clauses of a context declaration, or null within itself
+    const Region* regionOf(const ContextUnit& unit) {
+        const auto pair = m_contextRegions.emplace(&unit, nullptr);
+        if (!pair.second) return pair.first->second;
         Region* const regionp = m_all.newRegion("", nullptr);
-        RegionScope scope{*this, regionp};
-        std::set<std::string> seen;
-        bindContexts(unit.contextNames, seen);
-        for (UseClause& use : unit.uses) {
-            if (!isWithin(unit, use.place)) bindUse(use);
-        }
+        const UnitScope scope{*this, regionp};
+        bindClause(unit, nullptr);
+        return pair.first->second = regionp;
+    }
+    //! What the context clause of a unit makes visible in the innermost region
+    void bindClause(const ContextClause& clause, const std::function<bool(SourcePlace)>& within) {
+        std::vector<Item> items;
+        const auto add = [&](const auto& nodes, const auto& func) {
+            for (const auto& node : nodes) {
+                if (within && within(node.place)) continue;
+                items.push_back({node.place, [&node, func]() { func(node); }});
+            }
+        };
+        add(clause.libraries, [this](const LibraryName& p) { m_regionp->addLibrary(p.name); });
+        add(clause.uses, [this](const UseClause& use) { bindUse(use); });
+        add(clause.contexts, [this](const ContextReference& p) { bindContext(p); });
+        inOrder(items);
+    }
+    template <typename T_Unit>
+    void bindContextOf(const T_Unit& unit) {
+        bindClause(unit, [&unit](const SourcePlace& place) { return isWithin(unit, place); });
+    }
+    //! The region of a primary unit around its own, with what its context clause makes visible
+    template <typename T_Unit>
+    Region* contextRegionp(const T_Unit& unit) {
+        Region* const regionp = m_all.newRegion("", nullptr);
+        const UnitScope scope{*this, regionp};
+        bindContextOf(unit);
         return regionp;
     }
     template <typename T_Unit>
@@ -1946,7 +2217,7 @@ class Binder final {
                                      = m_all.newDecl(NameClass::PACKAGE, inst.name);
                                  declp->flp = inst.flp;
                                  declp->regionp = instantiate(inst);
-                                 m_regionp->declare(declp);
+                                 add(declp);
                              }});
         }
     }
@@ -1967,6 +2238,7 @@ class Binder final {
             defp->flp = generic.flp;
             m_regionp->addType(defp);
             declare(NameClass::TYPE, defp->name, generic.flp, defp);
+            out.kind = Declaration::Formal::TYPE;
             out.name = defp->name;
             out.typep = defp;
             decl.generics.push_back(out);
@@ -1980,10 +2252,17 @@ class Binder final {
                                                      name);
             declp->flp = generic.flp;
             declareSpecification(*generic.spec, *declp, m_all.newRegion(name, m_regionp));
+            TypeMap types;
             declp->generic = true;
-            m_regionp->declare(declp);
+            if (generic.defaultName.size() == 1 && generic.defaultName[0] != "<>") {
+                const std::vector<std::string> names{foldedName(generic.defaultName[0])};
+                out.defaultp = conforming(denote(names).decls, *declp, types);
+                if (!out.defaultp) errorNoActual(generic.flp, *declp, names, types);
+            }
+            add(declp);
+            out.kind = Declaration::Formal::SUBPROGRAM;
             out.name = name;
-            out.typep = nullptr;
+            out.declp = declp;
             out.hasDefault = !generic.defaultName.empty();
             decl.generics.push_back(out);
             return;
@@ -2040,29 +2319,29 @@ class Binder final {
             RegionScope scope{*this, component.name};
             declareGenerics(component.generics, *declp);
             declarePorts(component.ports, *declp);
+            m_componentRegionps[declp] = m_regionp;
         }
-        m_regionp->declare(declp);
+        add(declp);
     }
 
     Region* declarePackage(PackageInfo& info) {
-        if (info.started) return info.regionp;  // Null within a circle of packages
+        if (info.started) return info.declp->regionp;  // Null within a circle of packages
         info.started = true;
         if (info.instancep) {
-            VL_RESTORER(m_regionp);
-            m_regionp = contextRegionp(*info.instancep);
-            return info.regionp = instantiate(*info.instancep);
+            const UnitScope scope{*this, contextRegionp(*info.instancep)};
+            info.declp->regionp = instantiate(*info.instancep);
+            if (info.declp->regionp) info.declp->regionp->packagep = info.declp;
+            return info.declp->regionp;
         }
         PackageUnit& unit = *info.unitp;
-        VL_RESTORER(m_regionp);
-        m_options.clear();
-        m_regionp = contextRegionp(unit);
-        info.declp = declare(NameClass::PACKAGE, unit.name, unit.flp);
-        info.regionp = m_all.newRegion(unit.name, m_regionp);
-        info.declp->regionp = info.regionp;
-        RegionScope scope{*this, info.regionp};
+        const UnitScope around{*this, contextRegionp(unit)};
+        m_regionp->declare(info.declp);
+        info.declp->regionp = m_all.newRegion(unit.name, m_regionp);
+        info.declp->regionp->packagep = info.declp;
+        const RegionScope scope{*this, info.declp->regionp};
         declareGenerics(unit.generics, *info.declp);
         bindPackagePart(unit);
-        return info.regionp;
+        return info.declp->regionp;
     }
     void bindPackagePart(PackageUnit& unit) {
         std::vector<Item> items;
@@ -2077,16 +2356,10 @@ class Binder final {
         const auto it = m_packages.find(unit.name);
         Region* const specp = it == m_packages.end() ? nullptr : declarePackage(it->second);
         if (!specp) return error(unit.flp, "no declaration of package '" + unit.name + "'");
-        VL_RESTORER(m_regionp);
-        m_regionp = specp;
         Region* const regionp = m_all.newRegion(unit.name, specp);
         regionp->extendsp = specp;
-        m_regionp = regionp;
-        std::set<std::string> seen;
-        bindContexts(unit.contextNames, seen);
-        for (UseClause& use : unit.uses) {
-            if (!isWithin(unit, use.place)) bindUse(use);
-        }
+        const UnitScope scope{*this, regionp};
+        bindContextOf(unit);
         bindPackagePart(unit);
     }
 
@@ -2108,6 +2381,37 @@ class Binder final {
     void substitute(std::vector<Declaration::Formal>& formals, TypeMap& map) {
         for (Declaration::Formal& formal : formals) formal.typep = substitute(formal.typep, map);
     }
+    //! What a declaration of the generic unit is in the instance
+    const Declaration* substitute(const Declaration* const declp, TypeMap& map) {
+        const auto it = map.decls.find(declp);
+        if (it != map.decls.end()) return it->second;
+        const auto typeIt = map.types.find(declp->ofTypep);
+        if (!declp->ofTypep || typeIt == map.types.end()) return declp;
+        // An implicit operation of a type that the unit declares
+        const TypeDef* const typep = substitute(declp->ofTypep, map);
+        if (!typep || !typep->regionp) return declp;
+        const Declaration* const copyp
+            = conforming(typep->regionp->declared(declp->name), *declp, map);
+        return copyp ? copyp : declp;
+    }
+    //! The subprogram with the profile of a generic one after its types got their actuals
+    const Declaration* conforming(const DeclarationList& decls, const Declaration& formal,
+                                  TypeMap& types) {
+        std::vector<const TypeDef*> formals;
+        for (const Declaration::Formal& p : formal.formals) {
+            formals.push_back(substitute(p.typep, types));
+        }
+        return findProfile(decls, formals, substitute(formal.typep, types), formal.cls);
+    }
+    void errorNoActual(FileLine* const flp, const Declaration& formal,
+                       const std::vector<std::string>& names, TypeMap& types) {
+        Declaration wanted = formal;
+        wanted.name = names.back();
+        wanted.typep = substitute(formal.typep, types);
+        substitute(wanted.formals, types);
+        error(flp, "no " + wanted.describe() + " is visible here, for the generic '" + formal.name
+                       + "'");
+    }
     //! The actual of a generic type: a type mark, maybe with a constraint, which is an expression
     //! in the tree
     const TypeDef* bindTypeActual(Expr& actual) {
@@ -2126,7 +2430,6 @@ class Binder final {
             (void)bindRange(actual.b, actual.c, indexes[0]);
         } else if (actual.kind == Expr::INDEX && indexes.size() == actual.args.size()) {
             for (std::size_t i = 0; i < indexes.size(); ++i) {
-                m_options.clear();
                 (void)bindChoice(*actual.args[i], indexes[i]);
             }
         } else {
@@ -2134,20 +2437,21 @@ class Binder final {
         }
         return prefix.typep;
     }
-    //! Bind the actuals of generics, and take the types among them
+    //! Bind the actuals of the generics of a unit, and take the types and subprograms among them
     void bindGenericMap(std::vector<PortAssoc>& map,
                         const std::vector<Declaration::Formal>& generics, TypeMap& types,
-                        FileLine* const flp) {
+                        FileLine* const flp, std::vector<SubprogramActual>& subprograms) {
+        using Formal = Declaration::Formal;
+        std::map<const Formal*, PortAssoc*> given;
         std::size_t position = 0;
-        std::set<std::string> given;
         for (PortAssoc& assoc : map) {
-            const Declaration::Formal* formalp = nullptr;
+            const Formal* formalp = nullptr;
             if (assoc.formal.empty()) {
                 if (position < generics.size()) formalp = &generics[position];
                 ++position;
             } else {
                 const std::string name = foldedName(assoc.formal);
-                for (const Declaration::Formal& generic : generics) {
+                for (const Formal& generic : generics) {
                     if (generic.name == name) formalp = &generic;
                 }
             }
@@ -2155,62 +2459,136 @@ class Binder final {
                 error(assoc.flp ? assoc.flp : flp, "no generic '" + assoc.formal + "'");
                 continue;
             }
-            given.insert(formalp->name);
-            if (!assoc.actual) continue;
-            m_options.clear();
-            if (formalp->typep && formalp->typep->kind == TypeDef::GENERIC) {
-                types.types[formalp->typep] = bindTypeActual(*assoc.actual);
-            } else if (!formalp->typep) {  // A subprogram; its profile is checked with the types
-                const Denoted denoted = denote(*assoc.actual);
-                if (denoted.decls.empty() && assoc.actual->kind != Expr::STRING_LIT) {
-                    error(assoc.actual->flp, whyInvisible(assoc.actual->text));
+            if (!assoc.formalPart) {
+                if (assoc.actual) given[formalp] = &assoc;
+                continue;
+            }
+            given[formalp] = nullptr;  // In parts
+        }
+        // The other generics can depend on the types, wherever these are in the map
+        for (const Formal& formal : generics) {
+            if (formal.kind != Formal::TYPE) continue;
+            const auto it = given.find(&formal);
+            if (it == given.end() || !it->second) {
+                error(flp, "no actual for the generic type '" + formal.name + "'");
+                types.types[formal.typep] = nullptr;
+                continue;
+            }
+            Expr& actual = *it->second->actual;
+            const TypeDef* const typep = bindTypeActual(actual);
+            types.types[formal.typep] = typep;
+            if (!typep) continue;
+            // Its `=` and `/=` are generic subprograms with the default `<>` (1076-2019 6.5.3)
+            for (const char* const op : {"=", "/="}) {
+                for (const Declaration* const declp :
+                     formal.typep->regionp->operationsOf(formal.typep, op)) {
+                    if (!declp->generic) continue;
+                    bindSubprogramActual(*declp, lookup(op), {op}, types, actual.flp, subprograms);
                 }
-            } else {
-                const TypeDef* const wantp = substitute(formalp->typep, types);
-                if (assoc.formalPart) {
-                    bindFormalPart(assoc, *formalp, wantp);
+            }
+        }
+        for (const Formal& formal : generics) {
+            const auto it = given.find(&formal);
+            PortAssoc* const assocp = it == given.end() ? nullptr : it->second;
+            if (formal.kind == Formal::SUBPROGRAM) {
+                if (assocp) {
+                    Expr& actual = *assocp->actual;
+                    if (actual.kind == Expr::ATTR) {
+                        unsupported(actual.flp, "an attribute as a generic subprogram");
+                        continue;
+                    }
+                    const std::vector<std::string> names
+                        = actual.kind == Expr::STRING_LIT
+                              ? std::vector<std::string>{foldedName(actual.spelling)}
+                              : selected(actual);
+                    actual.role = Expr::ROLE_CALL;
+                    actual.declp = bindSubprogramActual(*formal.declp, denote(names).decls, names,
+                                                        types, actual.flp, subprograms);
+                } else if (formal.defaultp) {
+                    addSubprogramActual(*formal.declp, formal.defaultp, types, subprograms);
+                } else if (formal.hasDefault) {
+                    (void)bindSubprogramActual(*formal.declp, lookup(formal.name), {formal.name},
+                                               types, flp, subprograms);
                 } else {
-                    bind(assoc.actual, wantp);
+                    error(flp, "no actual for the generic '" + formal.name + "'");
                 }
+            } else if (formal.kind == Formal::OBJECT) {
+                if (assocp) {
+                    bindOr(assocp->actual, substitute(formal.typep, types));
+                } else if (it == given.end() && !formal.hasDefault) {
+                    error(flp, "no actual for the generic '" + formal.name + "'");
+                }
+            }
+        }
+        for (PortAssoc& assoc : map) {
+            if (!assoc.formalPart) continue;
+            for (const Formal& formal : generics) {
+                if (formal.name != foldedName(assoc.formal)) continue;
+                bindFormalPart(assoc, formal, substitute(formal.typep, types));
             }
         }
     }
-
-    Region* instantiate(PackageInstance& inst) {
-        const bool standard = !inst.basePrefix.empty() && inst.basePrefix[0] == "ieee";
-        if (standard) {
-            if (Region* const regionp = m_all.newStandardp(inst.baseName, inst.name)) {
-                for (PortAssoc& assoc : inst.genericAssociations) {
-                    if (assoc.actual) bindStandardGeneric(*regionp, assoc);
-                }
-                return regionp;
-            }
-        }
-        const auto it = m_packages.find(inst.baseName);
-        Region* const templatep = it == m_packages.end() ? nullptr : declarePackage(it->second);
-        if (!templatep || !it->second.declp) {
-            error(inst.flp, "no generic package '" + inst.baseName + "'");
+    static void addSubprogramActual(const Declaration& formal, const Declaration* const actualp,
+                                    TypeMap& types, std::vector<SubprogramActual>& subprograms) {
+        types.decls[&formal] = actualp;
+        subprograms.push_back({&formal, actualp});
+    }
+    const Declaration* bindSubprogramActual(const Declaration& formal,
+                                            const DeclarationList& decls,
+                                            const std::vector<std::string>& names, TypeMap& types,
+                                            FileLine* const flp,
+                                            std::vector<SubprogramActual>& subprograms) {
+        if (decls.empty()) {
+            error(flp, whyInvisible(names));
             return nullptr;
         }
+        const Declaration* const actualp = conforming(decls, formal, types);
+        if (actualp) {
+            addSubprogramActual(formal, actualp, types, subprograms);
+        } else {
+            errorNoActual(flp, formal, names, types);
+        }
+        return actualp;
+    }
+
+    //! A new instance of a generic package, or null after a message
+    Region* instantiate(PackageInstance& inst) {
+        std::vector<std::string> names = inst.basePrefix;
+        names.push_back(inst.baseName);
+        const Denoted denoted = denote(names);
+        if (denoted.decls.empty()) {
+            error(inst.flp, whyInvisible(names));
+            return nullptr;
+        }
+        const Declaration* const packagep = denoted.decls[0];
+        if (denoted.regionp && denoted.regionp->isStandard()) {
+            Region* const regionp = m_all.newStandardp(inst.baseName, inst.name);
+            for (PortAssoc& assoc : inst.genericAssociations) {
+                if (assoc.actual) bindStandardGeneric(*regionp, assoc);
+            }
+            return regionp;
+        }
+        if (packagep->cls != NameClass::PACKAGE || packagep->generics.empty()) {
+            error(inst.flp, "'" + dotted(names) + "' is not a generic package");
+            return nullptr;
+        }
+        Region* const templatep = denoted.regionp;
+        if (!templatep) return nullptr;
         Region* const regionp = m_all.newRegion(inst.name, nullptr);
         TypeMap types;
         types.regionp = regionp;
-        const std::vector<Declaration::Formal>& generics = it->second.declp->generics;
-        bindGenericMap(inst.genericAssociations, generics, types, inst.flp);
+        bindGenericMap(inst.genericAssociations, packagep->generics, types, inst.flp,
+                       inst.subprogramActuals);
+        for (const TypeDef* const typep : templatep->types()) types.types.emplace(typep, nullptr);
         for (const TypeDef* const typep : templatep->types()) {
-            if (types.types.count(typep)) continue;
-            if (typep->kind == TypeDef::GENERIC) {
-                error(inst.flp, "no actual for the generic type '" + typep->name + "'");
-            }
-            types.types[typep] = nullptr;
-        }
-        for (const TypeDef* const typep : templatep->types()) {
-            const TypeDef* const copyp = substitute(typep, types);
-            if (typep->kind != TypeDef::GENERIC) regionp->addType(copyp);
+            if (typep->kind == TypeDef::GENERIC) continue;
+            regionp->addType(substitute(typep, types));
         }
         for (const TypeDef* const typep : templatep->aliased()) {
             if (const TypeDef* const copyp = substitute(typep, types)) regionp->addAliased(copyp);
         }
+        // An alias gets its target once all have a copy
+        std::vector<Declaration*> copyps;
         for (const auto& entry : templatep->all()) {
             for (const Declaration* const declp : entry.second) {
                 if (declp->implicit || templatep->isBorrowed(declp)) continue;
@@ -2219,8 +2597,17 @@ class Binder final {
                 copyp->typep = substitute(declp->typep, types);
                 substitute(copyp->formals, types);
                 substitute(copyp->generics, types);
-                regionp->declare(copyp);
+                if (declp->generic) {
+                    copyp->aliasOfp = declp;
+                } else {
+                    types.decls[declp] = copyp;
+                }
+                copyps.push_back(copyp);
             }
+        }
+        for (Declaration* const copyp : copyps) {
+            if (copyp->aliasOfp) copyp->aliasOfp = substitute(copyp->aliasOfp, types);
+            regionp->declare(copyp);
         }
         return regionp;
     }
@@ -2238,16 +2625,13 @@ class Binder final {
         const auto it = m_entities.find(name);
         if (it == m_entities.end()) return nullptr;
         EntityInfo& info = it->second;
-        if (info.regionp || info.busy) return &info;
-        info.busy = true;
+        if (info.started) return &info;
+        info.started = true;
         EntityUnit& unit = *info.unitp;
-        VL_RESTORER(m_regionp);
-        m_options.clear();
-        m_regionp = contextRegionp(unit);
-        info.declp = declare(NameClass::NONE, unit.name, unit.flp);
-        info.regionp = m_all.newRegion(unit.name, m_regionp);
-        info.declp->regionp = info.regionp;
-        RegionScope scope{*this, info.regionp};
+        const UnitScope around{*this, contextRegionp(unit)};
+        m_regionp->declare(info.declp);
+        info.declp->regionp = m_all.newRegion(unit.name, m_regionp);
+        const RegionScope scope{*this, info.declp->regionp};
         declareGenerics(unit.generics, *info.declp);
         std::vector<Item> items;
         addPart(items, unit);
@@ -2258,25 +2642,15 @@ class Binder final {
         declarePorts(unit.ports, *info.declp);
         addInnerUses(items, unit);
         inOrder(items);
-        info.busy = false;
         return &info;
     }
     void bindArchitecture(Architecture& arch) {
-        EntityInfo* const infop = entityp(arch.entityName);
-        if (!infop || !infop->regionp) {
-            return error(arch.flp, "no entity '" + arch.entityName + "'");
-        }
-        VL_RESTORER(m_regionp);
-        m_regionp = infop->regionp;
-        Region* const regionp = m_all.newRegion(arch.name, infop->regionp);
-        m_regionp = regionp;
-        Declaration* const declp = m_all.newDecl(NameClass::NONE, arch.name);
-        declp->regionp = regionp;
-        std::set<std::string> seen;
-        bindContexts(arch.contextNames, seen);
-        for (UseClause& use : arch.uses) {
-            if (!isWithin(arch, use.place)) bindUse(use);
-        }
+        const EntityInfo* const infop = entityp(arch.entityName);
+        if (!infop) return error(arch.flp, "no entity '" + arch.entityName + "'");
+        Region* const regionp = m_all.newRegion(arch.name, infop->declp->regionp);
+        regionp->extendsp = infop->declp->regionp;
+        const UnitScope scope{*this, regionp};
+        bindContextOf(arch);
         declareLabels(arch.stmts);
         std::vector<Item> items;
         addPart(items, arch);
@@ -2286,6 +2660,32 @@ class Binder final {
         addInnerUses(items, arch);
         inOrder(items);
         for (const std::unique_ptr<Concurrent>& stmtp : arch.stmts) bindConcurrent(*stmtp);
+        for (ConfigurationUnit& unit : m_library.configurations) {
+            if (unit.entityName == arch.entityName && unit.archName == arch.name) {
+                bindConfiguration(unit);
+            }
+        }
+    }
+    //! A block configuration continues the region of the architecture (12.1)
+    void bindConfiguration(ConfigurationUnit& unit) {
+        RegionScope scope{*this, ""};
+        bindClause(unit, nullptr);
+        for (ConfigBinding& binding : unit.bindings) {
+            const EntityInfo* const infop = entityp(binding.entity);
+            if (!infop || binding.genericMap.empty()) continue;
+            RegionScope inner{*this, ""};
+            // The generics and ports of the component are visible there (12.3)
+            for (const Declaration* const componentp : lookup(binding.component)) {
+                const auto it = m_componentRegionps.find(componentp);
+                if (it == m_componentRegionps.end()) continue;
+                for (const auto& entry : it->second->all()) {
+                    for (const Declaration* const declp : entry.second) m_regionp->declare(declp);
+                }
+            }
+            TypeMap types;
+            bindGenericMap(binding.genericMap, infop->declp->generics, types, binding.flp,
+                           binding.subprogramActuals);
+        }
     }
 
     //==================================================================
@@ -2335,7 +2735,7 @@ class Binder final {
             checkTarget(*targetp);
             return targetp->basep;
         }
-        m_options.clear();
+        VL_RESTORER_CLEAR(m_options);
         std::set<const TypeDef*> types;
         bool typed = false;
         for (const Expr* const valuep : valueps) {
@@ -2387,7 +2787,7 @@ class Binder final {
         bind(namep, m_severityp);
     }
     void bindProcedureCall(Expr& expr) {
-        m_options.clear();
+        VL_RESTORER_CLEAR(m_options);
         std::vector<ExprP> none;
         const bool index = expr.kind == Expr::INDEX;
         const bool call = expr.kind == Expr::CALL;
@@ -2435,11 +2835,9 @@ class Binder final {
             if (stmtp->value) valueps.push_back(stmtp->value.get());
         }
     }
-    void checkSelector(const Expr& expr) {
-        const TypeDef* const typep = expr.basep;
-        if (!typep || typep->isDiscrete() || typep->isString()) return;
-        error(expr.flp, "a selector of " + typeName(typep)
-                            + ", which is neither discrete nor an array of characters");
+    void bindSelector(const ExprP& exprp) {
+        VL_RESTORER_CLEAR(m_options);
+        if (const TypeDef* const typep = selectorTypep(*exprp)) settle(*exprp, typep);
     }
     void bindStatement(Stmt& stmt) {
         VL_RESTORER_COPY(m_alternatives);
@@ -2465,12 +2863,11 @@ class Binder final {
             }
             break;
         case Stmt::CASE: {
-            bind(stmt.selector, nullptr);
+            bindSelector(stmt.selector);
             const TypeDef* const typep = stmt.selector->basep;
-            checkSelector(*stmt.selector);
             for (auto& item : stmt.caseItems) {
                 for (ExprP& choicep : item.first) {
-                    m_options.clear();
+                    VL_RESTORER_CLEAR(m_options);
                     if (typep) (void)bindChoice(*choicep, typep);
                 }
                 bindStatements(item.second);
@@ -2478,7 +2875,7 @@ class Binder final {
             break;
         }
         case Stmt::FOR: {
-            RegionScope scope{*this, ""};
+            RegionScope scope{*this, stmt.label};
             const TypeDef* typep = nullptr;
             {
                 Pending pending{m_regionp};
@@ -2522,7 +2919,7 @@ class Binder final {
             // Its names other than the formal are those of this place
             RegionScope scope{*this, ""};
             declare(NameClass::SIGNAL, formal.name, formal.flp, typep);
-            m_options.clear();
+            VL_RESTORER_CLEAR(m_options);
             settle(*assoc.formalPart, nullptr);
         }
         const TypeDef* const partp = assoc.formalPart->basep;
@@ -2588,7 +2985,7 @@ class Binder final {
             {
                 RegionScope scope{*this, ""};
                 declare(NameClass::SIGNAL, port.name, port.flp, substitute(port.typep, types));
-                m_options.clear();
+                VL_RESTORER_CLEAR(m_options);
                 settle(expr, nullptr);
             }
             bindOr(assoc.actual, expr.basep);
@@ -2602,17 +2999,16 @@ class Binder final {
     }
 
     void bindInstance(Concurrent& stmt) {
-        const Declaration* unitp = nullptr;
+        const std::vector<std::string> names = joined(stmt.instancePrefix, stmt.instanceName);
+        const Denoted denoted = denote(names);
+        const Declaration* unitp = denoted.decls.empty() ? nullptr : denoted.decls[0];
         if (!stmt.entityInstantiation && !stmt.configurationInstantiation) {
-            const Denoted denoted = denote(joined(stmt.instancePrefix, stmt.instanceName));
-            for (const Declaration* const declp : denoted.decls) {
-                if (declp->cls == NameClass::COMPONENT) unitp = declp;
-            }
+            if (unitp && unitp->cls != NameClass::COMPONENT) unitp = nullptr;
             if (!unitp) {
                 error(stmt.flp, "no component '" + stmt.instanceName + "' is visible here");
             }
-        }
-        if (!unitp) {
+        } else {
+            if (lookup(names[0]).empty()) error(stmt.flp, whyInvisible(names[0]));
             std::string name = stmt.instanceName;
             if (stmt.configurationInstantiation) {
                 for (const ConfigurationUnit& unit : m_library.configurations) {
@@ -2620,11 +3016,12 @@ class Binder final {
                 }
             }
             const EntityInfo* const infop = entityp(name);
-            if (infop) unitp = infop->declp;
+            unitp = infop ? infop->declp : nullptr;
         }
-        TypeMap types;
         if (unitp) {
-            bindGenericMap(stmt.genericAssociations, unitp->generics, types, stmt.flp);
+            TypeMap types;
+            bindGenericMap(stmt.genericAssociations, unitp->generics, types, stmt.flp,
+                           stmt.subprogramActuals);
             bindPortMap(stmt.associations, unitp->formals, types);
             return;
         }
@@ -2658,14 +3055,13 @@ class Binder final {
             break;
         }
         case Concurrent::SEL_ASSIGN: {
-            bind(stmt.selector, nullptr);
-            checkSelector(*stmt.selector);
+            bindSelector(stmt.selector);
             std::vector<const Expr*> valueps;
             for (auto& choice : stmt.choices) valueps.push_back(choice.second.get());
             const TypeDef* const typep = bindTarget(stmt.target, valueps);
             for (auto& choice : stmt.choices) {
                 for (ExprP& choicep : choice.first) {
-                    m_options.clear();
+                    VL_RESTORER_CLEAR(m_options);
                     if (stmt.selector->basep) (void)bindChoice(*choicep, stmt.selector->basep);
                 }
                 bindOr(choice.second, typep);
@@ -2700,7 +3096,12 @@ class Binder final {
         case Concurrent::GEN_IF:
             for (GenBranch& branch : stmt.branches) {
                 bindCondition(branch.cond);
-                RegionScope scope{*this, stmt.label};
+                const RegionScope outer{*this, stmt.label};
+                Region* const regionp = m_all.newRegion(branch.label, m_regionp);
+                if (!branch.label.empty()) {
+                    declare(NameClass::LABEL, branch.label, stmt.flp)->regionp = regionp;
+                }
+                const RegionScope scope{*this, regionp};
                 declareLabels(branch.stmts);
                 declareLocal(branch);
                 bindBodyOf(branch.stmts);
@@ -2714,7 +3115,8 @@ class Binder final {
             declareGenerics(stmt.generics, decl);
             {  // The actuals are outside
                 RegionScope outer{*this, innerp->parentp};
-                bindGenericMap(stmt.genericAssociations, decl.generics, types, stmt.flp);
+                bindGenericMap(stmt.genericAssociations, decl.generics, types, stmt.flp,
+                               stmt.subprogramActuals);
             }
             declarePorts(stmt.ports, decl);
             {
@@ -2736,14 +3138,34 @@ class Binder final {
         }
     }
 
+    //! What the name of a primary unit denotes in its library
+    Declaration* declareUnit(const NameClass cls, const std::string& name, FileLine* const flp) {
+        Declaration* const declp = m_all.newDecl(cls, name);
+        declp->flp = flp;
+        m_unitsp->declare(declp);
+        return declp;
+    }
+    PackageInfo& addPackage(const std::string& name, FileLine* const flp) {
+        PackageInfo& info = m_packages[name];
+        if (!info.declp) info.declp = declareUnit(NameClass::PACKAGE, name, flp);
+        return info;
+    }
+
 public:
     Binder(DesignLibrary& library, Declarations& all)
         : m_library{library}
         , m_all{all} {
-        for (ContextUnit& context : library.contexts) m_contexts[context.name] = &context;
-        for (EntityUnit& unit : library.entities) m_entities[unit.name].unitp = &unit;
+        for (ContextUnit& context : library.contexts) m_contexts.emplace(context.name, &context);
+        for (EntityUnit& unit : library.entities) {
+            EntityInfo& info = m_entities[unit.name];
+            if (info.declp) continue;  // Reported as a duplicate
+            info.unitp = &unit;
+            info.declp = declareUnit(NameClass::NONE, unit.name, unit.flp);
+        }
         for (PackageUnit& unit : library.packages) {
-            if (!unit.isBody) m_packages[unit.name].unitp = &unit;
+            if (unit.isBody) continue;
+            PackageInfo& info = addPackage(unit.name, unit.flp);
+            if (!info.unitp) info.unitp = &unit;
         }
         for (PackageInstance& inst : library.packageInstances) {
             const bool inner
@@ -2751,19 +3173,19 @@ public:
                               [&](const auto& u) { return isWithin(u, inst.place.begin); })
                   || std::any_of(library.archs.begin(), library.archs.end(),
                                  [&](const auto& u) { return isWithin(u, inst.place.begin); });
-            if (!inner) m_packages[inst.name].instancep = &inst;
+            if (!inner) addPackage(inst.name, inst.flp).instancep = &inst;
         }
     }
     void bindAll() {
+        for (const ContextUnit& context : m_library.contexts) (void)regionOf(context);
         for (auto& entry : m_packages) (void)declarePackage(entry.second);
         for (PackageUnit& unit : m_library.packages) {
             if (unit.isBody) bindPackageBody(unit);
         }
         for (EntityUnit& unit : m_library.entities) {
             const EntityInfo* const infop = entityp(unit.name);
-            if (infop->unitp != &unit || !infop->regionp) continue;
-            VL_RESTORER(m_regionp);
-            m_regionp = m_all.newRegion("", infop->regionp);
+            if (infop->unitp != &unit) continue;
+            const UnitScope scope{*this, m_all.newRegion("", infop->declp->regionp)};
             for (const std::unique_ptr<Concurrent>& stmtp : unit.stmts) bindConcurrent(*stmtp);
         }
         for (Architecture& arch : m_library.archs) bindArchitecture(arch);

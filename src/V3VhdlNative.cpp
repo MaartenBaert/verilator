@@ -149,65 +149,73 @@ void orderVisit(const std::string& name,
     if (entityIt != byName.end()) order.push_back(entityIt->second);
 }
 
-//! The packages the IEEE library's predefined contexts make visible (IEEE 1076-2008 16.8)
-std::vector<vhdlnative::UseClause> ieeeContextUses(const std::string& name) {
+//! The packages that a predefined context of the IEEE library makes visible (IEEE 1076-2008
+//! 16.8), or none for another name
+std::vector<vhdlnative::UseClause> ieeeContextUses(const std::vector<std::string>& names) {
     std::vector<vhdlnative::UseClause> uses;
+    if (names.front() != "ieee") return uses;
     const auto add = [&uses](const char* pkg) {
         vhdlnative::UseClause use;
         use.lib = "ieee";
         use.pkg = pkg;
         uses.push_back(std::move(use));
     };
-    if (name == "ieee_std_context") {
+    if (names.back() == "ieee_std_context") {
         add("std_logic_1164");
         add("numeric_std");
-    } else if (name == "ieee_bit_context") {
+    } else if (names.back() == "ieee_bit_context") {
         add("numeric_bit");
     }
     return uses;
 }
 
-//! Append the uses of a context declaration, following nested context references
-void appendContextUses(const std::string& name,
-                       const std::map<std::string, const vhdlnative::ContextUnit*>& contexts,
-                       std::set<std::string>& visiting, std::vector<vhdlnative::UseClause>& uses) {
-    const auto it = contexts.find(name);
-    if (it == contexts.end()) {
-        // The IEEE library's contexts are predefined, so a unit names them without
-        // declaring them; any other unknown context is left for the unit to report
-        for (vhdlnative::UseClause& use : ieeeContextUses(name)) {
-            uses.push_back(std::move(use));
+using ContextMap = std::map<std::string, const vhdlnative::ContextUnit*>;
+
+//! Append the uses of the contexts that a clause references, following nested references
+void appendContextUses(const vhdlnative::ContextClause& clause, const ContextMap& contexts,
+                       std::set<const vhdlnative::ContextUnit*>& done,
+                       std::vector<vhdlnative::UseClause>& uses) {
+    for (const vhdlnative::ContextReference& reference : clause.contexts) {
+        const std::vector<vhdlnative::UseClause> predefined = ieeeContextUses(reference.names);
+        if (!predefined.empty()) {
+            uses.insert(uses.end(), predefined.begin(), predefined.end());
+            continue;
         }
-        return;
+        // An unknown context is left for the name check to report
+        const auto it = contexts.find(reference.names.back());
+        if (it == contexts.end() || !done.insert(it->second).second) continue;
+        uses.insert(uses.end(), it->second->uses.begin(), it->second->uses.end());
+        appendContextUses(*it->second, contexts, done, uses);
     }
-    if (!visiting.insert(name).second) return;  // VHDL forbids a context cycle
-    for (const auto& use : it->second->uses) uses.push_back(use);
-    for (const std::string& nested : it->second->contextNames) {
-        appendContextUses(nested, contexts, visiting, uses);
-    }
-    visiting.erase(name);
 }
 
-//! Make every referenced context's packages visible to the referencing design unit
+//! Make the packages of every referenced context visible to the referencing design unit
 void expandContexts(vhdlnative::DesignLibrary& library) {
-    std::map<std::string, const vhdlnative::ContextUnit*> byName;
+    ContextMap byName;
     for (const vhdlnative::ContextUnit& context : library.contexts) {
-        byName[context.name] = &context;
+        if (byName.emplace(context.name, &context).second) continue;
+        context.flp->v3error("Duplicate VHDL context: '" + context.name + "'.");
     }
-    const auto expand
-        = [&](const std::vector<std::string>& names, std::vector<vhdlnative::UseClause>& uses) {
-              std::set<std::string> visiting;
-              for (const std::string& name : names) {
-                  appendContextUses(name, byName, visiting, uses);
-              }
-          };
-    for (vhdlnative::EntityUnit& entity : library.entities) {
-        expand(entity.contextNames, entity.uses);
-    }
-    for (vhdlnative::Architecture& arch : library.archs) expand(arch.contextNames, arch.uses);
-    for (vhdlnative::PackageUnit& pkg : library.packages) expand(pkg.contextNames, pkg.uses);
+    const auto expand = [&](auto& units) {
+        for (vhdlnative::ContextClause& unit : units) {
+            std::set<const vhdlnative::ContextUnit*> done;
+            std::vector<vhdlnative::UseClause> uses;
+            appendContextUses(unit, byName, done, uses);
+            unit.uses.insert(unit.uses.end(), uses.begin(), uses.end());
+        }
+    };
+    expand(library.entities);
+    expand(library.archs);
+    expand(library.packages);
+    expand(library.packageInstances);
+    expand(library.configurations);
+    // An instance in an architecture also sees what the entity does
     for (vhdlnative::PackageInstance& inst : library.packageInstances) {
-        expand(inst.contextNames, inst.uses);
+        for (const vhdlnative::EntityUnit& entity : library.entities) {
+            if (inst.entityName != entity.name) continue;
+            inst.uses.insert(inst.uses.end(), entity.uses.begin(), entity.uses.end());
+            break;
+        }
     }
 }
 
@@ -256,7 +264,8 @@ void collectInstanceStmts(const std::vector<std::unique_ptr<vhdlnative::Concurre
 //! The generic map of a binding indication gives the entity's generics a value of their own,
 //! over the one the instance's generic map gave. A name in it that is a generic of the
 //! component takes the actual the instance maps to it.
-void applyBindingGenericMap(const vhdlnative::ConfigBinding& binding,
+void applyBindingGenericMap(const vhdlnative::ConfigurationUnit& config,
+                            const vhdlnative::ConfigBinding& binding,
                             vhdlnative::Concurrent& instance) {
     for (const vhdlnative::PortAssoc& bound : binding.genericMap) {
         vhdlnative::PortAssoc assoc;
@@ -265,10 +274,12 @@ void applyBindingGenericMap(const vhdlnative::ConfigBinding& binding,
         assoc.formalSpelling = bound.formalSpelling;
         if (bound.actual) {
             assoc.actual = vhdlnative::cloneExpr(*bound.actual);
+            assoc.actualUsesp = &config.uses;
             if (assoc.actual->kind == vhdlnative::Expr::NAME) {
                 for (const vhdlnative::PortAssoc& given : instance.genericAssociations) {
                     if (given.formal == assoc.actual->text && given.actual) {
                         assoc.actual = vhdlnative::cloneExpr(*given.actual);
+                        assoc.actualUsesp = given.actualUsesp;
                         break;
                     }
                 }
@@ -306,7 +317,7 @@ void applyConfigBinding(const vhdlnative::ConfigurationUnit& config,
             // The component is bound to an entity of another name; its ports and generics
             // pair with the entity's by name, as for a default binding
             instp->instanceName = binding.entity;
-            applyBindingGenericMap(binding, *instp);
+            applyBindingGenericMap(config, binding, *instp);
             if (!binding.architecture.empty()) instp->architectureName = binding.architecture;
             configured.insert(instp);
         } else if (instp->entityInstantiation && instp->instanceName != binding.entity) {
@@ -314,7 +325,7 @@ void applyConfigBinding(const vhdlnative::ConfigurationUnit& config,
                                  + instp->instanceLabel + "' to entity '" + binding.entity
                                  + "', not to the '" + instp->instanceName + "' it instantiates.");
         } else if (binding.architecture.empty()) {
-            applyBindingGenericMap(binding, *instp);
+            applyBindingGenericMap(config, binding, *instp);
             continue;
         } else if (configured.count(instp) && instp->architectureName != binding.architecture) {
             vhdlnative::unsupportedError(binding.flp,
@@ -324,7 +335,7 @@ void applyConfigBinding(const vhdlnative::ConfigurationUnit& config,
         } else {
             // A configuration declaration overrides a specification or an instance's own choice
             instp->architectureName = binding.architecture;
-            applyBindingGenericMap(binding, *instp);
+            applyBindingGenericMap(config, binding, *instp);
             configured.insert(instp);
         }
     }
@@ -434,13 +445,6 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
             continue;
         }
         if (&config == topConfigp) archByEntity[config.entityName] = configuredp;
-        // A generic map is written in the configuration, whose context names what it uses
-        if (std::any_of(
-                config.bindings.begin(), config.bindings.end(),
-                [](const vhdlnative::ConfigBinding& b) { return !b.genericMap.empty(); })) {
-            configuredp->uses.insert(configuredp->uses.end(), config.uses.begin(),
-                                     config.uses.end());
-        }
         std::vector<vhdlnative::Concurrent*> instances;
         collectInstanceStmts(configuredp->stmts, instances);
         std::set<std::string> namedLabels;
@@ -1985,16 +1989,16 @@ class NameCheck final {
     }
 
     //! Add the clauses of a context declaration to the region of a unit's context clause
-    void expandContext(Region* regionp, const std::string& name, std::set<std::string>& done) {
-        if (!done.insert(name).second) return;
-        const auto it = m_contexts.find(name);
+    void expandContext(Region* regionp, const NameList& names, std::set<std::string>& done) {
+        const std::vector<vhdlnative::UseClause> uses = ieeeContextUses(names);
+        for (const vhdlnative::UseClause& clause : uses) {
+            regionp->names.emplace(clause.lib, Entry{bit(NameClass::LIBRARY), 0, ""});
+            regionp->uses.push_back(Use{&package(clause.pkg), "all"});
+        }
+        if (!uses.empty() || !done.insert(names.back()).second) return;
+        const auto it = m_contexts.find(names.back());
         if (it == m_contexts.end()) {
-            const std::vector<vhdlnative::UseClause> uses = ieeeContextUses(name);
-            regionp->opaque |= uses.empty();
-            for (const vhdlnative::UseClause& clause : uses) {
-                regionp->names.emplace(clause.lib, Entry{bit(NameClass::LIBRARY), 0, ""});
-                regionp->uses.push_back(Use{&package(clause.pkg), "all"});
-            }
+            regionp->opaque = true;
             return;
         }
         for (const ScopeEvent& event : it->second->events) {
@@ -2003,7 +2007,7 @@ class NameCheck final {
             } else if (event.kind == ScopeEvent::USE) {
                 use(regionp, event, false);
             } else if (event.kind == ScopeEvent::CONTEXT) {
-                expandContext(regionp, event.names.back(), done);
+                expandContext(regionp, event.names, done);
             }
         }
     }
@@ -2039,13 +2043,13 @@ class NameCheck final {
             case ScopeEvent::OPEN: regionp = regions[++opened]; break;
             case ScopeEvent::CLOSE: regionp = regionp->parentp; break;
             case ScopeEvent::CONTEXT: {
-                const std::string& name = event.names.back();
-                if (!m_contexts.count(name) && ieeeContextUses(name).empty()) {
-                    event.flp->v3error("VHDL: context '" + name
+                if (!m_contexts.count(event.names.back())
+                    && ieeeContextUses(event.names).empty()) {
+                    event.flp->v3error("VHDL: context '" + event.names.back()
                                        + "' was not analyzed (IEEE 1076-2008 13.4).");
                 }
                 std::set<std::string> done;
-                expandContext(regionp, name, done);
+                expandContext(regionp, event.names, done);
                 break;
             }
             case ScopeEvent::DECLARE: break;

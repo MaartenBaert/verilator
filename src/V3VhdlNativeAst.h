@@ -466,6 +466,7 @@ struct TypeSpec final {
     std::string mark;  // Folded type mark
     std::string pkg;  // Package qualifier of a `work.pkg.mark` reference, if any
     std::string resolution;  // Folded name of a resolution function written before the mark
+    bool resolvesElements = false;  // It is in parentheses, so it is for the elements
     // The names before those of the mark and of the function; `pkg` leaves out a library
     std::vector<std::string> prefix, resolutionPrefix;
     std::vector<std::string> rangeMark;  // The mark in `mark range left to right`
@@ -616,6 +617,29 @@ struct UseClause final {
     SourcePlace place;
 };
 
+//! One name of a library clause
+struct LibraryName final {
+    std::string name;  // Folded
+    FileLine* flp = nullptr;  // Source location
+    SourcePlace place;
+};
+
+//! `context lib.name;`
+struct ContextReference final {
+    std::vector<std::string> names;  // Folded, the library first
+    FileLine* flp = nullptr;  // Source location
+    SourcePlace place;
+};
+
+//! The context clause of one design unit, as it is written before that unit. An architecture or
+//! a package body also sees that of its primary unit, which is not repeated here.
+struct ContextClause VL_NOT_FINAL {
+    std::vector<LibraryName> libraries;
+    // Use clauses. A unit has those of its own declarative part here too.
+    std::vector<UseClause> uses;
+    std::vector<ContextReference> contexts;
+};
+
 //! A function or procedure declaration; `hasBody` is false for a package prototype, whose
 //! body arrives with the package body
 struct SubprogramDecl final {
@@ -675,6 +699,15 @@ struct Process final {
     std::vector<StmtP> body;  // Sequential statements of the process
 };
 
+struct Declaration;
+
+//! What a generic subprogram stands for in one instance. A generic type has two of them, its
+//! `=` and `/=` (IEEE 1076-2019 6.5.3).
+struct SubprogramActual final {
+    const Declaration* formalp;
+    const Declaration* actualp;
+};
+
 //! One `formal => actual` of a port map; an `open` actual has no expression
 struct PortAssoc final {
     FileLine* flp = nullptr;  // Source location
@@ -686,6 +719,8 @@ struct PortAssoc final {
     ExprP partDefault;  // For an `open` part: the whole port's default in the component
     // Package that declares the component whose default is used here, else empty
     std::string actualUnit;
+    // Use clauses of the configuration that has the actual, visible beside the architecture
+    const std::vector<UseClause>* actualUsesp = nullptr;
     // `f(port) => actual`: the conversion from the formal to the actual, empty when none
     std::string formalConversion;
     std::string formalConversionSpelling;
@@ -718,6 +753,7 @@ struct LocalDecls VL_NOT_FINAL {
 //! part, which is taken only when no preceding condition is true.
 struct GenBranch final : LocalDecls {
     ExprP cond;  // Condition of this branch; null for the final else
+    std::string label;  // `if label: cond generate`, folded, or empty
     std::vector<std::unique_ptr<Concurrent>> stmts;  // Concurrent statements of the branch
 };
 
@@ -769,6 +805,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     std::vector<PortAssoc> associations;  // INSTANCE and BLOCK: port map associations
     // INSTANCE and BLOCK: the `generic map` associations, formal names the generic constant
     std::vector<PortAssoc> genericAssociations;
+    std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
     std::vector<GenericDecl> generics;  // BLOCK: the header's generic clause
     std::vector<PortDecl> ports;  // BLOCK: the header's port clause
     std::vector<std::unique_ptr<Concurrent>> body;  // GEN_FOR/BLOCK: statements
@@ -779,7 +816,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     Concurrent& operator=(const Concurrent&) = delete;
 };
 
-struct EntityUnit final {
+struct EntityUnit final : ContextClause {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -790,10 +827,6 @@ struct EntityUnit final {
     std::vector<Decl> decls;
     std::vector<TypeDecl> types;  // Type declarations of the entity
     std::vector<AliasDecl> aliases;  // Alias declarations of the entity
-    // Packages named by the enclosing context clause
-    std::vector<UseClause> uses;
-    // Context declarations named by the enclosing context clause
-    std::vector<std::string> contextNames;
     // Generic constants, visible in the port clause and every architecture
     std::vector<GenericDecl> generics;
     std::vector<SubprogramDecl> subprograms;  // Subprogram declarations of the entity
@@ -804,7 +837,7 @@ struct EntityUnit final {
     DeclPlace place;
 };
 
-struct Architecture final {
+struct Architecture final : ContextClause {
     std::string name;  // Folded
     std::string entityName;  // Folded
     std::string libname;  // Library name the file was requested in
@@ -816,14 +849,12 @@ struct Architecture final {
     std::vector<SubprogramDecl> subprograms;  // Subprogram declarations of the architecture
     std::vector<ComponentDecl> components;  // Component declarations of the architecture
     std::vector<std::unique_ptr<Concurrent>> stmts;  // Concurrent statements of the architecture
-    std::vector<UseClause> uses;  // Use clauses of the context clause
-    std::vector<std::string> contextNames;  // Context declarations named by the context clause
     std::vector<Decl> files;  // As in LocalDecls
     DeclPlace place;
 };
 
 //! A package declaration or body; its declarative part is elaborated once
-struct PackageUnit final {
+struct PackageUnit final : ContextClause {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -834,16 +865,13 @@ struct PackageUnit final {
     std::vector<Decl> decls;  // Object declarations of the package
     std::vector<TypeDecl> types;  // Type declarations of the package
     std::vector<AliasDecl> aliases;  // Alias declarations of the package
-    // Use clauses made visible around the package
-    std::vector<UseClause> uses;
-    std::vector<std::string> contextNames;  // Context declarations named by the context clause
     std::vector<SubprogramDecl> subprograms;  // Prototypes in a spec, bodies in a body
     std::vector<ComponentDecl> components;  // Component declarations of the package
     std::vector<Decl> files;  // As in LocalDecls
     DeclPlace place;
 };
 //! `package NAME is new BASE [generic map (...)];` instantiates a generic package
-struct PackageInstance final {
+struct PackageInstance final : ContextClause {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -853,8 +881,8 @@ struct PackageInstance final {
     std::vector<std::string> basePrefix;  // The names before it
     DeclPlace place;  // In the unit that declares it, or in one of its own
     std::vector<PortAssoc> genericAssociations;  // Generic map associations
-    std::vector<UseClause> uses;  // Use clauses of the context clause
-    std::vector<std::string> contextNames;  // Context declarations named by the context clause
+    std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
+    std::string entityName;  // Entity of the architecture that declares it, or empty
 };
 
 //! One component binding of a configuration: `for <instances> : <comp> use entity <lib>.<ent>;`
@@ -868,11 +896,12 @@ struct ConfigBinding final {
     std::string entity;  // Folded entity name the `use entity` clause binds
     std::string configuration;  // Folded name after `use configuration`, or empty
     std::vector<PortAssoc> genericMap;  // `generic map (...)` of the binding indication
+    std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
     FileLine* flp = nullptr;  // Source location
 };
 
 //! A configuration design unit: binds the component specifications of one architecture
-struct ConfigurationUnit final {
+struct ConfigurationUnit final : ContextClause {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -882,15 +911,12 @@ struct ConfigurationUnit final {
     std::string archName;  // Folded architecture of that entity
     std::vector<ConfigBinding> bindings;  // Component bindings
     std::vector<std::string> usedConfigurations;  // Folded names of `use configuration`
-    std::vector<UseClause> uses;  // Its context, for the names in a generic map
 };
 
 //! A context declaration: a named bundle of library and use clauses
-struct ContextUnit final {
+struct ContextUnit final : ContextClause {
     std::string name;  // Folded
     FileLine* flp = nullptr;  // Source location
-    std::vector<UseClause> uses;  // Use clauses of the context
-    std::vector<std::string> contextNames;  // Contexts this one references
 };
 
 //! What a declaration declares, as far as the name check tells it apart

@@ -86,6 +86,14 @@ bool Declaration::sameProfile(const Declaration& other) const {
                          [](const Formal& a, const Formal& b) { return a.typep == b.typep; });
 }
 
+std::size_t ProfileSet::Hash::operator()(const Declaration* const declp) const {
+    std::size_t out = std::hash<const TypeDef*>{}(declp->typep);
+    for (const Declaration::Formal& formal : declp->formals) {
+        out = out * 31 + std::hash<const TypeDef*>{}(formal.typep);
+    }
+    return out;
+}
+
 std::string Declaration::describe() const {
     const auto typeName = [](const TypeDef* const defp) { return defp ? defp->name : "?"; };
     std::string out;
@@ -97,6 +105,7 @@ std::string Declaration::describe() const {
     case NameClass::COMPONENT: out = "component "; break;
     case NameClass::PACKAGE: out = "package "; break;
     case NameClass::LABEL: out = "label "; break;
+    case NameClass::LIBRARY: out = "library "; break;
     case NameClass::UNIT: out = "unit "; break;
     default: break;
     }
@@ -216,6 +225,8 @@ void Region::declareStandard(const std::string& entry) {
             list.push_back(declp);
             continue;
         }
+        // Those of STANDARD belong to its types, so an explicit one in another package hides them
+        declp->implicit = std::string{m_tablep->name} == "standard";
         declp->implementation = reader.word();
         if (declp->implementation == "-") declp->implementation.clear();
         const std::string result = reader.word();
@@ -329,6 +340,7 @@ void Region::declareImplicit(const std::string& op) {
                   Declaration* const declp
                       = m_all.newDecl(resultp ? NameClass::FUNCTION : NameClass::PROCEDURE, op);
                   declp->implicit = declp->standard = true;
+                  declp->generic = typep->kind == TypeDef::GENERIC;
                   declp->ofTypep = typep;
                   declp->flp = typep->flp;
                   declp->typep = resultp;
@@ -359,9 +371,8 @@ void Region::declareImplicit(const std::string& op) {
         if (extreme && typep->isVector() && elementp && elementp->isScalar()) {
             add({typep}, elementp);
         }
-        const bool universal = typep->isUniversal();
-        if (op == "to_string" && !universal && (typep->isScalar() || typep->isString())) {
-            if (typep != stringp) add({typep}, stringp);
+        if (op == "to_string" && (typep->isScalar() || typep->isString()) && typep != stringp) {
+            add({typep}, stringp);
         }
         switch (typep->kind) {
         case TypeDef::ENUM:

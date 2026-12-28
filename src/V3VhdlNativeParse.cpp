@@ -183,16 +183,6 @@ static bool isPredefinedAttribute(const std::string& name) {
     return names.count(name);
 }
 
-//! Append the clauses of `more` that `dest` does not already carry
-static void mergeUses(std::vector<UseClause>& dest, const std::vector<UseClause>& more) {
-    for (const UseClause& use : more) {
-        const bool known = std::any_of(dest.begin(), dest.end(), [&](const UseClause& other) {
-            return other.pkg == use.pkg && other.decl == use.decl;
-        });
-        if (!known) dest.push_back(use);
-    }
-}
-
 class Parser final {
     const std::string m_filename;  // File being parsed
     Lexer m_lexer;  // Token source
@@ -213,13 +203,7 @@ class Parser final {
     std::set<std::string> m_readAttributes;  // See DesignLibrary
     bool m_timedUpdates = false;  // See DesignLibrary
     // Packages named by the context clauses seen so far
-    std::vector<UseClause> m_uses;  // Use clauses seen since the last library unit
-    // The context clause of the library unit a secondary unit belongs to: a design file
-    // attaches its context clause to one library unit and the secondaries that follow it
-    // in the same file (IEEE 1076-2008 12.1, 12.4)
-    std::vector<UseClause> m_libUses;
-    // Context declarations named by the context clauses seen so far
-    std::vector<std::string> m_contextNames;
+    ContextClause m_context;  // The context clause before the next design unit
     std::vector<ScopeEvent> m_events;  // Name events since the last design unit
     std::vector<ScopeUnit> m_scopes;  // Name events of the parsed design units
     std::vector<std::string> m_tokens;  // Text of the tokens since the last design unit
@@ -404,102 +388,70 @@ class Parser final {
         return true;
     }
 
+    //! The context clause of the design unit that begins here. The next unit has its own.
+    ContextClause takeContext() {
+        ContextClause out;
+        std::swap(out, m_context);
+        return out;
+    }
+
     //! Skip a PSL directive
     void skipContextClause() { skipToSemicolon(); }
 
-    //! Parse `context lib.name [is ... end context];`. With a body, record the
-    //! declaration; without one, add the name to the context references.
-    void parseContextClause(std::vector<std::string>& names, bool allowDeclaration) {
-        const Token contextTok = m_cur;
-        advance();  // `context`
-        std::vector<std::string> parts;
-        if (m_cur.kind != Token::ID) {
-            error("expected a context name");
-            return;
-        }
-        parts.push_back(m_cur.text);
-        advance();
-        while (acceptSym(".")) {
+    //! Parse `context lib.name;` or `context name is ... end context;`
+    void parseContextClause(ContextClause& clause, bool allowDeclaration) {
+        ContextReference reference;
+        reference.flp = m_cur.flp;
+        do {
+            advance();  // `context` or `.`
             if (m_cur.kind != Token::ID) {
-                error("expected a context name after '.'");
+                error(reference.names.empty() ? "expected a context name"
+                                              : "expected a context name after '.'");
                 return;
             }
-            parts.push_back(m_cur.text);
+            reference.names.push_back(m_cur.text);
             advance();
-        }
+        } while (isSym("."));
         if (isId("is")) {
-            if (!allowDeclaration) {
+            if (allowDeclaration) {
+                parseContextDeclaration(reference);
+            } else {
                 error("a context declaration is not allowed in a declarative part");
-                return;
             }
-            ContextUnit context;
-            context.flp = contextTok.flp;
-            context.name = parts.back();
-            advance();  // `is`
-            while (true) {
-                if (m_failed) return;
-                if (m_cur.kind == Token::END) {
-                    error("unexpected end of file in a context declaration");
-                    return;
-                }
-                if (isId("end")) {
-                    advance();
-                    if (!expectId("context")) return;
-                    parseEndName(context.name, "context", "13.3");
-                    expectSym(";");
-                    break;
-                }
-                if (isId("library")) {
-                    advance();
-                    parseLibraryClause();
-                    continue;
-                }
-                if (isId("use")) {
-                    parseUseClauseInto(context.uses);
-                    continue;
-                }
-                if (isId("context")) {
-                    std::vector<std::string> referenced;
-                    parseContextReference(referenced);
-                    if (!referenced.empty()) context.contextNames.push_back(referenced.front());
-                    continue;
-                }
-                error("unexpected token '" + m_cur.text + "' in a context declaration");
-                return;
-            }
-            endUnit(ScopeUnit::CONTEXT, context.name);
-            m_contexts.push_back(std::move(context));
             return;
         }
         expectSym(";");
-        names.push_back(parts.back());
-        m_events.push_back(ScopeEvent{ScopeEvent::CONTEXT, NameClass::NONE, contextTok.flp,
-                                      std::move(parts), ""});
-    }
-
-    //! Parse `context lib.name;` inside a context declaration
-    void parseContextReference(std::vector<std::string>& names) {
-        advance();  // `context`
-        std::string name;
-        if (m_cur.kind != Token::ID) {
-            error("expected a context name");
-            return;
-        }
         m_events.push_back(
-            ScopeEvent{ScopeEvent::CONTEXT, NameClass::NONE, m_cur.flp, {m_cur.text}, ""});
-        name = m_cur.text;
-        advance();
-        while (acceptSym(".")) {
-            if (m_cur.kind != Token::ID) {
-                error("expected a context name after '.'");
-                return;
+            ScopeEvent{ScopeEvent::CONTEXT, NameClass::NONE, reference.flp, reference.names, ""});
+        clause.contexts.push_back(std::move(reference));
+    }
+    void parseContextDeclaration(const ContextReference& name) {
+        (void)takeContext();  // Clauses before it are not those of the next unit
+        ContextUnit context;
+        context.flp = name.flp;
+        context.name = name.names.back();
+        advance();  // `is`
+        while (!isId("end")) {
+            if (m_failed) return;
+            if (isId("library")) {
+                advance();
+                parseLibraryClause(context);
+            } else if (isId("use")) {
+                parseUseClauseInto(context.uses);
+            } else if (isId("context")) {
+                parseContextClause(context, false);
+            } else if (m_cur.kind == Token::END) {
+                error("unexpected end of file in a context declaration");
+            } else {
+                error("unexpected token '" + m_cur.text + "' in a context declaration");
             }
-            name = m_cur.text;
-            m_events.back().names.push_back(name);
-            advance();
         }
+        advance();
+        (void)acceptId("context");
+        parseEndName(context.name, "context", "13.4");
         expectSym(";");
-        names.push_back(name);
+        endUnit(ScopeUnit::CONTEXT, context.name);
+        m_contexts.push_back(std::move(context));
     }
 
     //! Skip a declaration whose meaning is only verification-time or unused
@@ -648,9 +600,8 @@ class Parser final {
     void parseViewDeclInto(std::vector<TypeDecl>& types);
     void parseFileDeclInto(std::vector<Decl>& decls);
     void parsePackage(FileLine* flp, bool isBody);
-    void parseUseClause();
     void parseUseClauseInto(std::vector<UseClause>& uses);
-    void parseLibraryClause();
+    void parseLibraryClause(ContextClause& clause);
     template <typename T_Part>
     void parseAttribute(T_Part& part);
     std::vector<std::string> decoratedNames(NameClass cls) const;
@@ -693,7 +644,7 @@ class Parser final {
                        bool configuration = false);
     void parseGenericClauseInto(std::vector<GenericDecl>& generics);
     void parsePackageInstanceTail(FileLine* flp, const std::string& name,
-                                  const std::string& spelling);
+                                  const std::string& spelling, const ContextClause& around);
     void parseAssocList(std::vector<PortAssoc>& out, const char* what);
     void parseComponentDecl(std::vector<ComponentDecl>& components);
     void parseInterfaceList(std::vector<FormalDecl>& formals);
@@ -1603,6 +1554,7 @@ void Parser::parseTypeSpec(TypeSpec& type) {
     refer(markTok);
     type.flp = markTok.flp;
     type.resolution = elementResolution;
+    type.resolvesElements = !elementResolution.empty();
     // A library- or package-qualified mark uses only its final name; remember the
     // package qualifier (ignoring a leading library) so a type such as `work.defs.rec`
     // can be imported on demand when no `use work.defs.all` clause made it visible
@@ -1618,6 +1570,7 @@ void Parser::parseTypeSpec(TypeSpec& type) {
     // A name directly before the mark is a resolution function (IEEE 1076-2008 6.3)
     if (m_cur.kind == Token::ID && !isReservedWord(m_cur.text)) {
         type.resolution = markTok.text;  // A second function name would be an error anyway
+        type.resolvesElements = false;
         type.resolutionPrefix = lastPrefix();
         pkg.clear();
         if (!takeId(markTok)) return;
@@ -1939,8 +1892,7 @@ void Parser::parseEntity(FileLine* flp) {
     entity.spelling = nameTok.spelling;
     entity.libname = m_libname;
     entity.inLibrary = m_inLibrary;
-    entity.uses = m_uses;
-    entity.contextNames = m_contextNames;
+    static_cast<ContextClause&>(entity) = takeContext();
     if (!expectId("is")) return;
     note(ScopeEvent::OPEN, flp);
     while (true) {
@@ -1999,7 +1951,7 @@ void Parser::parseEntity(FileLine* flp) {
             Token instTok;
             if (!takeId(instTok)) return;
             if (!expectId("is")) return;
-            parsePackageInstanceTail(instTok.flp, instTok.text, instTok.spelling);
+            parsePackageInstanceTail(instTok.flp, instTok.text, instTok.spelling, entity);
             declare(NameClass::PACKAGE, instTok.flp, {instTok.text});
             continue;
         }
@@ -2017,7 +1969,7 @@ void Parser::parseEntity(FileLine* flp) {
             continue;
         }
         if (isId("context")) {
-            parseContextClause(entity.contextNames, false);
+            parseContextClause(entity, false);
             continue;
         }
         if (isId("view")) {
@@ -2677,9 +2629,10 @@ void Parser::parseInstance(Architecture& arch, FileLine* flp, const std::string&
     arch.stmts.push_back(std::move(inst));
 }
 
-//! `new [work.]BASE [generic map (...)];` following `package NAME is`
+//! `new [work.]BASE [generic map (...)];` following `package NAME is`. `around` has the clauses
+//! before it, those of the unit that declares it included.
 void Parser::parsePackageInstanceTail(FileLine* flp, const std::string& name,
-                                      const std::string& spelling) {
+                                      const std::string& spelling, const ContextClause& around) {
     if (!expectId("new")) return;
     PackageInstance inst;
     inst.flp = flp;
@@ -2687,8 +2640,7 @@ void Parser::parsePackageInstanceTail(FileLine* flp, const std::string& name,
     inst.spelling = spelling;
     inst.libname = m_libname;
     inst.inLibrary = m_inLibrary;
-    inst.uses = m_uses;
-    inst.contextNames = m_contextNames;
+    static_cast<ContextClause&>(inst) = around;
     Token baseTok;
     if (!takeSelected(baseTok)) return;
     inst.baseName = baseTok.text;
@@ -2739,6 +2691,9 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
                     } while (!m_failed && depth > 0 && m_cur.kind != Token::END);
                 }
                 named = isSym("=>");
+            } else if (m_cur.kind == Token::STRING) {  // A generic operator
+                advance();
+                named = isSym("=>");
             }
             m_cur = savedTok;
             m_lexer.restore(savedState);
@@ -2747,7 +2702,16 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
             // IEEE 1076-2008 6.5.7.1: positional associations come first, then named ones
             mixMode = 2;
             const std::size_t events = m_events.size();
-            ExprP formal = parseDesignator();
+            ExprP formal;
+            if (m_cur.kind == Token::STRING) {
+                formal = std::make_unique<Expr>(Expr::NAME);
+                formal->flp = m_cur.flp;
+                formal->text = foldedOperator(m_cur);
+                formal->spelling = m_cur.text;
+                advance();
+            } else {
+                formal = parseDesignator();
+            }
             if (!formal) return;
             dropNames(events);  // Its names may be formals
             // `signed(port) => actual` converts the port, or a part of it, between array types
@@ -2914,9 +2878,7 @@ void Parser::parseArchitecture(FileLine* flp) {
     arch.name = nameTok.text;
     arch.libname = m_libname;
     arch.inLibrary = m_inLibrary;
-    arch.uses = m_libUses;
-    mergeUses(arch.uses, m_uses);
-    arch.contextNames = m_contextNames;
+    static_cast<ContextClause&>(arch) = takeContext();
     if (!expectId("of")) return;
     Token entityTok;
     if (!takeName(entityTok)) return;
@@ -2936,7 +2898,7 @@ void Parser::parseArchitecture(FileLine* flp) {
             continue;
         }
         if (isId("context")) {
-            parseContextClause(arch.contextNames, false);
+            parseContextClause(arch, false);
             continue;
         }
         if (isId("view")) {
@@ -3008,7 +2970,8 @@ void Parser::parseArchitecture(FileLine* flp) {
             Token instTok;
             if (!takeId(instTok)) return;
             if (!expectId("is")) return;
-            parsePackageInstanceTail(instTok.flp, instTok.text, instTok.spelling);
+            parsePackageInstanceTail(instTok.flp, instTok.text, instTok.spelling, arch);
+            if (!m_failed) m_packageInstances.back().entityName = arch.entityName;
             declare(NameClass::PACKAGE, instTok.flp, {instTok.text});
             continue;
         }
@@ -3333,11 +3296,8 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
     gen->flp = flp;
     while (true) {
         GenBranch branch;
-        std::string alternative;  // Its label
         note(ScopeEvent::OPEN, flp);
-        // A condition may carry a label, `if name: condition generate`. The label is a
-        // name and nothing else, and GHDL and nvc both take the expression after it as
-        // the condition, so the label itself is dropped
+        // A condition may carry a label, `if name: condition generate`
         if (m_cur.kind == Token::ID) {
             const auto saved = m_lexer.state();
             const Token nameTok = m_cur;
@@ -3346,8 +3306,8 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
             m_cur = nameTok;
             m_lexer.restore(saved);
             if (labelled) {
-                alternative = m_cur.text;
-                declare(NameClass::LABEL, m_cur.flp, {alternative});
+                branch.label = m_cur.text;
+                declare(NameClass::LABEL, m_cur.flp, {branch.label});
                 advance();  // The label's name
                 advance();  // The colon
             }
@@ -3357,17 +3317,16 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
         if (!expectId("generate")) return;
         parseConcurrentList(branch.stmts, &branch);
         if (m_failed) return;
-        parseAlternativeEnd(alternative);
+        parseAlternativeEnd(branch.label);
         note(ScopeEvent::CLOSE, flp);
         gen->branches.push_back(std::move(branch));
         if (acceptId("elsif")) continue;
         if (acceptId("else")) {
             GenBranch elseBranch;  // The else part carries no condition
-            alternative.clear();
             note(ScopeEvent::OPEN, flp);
             if (m_cur.kind == Token::ID && !isId("generate")) {  // `else label: generate`
-                alternative = m_cur.text;
-                declare(NameClass::LABEL, m_cur.flp, {alternative});
+                elseBranch.label = m_cur.text;
+                declare(NameClass::LABEL, m_cur.flp, {elseBranch.label});
                 advance();
                 expectSym(":");
                 if (m_failed) return;
@@ -3375,7 +3334,7 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
             if (!expectId("generate")) return;
             parseConcurrentList(elseBranch.stmts, &elseBranch);
             if (m_failed) return;
-            parseAlternativeEnd(alternative);
+            parseAlternativeEnd(elseBranch.label);
             note(ScopeEvent::CLOSE, flp);
             gen->branches.push_back(std::move(elseBranch));
         }
@@ -3407,7 +3366,7 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
     };
     while (isId("when")) {
         advance();
-        std::string alternative;  // Its label
+        GenBranch branch;  // No condition for `others`: the else part
         note(ScopeEvent::OPEN, flp);
         if (m_cur.kind == Token::ID) {  // An alternative label, `when name: choice =>`
             const auto saved = m_lexer.state();
@@ -3417,8 +3376,8 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
             m_cur = nameTok;
             m_lexer.restore(saved);
             if (labelled) {
-                alternative = m_cur.text;
-                declare(NameClass::LABEL, m_cur.flp, {alternative});
+                branch.label = m_cur.text;
+                declare(NameClass::LABEL, m_cur.flp, {branch.label});
                 advance();  // The label's name
                 advance();  // The colon
             }
@@ -3427,7 +3386,6 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
         if (!parseChoices(choices)) return;
         expectSym("=>");
         if (m_failed) return;
-        GenBranch branch;  // No condition for `others`: the else part
         for (ExprP& choice : choices) {
             ExprP match;
             if (choice->kind == Expr::SLICE) {
@@ -3443,7 +3401,7 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
         }
         parseConcurrentList(branch.stmts, &branch);
         if (m_failed) return;
-        parseAlternativeEnd(alternative);
+        parseAlternativeEnd(branch.label);
         note(ScopeEvent::CLOSE, flp);
         const bool others = !branch.cond;
         gen->branches.push_back(std::move(branch));
@@ -4279,8 +4237,6 @@ StmtP Parser::parseIf(FileLine* flp, const std::string& label) {
 
 //! Record `use lib.pkg[.item];`: `.all` imports the package, a name imports the
 //! one declaration it names (IEEE 1076-2008 12.4)
-void Parser::parseUseClause() { parseUseClauseInto(m_uses); }
-
 void Parser::parseUseClauseInto(std::vector<UseClause>& uses) {
     FileLine* const flp = m_cur.flp;
     advance();  // 'use'
@@ -4315,11 +4271,15 @@ void Parser::parseUseClauseInto(std::vector<UseClause>& uses) {
 }
 
 //! `library a, b;` declares logical names; which library a file is in is not modelled
-void Parser::parseLibraryClause() {
+void Parser::parseLibraryClause(ContextClause& clause) {
     do {
         Token nameTok;
         if (!takeId(nameTok)) return;
         declare(NameClass::LIBRARY, nameTok.flp, {nameTok.text});
+        LibraryName library;
+        library.name = nameTok.text;
+        library.flp = nameTok.flp;
+        clause.libraries.push_back(std::move(library));
     } while (acceptSym(","));
     expectSym(";");
 }
@@ -4439,12 +4399,10 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
     pkg.libname = m_libname;
     pkg.inLibrary = m_inLibrary;
     pkg.isBody = isBody;
-    pkg.uses = isBody ? m_libUses : m_uses;
-    if (isBody) mergeUses(pkg.uses, m_uses);
-    pkg.contextNames = m_contextNames;
+    static_cast<ContextClause&>(pkg) = takeContext();
     if (!expectId("is")) return;
     if (isId("new")) {  // `package X is new G ...;` generic-package instance
-        parsePackageInstanceTail(flp, pkg.name, pkg.spelling);
+        parsePackageInstanceTail(flp, pkg.name, pkg.spelling, pkg);
         endUnit(ScopeUnit::PACKAGE_INSTANCE, pkg.name);
         return;
     }
@@ -4457,7 +4415,7 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
             continue;
         }
         if (isId("context")) {
-            parseContextClause(pkg.contextNames, false);
+            parseContextClause(pkg, false);
             continue;
         }
         if (isId("constant")) {
@@ -4825,6 +4783,7 @@ void Parser::parseConfigItems(ConfigurationUnit& unit, FileLine* flp) {
 void Parser::parseConfiguration(FileLine* flp) {
     const std::size_t mark = m_events.size();
     ConfigurationUnit unit;
+    static_cast<ContextClause&>(unit) = takeContext();
     unit.flp = flp;
     unit.libname = m_libname;
     unit.inLibrary = m_inLibrary;
@@ -4842,7 +4801,6 @@ void Parser::parseConfiguration(FileLine* flp) {
         unit.entityName = partTok.text;
     }
     if (!expectId("is")) return;
-    unit.uses = m_uses;
     while (isId("use")) parseUseClauseInto(unit.uses);
     if (!expectId("for")) return;
     Token archTok;
@@ -4867,31 +4825,28 @@ void Parser::parseDesignFile() {
     advance();
     while (!m_failed && m_cur.kind != Token::END) {
         if (isId("use")) {
-            parseUseClause();
+            parseUseClauseInto(m_context.uses);
             continue;
         }
         if (isId("library")) {
             advance();
-            parseLibraryClause();
+            parseLibraryClause(m_context);
             continue;
         }
         if (isId("context")) {
-            parseContextClause(m_contextNames, true);
+            parseContextClause(m_context, true);
             continue;
         }
         if (isId("entity")) {
             FileLine* const flp = m_cur.flp;
             advance();
             parseEntity(flp);
-            m_libUses = m_uses;
-            m_uses.clear();
             continue;
         }
         if (isId("architecture")) {
             FileLine* const flp = m_cur.flp;
             advance();
             parseArchitecture(flp);
-            m_uses.clear();
             continue;
         }
         if (isId("package")) {
@@ -4899,8 +4854,6 @@ void Parser::parseDesignFile() {
             advance();
             const bool isBody = isId("body");
             parsePackage(flp, isBody);
-            if (!isBody) m_libUses = m_uses;
-            m_uses.clear();
             continue;
         }
         if (isId("default")) {  // A PSL directive
@@ -4920,8 +4873,6 @@ void Parser::parseDesignFile() {
             FileLine* const flp = m_cur.flp;
             advance();
             parseConfiguration(flp);
-            m_libUses = m_uses;
-            m_uses.clear();
             continue;
         }
         error("unexpected token '" + m_cur.text + "' at design-unit level");

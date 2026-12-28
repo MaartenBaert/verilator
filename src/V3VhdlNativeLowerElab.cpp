@@ -1057,6 +1057,7 @@ static PortAssoc copyPortAssoc(const PortAssoc& in) {
     out.formalConversionSpelling = in.formalConversionSpelling;
     out.conversionKeepsBits = in.conversionKeepsBits;
     out.actualUnit = in.actualUnit;
+    out.actualUsesp = in.actualUsesp;
     if (in.formalPart) out.formalPart = cloneExpr(*in.formalPart);
     if (in.actual) out.actual = cloneExpr(*in.actual);
     if (in.partDefault) out.partDefault = cloneExpr(*in.partDefault);
@@ -1135,6 +1136,8 @@ void Lowering::mapComponentAssocs(const Concurrent& conc) {
 
 void Lowering::enterActualScope(const PortAssoc& assoc) {
     if (!assoc.actualUnit.empty()) restoreScope(packageScope(assoc.actualUnit));
+    if (!assoc.actualUsesp) return;
+    for (const UseClause& use : *assoc.actualUsesp) importPackage(use.pkg, use.decl, true);
 }
 
 //! The leaf ports of a view port are named `port__step__step`; an association of the whole
