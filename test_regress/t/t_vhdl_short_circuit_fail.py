@@ -10,7 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('simulator')
-test.top_filename = 't/t_vhdl_call_context.vhdl'
+test.top_filename = 't/t_vhdl_short_circuit_fail.vhdl'
 
 test.compile(verilator_flags2=['--language', 'vhdl', '--binary'])
 
