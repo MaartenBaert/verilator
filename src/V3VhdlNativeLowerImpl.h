@@ -2389,6 +2389,7 @@ class Lowering final {
     bool actualTypeUncached(const Expr& expr, VType& out) const;
     bool actualTypeUnary(const Expr& expr, VType& out) const;
     bool actualTypeBinary(const Expr& expr, VType& out) const;
+    bool predefinedBinaryType(const Expr& expr, VType& out) const;
     bool binaryResultType(FileLine* flp, const std::string& op, const VType& aType,
                           const VType& bType, VType& out) const;
     std::vector<VType> overloadedTypes(const Expr& expr) const;
@@ -2703,6 +2704,7 @@ AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);
+bool isLogicLiteral(const Expr& expr);
 bool readsFile(const SubprogramDecl& subp);
 std::string exactText(double value);
 bool isUnconstrainedMark(const std::string& mark);

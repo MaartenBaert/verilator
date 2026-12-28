@@ -691,8 +691,12 @@ static bool isLogicalOperator(const std::string& op) {
     return op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor" || op == "xnor";
 }
 
+static bool isMatchingOperator(const std::string& op) {
+    return op == "?=" || op == "?/=" || op == "?<" || op == "?<=" || op == "?>" || op == "?>=";
+}
+
 //! Whether an expression consists of character literals, so that only its context has its type
-static bool isLogicLiteral(const Expr& expr) {
+bool isLogicLiteral(const Expr& expr) {
     switch (expr.kind) {
     case Expr::CHAR_LIT: return true;
     case Expr::PAREN: return expr.a && isLogicLiteral(*expr.a);
@@ -705,8 +709,18 @@ static bool isLogicLiteral(const Expr& expr) {
 
 //! Result type of a binary operator over its operands' types
 bool Lowering::actualTypeBinary(const Expr& expr, VType& out) const {
+    bool decided = false;
+    if (!isMatchingOperator(expr.text)) {
+        if (userOperatorType(expr, out, decided)) return true;
+        if (decided) return false;
+    }
+    return predefinedBinaryType(expr, out);
+}
+
+//! The same if it is no operator of the design
+bool Lowering::predefinedBinaryType(const Expr& expr, VType& out) const {
     const std::string& op = expr.text;
-    if (op == "?=" || op == "?/=" || op == "?<" || op == "?<=" || op == "?>" || op == "?>=") {
+    if (isMatchingOperator(op)) {
         // A matching operator returns the operand's element type, bit or std_ulogic, not
         // boolean (IEEE 1076-2008 9.2.3)
         VType operand;
@@ -717,9 +731,6 @@ bool Lowering::actualTypeBinary(const Expr& expr, VType& out) const {
         out.typeName = bits ? "bit" : "std_ulogic";
         return true;
     }
-    bool decided = false;
-    if (userOperatorType(expr, out, decided)) return true;
-    if (decided) return false;
     if (op == "=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
         out = VType{};
         out.kind = VType::LOGIC;
@@ -795,13 +806,14 @@ bool Lowering::mayBeUserOperator(const Expr& expr, const VType* contextp,
 
 //! Whether a logical operator only evaluates its right operand if the left one does not give the
 //! result: the predefined one for bit and boolean does (IEEE 1076-2008 9.2.2). `type` is that of
-//! the operands.
+//! the operands. No operator of the design takes them and gives the type of the context, as far as
+//! their types are known.
 Lowering::Skips Lowering::skipsOperand(const Expr& expr, const VType* contextp,
                                        VType& type) const {
     if (expr.text == "xor" || expr.text == "xnor") return Skips::NEVER;
     std::array<VType, 2> types;
     std::array<bool, 2> overloaded{};
-    if (!actualType(expr, type)) {
+    if (!predefinedBinaryType(expr, type)) {
         if (pickOperandTypes(expr, contextp, types, overloaded)
             && (overloaded[0] || overloaded[1])) {
             type = types[0].isVector() ? types[0] : types[1];

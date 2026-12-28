@@ -1221,7 +1221,8 @@ AstNodeExpr* Lowering::lowerIntExpr(const Expr& expr) {
 //! of the operator, since its data type is the same bit for a boolean and a std_logic.
 AstNodeExpr* Lowering::lowerTypedOperand(const Expr& expr, const VType* contextp) {
     AstNodeExpr* const valuep = lowerExpr(expr, contextp);
-    if (valuep && contextp && !contextp->isVector() && choosesByResult(expr)) {
+    if (valuep && contextp && !contextp->isVector()
+        && (choosesByResult(expr) || isLogicLiteral(expr))) {
         const Expr* exprp = &expr;
         while (exprp->kind == Expr::PAREN && exprp->a) exprp = exprp->a.get();
         VType type = *contextp;
