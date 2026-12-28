@@ -133,7 +133,10 @@ struct Declaration final {
     bool generic = false;  // A subprogram that an instance gives
     const TypeDef* ofTypep = nullptr;  // The type whose declaration declares it implicitly
     const Declaration* aliasOfp = nullptr;  // The same thing under its own name
+    bool converse = false;  // VIEW, an alias: it is the converse of that
+    const Declaration* deferredp = nullptr;  // The deferred constant that it completes
     const Expr* initp = nullptr;  // CONSTANT: its value, once that is bound
+    const ComponentDecl* componentp = nullptr;  // COMPONENT
     std::string package;  // Table: the package, without its library
     // Table: the function that this one is another name of, and how the bounds of its result
     // follow from the operands (see V3VhdlNativeStd.h)

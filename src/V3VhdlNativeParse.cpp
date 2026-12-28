@@ -240,8 +240,7 @@ class Parser final {
     void declare(NameClass cls, FileLine* flp, std::vector<std::string> names) {
         m_events.push_back(ScopeEvent{ScopeEvent::DECLARE, cls, flp, std::move(names), ""});
     }
-    void declare(NameClass cls, FileLine* flp,
-                 const std::vector<std::pair<std::string, std::string>>& names) {
+    void declare(NameClass cls, FileLine* flp, const DeclaredNames& names) {
         for (const auto& name : names) declare(cls, flp, {name.first});
     }
     //! Record the use of a name, or of the prefix of a selected one
@@ -353,7 +352,7 @@ class Parser final {
         flp->v3error(std::string{"VHDL: "} + what + " requires a label (IEEE 1076-2008 " + clause
                      + ").");
     }
-    void addName(std::vector<std::pair<std::string, std::string>>& names, const Token& tok) {
+    void addName(DeclaredNames& names, const Token& tok) {
         names.emplace_back(tok.text, tok.spelling);
     }
 
@@ -588,7 +587,7 @@ class Parser final {
     void parseMemberElementConstraints(const TypeSpec& type, TypeSpec::MemberConstraint& member);
     void parsePortClause(std::vector<PortDecl>& ports);
     void parseEntity(FileLine* flp);
-    void parseNameList(std::vector<std::pair<std::string, std::string>>& names);
+    void parseNameList(DeclaredNames& names);
     void parseDecl(Architecture& arch, Decl::Kind kind);
     void parseDeclInto(std::vector<Decl>& decls, Decl::Kind kind);
     void parseTypeDecl(Architecture& arch);
@@ -1550,43 +1549,19 @@ void Parser::parseTypeSpec(TypeSpec& type) {
         if (m_failed) return;
     }
     if (parseObjectSubtype(type)) return;
+    type.flp = m_cur.flp;
     Token markTok;
-    if (!takeId(markTok)) return;
-    refer(markTok);
-    type.flp = markTok.flp;
+    if (!takeSelected(markTok)) return;
     type.resolution = elementResolution;
     type.resolvesElements = !elementResolution.empty();
-    // A library- or package-qualified mark uses only its final name; remember the
-    // package qualifier (ignoring a leading library) so a type such as `work.defs.rec`
-    // can be imported on demand when no `use work.defs.all` clause made it visible
-    std::string pkg;
-    while (isSym(".")) {
-        advance();
-        Token next;
-        if (!takeId(next)) return;
-        m_events.back().names.push_back(next.text);
-        if (markTok.text != "work") pkg = markTok.text;
-        markTok = next;
-    }
     // A name directly before the mark is a resolution function (IEEE 1076-2008 6.3)
     if (m_cur.kind == Token::ID && !isReservedWord(m_cur.text)) {
         type.resolution = markTok.text;  // A second function name would be an error anyway
         type.resolvesElements = false;
         type.resolutionPrefix = lastPrefix();
-        pkg.clear();
-        if (!takeId(markTok)) return;
-        refer(markTok);
-        while (isSym(".")) {
-            advance();
-            Token next;
-            if (!takeId(next)) return;
-            m_events.back().names.push_back(next.text);
-            if (markTok.text != "work") pkg = markTok.text;
-            markTok = next;
-        }
+        if (!takeSelected(markTok)) return;
     }
     type.mark = markTok.text;
-    type.pkg = pkg;
     type.prefix = lastPrefix();
     // `name'subtype` takes the object's own subtype, `name'element` the element type of
     // an array; which of the two the name is, is only known when it is resolved
@@ -1719,7 +1694,7 @@ void Parser::parseChainedConstraints(TypeSpec& type) {
     }
 }
 
-void Parser::parseNameList(std::vector<std::pair<std::string, std::string>>& names) {
+void Parser::parseNameList(DeclaredNames& names) {
     while (true) {
         Token nameTok;
         if (!takeName(nameTok)) return;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: a hiding constant that a type names after the outer one was read
+# DESCRIPTION: Verilator: a type is the one that its declaration makes visible
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -9,11 +9,11 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_const_hide_unsup.vhdl'
+test.scenarios('simulator')
+test.top_filename = 't/t_vhdl_type_declared.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--binary', '--language', 'vhdl', '--top-module', 't'])
+
+test.execute()
 
 test.passes()

@@ -32,8 +32,8 @@ int main(int argc, char** argv) {
         std::printf("%%Error: std_logic'left=%d exp=0\n", static_cast<int>(topp->s1));
         ++fails;
     }
-    if (topp->n != 1) {
-        std::printf("%%Error: std_logic'pos('1')=%d exp=1\n", topp->n);
+    if (topp->n != 3) {
+        std::printf("%%Error: std_logic'pos('1')=%d exp=3\n", topp->n);
         ++fails;
     }
 

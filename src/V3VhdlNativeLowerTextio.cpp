@@ -73,12 +73,8 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     // 1076-2008 16.2.2)
     VType enumType;
     bool enumImage = false;
-    if (expr.kind == Expr::ATTR && expr.text == "image" && expr.args.size() == 1 && expr.a
-        && expr.a->kind == Expr::NAME) {
-        TypeSpec markSpec;
-        markSpec.flp = flp;
-        markSpec.mark = expr.a->text;
-        enumImage = formalType(markSpec, enumType)
+    if (expr.kind == Expr::ATTR && expr.text == "image" && expr.args.size() == 1) {
+        enumImage = formalType(specOf(*expr.a, flp), enumType)
                     && (enumType.kind == VType::ENUM || enumType.typeName == "character");
     }
     AstNodeExpr* const valuep
@@ -236,9 +232,15 @@ AstVar* Lowering::textioVar(FileLine* flp, const char* role, AstNodeDType* dtp) 
     return varp;
 }
 
+//! Whether a name denotes the file `output` of package textio
+static bool isStandardOutput(const Expr& name) {
+    const Declaration* const declp = name.declp ? name.declp->targetp() : nullptr;
+    return declp && declp->standard && declp->name == "output";
+}
+
 //! The variable a name of a `line` or a `text` file denotes, or null with a diagnostic
 AstVar* Lowering::textioObject(const Expr& expr, VType::Kind kind, FileLine* flp) {
-    AstVar* const varp = expr.kind == Expr::NAME ? visibleVar(expr.text) : nullptr;
+    AstVar* const varp = expr.kind == Expr::NAME ? visibleVar(expr) : nullptr;
     VType type;  // Also of a formal, which only the inline binding names
     if (!varp || !actualType(expr, type) || type.kind != kind) {
         unsupportedError(flp, std::string{"textio operation on an object that is not "}
@@ -266,7 +268,7 @@ AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const Expr& call) {
 AstNodeStmt* Lowering::lowerFileWrite(const Stmt& stmt, const Expr& call) {
     FileLine* const flp = stmt.flp;
     AstNodeExpr* filep = nullptr;  // Null prints to the standard output
-    if (call.args[0]->text != "output") {
+    if (!isStandardOutput(*call.args[0])) {
         AstVar* const filevarp = textioObject(*call.args[0], VType::FILE, flp);
         if (!filevarp) return nullptr;
         filep = new AstVarRef{flp, filevarp, VAccess::READ};
@@ -298,11 +300,10 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
         unsupportedError(flp, "'write' with this argument list");
         return nullptr;
     }
-    const std::string& target = call.args[0]->text;
-    const auto scopeIt = m_scope.find(target);
+    const Expr& target = *call.args[0];
+    const VType* const targetTypep = typeOfName(target);
     if (conversion.empty() && call.args.size() == 2
-        && (target == "output"
-            || (scopeIt != m_scope.end() && scopeIt->second.type.kind == VType::FILE))) {
+        && (isStandardOutput(target) || (targetTypep && targetTypep->kind == VType::FILE))) {
         return lowerFileWrite(stmt, call);
     }
     AstVar* const linep = textioObject(*call.args[0], VType::LINE, flp);
@@ -391,7 +392,7 @@ AstNodeStmt* Lowering::lowerWriteline(const Stmt& stmt, const Expr& call, bool t
     AstVar* const linep = textioObject(*call.args[1], VType::LINE, flp);
     if (!linep) return nullptr;
     AstNodeExpr* filep = nullptr;  // Null prints to the standard output
-    if (call.args[0]->text != "output") {
+    if (!isStandardOutput(*call.args[0])) {
         AstVar* const filevarp = textioObject(*call.args[0], VType::FILE, flp);
         if (!filevarp) return nullptr;
         filep = new AstVarRef{flp, filevarp, VAccess::READ};
@@ -522,7 +523,7 @@ AstNodeStmt* Lowering::lowerTextRead(const Stmt& stmt, const Expr& call, bool he
         return nullptr;
     }
     AstVar* const linep = textioObject(*call.args[0], VType::LINE, flp);
-    AstVar* const targetp = visibleVar(call.args[1]->text);
+    AstVar* const targetp = visibleVar(*call.args[1]);
     VType type;
     if (!linep) return nullptr;
     if (!targetp || !actualType(*call.args[1], type) || !type.dtp

@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_pkg_generic_type_unsup.vhdl:14:42: Unsupported: VHDL generic type actual.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

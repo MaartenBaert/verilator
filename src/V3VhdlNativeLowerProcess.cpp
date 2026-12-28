@@ -766,20 +766,17 @@ bool Lowering::lowerSensitivity(const Process& process, std::vector<AstNodeExpr*
         addConcurrentSignals(*process.concurrentp, signalps);
         return true;
     }
-    for (const std::string& name : process.sensitivity) {
-        if (isPartAlias(name)) {
-            AstNodeExpr* const signalp = lowerSignalName(process.flp, name);
+    for (const ExprP& namep : process.sensitivityNames) {
+        if (isPartAlias(*namep)) {
+            AstNodeExpr* const signalp = lowerSignalName(*namep);
             if (!signalp) return false;
             signalps.push_back(signalp);
             continue;
         }
-        Expr nameExpr{Expr::NAME};
-        nameExpr.flp = process.flp;
-        nameExpr.text = name;
-        nameExpr.spelling = name;
-        AstVar* const varp = lookupVar(nameExpr);
+        AstVar* const varp = lookupVar(*namep);
         if (!varp) {
-            process.flp->v3error("VHDL: unknown signal '" + name + "' in a sensitivity list.");
+            process.flp->v3error("VHDL: '" + namep->spelling
+                                 + "' in a sensitivity list is not a signal.");
             return false;
         }
         // A variable is not a signal, so it never becomes a sensitivity item
@@ -1474,62 +1471,26 @@ void Lowering::emitAssociation(FileLine* flp, AstNodeStmt* stmtsp) {
 
 ScopeSave Lowering::saveScope() {
     ScopeSave saved;
-    saved.scope = m_scope.snapshot();
-    saved.consts = m_consts.snapshot();
-    saved.preConsts = m_preConsts.snapshot();
-    saved.realConsts = m_realConsts.snapshot();
+    saved.objects = m_objects.snapshot();
     saved.types = m_types.snapshot();
-    saved.ambiguousTypes = m_ambiguousTypes.snapshot();
-    saved.ambiguousObjects = m_ambiguousObjects.snapshot();
-    saved.ambiguousLiterals = m_ambiguousLiterals.snapshot();
-    saved.useImported = m_useImported.snapshot();
-    saved.objectFrom = m_objectFrom.snapshot();
-    saved.constValues = m_constValues.snapshot();
-    saved.constTypes = m_constTypes.snapshot();
-    saved.enumConsts = m_enumConsts.snapshot();
     saved.subprograms = m_subprograms.snapshot();
-    saved.components = m_components.snapshot();
-    saved.stdUses = m_stdUses.snapshot();
-    saved.aliases = m_aliases.snapshot();
-    saved.imported = m_imported.snapshot();
     return saved;
 }
 
 void Lowering::restoreScope(const ScopeSave& saved) {
     m_actualTypes.clear();
-    m_scope = saved.scope;
-    m_consts = saved.consts;
-    m_preConsts = saved.preConsts;
-    m_realConsts = saved.realConsts;
+    m_objects = saved.objects;
     m_types = saved.types;
-    m_ambiguousTypes = saved.ambiguousTypes;
-    m_ambiguousObjects = saved.ambiguousObjects;
-    m_ambiguousLiterals = saved.ambiguousLiterals;
-    m_useImported = saved.useImported;
-    m_objectFrom = saved.objectFrom;
-    m_constValues = saved.constValues;
-    m_constTypes = saved.constTypes;
-    m_enumConsts = saved.enumConsts;
     m_subprograms = saved.subprograms;
-    m_components = saved.components;
-    m_stdUses = saved.stdUses;
-    m_aliases = saved.aliases;
-    m_imported = saved.imported;
 }
 
 //! Declare the types, constants and variables of a process declarative part
 void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
-    std::set<std::string> declared;
-    importUses(process.uses);
-    emitLocalTypes(part, process.decls, process.types, process.subprograms, declared);
+    emitLocalTypes(part, process.decls, process.types, process.subprograms);
     // An alias names a designator, which may be a signal the loop below declares
-    for (const AliasDecl& alias : process.aliases) {
-        if (!alias.hasSignature && declared.insert(alias.name).second) hideOuterName(alias.name);
-        registerAlias(alias);
-    }
+    for (const AliasDecl& alias : process.aliases) registerAlias(alias);
     part.declared();
     for (const Decl& decl : process.decls) {
-        hideOuterNames(decl, declared);
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "__Vprc_");
             part.declared();
@@ -1538,15 +1499,13 @@ void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
         VType type;
         if (!resolveType(decl.type, type)) continue;
         if (rejectUnmodelledObject(type, decl.flp)) continue;
-        for (const auto& name : decl.names) {
-            if (!reserveName(name.first, name.second, decl.flp)) continue;
+        for (const DeclaredName& name : decl.names) {
             // Mangle so the same variable name in two processes stays distinct
             const std::string mangled = "__Vvar_" + std::to_string(++m_varSeq) + "__" + name.first;
             AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, mangled, type.dtp};
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
-            m_actualTypes.clear();
-            m_scope[name.first] = VarInfo{varp, type};
+            declareObject(name.declp, Object{varp, type});
             m_variables.insert(varp);
             if (decl.kind == Decl::FILE) {
                 // `open mode is name` opens the file when the process starts
@@ -1563,20 +1522,6 @@ void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
     }
     finishDeferredTypes();
     part.declared();
-}
-
-//! Register a declared name; a local declaration hides a name from a used package
-bool Lowering::reserveName(const std::string& folded, const std::string& spelling, FileLine* flp) {
-    m_actualTypes.clear();
-    // A local declaration hides the use-visible names, and an ambiguity between them goes
-    // with them (IEEE 1076-2008 12.4)
-    declareName(folded);
-    if (m_scope.count(folded) || m_consts.count(folded) || m_constValues.count(folded)
-        || m_enumConsts.count(folded) || m_realConsts.count(folded) || m_types.count(folded)) {
-        flp->v3error("VHDL: duplicate declaration of '" + spelling + "'.");
-        return false;
-    }
-    return true;
 }
 
 //######################################################################

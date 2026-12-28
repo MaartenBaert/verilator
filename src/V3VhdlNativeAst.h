@@ -442,6 +442,7 @@ struct Stmt final {
     enum Severity : uint8_t { SEV_NOTE, SEV_WARNING, SEV_ERROR, SEV_FAILURE } severity = SEV_NOTE;
     // FOR: loop variable over b..c, ascending when rangeAscending
     std::string loopVar;
+    const Declaration* loopDeclp = nullptr;  // What the binder declared for it
     bool rangeAscending = true;  // FOR: true for an ascending range
     std::string loopLabel;  // Label of the loop, empty when unlabeled
     ExprP b, c;  // FOR: range bounds b..c, in written order
@@ -456,16 +457,25 @@ struct Stmt final {
     DeclPlace place;  // FOR: that of the parameter
 };
 
+//! A name that a declaration declares, folded and as written. The full declaration of a deferred
+//! constant has the Declaration of the deferred one.
+struct DeclaredName final : std::pair<std::string, std::string> {
+    using std::pair<std::string, std::string>::pair;
+    const Declaration* declp = nullptr;  // What the binder declared for it
+};
+using DeclaredNames = std::vector<DeclaredName>;
+
 struct TypeSpec final {
     std::string mark;  // Folded type mark
-    std::string pkg;  // Package qualifier of a `work.pkg.mark` reference, if any
     std::string resolution;  // Folded name of a resolution function written before the mark
     bool resolvesElements = false;  // It is in parentheses, so it is for the elements
-    // The names before those of the mark and of the function; `pkg` leaves out a library
+    const Declaration* resolutionDeclp = nullptr;  // The same, bound
+    // The names before those of the mark and of the function
     std::vector<std::string> prefix, resolutionPrefix;
     std::vector<std::string> rangeMark;  // The mark in `mark range left to right`
     SourcePlace place;
-    const TypeDef* basep = nullptr;  // What the binder found
+    const Declaration* declp = nullptr;  // What the binder found for the mark: a type or a view
+    const TypeDef* basep = nullptr;  // Its base type, or that of the object
     std::string objectName;  // A `name'subtype` indication: the mark above is an object
     bool elementMark = false;  // The indication is `name'element`: an array's element type
     // The whole prefix of a `'subtype`/`'element` when it is more than the object's name
@@ -474,6 +484,7 @@ struct TypeSpec final {
     bool hasRange = false;  // A range constraint is present, bounded by left and right
     bool ascending = false;  // "to", else "downto"
     std::string constraintMark;  // Index constraint that names a subtype, e.g. mark(constraint)
+    const Declaration* constraintDeclp = nullptr;  // The same, bound
     ExprP left, right;  // Range bounds, in written order; see hasRange
     // A record subtype constraint names a discrete range per member: rec_t(x(3 downto 0), ...)
     struct MemberConstraint final {
@@ -497,7 +508,7 @@ struct TypeSpec final {
 
 struct PortDecl final {
     FileLine* flp = nullptr;  // Source location
-    std::vector<std::pair<std::string, std::string>> names;  // (folded, spelling)
+    DeclaredNames names;  // (folded, spelling)
     PortMode dir = PortMode::IN;  // Port mode
     TypeSpec type;  // Subtype indication; of a view port, the `of` record type if written
     ExprP init;  // Default value for an unassociated input
@@ -512,7 +523,7 @@ struct Decl final {
     enum Kind : uint8_t { SIGNAL, CONSTANT, VARIABLE, FILE } kind;
     FileLine* flp = nullptr;  // Source location
     // Declared names as (folded, spelling)
-    std::vector<std::pair<std::string, std::string>> names;
+    DeclaredNames names;
     TypeSpec type;  // Subtype indication of the declared objects
     ExprP init;  // Initial value, if any
     std::string fileMode;  // FILE: the open mode
@@ -529,7 +540,7 @@ struct GenericDecl final {
     bool isType = false;  // A generic type parameter; type and init are unused
     bool isSubprogram = false;  // A generic subprogram parameter; only names is modelled
     // Declared names as (folded, spelling)
-    std::vector<std::pair<std::string, std::string>> names;
+    DeclaredNames names;
     TypeSpec type;  // Subtype indication
     ExprP init;  // Default value, if any
     std::shared_ptr<const SubprogramDecl> spec;  // The specification of a generic subprogram
@@ -550,6 +561,7 @@ struct AliasDecl final {
     TypeSpec signatureReturn;  // Its result type, without a mark for a procedure
     TypeSpec mark;  // Optional subtype indication, which fixes the alias's index bounds
     ExprP designator;  // The aliased object, slice or subprogram
+    const Declaration* declp = nullptr;  // What the binder declared for it
     DeclPlace place;
 };
 
@@ -559,7 +571,8 @@ struct TypeDecl final {
     FileLine* flp = nullptr;  // Source location
     std::string name;  // Folded
     std::string spelling;  // As written
-    std::vector<std::pair<std::string, std::string>> literals;  // ENUM: (folded, spelling)
+    const Declaration* declp = nullptr;  // What the binder declared for it
+    DeclaredNames literals;  // ENUM: (folded, spelling)
     TypeSpec base;  // SUBTYPE: base mark and optional constraint; ARRAY: element type
     bool isNumeric = false;  // SUBTYPE: a new integer or floating-point type, with a range
     TypeSpec index;  // ARRAY: index constraint
@@ -568,7 +581,7 @@ struct TypeDecl final {
     std::vector<TypeSpec> indexes;
     struct Member final {
         // Field names as (folded, spelling)
-        std::vector<std::pair<std::string, std::string>> names;
+        DeclaredNames names;
         TypeSpec type;  // Field subtype indication; VIEW: the view a nested element names
         PortMode mode = PortMode::IN;  // VIEW: mode of the element, unless it names a view
         bool isView = false;  // VIEW: the element is itself a view named by type
@@ -597,7 +610,7 @@ struct FormalDecl final {
     enum Class : uint8_t { CONSTANT, VARIABLE, SIGNAL } cls = CONSTANT;
     FileLine* flp = nullptr;  // Source location
     // Declared names as (folded, spelling)
-    std::vector<std::pair<std::string, std::string>> names;
+    DeclaredNames names;
     PortMode mode = PortMode::IN;  // Parameter mode
     TypeSpec type;  // No range and no constraint mark: unconstrained
     ExprP init;  // Default actual
@@ -715,10 +728,6 @@ struct PortAssoc final {
     ExprP formalPart;
     ExprP actual;  // Null for `open`
     ExprP partDefault;  // For an `open` part: the whole port's default in the component
-    // Package that declares the component whose default is used here, else empty
-    std::string actualUnit;
-    // Use clauses of the configuration that has the actual, visible beside the architecture
-    const std::vector<UseClause>* actualUsesp = nullptr;
     // `f(port) => actual`: the conversion from the formal to the actual, if any. The binder takes
     // it from formalPart, which keeps the part of the port that is its operand.
     ExprP conversion;
@@ -783,11 +792,13 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     std::unique_ptr<Process> process;  // PROCESS
     // GEN_FOR: loop variable over lo..hi; BLOCK: plain statement list
     std::string loopVar;
+    const Declaration* loopDeclp = nullptr;  // What the binder declared for it
     bool rangeAscending = true;  // GEN_FOR: true for an ascending range
     ExprP lo, hi;  // GEN_FOR: range bounds lo..hi
     // INSTANCE: the instantiated entity and its port associations
     std::string instanceLabel;
     std::string instanceName;  // Folded entity or component name
+    const ComponentDecl* componentp = nullptr;  // The component, once bound, if it names one
     std::vector<std::string> instancePrefix;  // The names before it
     // INSTANCE: the selected architecture, empty when none or `-` names any
     std::string architectureName;

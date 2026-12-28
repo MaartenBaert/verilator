@@ -330,8 +330,7 @@ public:
 
 void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable& table,
                    Design& design) {
-    // The table under construction is also what a package may import: a package's `use`
-    // clause names the packages elaborated before it, as for an entity or architecture
+    // A package may refer to those elaborated before it, so it sees the table under construction
     Lowering lowering{rootp, &table.impl(), nullptr, &design};
     // A package that declares generics is a template: elaborate only its instances. The
     // generics are written in the specification alone.
@@ -356,9 +355,7 @@ void linkPackageSignalRefs(AstNetlist* rootp, const PackageTable& table) {
     // the variable's scope; the references of one unit cannot name it themselves
     std::unordered_map<const AstVar*, AstPackage*> owners;
     for (const auto& entry : table.impl().packages) {
-        for (const auto& signal : entry.second.signals) {
-            owners[signal.second.varp] = signal.second.pkgp;
-        }
+        owners.insert(entry.second.signals.begin(), entry.second.signals.end());
     }
     if (owners.empty()) return;
     for (AstNodeModule* const modp : rootp->modulespList()) {

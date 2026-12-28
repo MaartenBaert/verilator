@@ -53,21 +53,22 @@ void Lowering::preScanIntConstants(const std::vector<Decl>& decls) {
             return !ref.declp && !ref.standardp;
         });
         if (early) continue;
-        const std::string& mark = decl.type.mark;
-        const bool intMark = mark == "integer" || mark == "natural" || mark == "positive";
-        if (!intMark) {
-            const auto typeIt = m_types.find(mark);
-            if (typeIt == m_types.end() || typeIt->second.kind != VType::INT) continue;
+        if (!isPredefinedIntegerMark(standardMark(decl.type))) {
+            const VType* const typep = findType(decl.type.declp);
+            if (!typep || typep->kind != VType::INT) continue;
         }
         int64_t value = 0;
         if (!evalInt(*decl.init, value)) continue;
-        for (const auto& name : decl.names) m_preConsts[name.first] = value;
+        Object object;
+        object.kind = Object::EARLY;
+        object.intValue = value;
+        for (const DeclaredName& name : decl.names) declareObject(name.declp, Object{object});
     }
 }
 
-void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string>>& names,
-                            const TypeSpec& type, const Expr* initp, FileLine* flp,
-                            bool deferredOk, std::vector<RuntimeConst>* runtimeOut) {
+void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, const Expr* initp,
+                            FileLine* flp, bool deferredOk,
+                            std::vector<RuntimeConst>* runtimeOut) {
     m_actualTypes.clear();
     if (!initp) {
         // A package body completes the constants its specification deferred
@@ -78,7 +79,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
     if (deferredOk && deferUnresolvedConstant(names, type, *initp, flp)) return;
     // Such a literal cannot size the constant either
     if (isUnconstrainedVectorMark(type) && initp->kind == Expr::STRING_LIT) {
-        const VType markType = literalVectorType(flp, type.mark, 1);
+        const VType markType = literalVectorType(flp, standardMark(type), 1);
         if (!checkLiteralElements(initp->flp, *initp, &markType)) return;
     }
     ConstantTypeInfo info;
@@ -99,11 +100,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         return;
     }
     if (staticReal) {
-        for (const auto& name : names) {
-            if (!reserveName(name.first, name.second, flp)) continue;
-            m_realConsts[name.first] = realVal;
-            m_constTypes[name.first] = constType;
-        }
+        for (const DeclaredName& name : names) declareReal(name.declp, realVal, &constType);
         return;
     }
     if (info.intConstant && storeIntConstant(names, type, *initp, flp, constType)) return;
@@ -146,20 +143,14 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
     }
     constp->dtypep(constType.dtp);
     for (size_t i = 0; i < names.size(); ++i) {
-        const auto& name = names[i];
-        if (!reserveName(name.first, name.second, flp)) continue;
         const bool last = i + 1 == names.size();
-        m_ownedConsts.push_back(
-            std::unique_ptr<AstConst>(last ? constp : constp->cloneTree(false)));
-        m_constValues[name.first] = m_ownedConsts.back().get();
-        m_constTypes[name.first] = constType;
+        declareConstant(names[i].declp, last ? constp : constp->cloneTree(false), &constType);
     }
 }
 
 //! Defer a constant initialized by a call whose body is not available yet
-bool Lowering::deferUnresolvedConstant(
-    const std::vector<std::pair<std::string, std::string>>& names, const TypeSpec& type,
-    const Expr& init, FileLine* flp) {
+bool Lowering::deferUnresolvedConstant(const DeclaredNames& names, const TypeSpec& type,
+                                       const Expr& init, FileLine* flp) {
     // A call whose body this pass cannot read: the body's pass completes the constant
     // rather than reporting the call. Only a function of the package itself has none yet.
     const bool lacksBody = anyPart(init, [&](const Expr& expr) {
@@ -184,15 +175,16 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
         // The mark leaves the width open, so the literal fixes it; its bounds run from the
         // left bound of the mark's index subtype, which is natural (IEEE 1076-2008 9.3.2)
         const int width = static_cast<int>(init.bits.size());
-        constType = sizedLiteralType(flp, type.mark, width);
+        constType = sizedLiteralType(flp, standardMark(type), width);
         intConstant = false;
-    } else if (init.kind == Expr::STRING_LIT && type.mark == "string" && !type.hasRange
+    } else if (init.kind == Expr::STRING_LIT && standardMark(type) == "string" && !type.hasRange
                && type.constraintMark.empty()) {
         // An unconstrained string takes its bounds from the literal, as a vector does
         constType = stringType(flp, static_cast<int>(init.spelling.size()));
         intConstant = false;
     } else if (isUnconstrainedVectorMark(type)
-               || (type.mark == "string" && !type.hasRange && type.constraintMark.empty())) {
+               || (standardMark(type) == "string" && !type.hasRange
+                   && type.constraintMark.empty())) {
         // An unconstrained vector or string takes its bounds from its initial value
         // (IEEE 1076-2008 5.3.2.2), so the value is folded before the type is fixed
         VType base;
@@ -255,28 +247,22 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
 }
 
 //! Store an integer constant's folded value, including its subtype range check
-bool Lowering::storeIntConstant(const std::vector<std::pair<std::string, std::string>>& names,
-                                const TypeSpec& type, const Expr& init, FileLine* flp,
-                                const VType& constType) {
+bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type, const Expr& init,
+                                FileLine* flp, const VType& constType) {
     int64_t value = 0;
     if (!evalInt(init, value)) return false;
     // IEEE 1076-2008 5.2.1: the value is within its declared subtype's bounds. Only
     // a subtype of a predefined integer type carries bounds that are complete here
     // (a physical type is modelled as an integer too, without them).
-    const auto subtypeIt = m_types.find(type.mark);
-    const bool integerSubtype = subtypeIt != m_types.end() && subtypeIt->second.kind == VType::INT
-                                && !subtypeIt->second.isPhysical();
-    if (integerSubtype
-        && (value < subtypeIt->second.intLow || value > subtypeIt->second.intHigh)) {
+    const VType* const subtypep = findType(type.declp);
+    const bool integerSubtype
+        = subtypep && subtypep->kind == VType::INT && !subtypep->isPhysical();
+    if (integerSubtype && (value < subtypep->intLow || value > subtypep->intHigh)) {
         flp->v3error("VHDL: constant value is out of the range of subtype '" + type.mark
                      + "' (IEEE 1076-2008 5.2.1).");
         return true;  // The diagnostic ends this declaration
     }
-    for (const auto& name : names) {
-        if (!reserveName(name.first, name.second, flp)) continue;
-        m_consts[name.first] = value;
-        m_constTypes[name.first] = constType;
-    }
+    for (const DeclaredName& name : names) declareInteger(name.declp, value, &constType);
     return true;
 }
 
@@ -284,7 +270,7 @@ bool Lowering::storeIntConstant(const std::vector<std::pair<std::string, std::st
 //! the rest fall back to their defaults. A probe binds only what a range needs.
 //! An unconstrained vector generic: its bounds come from the actual at each instance
 bool unconstrainedVectorSpec(const TypeSpec& spec) {
-    const std::string& mark = spec.mark;
+    const std::string& mark = standardMark(spec);
     const bool vectorMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
                             || mark == "bit_vector" || mark == "unsigned" || mark == "signed"
                             || mark == "u_unsigned" || mark == "u_signed";

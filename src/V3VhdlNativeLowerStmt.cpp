@@ -249,11 +249,9 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
     for (const ExprP& choicep : choices) {
         if (m_deadChoices.count(choicep->serial)) continue;
         // A subtype name stands for all the values of the subtype
-        const auto subtypeIt
-            = choicep->kind == Expr::NAME ? m_types.find(choicep->text) : m_types.end();
+        const VType* const subtypep = findType(choicep->declp);
         const bool subtypeChoice
-            = subtypeIt != m_types.end()
-              && (subtypeIt->second.kind == VType::INT || subtypeIt->second.kind == VType::ENUM);
+            = subtypep && (subtypep->kind == VType::INT || subtypep->kind == VType::ENUM);
         // A slice of an object has a prefix and is a value; a range has none
         const bool rangeChoice = choicep->kind == Expr::SLICE && !choicep->a;
         if (rangeChoice || subtypeChoice) {
@@ -262,7 +260,7 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
             int64_t right = 0;
             int64_t step = 1;
             if (subtypeChoice) {
-                const VType& subtype = subtypeIt->second;
+                const VType& subtype = *subtypep;
                 const bool isInt = subtype.kind == VType::INT;
                 if (!subtype.hasStaticBounds()) {
                     unsupportedError(choicep->flp, "non-static choice range");
@@ -1572,13 +1570,9 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
             refp->varp()->isContinuously(true);
         } else {
             const Expr* basep = stmt.target.get();
-            std::set<std::string> seen;
-            while (basep->kind != Expr::EXTERNAL) {
-                const auto aliasIt = basep->kind == Expr::NAME && seen.insert(basep->text).second
-                                         ? m_aliases.find(basep->text)
-                                         : m_aliases.end();
-                basep = aliasIt != m_aliases.end() ? aliasIt->second.designatorp : basep->a.get();
-                if (!basep) break;
+            while (basep && basep->kind != Expr::EXTERNAL) {
+                const Object* const aliasp = localAlias(*basep);
+                basep = aliasp ? aliasp->designatorp : basep->a.get();
             }
             if (basep) m_designp->forcedExternals.insert(basep->a->text);
         }
@@ -1592,9 +1586,11 @@ bool Lowering::namesObject(const Expr& expr) const {
     if (expr.kind == Expr::NAME) {
         int64_t value = 0;
         if (m_readsKnown && evalIntName(expr, value)) return false;
-        const InlineEnv& bindings = activeEnv();
-        const auto it = bindings.find(expr.text);
-        return it != bindings.end() ? !VN_IS(it->second.nodep(), Const) : m_scope.count(expr.text);
+        if (const InlineBinding* const bindingp = findBinding(expr)) {
+            return !VN_IS(bindingp->nodep(), Const);
+        }
+        const Object* const objectp = findObject(expr);
+        return objectp && objectp->isVariable();
     }
     const auto names = [&](const ExprP& exprp) { return exprp && namesObject(*exprp); };
     return names(expr.a) || names(expr.b) || names(expr.c)
@@ -1769,13 +1765,10 @@ bool Lowering::choiceRangeBounds(const Expr& choice, int64_t& low, int64_t& high
         high = std::max(first, last);
         return true;
     }
-    const auto subtypeIt = choice.kind == Expr::NAME ? m_types.find(choice.text) : m_types.end();
-    if (subtypeIt == m_types.end() || subtypeIt->second.kind != VType::INT
-        || !subtypeIt->second.hasStaticBounds()) {
-        return false;
-    }
-    low = subtypeIt->second.intLow;
-    high = subtypeIt->second.intHigh;
+    const VType* const subtypep = findType(choice.declp);
+    if (!subtypep || subtypep->kind != VType::INT || !subtypep->hasStaticBounds()) return false;
+    low = subtypep->intLow;
+    high = subtypep->intHigh;
     return true;
 }
 
@@ -2331,12 +2324,13 @@ AstNodeStmt* Lowering::closeBlock(AstJumpBlock* blockp, AstNodeStmt* stmtsp) {
     return restp;
 }
 
-//! Collect the names an expression mentions
-void Lowering::collectExprNames(const Expr& expr, std::set<std::string>& names) {
+//! Collect what the names in an expression denote, and what it calls
+void Lowering::collectExprNames(const Expr& expr, DeclSet& names) {
     if (expr.kind == Expr::NAME) {
-        names.insert(expr.text);
+        names.insert(expr.declp);
         return;
     }
+    if (expr.kind == Expr::CALL) names.insert(expr.declp->targetp());
     for (const ExprP& childp : expr.args) {
         if (childp) collectExprNames(*childp, names);
     }
@@ -2559,14 +2553,7 @@ bool Lowering::isDelayed(const DelayClause& delays, const TimedStmts* foundp) co
             if (!waveform.more.empty()) return true;
             if (!waveform.after) return false;
             if (foundp && waveform.after->kind != Expr::PHYS_LIT) {
-                std::set<std::string> names;
-                collectExprNames(*waveform.after, names);
-                if (foundp->calls
-                    || std::any_of(names.begin(), names.end(), [&](const std::string& name) {
-                           return foundp->loopVars.count(name) != 0;
-                       })) {
-                    return true;
-                }
+                if (foundp->calls || dependsOn(*waveform.after, foundp->loopVars)) return true;
             }
             int64_t fs = 0;
             return !evalInt(*waveform.after, fs) || fs != 0;
@@ -2583,7 +2570,7 @@ void Lowering::findTimedStmts(const std::vector<StmtP>& stmts, TimedStmts& found
                 ++found.waits;
             }
         }
-        if (stmtp->kind == Stmt::FOR) found.loopVars.insert(stmtp->loopVar);
+        if (stmtp->kind == Stmt::FOR) found.loopVars.insert(stmtp->loopDeclp);
         if (isDelayed(stmtp->delays, &found)) found.delays = true;
         if (stmtp->kind == Stmt::CALL) {
             const SubprogramDecl* const subp = calledDecl(*stmtp->value);
@@ -3021,60 +3008,40 @@ AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue) {
     return itemsp;
 }
 
-bool Lowering::isPartAlias(const std::string& name) {
-    Expr nameExpr{Expr::NAME};
-    nameExpr.text = name;
-    return m_aliases.count(name) && !lookupVar(nameExpr);
-}
+bool Lowering::isPartAlias(const Expr& name) { return localAlias(name) && !lookupVar(name); }
 
-AstNodeExpr* Lowering::lowerSignalName(FileLine* flp, const std::string& name) {
-    if (AstVar* const varp = visibleVar(name)) return new AstVarRef{flp, varp, VAccess::READ};
-    // Only an alias of a signal: one of a constant or a literal has no events
-    std::string base = name;
-    std::set<std::string> seen;
-    for (auto it = m_aliases.find(base); it != m_aliases.end() && seen.insert(base).second;
-         it = m_aliases.find(base)) {
-        const Expr* exprp = it->second.designatorp;
-        while (exprp->a && exprp->kind != Expr::EXTERNAL) exprp = exprp->a.get();
-        base = exprp->text;
+AstNodeExpr* Lowering::lowerSignalName(const Expr& name) {
+    if (AstVar* const varp = visibleVar(name)) {
+        return new AstVarRef{name.flp, varp, VAccess::READ};
     }
-    AstVar* const basep = visibleVar(base);
-    if (seen.empty() || !basep || m_variables.count(basep)) return nullptr;
-    Expr nameExpr{Expr::NAME};
-    nameExpr.flp = flp;
-    nameExpr.text = name;
-    nameExpr.spelling = name;
-    return lowerDesignator(nameExpr, false);
+    // Only an alias of a signal: one of a constant or a literal has no events
+    const Expr* basep = &name;
+    while (const Object* const aliasp = localAlias(*basep)) {
+        basep = aliasp->designatorp;
+        while (basep->a && basep->kind != Expr::EXTERNAL) basep = basep->a.get();
+    }
+    AstVar* const varp = visibleVar(*basep);
+    if (!varp || m_variables.count(varp)) return nullptr;
+    return lowerDesignator(name, false);
 }
 
 //! The signals a wait statement without a sensitivity clause is sensitive to: the longest
 //! static prefix of every signal name in its condition (IEEE 1076-2008 10.2)
 void Lowering::addWaitSignals(const Expr& expr, std::vector<AstNodeExpr*>& signalps) {
-    const auto isObject = [this](const Expr& name) {
-        std::string pkgName;
-        if (name.kind == Expr::SELECTED && packageNameOf(*name.a, pkgName)) {
-            return m_packagesp->packages.at(pkgName).signals.count(name.text) != 0;
-        }
-        return name.kind == Expr::NAME
-               && (activeEnv().count(name.text) || m_scope.count(name.text)
-                   || m_aliases.count(name.text));
-    };
     const auto isExternal = [](const Expr* exprp) {
         while (exprp->a && exprp->kind != Expr::EXTERNAL) exprp = exprp->a.get();
         return exprp->kind == Expr::EXTERNAL;
     };
     const auto addName = [&](const Expr& name) {
         // One of a constant or a literal has no events, and need not have a designator
-        const bool alias = name.kind == Expr::NAME && !activeEnv().count(name.text)
-                           && !m_scope.count(name.text);
-        if (alias && isExternal(m_aliases.find(name.text)->second.designatorp)) {
+        const Object* const aliasp = localAlias(name);
+        if (aliasp && isExternal(aliasp->designatorp)) {
             if (AstNodeExpr* const signalp = lowerDesignator(name, false)) {
                 signalps.push_back(signalp);
             }
             return;
         }
-        AstNodeExpr* const signalp
-            = alias ? lowerSignalName(name.flp, name.text) : lowerDesignator(name, false);
+        AstNodeExpr* const signalp = aliasp ? lowerSignalName(name) : lowerDesignator(name, false);
         if (!signalp) return;
         // The value of a constant or a variable has no events
         const bool signal = signalp->exists([](const AstVarRef*) { return true; })
@@ -3142,28 +3109,26 @@ AstSenItem* Lowering::makeSensitivityItem(const Expr& name) {
     return nullptr;
 }
 
-AstVar* Lowering::visibleVar(const std::string& name) const {
-    const InlineEnv& env = activeEnv();
-    const auto bindingIt = env.find(name);
-    if (bindingIt != env.end()) {
-        const AstVarRef* const refp = VN_CAST(bindingIt->second.nodep(), VarRef);
+AstVar* Lowering::visibleVar(const Expr& name) const {
+    if (const InlineBinding* const bindingp = findBinding(name)) {
+        const AstVarRef* const refp = VN_CAST(bindingp->nodep(), VarRef);
         return refp ? refp->varp() : nullptr;
     }
-    const auto it = m_scope.find(name);
-    return it == m_scope.end() ? nullptr : it->second.varp;
+    const Object* const objectp = findObject(name);
+    return objectp && objectp->isVariable() ? objectp->varp : nullptr;
 }
 
-//! Whether an expression mentions one of the names
-bool Lowering::dependsOn(const Expr& expr, const std::set<std::string>& names) {
-    std::set<std::string> used;
+//! Whether an expression mentions or calls one of these
+bool Lowering::dependsOn(const Expr& expr, const DeclSet& names) {
+    DeclSet used;
     collectExprNames(expr, used);
     return std::any_of(used.begin(), used.end(),
-                       [&](const std::string& name) { return names.count(name) != 0; });
+                       [&](const Declaration* const declp) { return names.count(declp) != 0; });
 }
 
 //! Whether an expression can only be lowered with static values of `names`. A form that is not
 //! known to work with run-time values counts as one.
-bool Lowering::needsStatic(const Expr& expr, const std::set<std::string>& names, bool inReport,
+bool Lowering::needsStatic(const Expr& expr, const DeclSet& names, bool inReport,
                            std::set<const SubprogramDecl*>& seen) const {
     if (!dependsOn(expr, names)) return false;
     const auto needs = [&](const Expr& sub) { return needsStatic(sub, names, inReport, seen); };
@@ -3213,21 +3178,22 @@ bool Lowering::needsStatic(const SubprogramDecl& decl,
                            std::set<const SubprogramDecl*>& seen) const {
     if (!decl.hasBody || !seen.insert(&decl).second) return true;
     // Any formal may take the value, which spares matching named actuals
-    std::set<std::string> inner;
+    DeclSet inner;
     for (const FormalDecl& formal : decl.formals) {
-        for (const auto& name : formal.names) inner.insert(name.first);
+        for (const DeclaredName& name : formal.names) inner.insert(name.declp);
     }
     const bool local = !decl.types.empty() || !decl.aliases.empty() || !decl.subprograms.empty();
     const auto bounded = [&](const TypeSpec& type) {
         return (type.left && dependsOn(*type.left, inner))
-               || (type.right && dependsOn(*type.right, inner)) || type.objectPrefix;
+               || (type.right && dependsOn(*type.right, inner))
+               || (type.objectPrefix && type.objectPrefix->kind != Expr::NAME);
     };
     bool needs = local || bounded(decl.returnType);
     for (const Decl& object : decl.decls) {
         needs = needs || bounded(object.type) || object.kind == Decl::FILE
                 || (object.init && needsStatic(*object.init, inner, false, seen));
         if (object.init && dependsOn(*object.init, inner)) {
-            for (const auto& name : object.names) inner.insert(name.first);
+            for (const DeclaredName& name : object.names) inner.insert(name.declp);
         }
     }
     // A function unrolls its loops, so one over a formal would be expanded for every value
@@ -3237,8 +3203,8 @@ bool Lowering::needsStatic(const SubprogramDecl& decl,
 }
 
 //! Whether statements need static values of `names`. A variable assigned from one joins them.
-bool Lowering::needsStatic(const std::vector<StmtP>& stmts, std::set<std::string>& names,
-                           bool inFunction, std::set<const SubprogramDecl*>& seen) const {
+bool Lowering::needsStatic(const std::vector<StmtP>& stmts, DeclSet& names, bool inFunction,
+                           std::set<const SubprogramDecl*>& seen) const {
     for (const StmtP& stmtp : stmts) {
         const auto needs = [&](const ExprP& exprp, bool inReport = false) {
             return exprp && needsStatic(*exprp, names, inReport, seen);
@@ -3269,7 +3235,7 @@ bool Lowering::needsStatic(const std::vector<StmtP>& stmts, std::set<std::string
             && ((stmtp->b && dependsOn(*stmtp->b, names))
                 || (stmtp->c && dependsOn(*stmtp->c, names)))) {
             if (inFunction) return true;
-            names.insert(stmtp->loopVar);
+            names.insert(stmtp->loopDeclp);
         }
         if (inFunction && (stmtp->kind == Stmt::WHILE || stmtp->kind == Stmt::LOOP)) return true;
         for (const auto& branch : stmtp->branches) {
@@ -3293,7 +3259,7 @@ bool Lowering::suspendsAtRunTime(const Stmt& stmt) const {
     findTimedStmts(stmt.body, timed);
     VType enumType;
     if (!timed.waits || loopEnumType(stmt, enumType)) return false;
-    std::set<std::string> names{stmt.loopVar};
+    DeclSet names{stmt.loopDeclp};
     std::set<const SubprogramDecl*> seen;
     return !needsStatic(stmt.body, names, false, seen);
 }
@@ -3381,36 +3347,17 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
     m_loops.push_back(LoopFrame{exitp, nullptr, stmt.loopLabel});
     AstNodeStmt* headp = nullptr;
 
-    // An inline binding of the loop variable's name, e.g. a procedure formal, must not
-    // shadow the iteration constant
-    const InlineEnv& bindings = activeEnv();
-    const auto boundIt = bindings.find(stmt.loopVar);
-    std::unique_ptr<InlineBinding> boundSavep
-        = boundIt != bindings.end() ? std::make_unique<InlineBinding>(boundIt->second) : nullptr;
-    activeEnv().erase(stmt.loopVar);
-    const auto savedConst = m_consts.find(stmt.loopVar);
-    const bool hadConst = savedConst != m_consts.end();
-    const int64_t savedValue = hadConst ? savedConst->second : 0;
     // An enumeration parameter is a constant of that type, so it compares and assigns as one
-    const auto savedType = m_constTypes.find(stmt.loopVar);
-    const bool hadType = savedType != m_constTypes.end();
-    const VType savedTypeValue = hadType ? savedType->second : VType{};
     VType enumType;
-    if (loopEnumType(stmt, enumType)) {
-        m_actualTypes.clear();
-        m_constTypes[stmt.loopVar] = enumType;
-    } else {
-        m_constTypes.erase(stmt.loopVar);
-    }
+    const VType* const enump = loopEnumType(stmt, enumType) ? &enumType : nullptr;
     for (int64_t position = 0; position < range.rangeLength(); ++position) {
         m_actualTypes.clear();
         const VBound value = range.indexAt(position);
         if (value.originp()) {
-            InlineBinding& binding = activeEnv()[stmt.loopVar];
-            if (binding.exprp) binding.exprp->deleteTree();
-            binding = InlineBinding{makeIndex(flp, value), false, true, intType(flp), nullptr};
+            bindName(activeEnv(), stmt.loopDeclp,
+                     InlineBinding{makeIndex(flp, value), false, true, intType(flp), nullptr});
         } else {
-            m_consts[stmt.loopVar] = value.offset();
+            declareInteger(stmt.loopDeclp, value.offset(), enump);
         }
         AstJumpBlock* const nextp = new AstJumpBlock{flp, nullptr};
         m_loops.back().nextp = nextp;
@@ -3421,22 +3368,11 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
         if (alwaysJumps(bodyp)) break;
     }
     if (range.originp()) {
-        activeEnv()[stmt.loopVar].exprp->deleteTree();
-        activeEnv().erase(stmt.loopVar);
+        activeEnv()[stmt.loopDeclp].exprp->deleteTree();
+        activeEnv().erase(stmt.loopDeclp);
     }
-    if (hadConst) {
-        m_consts[stmt.loopVar] = savedValue;
-    } else {
-        m_actualTypes.clear();
-        m_consts.erase(stmt.loopVar);
-    }
-    if (hadType) {
-        m_actualTypes.clear();
-        m_constTypes[stmt.loopVar] = savedTypeValue;
-    } else {
-        m_constTypes.erase(stmt.loopVar);
-    }
-    if (boundSavep) activeEnv()[stmt.loopVar] = *boundSavep;
+    m_actualTypes.clear();
+    m_objects.erase(stmt.loopDeclp);
     m_loops.pop_back();
     return closeBlock(exitp, headp);
 }
@@ -3453,17 +3389,7 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     AstVar* const varp
         = new AstVar{flp, VVarType::VAR, "__Vfor_" + std::to_string(++m_loopSeq), intT.dtp};
     m_modp->addStmtsp(varp);
-    const ScopeSave savedScope = saveScope();
-    m_actualTypes.clear();
-    hideOuterName(stmt.loopVar);
-    m_scope[stmt.loopVar] = VarInfo{varp, intT};
-    InlineEnv& env = activeEnv();
-    const auto hiddenIt = env.find(stmt.loopVar);
-    InlineBinding hidden;  // Binding of an enclosing body that the loop variable hides
-    if (hiddenIt != env.end()) {
-        hidden = hiddenIt->second;
-        env.erase(hiddenIt);
-    }
+    declareObject(stmt.loopDeclp, Object{varp, intT});
     // The discrete range is evaluated once, at loop entry (IEEE 1076-2008 10.10), so a
     // bound the body writes must not re-read on every test: capture it first
     AstNodeStmt* capturep = nullptr;
@@ -3499,8 +3425,8 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     stepp->dtypep(intT.dtp);
     loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, stepp});
     if (testLast) loopp->addStmtsp(loopTestp);
-    restoreScope(savedScope);
-    if (hidden.nodep()) activeEnv()[stmt.loopVar] = hidden;
+    m_actualTypes.clear();
+    m_objects.erase(stmt.loopDeclp);
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
         new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initp},
         closeBlock(frame.exitp, loopp));
@@ -3564,24 +3490,21 @@ static void appendFormatText(std::string& fmt, const std::string& text) {
 
 //! The text of a name whose characters are fixed at elaboration: a string constant or
 //! generic, or a character constant
-bool Lowering::staticReportNameText(const std::string& name, std::string& text) const {
-    // A variable or signal hides a constant of the same name
-    if (m_scope.count(name)) return false;
+bool Lowering::staticReportNameText(const Expr& name, std::string& text) const {
     if (stringConstText(name, text)) return true;
-    const auto typeIt = m_constTypes.find(name);
-    const auto valueIt = m_constValues.find(name);
     // A control character named by its ISO 646 name, such as LF, is a literal of type character
-    if (typeIt == m_constTypes.end()) {
-        const int code = controlCharacterCode(name);
+    if (name.declp && name.declp->standard && name.declp->cls == NameClass::LITERAL) {
+        const int code = controlCharacterCode(name.declp->name);
         if (code < 0) return false;
         text = std::string(1, static_cast<char>(code));
         return true;
     }
-    if (valueIt == m_constValues.end() || typeIt->second.typeName != "character"
-        || typeIt->second.width != 8) {
+    const Object* const objectp = findObject(name);
+    if (!objectp || objectp->kind != Object::CONSTANT || objectp->type.typeName != "character"
+        || objectp->type.width != 8) {
         return false;
     }
-    text = stringTextOfConst(valueIt->second);
+    text = stringTextOfConst(objectp->valuep.get());
     return text.size() == 1;
 }
 
@@ -3609,14 +3532,14 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         VType type;
         if (typeOfDesignator(expr, type) && type.isNull()) return true;
         std::string text;
-        if (!staticReportNameText(expr.text, text)) return false;
+        if (!staticReportNameText(expr, text)) return false;
         appendFormatText(fmt, text);
         return true;
     }
     case Expr::SLICE: {
         if (!expr.a || expr.a->kind != Expr::NAME || !expr.b || !expr.c) return false;
         std::string baseText;
-        if (!staticReportNameText(expr.a->text, baseText)) return false;
+        if (!staticReportNameText(*expr.a, baseText)) return false;
         VType baseType;
         if (!typeOfDesignator(*expr.a, baseType) || baseType.kind != VType::ARRAY) return false;
         int64_t left = 0;
@@ -3639,23 +3562,13 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         return true;
     }
     case Expr::ATTR: {
-        if (expr.text != "image" || expr.args.size() != 1 || !expr.a
-            || expr.a->kind != Expr::NAME) {
+        VType type;
+        if (expr.text != "image" || expr.args.size() != 1
+            || !formalType(specOf(*expr.a, expr.flp), type)) {
             break;
         }
-        TypeSpec spec;
-        spec.flp = expr.flp;
-        spec.mark = expr.a->text;
-        VType type;
-        if (!formalType(spec, type)) break;
         // The value as written: the decimal of an integer, the literal of an enumeration
-        // value (IEEE 1076-2008 16.2.2). A folded name still names what it would when
-        // lowered, so an ambiguous one is reported here too
-        if (expr.args[0]->kind == Expr::NAME
-            && rejectAmbiguous(expr.args[0]->flp, expr.args[0]->text, expr.args[0]->spelling)) {
-            appendFormatText(fmt, "0");
-            return true;
-        }
+        // value (IEEE 1076-2008 16.2.2)
         int64_t value = 0;
         if (!evalInt(*expr.args[0], value)) break;
         if (type.kind == VType::INT) {
@@ -3824,15 +3737,11 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         }
         break;
     case Expr::ATTR: {
-        if (expr.text != "image" || expr.args.size() != 1 || !expr.a
-            || expr.a->kind != Expr::NAME) {
+        VType type;
+        if (expr.text != "image" || expr.args.size() != 1
+            || !formalType(specOf(*expr.a, expr.flp), type)) {
             break;
         }
-        TypeSpec spec;
-        spec.flp = expr.flp;
-        spec.mark = expr.a->text;
-        VType type;
-        if (!formalType(spec, type)) break;
         // The value as written: the decimal of an integer, the literal of a Boolean,
         // enumeration, logic or character value, IEEE 1076-2008 16.2.2
         if (type.kind == VType::INT) {

@@ -277,12 +277,10 @@ void applyBindingGenericMap(const vhdlnative::ConfigurationUnit& config,
         assoc.formalSpelling = bound.formalSpelling;
         if (bound.actual) {
             assoc.actual = vhdlnative::cloneExpr(*bound.actual);
-            assoc.actualUsesp = &config.uses;
             if (assoc.actual->kind == vhdlnative::Expr::NAME) {
                 for (const vhdlnative::PortAssoc& given : instance.genericAssociations) {
                     if (given.formal == assoc.actual->text && given.actual) {
                         assoc.actual = vhdlnative::cloneExpr(*given.actual);
-                        assoc.actualUsesp = given.actualUsesp;
                         break;
                     }
                 }

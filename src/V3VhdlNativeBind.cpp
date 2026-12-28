@@ -528,8 +528,8 @@ class Binder final {
         return out;
     }
 
-    //! The base type that a type mark denotes, or null after a message
-    const TypeDef* typeOfMark(const std::vector<std::string>& names, FileLine* const flp) {
+    //! The type or subtype that a type mark denotes, or null after a message
+    const Declaration* findMark(const std::vector<std::string>& names, FileLine* const flp) {
         const Denoted denoted = denote(names);
         if (denoted.decls.empty()) {
             error(flp, whyInvisible(names));
@@ -541,7 +541,10 @@ class Binder final {
             error(flp, "'" + dotted(names) + "' is not a type");
             return nullptr;
         }
-        return declp->typep;
+        return declp;
+    }
+    static const TypeDef* baseOf(const Declaration* const markp) {
+        return markp ? markp->typep : nullptr;
     }
 
     //==================================================================
@@ -883,6 +886,16 @@ class Binder final {
         return Options::unknown();
     }
 
+    //! Write the name of a type, also an expanded one, as the declaration that it denotes
+    void nameType(Expr& expr, const Declaration& mark) {
+        traceUse(expr.flp, &mark);
+        expr.kind = Expr::NAME;
+        expr.role = Expr::ROLE_TYPE;
+        expr.declp = &mark;
+        expr.basep = mark.typep;
+        expr.text = mark.name;
+        expr.a.reset();
+    }
     //! The type of the prefix of an attribute, and whether the prefix is that type itself
     struct Prefix final {
         const TypeDef* typep = nullptr;
@@ -911,10 +924,8 @@ class Binder final {
             const Declaration* const declp = denoted.decls[0];
             out.declp = declp;
             if (declp->cls == NameClass::TYPE) {
-                traceUse(expr.flp, declp);
-                expr.declp = declp;
-                expr.basep = out.typep = declp->typep;
-                expr.role = Expr::ROLE_TYPE;
+                nameType(expr, *declp);
+                out.typep = declp->typep;
                 out.isType = true;
                 return out;
             }
@@ -1016,7 +1027,12 @@ class Binder final {
     Options attributeOptions(Expr& expr) {
         const std::string& name = expr.text;
         static const std::set<std::string> pathNames{"instance_name", "path_name", "simple_name"};
-        if (pathNames.count(name)) return one(m_stringp);
+        if (pathNames.count(name)) {
+            // The prefix is any named entity, such as a design unit
+            const Denoted denoted = denote(*expr.a);
+            if (!denoted.decls.empty() && denoted.decls[0]->isObject()) settle(*expr.a, nullptr);
+            return one(m_stringp);
+        }
         const Prefix prefix = attributePrefix(*expr.a);
         const auto settleArgs = [&](const TypeDef* const wantp) {
             for (ExprP& argp : expr.args) settle(*argp, wantp);
@@ -1200,9 +1216,15 @@ class Binder final {
         }
         case Expr::ATTR: return attributeOptions(expr);
         case Expr::QUAL:
-            out = one(typeOfMark(joined(expr.prefix, expr.text), expr.flp));
-            if (!out.list.empty()) out.list[0].role = Expr::ROLE_QUALIFIED;
-            return out;
+            if (const Declaration* const markp
+                = findMark(joined(expr.prefix, expr.text), expr.flp)) {
+                out = one(markp->typep);
+                if (out.list.empty()) return out;
+                out.list[0].role = Expr::ROLE_QUALIFIED;
+                out.list[0].declp = markp;
+                return out;
+            }
+            return one(nullptr);
         case Expr::SELECTED: return selectedOptions(expr);
         case Expr::EXTERNAL:
             return one(expr.typeSpec ? bindType(const_cast<TypeSpec&>(*expr.typeSpec)) : nullptr);
@@ -1315,6 +1337,7 @@ class Binder final {
             prefix.basep = chosen.declp->typep;
             prefix.role = Expr::ROLE_VALUE;
             if (!chosen.declp->isObject()) rewriteCall(prefix, *chosen.declp);
+            nameDeclared(prefix);
             return;
         }
         const Options& found = options(prefix);
@@ -1343,19 +1366,29 @@ class Binder final {
         expr.args.clear();
     }
 
-    //! An alias of an enumeration literal is that literal
-    void nameLiteral(Expr& expr) {
-        const Declaration* const targetp = expr.declp ? expr.declp->targetp() : nullptr;
-        if (!targetp || targetp == expr.declp || targetp->cls != NameClass::LITERAL) return;
-        expr.kind = Expr::NAME;
-        expr.text = targetp->name;
-        expr.a.reset();
-        if (expr.text[0] == '\'') {
-            expr.kind = Expr::CHAR_LIT;
-            expr.charValue = expr.text[1];
-        } else if (targetp->typep == m_booleanp) {
-            expr.kind = expr.text == "true" ? Expr::TRUE_LIT : Expr::FALSE_LIT;
+    //! The name of an object or an enumeration literal, also if it is an expanded one. An alias of
+    //! a literal is that literal. An own enumeration may have a literal `true`.
+    void nameDeclared(Expr& expr) {
+        if (!expr.declp) return;
+        const Declaration* const targetp = expr.declp->targetp();
+        if (targetp->cls == NameClass::LITERAL) {
+            const std::string& name = targetp->name;
+            const bool boolean = targetp->typep == m_booleanp;
+            expr.declp = targetp;
+            expr.text = name;
+            if (name[0] == '\'') expr.charValue = name[1];
+            expr.kind = name[0] == '\''  ? Expr::CHAR_LIT
+                        : !boolean       ? Expr::NAME
+                        : name == "true" ? Expr::TRUE_LIT
+                                         : Expr::FALSE_LIT;
+        } else if (expr.declp->isObject()) {
+            if (expr.declp->deferredp) expr.declp = expr.declp->deferredp;
+            expr.kind = Expr::NAME;
+            expr.text = expr.declp->name;
+        } else {
+            return;
         }
+        expr.a.reset();
     }
 
     void settleOperands(Expr& expr, const Option& chosen) {
@@ -1371,8 +1404,10 @@ class Binder final {
             rewriteCall(expr, *chosen.declp);
             break;
         case Expr::NAME:
+        case Expr::TRUE_LIT:
+        case Expr::FALSE_LIT:
             if (chosen.role == Expr::ROLE_CALL) rewriteCall(expr, *chosen.declp);
-            nameLiteral(expr);
+            nameDeclared(expr);
             break;
         case Expr::INDEX:
             if (chosen.role == Expr::ROLE_CONVERSION) {
@@ -1395,14 +1430,14 @@ class Binder final {
             break;
         case Expr::SLICE:
             settlePrefix(*expr.a, chosen);
-            if (!expr.prefix.empty()) (void)typeOfMark(expr.prefix, expr.flp);
+            if (!expr.prefix.empty()) (void)findMark(expr.prefix, expr.flp);
             settle(*expr.b, chosen.prefixp->indexes[0]);
             settle(*expr.c, chosen.prefixp->indexes[0]);
             break;
         case Expr::SELECTED:
             if (chosen.role == Expr::ROLE_FIELD) settlePrefix(*expr.a, chosen);
             if (chosen.role == Expr::ROLE_CALL) rewriteCall(expr, *chosen.declp);
-            nameLiteral(expr);
+            nameDeclared(expr);
             break;
         case Expr::QUAL: settle(*expr.a, chosen.typep); break;
         default: break;
@@ -1621,9 +1656,8 @@ class Binder final {
                 error(expr.flp, "a range is needed here");
                 return wantp;
             }
-            traceUse(expr.flp, denoted.decls[0]);
-            expr.declp = denoted.decls[0];
-            typep = denoted.decls[0]->typep;
+            nameType(expr, *denoted.decls[0]);
+            typep = expr.basep;
         }
         expr.basep = typep;
         expr.role = Expr::ROLE_TYPE;
@@ -1722,6 +1756,7 @@ class Binder final {
                     namep = std::move(nextp);
                 }
                 objectp = namep.get();
+                type.objectPrefix = std::move(namep);
             }
             VL_RESTORER_CLEAR(m_options);
             typep = attributePrefix(*objectp).typep;
@@ -1732,7 +1767,8 @@ class Binder final {
                 typep = typep->kind == TypeDef::ARRAY ? typep->elementp : nullptr;
             }
         } else if (!type.mark.empty()) {
-            typep = typeOfMark(joined(type.prefix, type.mark), type.flp);
+            type.declp = findMark(joined(type.prefix, type.mark), type.flp);
+            typep = baseOf(type.declp);
         }
         type.basep = typep;
         if (!type.resolution.empty()) checkResolution(type, resolutions, typep);
@@ -1741,7 +1777,7 @@ class Binder final {
     }
     //! The resolution function of a subtype takes an array of its values, or in parentheses one
     //! of the values of its elements (4.6, 6.3)
-    void checkResolution(const TypeSpec& type, const DeclarationList& decls,
+    void checkResolution(TypeSpec& type, const DeclarationList& decls,
                          const TypeDef* const typep) {
         if (decls.empty()) return error(type.flp, whyInvisible(type.resolution));
         if (!typep) return;
@@ -1749,14 +1785,16 @@ class Binder final {
             return error(type.flp, typeName(typep) + " is no array with elements to resolve");
         }
         const TypeDef* const valuep = type.resolvesElements ? typep->elementp : typep;
-        const bool found = std::any_of(decls.begin(), decls.end(), [&](const auto* const declp) {
+        const auto it = std::find_if(decls.begin(), decls.end(), [&](const auto* const declp) {
             if (declp->cls != NameClass::FUNCTION || declp->formals.size() != 1) return false;
             const TypeDef* const formalp = declp->formals[0].typep;
             return !valuep || !formalp
                    || (declp->typep == valuep && formalp->isVector()
                        && formalp->elementp == valuep);
         });
-        if (!found) {
+        if (it != decls.end()) {
+            type.resolutionDeclp = (*it)->targetp();
+        } else {
             error(type.flp,
                   "'" + type.resolution + "' is no resolution function for " + typeName(valuep));
         }
@@ -1781,14 +1819,15 @@ class Binder final {
             }
             if (!part.constraintMark.empty()) {
                 const TypeDef* const indexp = nextIndex();
-                const TypeDef* const markp = typeOfMark({part.constraintMark}, part.flp);
+                part.constraintDeclp = findMark({part.constraintMark}, part.flp);
+                const TypeDef* const markp = baseOf(part.constraintDeclp);
                 if (indexp && markp && indexp != markp) {
                     error(part.flp, "an index of " + typeName(markp) + " where one of "
                                         + typeName(indexp) + " is needed");
                 }
             }
             if (!part.hasRange || !part.left) return;
-            if (!part.rangeMark.empty()) (void)typeOfMark(part.rangeMark, part.flp);
+            if (!part.rangeMark.empty()) (void)findMark(part.rangeMark, part.flp);
             const TypeDef* const wantp
                 = outer && levelp && levelp->isScalar() ? levelp : nextIndex();
             if (wantp && !wantp->isDiscrete()) {  // A range of a real or physical type
@@ -1878,8 +1917,9 @@ class Binder final {
             typep = bindType(decl.type);
             if (decl.init) bindOr(decl.init, decl.kind == Decl::FILE ? m_stringp : typep);
         }
-        for (const auto& name : decl.names) {
+        for (DeclaredName& name : decl.names) {
             Declaration* const declp = m_all.newDecl(cls, name.first);
+            name.declp = declp;
             declp->flp = decl.flp;
             declp->typep = typep;
             if (cls == NameClass::CONSTANT) {
@@ -1889,7 +1929,9 @@ class Binder final {
                 for (const Region* p = m_regionp->extendsp; p; p = p->extendsp) {
                     for (const Declaration* const earlierp :
                          const_cast<Region*>(p)->declared(name.first)) {
-                        if (earlierp->deferred) declp->aliasOfp = earlierp;
+                        if (!earlierp->deferred) continue;
+                        declp->aliasOfp = declp->deferredp = earlierp;
+                        name.declp = earlierp;
                     }
                 }
             }
@@ -1911,9 +1953,9 @@ class Binder final {
         switch (decl.kind) {
         case TypeDecl::ENUM:
             define(TypeDef::ENUM);
-            for (const auto& literal : decl.literals) {
+            for (DeclaredName& literal : decl.literals) {
                 defp->literals.push_back(literal.first);
-                declare(NameClass::LITERAL, literal.first, decl.flp, defp);
+                literal.declp = declare(NameClass::LITERAL, literal.first, decl.flp, defp);
             }
             break;
         case TypeDecl::ARRAY: {
@@ -1976,15 +2018,16 @@ class Binder final {
     }
     const TypeDef* bindIndex(TypeSpec& index) {
         if (index.mark.empty()) return bindRange(index.left, index.right, nullptr);
-        const TypeDef* const typep = typeOfMark(joined(index.prefix, index.mark), index.flp);
+        index.declp = findMark(joined(index.prefix, index.mark), index.flp);
+        const TypeDef* const typep = baseOf(index.declp);
         index.basep = typep;
         if (index.left) (void)bindRange(index.left, index.right, typep);
         return typep;
     }
-    const Declaration* viewDeclp(const TypeSpec& mark) {
+    const Declaration* viewDeclp(TypeSpec& mark) {
         const Denoted denoted = denote(joined(mark.prefix, mark.mark));
         if (denoted.decls.size() == 1 && denoted.decls[0]->cls == NameClass::VIEW) {
-            return denoted.decls[0];
+            return mark.declp = denoted.decls[0];
         }
         error(mark.flp, "'" + mark.mark + "' is not a view");
         return nullptr;
@@ -2049,9 +2092,12 @@ class Binder final {
                 declp->formals = targetp->formals;
                 declp->generics = targetp->generics;
                 declp->regionp = targetp->regionp;
+                declp->componentp = targetp->componentp;
+                declp->converse = converse;
                 declp->aliasOfp = targetp;
             }
             declp->flp = alias.flp;
+            alias.declp = declp;
         }
         add(declp);
         if (declp->cls == NameClass::TYPE && declp->typep) m_regionp->addAliased(declp->typep);
@@ -2086,7 +2132,7 @@ class Binder final {
                 for (const auto& name : formal.names) pending.add(name.first);
                 const TypeDef* const typep = bindType(formal.type);
                 if (formal.init) bindOr(formal.init, typep);
-                for (const auto& name : formal.names) {
+                for (DeclaredName& name : formal.names) {
                     Declaration::Formal out;
                     out.name = name.first;
                     out.typep = typep;
@@ -2106,6 +2152,7 @@ class Binder final {
                     Declaration* const objectp = m_all.newDecl(cls, name.first);
                     objectp->flp = formal.flp;
                     objectp->typep = typep;
+                    name.declp = objectp;
                     formals.push_back(objectp);
                 }
             }
@@ -2180,8 +2227,8 @@ class Binder final {
         addItems(items, part.decls, [this](Decl& decl) { declareObjects(decl); });
         addItems(items, part.types, [this](TypeDecl& decl) {
             const TypeDef* const typep = declareType(decl);
-            declare(decl.kind == TypeDecl::VIEW ? NameClass::VIEW : NameClass::TYPE, decl.name,
-                    decl.flp, typep);
+            decl.declp = declare(decl.kind == TypeDecl::VIEW ? NameClass::VIEW : NameClass::TYPE,
+                                 decl.name, decl.flp, typep);
         });
         addItems(items, part.aliases, [this](AliasDecl& alias) { declareAlias(alias); });
         addItems(items, part.subprograms,
@@ -2345,7 +2392,7 @@ class Binder final {
             defp->regionp = m_regionp;
             defp->flp = generic.flp;
             m_regionp->addType(defp);
-            declare(NameClass::TYPE, defp->name, generic.flp, defp);
+            generic.names[0].declp = declare(NameClass::TYPE, defp->name, generic.flp, defp);
             out.kind = Declaration::Formal::TYPE;
             out.name = defp->name;
             out.typep = defp;
@@ -2388,11 +2435,11 @@ class Binder final {
             if (generic.init) bindOr(generic.init, out.typep);
         }
         out.hasDefault = generic.init != nullptr;
-        for (const auto& name : generic.names) {
+        for (DeclaredName& name : generic.names) {
             out.name = name.first;
             out.flp = generic.flp;
             decl.generics.push_back(out);
-            declare(NameClass::CONSTANT, name.first, generic.flp, out.typep);
+            name.declp = declare(NameClass::CONSTANT, name.first, generic.flp, out.typep);
         }
     }
     void declarePorts(std::vector<PortDecl>& ports, Declaration& decl) {
@@ -2413,13 +2460,14 @@ class Binder final {
                 out.cls = FormalDecl::SIGNAL;
                 out.mode = port.dir;
                 out.hasDefault = port.init != nullptr;
-                for (const auto& name : port.names) {
+                for (DeclaredName& name : port.names) {
                     out.name = name.first;
                     out.flp = port.flp;
                     decl.formals.push_back(out);
                     Declaration* const signalp = m_all.newDecl(NameClass::SIGNAL, name.first);
                     signalp->flp = port.flp;
                     signalp->typep = out.typep;
+                    name.declp = signalp;
                     signals.push_back(signalp);
                 }
             }
@@ -2429,6 +2477,7 @@ class Binder final {
     void declareComponent(ComponentDecl& component) {
         Declaration* const declp = m_all.newDecl(NameClass::COMPONENT, component.name);
         declp->flp = component.flp;
+        declp->componentp = &component;
         {
             RegionScope scope{*this, component.name};
             declareGenerics(component.generics, *declp);
@@ -3000,7 +3049,7 @@ class Binder final {
                 pending.add(stmt.loopVar);
                 typep = bindRange(stmt.b, stmt.c, nullptr);
             }
-            declare(NameClass::CONSTANT, stmt.loopVar, stmt.flp, typep);
+            stmt.loopDeclp = declare(NameClass::CONSTANT, stmt.loopVar, stmt.flp, typep);
             bindStatements(stmt.body);
             break;
         }
@@ -3116,6 +3165,7 @@ class Binder final {
                                       : whyInvisible(names));
                 unitp = nullptr;
             }
+            if (unitp) stmt.componentp = unitp->componentp;
         } else {
             if (lookup(names[0]).empty()) error(stmt.flp, whyInvisible(names[0]));
             std::string name = stmt.instanceName;
@@ -3206,7 +3256,7 @@ class Binder final {
                 pending.add(stmt.loopVar);
                 typep = bindRange(stmt.lo, stmt.hi, nullptr);
             }
-            declare(NameClass::CONSTANT, stmt.loopVar, stmt.flp, typep);
+            stmt.loopDeclp = declare(NameClass::CONSTANT, stmt.loopVar, stmt.flp, typep);
             declareLabels(stmt.body);
             declareLocal(stmt);
             bindBodyOf(stmt.body);
