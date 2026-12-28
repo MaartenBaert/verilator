@@ -144,6 +144,7 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                             type = it->second.valueType;
                         } else if (unconstrainedVectorSpec(gen.type)) {
                             type = typeOfDType(it->second.valuep->dtypep());
+                            type.basep = gen.type.declp->typep;
                         } else {
                             known = resolveType(gen.type, type);
                         }
@@ -286,7 +287,6 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_types.clear();
     m_objects.clear();
     ++m_packageSerial;  // A package scope built since the last one has other declarations
-    m_arrayDtypes.clear();
     m_enumDtypes.clear();
     m_exprTypes.clear();
     m_subprograms.clear();
@@ -438,7 +438,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             if (it != portBoundsp->end()) boundsp = it->second.get();
         }
         if (boundsp && unconstrainedVectorSpec(port.type)) {
-            type = unconstrainedVectorType(standardMark(port.type));
+            type = unconstrainedVectorType(port.type.declp);
         } else if (!resolveType(port.type, type)) {
             continue;
         }
@@ -571,7 +571,7 @@ bool Lowering::findPortView(const PortDecl& port, VType& objType, ViewInfo& view
     if (!port.viewArray) {
         if (!port.type.mark.empty()) {
             VType declared;
-            if (!resolveType(port.type, declared) || declared.typeName != viewType.typeName) {
+            if (!resolveType(port.type, declared) || declared.basep != viewType.basep) {
                 port.flp->v3error("VHDL: view '" + mark.mark + "' is not a view of type '"
                                   + port.type.mark + "'.");
                 return false;
@@ -586,7 +586,7 @@ bool Lowering::findPortView(const PortDecl& port, VType& objType, ViewInfo& view
     VType arrayType;
     if (!resolveType(port.type, arrayType)) return false;
     if (arrayType.kind != VType::ARRAY || !arrayType.elemp
-        || arrayType.elemp->typeName != viewType.typeName) {
+        || arrayType.elemp->basep != viewType.basep) {
         port.flp->v3error("VHDL: view '" + mark.mark + "' is not a view of the elements of '"
                           + port.type.mark + "'.");
         return false;
@@ -1037,7 +1037,7 @@ bool Lowering::bindRealGeneric(const PortAssoc& assoc, const std::string& folded
     GenericBinding binding;
     VType type;
     type.kind = VType::REAL;
-    type.typeName = "real";
+    type.basep = m_std.realp;
     if (!evalReal(*assoc.actual, binding.realValue)) {
         unsupportedError(assoc.flp, "real generic actual");
         return false;
@@ -1096,7 +1096,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
         // port of that type does
         AstNodeExpr* const valuep = lowerExpr(*assoc.actual, nullptr);
         if (valuep) {
-            declared = typeOfDType(valuep->dtypep());
+            declared = typeOfLowered(*assoc.actual, valuep);
             valuep->deleteTree();
             haveType = declared.isVector();
         }
@@ -1425,7 +1425,7 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
     const auto valueType = [&](const Expr& value, const VType& openType, VType& type) {
         type = openType;
         sizeAggregateType(value, type);
-        return type.isConstrained() || typeOfOperand(value, nullptr, type);
+        return type.isConstrained() || typeOfOperand(value, type);
     };
     const auto fits = [&](const VType& type) {
         return base.kind == VType::RECORD ? type.kind == VType::RECORD : type.isVector();
@@ -2018,7 +2018,7 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
                 unsupportedError(assocp->flp, "conversion of a part of a formal");
                 return false;
             }
-            VType converted = unconstrainedVectorType(standardMark(assocp->conversion->declp));
+            VType converted = unconstrainedVectorType(assocp->conversion->declp);
             constrainType(assocp->flp, converted, connection.type);
             connection.type = converted;
         }

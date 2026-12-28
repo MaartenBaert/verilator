@@ -45,6 +45,7 @@ class FileLine;
 namespace vhdlnative {
 
 class VType;
+struct StandardTypes;
 
 //! Module created for each entity, so instances can bind to it by name
 using ModuleMap = std::map<std::string, AstModule*>;
@@ -97,7 +98,8 @@ void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
 //! Design context shared by every lowering of one run. Entities whose generics lack
 //! a default get a module per generic binding; the specializations are cached by key.
 struct Design final {
-    std::shared_ptr<const Declarations> declarations;  // Of the binder, to compare with
+    std::shared_ptr<Declarations> declarations;  // Of the binder
+    std::shared_ptr<const StandardTypes> standard;  // Those that the lowering makes itself
     std::unordered_map<std::string, const EntityUnit*> entities;  // Folded entity name -> entity
     // Folded entity name -> default architecture
     std::unordered_map<std::string, const Architecture*> archs;

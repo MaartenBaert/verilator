@@ -69,7 +69,6 @@ void Lowering::preScanIntConstants(const std::vector<Decl>& decls) {
 void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, const Expr* initp,
                             FileLine* flp, bool deferredOk,
                             std::vector<RuntimeConst>* runtimeOut) {
-    m_actualTypes.clear();
     if (!initp) {
         // A package body completes the constants its specification deferred
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");
@@ -77,11 +76,6 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     }
     if (isUnreadAttribute(names.front().first)) return;
     if (deferredOk && deferUnresolvedConstant(names, type, *initp, flp)) return;
-    // Such a literal cannot size the constant either
-    if (isUnconstrainedVectorMark(type) && initp->kind == Expr::STRING_LIT) {
-        const VType markType = literalVectorType(flp, standardMark(type), 1);
-        if (!checkLiteralElements(initp->flp, *initp, &markType)) return;
-    }
     ConstantTypeInfo info;
     if (!resolveConstantType(type, *initp, flp, info)) return;
     VType& constType = info.type;
@@ -104,7 +98,6 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
         return;
     }
     if (info.intConstant && storeIntConstant(names, type, *initp, flp, constType)) return;
-    if (!constType.dtp) constType = intType(flp);
     if (!constType.dtp) {
         // An unconstrained array of records whose elements leave a member unconstrained
         // has no width until its aggregate supplies one
@@ -171,28 +164,15 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     bool& intConstant = info.intConstant;
     bool& realConstant = info.realConstant;
     AstNodeExpr*& valuep = info.valuep;
-    if (isLiteralSizedVector(type, &init)) {
-        // The mark leaves the width open, so the literal fixes it; its bounds run from the
-        // left bound of the mark's index subtype, which is natural (IEEE 1076-2008 9.3.2)
-        const int width = static_cast<int>(init.bits.size());
-        constType = sizedLiteralType(flp, standardMark(type), width);
-        intConstant = false;
-    } else if (init.kind == Expr::STRING_LIT && standardMark(type) == "string" && !type.hasRange
-               && type.constraintMark.empty()) {
-        // An unconstrained string takes its bounds from the literal, as a vector does
-        constType = stringType(flp, static_cast<int>(init.spelling.size()));
-        intConstant = false;
-    } else if (isUnconstrainedVectorMark(type)
-               || (standardMark(type) == "string" && !type.hasRange
-                   && type.constraintMark.empty())) {
+    if (isUnconstrainedVectorMark(type)
+        || (standardMark(type) == "string" && !type.hasRange && type.constraintMark.empty())) {
         // An unconstrained vector or string takes its bounds from its initial value
         // (IEEE 1076-2008 5.3.2.2), so the value is folded before the type is fixed
-        VType base;
         if (!formalType(type, constType)) return false;
         VType range = constType;
         constrainAggregateType(init, range);
         const bool bounded = range.isConstrained();
-        valuep = lowerExpr(init, bounded ? &range : baseContext(init, type, base));
+        valuep = lowerExpr(init, bounded ? &range : nullptr);
         if (!valuep) return false;
         // A null value keeps the bounds recorded while its expression was lowered
         if (!bounded) range = typeOfValue(init, valuep);
@@ -200,27 +180,19 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
             if (foldedp != valuep) valuep->deleteTree();
             valuep = foldedp;
         }
-        // Joined text is lowered as bits, not as an array of characters
-        const int length = valuep->width() / constType.elemWidth;
-        if (!range.isVector() || (range.width != 0 && range.length() != length)) {
-            const bool up = constType.kind == VType::ARRAY;
-            range.setBounds(up ? 1 : length - 1, up ? length : 0, up);
-        }
         holdOrigins(range);
         if (!constrainArray(flp, constType, range)) return false;
         intConstant = false;
     } else {
-        if (type.flp && resolveType(type, constType)) {
-            intConstant = constType.isInt();
-            realConstant = constType.kind == VType::REAL;
-        }
+        if (!resolveType(type, constType)) return false;
+        intConstant = constType.isInt();
+        realConstant = constType.kind == VType::REAL;
         // The value gives the index ranges that the type leaves open (IEEE 1076-2008 5.3.2.2)
         if (!constType.isConstrained()) {
             VType sized = constType;
             sizeAggregateType(init, sized);
             if (!sized.isConstrained()) {
-                VType base;
-                valuep = lowerExpr(init, baseContext(init, type, base));
+                valuep = lowerExpr(init, nullptr);
                 if (!valuep) return false;
                 const int width = valueWidth(valuep);
                 VType valueType = typeOfValue(init, valuep);

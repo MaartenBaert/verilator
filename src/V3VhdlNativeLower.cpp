@@ -71,30 +71,6 @@ std::string characterImage(int code) {
     return std::string{"'"} + static_cast<char>(code) + "'";
 }
 
-//! Whether two base type names are the same VHDL type or closely related (IEEE
-//! 1076-2008 9.3.6): std_logic is the resolved subtype of std_ulogic, and
-//! std_logic_vector of std_ulogic_vector (IEEE 1164)
-bool baseTypesRelated(const std::string& a, const std::string& b) {
-    if (a == b) return true;
-    const auto logic
-        = [](const std::string& name) { return name == "std_logic" || name == "std_ulogic"; };
-    const auto logicVector = [](const std::string& name) {
-        return name == "std_logic_vector" || name == "std_ulogic_vector";
-    };
-    return (logic(a) && logic(b)) || (logicVector(a) && logicVector(b));
-}
-
-//! The base type an array operator sees. The resolved VHDL-2008 numeric types are
-//! subtypes of the numeric_std ones, so `u_unsigned` and `unsigned` are one base type.
-bool arrayBaseTypesRelated(const std::string& a, const std::string& b) {
-    const auto canonical = [](std::string name) {
-        if (name == "u_unsigned") return std::string{"unsigned"};
-        if (name == "u_signed") return std::string{"signed"};
-        return name;
-    };
-    return baseTypesRelated(canonical(a), canonical(b));
-}
-
 std::string unitSuffix(const VType& type) {
     if (!type.isPhysical()) return "";
     return " " + (type.literals.empty() ? std::string{"fs"} : type.literals[0]);
@@ -128,7 +104,7 @@ bool discreteSelectorType(const VType& type) {
     if (type.kind == VType::ARRAY && type.elemp) {
         return type.elemp->kind == VType::LOGIC || type.elemp->kind == VType::BIT
                || type.elemp->kind == VType::BOOLEAN || type.elemp->kind == VType::ENUM
-               || type.elemp->typeName == "character";
+               || type.elemp->isCharacter();
     }
     return false;
 }
@@ -302,7 +278,7 @@ void normalizeBitSelects(AstNetlist* rootp) {
     rootp->foreach([bitDtp](AstSel* const selp) {
         if (selp->widthConst() != 1) return;
         const AstBasicDType* const dtp = VN_CAST(selp->dtypep(), BasicDType);
-        if (!dtp || dtp->rangep() || !dtp->keyword().isSameish(VBasicDTypeKwd::LOGIC)) { return; }
+        if (!dtp || dtp->isSigned() || !dtp->keyword().isSameish(VBasicDTypeKwd::LOGIC)) return;
         selp->dtypep(bitDtp);
     });
 }

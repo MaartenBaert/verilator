@@ -65,6 +65,7 @@ struct TypeDef final {
     std::string name;  // Folded
     std::string scope;  // The package that declares it, if any
     FileLine* flp = nullptr;  // Null for a standard package
+    const Declaration* declp = nullptr;  // What declares it
     Region* regionp = nullptr;  // Where it is declared
     std::vector<const TypeDef*> indexes;  // ARRAY
     const TypeDef* elementp = nullptr;  // ARRAY: element, ACCESS, FILE: what it designates
@@ -100,6 +101,10 @@ struct TypeDef final {
     }
     //! What a string literal can have
     bool isString() const { return isVector() && elementp && elementp->isCharacter(); }
+    //! Whether package STANDARD declares it under this name
+    bool isPredefined(const char* standardName) const {
+        return !flp && scope.empty() && name == standardName;
+    }
     //! Its name for a message, as in `ieee.numeric_std.unsigned`
     std::string describe() const { return scope.empty() ? name : scope + "." + name; }
 };
@@ -213,6 +218,13 @@ public:
     const TypeDef* predefinedp(const std::string& name);
     const TypeDef* universalIntegerp() { return predefinedp("universal_integer"); }
     const TypeDef* universalRealp() { return predefinedp("universal_real"); }
+};
+
+//! Types that the lowering makes itself
+struct StandardTypes final {
+    const TypeDef *booleanp, *bitp, *characterp, *severityp, *integerp, *realp, *timep, *stringp;
+    const TypeDef *logicp, *sfixedp, *ufixedp;
+    explicit StandardTypes(Declarations& all);
 };
 
 //! A declarative region: the declarations of each name, those of a standard package as they are

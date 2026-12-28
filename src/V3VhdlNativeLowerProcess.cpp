@@ -1478,7 +1478,6 @@ ScopeSave Lowering::saveScope() {
 }
 
 void Lowering::restoreScope(const ScopeSave& saved) {
-    m_actualTypes.clear();
     m_objects = saved.objects;
     m_types = saved.types;
     m_subprograms = saved.subprograms;
@@ -1675,7 +1674,7 @@ static bool hasWideScalar(const VType& type) {
         return std::any_of(fields.begin(), fields.end(),
                            [](const VField& field) { return hasWideScalar(*field.type); });
     }
-    if (type.typeName == "character") return true;
+    if (type.isCharacter()) return true;
     if (type.isVector()) return type.elemp && hasWideScalar(*type.elemp);
     return type.width > 1;
 }
@@ -1725,7 +1724,7 @@ AstNodeStmt* Lowering::joinScalars(AstVar* varp, const VType& type, AstNodeExpr*
         lsbp->deleteTree();
         return stmtsp;
     }
-    if (type.isVector() && type.typeName != "character") {
+    if (type.isVector() && !type.isCharacter()) {
         AstVar* const stepp
             = newProcessVar(flp, "__Vdrv_" + std::to_string(++m_loopSeq) + "__element", index.dtp);
         const auto step = [&]() { return new AstVarRef{flp, stepp, VAccess::READ}; };

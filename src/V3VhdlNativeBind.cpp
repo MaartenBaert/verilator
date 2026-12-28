@@ -1494,9 +1494,10 @@ class Binder final {
     static bool isOthers(const Expr& expr) {
         return expr.kind == Expr::NAME && expr.text == "others";
     }
-    //! Bind the elements of an aggregate, of an array from its given dimension on (9.3.3)
+    //! Bind the elements of an aggregate, of an array from its given dimension on (9.3.3). An
+    //! aggregate of a further dimension has no type of its own.
     void settleAggregate(Expr& expr, const TypeDef& type, const std::size_t dimension) {
-        expr.basep = &type;
+        expr.basep = dimension ? nullptr : &type;
         if (type.kind == TypeDef::RECORD) return settleRecord(expr, type);
         const bool last = dimension + 1 == type.indexes.size();
         const auto element = [&](Expr& value, const bool range) {
@@ -1951,7 +1952,7 @@ class Binder final {
         }
     }
 
-    const TypeDef* declareType(TypeDecl& decl) {
+    const TypeDef* declareType(TypeDecl& decl, const Declaration& self) {
         Pending pending{m_regionp};
         if (decl.kind != TypeDecl::PHYSICAL) pending.add(decl.name);
         TypeDef* defp = nullptr;
@@ -1959,6 +1960,7 @@ class Binder final {
             defp = m_all.newType(kind);
             defp->name = decl.name;
             defp->scope = m_regionp->name;
+            defp->declp = &self;
             defp->regionp = m_regionp;
             defp->flp = decl.flp;
         };
@@ -2240,9 +2242,12 @@ class Binder final {
     void addPart(std::vector<Item>& items, T_Part& part) {
         addItems(items, part.decls, [this](Decl& decl) { declareObjects(decl); });
         addItems(items, part.types, [this](TypeDecl& decl) {
-            const TypeDef* const typep = declareType(decl);
-            decl.declp = declare(decl.kind == TypeDecl::VIEW ? NameClass::VIEW : NameClass::TYPE,
-                                 decl.name, decl.flp, typep);
+            Declaration* const declp = m_all.newDecl(
+                decl.kind == TypeDecl::VIEW ? NameClass::VIEW : NameClass::TYPE, decl.name);
+            declp->flp = decl.flp;
+            declp->typep = declareType(decl, *declp);
+            add(declp);
+            decl.declp = declp;
         });
         addItems(items, part.aliases, [this](AliasDecl& alias) { declareAlias(alias); });
         addItems(items, part.subprograms,
@@ -2406,7 +2411,8 @@ class Binder final {
             defp->regionp = m_regionp;
             defp->flp = generic.flp;
             m_regionp->addType(defp);
-            generic.names[0].declp = declare(NameClass::TYPE, defp->name, generic.flp, defp);
+            generic.names[0].declp = defp->declp
+                = declare(NameClass::TYPE, defp->name, generic.flp, defp);
             out.kind = Declaration::Formal::TYPE;
             out.name = defp->name;
             out.typep = defp;
@@ -2552,6 +2558,8 @@ class Binder final {
         it->second = copyp;
         *copyp = *typep;
         copyp->regionp = map.regionp;
+        const auto declIt = map.decls.find(typep->declp);
+        if (declIt != map.decls.end()) copyp->declp = declIt->second;
         copyp->elementp = substitute(typep->elementp, map);
         for (const TypeDef*& indexp : copyp->indexes) indexp = substitute(indexp, map);
         for (auto& field : copyp->fields) field.second = substitute(field.second, map);
@@ -2789,7 +2797,14 @@ class Binder final {
         types.regionp = regionp;
         bindGenericMap(inst.genericAssociations, packagep->generics, types, inst.flp,
                        inst.subprogramActuals);
-        for (const TypeDef* const typep : templatep->types()) types.types.emplace(typep, nullptr);
+        // A type and its declaration refer to each other
+        std::map<const Declaration*, Declaration*> typeDeclps;
+        for (const TypeDef* const typep : templatep->types()) {
+            types.types.emplace(typep, nullptr);
+            Declaration* const copyp = m_all.newDecl(NameClass::TYPE, typep->name);
+            typeDeclps.emplace(typep->declp, copyp);
+            types.decls.emplace(typep->declp, copyp);
+        }
         for (const TypeDef* const typep : templatep->types()) {
             if (typep->kind == TypeDef::GENERIC) continue;
             regionp->addType(substitute(typep, types));
@@ -2802,7 +2817,10 @@ class Binder final {
         for (const auto& entry : templatep->all()) {
             for (const Declaration* const declp : entry.second) {
                 if (declp->implicit || templatep->isBorrowed(declp)) continue;
-                Declaration* const copyp = m_all.newDecl(declp->cls, declp->name);
+                const auto typeIt = typeDeclps.find(declp);
+                Declaration* const copyp = typeIt == typeDeclps.end()
+                                               ? m_all.newDecl(declp->cls, declp->name)
+                                               : typeIt->second;
                 *copyp = *declp;
                 copyp->templatep = declp->templatep ? declp->templatep : declp;
                 copyp->inp = regionp;

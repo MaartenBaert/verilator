@@ -82,66 +82,100 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
     return restp;
 }
 
-//! Index range an aggregate covers, for a vector mark with no constraint: the
-//! lowest index becomes the left bound and the range is ascending
-bool Lowering::aggregateBounds(const Expr& agg, const VType* indexp, int64_t& low, int64_t& high) {
-    bool any = false;
-    bool null = false;
-    const auto include = [&](int64_t first, int64_t last) {
-        low = any ? std::min(low, first) : first;
-        high = any ? std::max(high, last) : last;
-        any = true;
-    };
+//! The index range that an aggregate gives an array type without one (IEEE 1076-2008 9.3.3.3).
+//! False if a choice is not static, or an `others` leaves it open.
+bool Lowering::aggregateRange(const Expr& agg, const VType& type, VType& range) {
     if (agg.kind == Expr::AGG_POSITIONAL) {
-        // Positional associations take consecutive indices from zero
-        for (size_t i = 0; i < agg.args.size(); ++i) {
+        int64_t total = 0;
+        for (std::size_t i = 0; i < agg.args.size(); ++i) {
             if (i < agg.choices.size() && !agg.choices[i].empty()) return false;
-            include(0, static_cast<int64_t>(i));
+            int64_t length = 0;
+            if (!associatedLength(*agg.args[i], length)) return false;
+            total += length;
         }
-        return any;
+        range.setBounds(type.indexLeft, type.indexAscending, total);
+        return true;
     }
-    for (size_t i = 0; i < agg.args.size() && i < agg.choices.size(); ++i) {
+    const VType* const indexp = type.indexp.get();
+    int64_t low = 0;
+    int64_t high = -1;
+    VType first;  // The bounds count from its origin
+    VType null;
+    bool counted = false;
+    bool ascending = type.indexAscending;
+    bool directed = false;
+    for (std::size_t i = 0; i < agg.args.size() && i < agg.choices.size(); ++i) {
         for (const ExprP& choicep : agg.choices[i]) {
-            if (!choicep) continue;
             if (choicep->kind == Expr::NAME && choicep->text == "others") return false;
+            const bool attribute
+                = choicep->kind == Expr::ATTR
+                  && (choicep->text == "range" || choicep->text == "reverse_range");
+            VType choice;
+            int64_t left = 0;
+            int64_t right = 0;
             if (choicep->kind == Expr::SLICE) {
-                int64_t left = 0;
-                int64_t right = 0;
-                if (!indexBounds(choicep->b, choicep->c, indexp, left, right)) return false;
-                if (choicep->text == "downto") std::swap(left, right);
-                if (left <= right) {
-                    include(left, right);
-                } else if (!any) {
-                    low = left;  // A null range, the bounds unless another choice has elements
-                    high = right;
-                    null = true;
+                const bool up = choicep->text == "to";
+                if (indexBounds(choicep->b, choicep->c, indexp, left, right)) {
+                    choice.setBounds(left, right, up);
+                } else if (!relativeRange(*choicep->b, *choicep->c, up, choice)) {
+                    return false;
                 }
+            } else if (attribute) {
+                VType prefix;
+                if (!typeOfDesignator(*choicep->a, prefix) || !prefix.isVector()) return false;
+                choice.takeBounds(prefix);
+                if (choicep->text == "reverse_range") choice.reverseBounds();
+            } else {
+                if (!indexPosition(*choicep, indexp, left)) return false;
+                choice.setBounds(left, left, true);
+            }
+            if (!counted) first.takeBounds(choice);
+            counted = true;
+            if (!rebaseRange(first, choice)) return false;
+            // The range of a part of the array gives the direction
+            if (!directed && isArrayPart(*agg.args[i])) {
+                directed = true;
+                ascending = choice.ascending;
+            }
+            if (!choice.rangeLength()) {
+                null.takeBounds(choice);
                 continue;
             }
-            int64_t index = 0;
-            if (!indexPosition(*choicep, indexp, index)) return false;
-            include(index, index);
+            const bool any = low <= high;
+            low = any ? std::min(low, choice.low().offset()) : choice.low().offset();
+            high = any ? std::max(high, choice.high().offset()) : choice.high().offset();
         }
     }
-    return any || null;
+    if (!counted) return false;
+    if (low > high) {
+        range.takeBounds(null);
+    } else {
+        range.setBounds(ascending ? low : high, ascending ? high : low, ascending,
+                        first.originp());
+    }
+    return true;
 }
 
+//! The number of elements that a value in an array aggregate gives: more than one if it is a part
+//! of the array itself (IEEE 1076-2008 9.3.3.3)
+bool Lowering::associatedLength(const Expr& value, int64_t& length) {
+    VType part;
+    length = 1;
+    if (!isArrayPart(value)) return true;
+    if (!typeOfOperand(value, part)) return false;
+    length = part.length();
+    return true;
+}
+
+//! Give an array type without bounds those of an aggregate
 void Lowering::constrainAggregateType(const Expr& agg, VType& type) {
     if (agg.kind != Expr::AGG_POSITIONAL && agg.kind != Expr::AGG_NAMED) return;
-    if (type.kind != VType::ARRAY || type.width > 0 || !type.elemp) return;
-    int64_t low = 0;
-    int64_t high = 0;
-    // An `others` association or a non-static choice leaves the length to the context
-    if (!aggregateBounds(agg, type.indexp.get(), low, high)) return;
-    const bool up = type.indexAscending;
-    if (agg.kind == Expr::AGG_POSITIONAL) {
-        // Positional associations start at the left bound of the index subtype
-        type.setBounds(type.indexLeft, up, high + 1);
-    } else {
-        type.setBounds(up ? low : high, up ? high : low, up);
-    }
+    if (!type.isVector() || type.dtp || type.width > 0) return;
+    VType range;
+    if (!aggregateRange(agg, type, range)) return;
+    type.takeBounds(range);
     type.width = type.elemWidth * type.length();
-    type.dtp = findVectorWidth(agg.flp, type.kwd, type.signing, type.width);
+    type.dtp = rangeDType(agg.flp, type);
 }
 
 //! Whether every unknown bit of a value is 'Z'
@@ -231,13 +265,8 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
                          "choice for a string whose length is only known at run time");
         return false;
     }
-    VType choiceType;
-    const bool choiceEnum = enumTypeOfDType(dtp, choiceType);
-    if (!choiceEnum) {
-        choiceType = stringSelector ? stringType(selectorp->fileline(), dtp->width() / 8)
-                     : isEnumArray(&selType) || selType.kind == VType::ENUM ? selType
-                                                                            : typeOfDType(dtp);
-    }
+    VType choiceType = selType;
+    if (!choiceType.dtp) choiceType.dtp = dtp;
     // A source spelling for the choices of one item, so a value shared by two different
     // literals can be told apart from a choice written twice
     const auto choiceText = [](const Expr& expr) -> std::string {
@@ -271,7 +300,7 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
             } else {
                 // A character literal bound is its position in the selector's type
                 const auto bound = [&](const ExprP& exprp, int64_t& value) {
-                    if (!choiceEnum || exprp->kind != Expr::CHAR_LIT) {
+                    if (choiceType.kind != VType::ENUM || exprp->kind != Expr::CHAR_LIT) {
                         return staticInt(exprp, value);
                     }
                     value = choiceType.indexOf(std::string{"'"} + exprp->charValue + "'");
@@ -310,7 +339,7 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
             }
             continue;
         }
-        AstNodeExpr* const exprp = lowerExpr(*choicep, &choiceType);
+        AstNodeExpr* const exprp = lowerExpr(*choicep, nullptr);
         if (!exprp) return false;
         AstConst* constp = VN_CAST(exprp, Const);
         if (!constp) {
@@ -507,27 +536,14 @@ bool Lowering::addChoiceValues(const std::vector<AstConst*>& cops, ChoiceCover& 
 //! Whether a type is std_logic or an array of it. Its values other than '0' and '1' are not
 //! modelled, so only `others` can cover them in a choice list.
 bool hasMetavalues(const VType& type) {
-    if (type.typeName == "character" || type.typeName == "string") return false;
+    if (type.isCharacter() || type.isString()) return false;
     if (type.kind == VType::ARRAY) return type.elemp && hasMetavalues(*type.elemp);
-    if (type.typeName.empty()) return false;  // Only the packed form is known
+    if (!type.basep) return false;  // Only the packed form is known
     if (type.kind == VType::VECTOR) return type.width > 0 && type.kwd == VBasicDTypeKwd::LOGIC;
     // A range from '0' to '1' leaves no other value
     const auto binary = [](int position) { return position == 2 || position == 3; };
     if (binary(type.scalarLeft) && binary(type.scalarRight)) return false;
-    return type.kind == VType::LOGIC && type.typeName != "boolean";
-}
-
-//! The type of a case or selected assignment's selector, without a name when only its packed
-//! form is known, which does not tell a Boolean from std_logic
-VType Lowering::selectorType(const Expr& selector, AstNodeDType* dtp) {
-    VType type;
-    if (!actualType(selector, type)) {
-        type = typeOfDType(dtp);
-        type.typeName.clear();
-    } else if (type.isVector() && selector.kind == Expr::QUAL) {
-        type.width = dtp->width();  // An unconstrained mark leaves the width to the operand
-    }
-    return type;
+    return type.kind == VType::LOGIC && !type.isBoolean();
 }
 
 void errorCaseCoverage(FileLine* flp) {
@@ -584,11 +600,6 @@ AstNodeStmt* Lowering::makeRuntimeErrorStmt(FileLine* flp, AstNodeExpr* condp,
         = new AstDisplay{flp, VDisplayType::DT_ERROR, message, nullptr, nullptr, 'd'};
     bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, new AstFinish{flp});
     return new AstIf{flp, condp, bodyp, nullptr};
-}
-
-void Lowering::addRuntimeError(FileLine* flp, AstNodeExpr* condp, const std::string& message) {
-    m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::ALWAYS_COMB, nullptr,
-                                    makeRuntimeErrorStmt(flp, condp, message)});
 }
 
 //! The bits of its variable a reference selects, composing the selects around it. False if an
@@ -1168,14 +1179,7 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
     }
     ctx.targetType = typeOfTarget(*conc.target, ctx.lhsp);
     ctx.selDtp = ctx.selectorp->dtypep();
-    ctx.selectorType = selectorType(*conc.selector, ctx.selDtp);
-    for (const auto& choice : conc.choices) {
-        for (const ExprP& choicep : choice.first) {
-            if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
-                checkLiteralElements(choicep->flp, *choicep, &ctx.selectorType);
-            }
-        }
-    }
+    ctx.selectorType = typeOfLowered(*conc.selector, ctx.selectorp);
     if (!discreteSelectorType(ctx.selectorType)) {
         flp->v3error("VHDL: selected assignment selector is not discrete "
                      "(IEEE 1076-2008 10.9).");
@@ -1518,8 +1522,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     // lowered into a zero-width expression
     {
         VType targetType;
-        if (actualType(*stmt.target, targetType) && targetType.isVector()
-            && targetType.width == 0) {
+        if (actualType(*stmt.target, targetType) && targetType.isNull()) {
             return lowerNullAssign(stmt);
         }
     }
@@ -1887,7 +1890,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     if (!selectorp) return nullptr;
     AstNodeDType* const selDtp = selectorp->dtypep();
-    const VType selType = selectorType(*stmt.selector, selDtp);
+    const VType selType = typeOfLowered(*stmt.selector, selectorp);
     if (!discreteSelectorType(selType)) {
         flp->v3error("VHDL: case selector is not discrete (IEEE 1076-2008 10.9).");
         selectorp->deleteTree();
@@ -1928,11 +1931,6 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     bool found = false;
     for (const auto& item : stmt.caseItems) {
         if (deadArm(item.first)) continue;
-        for (const ExprP& choicep : item.first) {
-            if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
-                checkLiteralElements(choicep->flp, *choicep, &selType);
-            }
-        }
         std::vector<AstConst*> cops;
         if (!lowerChoiceConsts(item.first, selectorp, selType, cops, nullptr, true)) {
             for (AstConst* const cop : cops) cop->deleteTree();
@@ -3316,7 +3314,6 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
         // signal: run the loop at run time instead of unrolling it
         VType intT = intType(flp);
-        intT.universal = true;  // The bounds may have another integer type
         const auto boundOf = [&](const ExprP& boundp) {
             int64_t value = 0;
             return staticInt(boundp, value) ? makeIntConst(flp, value) : lowerExpr(*boundp, &intT);
@@ -3351,7 +3348,6 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
     VType enumType;
     const VType* const enump = loopEnumType(stmt, enumType) ? &enumType : nullptr;
     for (int64_t position = 0; position < range.rangeLength(); ++position) {
-        m_actualTypes.clear();
         const VBound value = range.indexAt(position);
         if (value.originp()) {
             bindName(activeEnv(), stmt.loopDeclp,
@@ -3371,7 +3367,6 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
         activeEnv()[stmt.loopDeclp].exprp->deleteTree();
         activeEnv().erase(stmt.loopDeclp);
     }
-    m_actualTypes.clear();
     m_objects.erase(stmt.loopDeclp);
     m_loops.pop_back();
     return closeBlock(exitp, headp);
@@ -3383,7 +3378,6 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     forgetValues();  // The body has run before, or not
     FileLine* const flp = stmt.flp;
     VType intT = intType(flp);
-    intT.universal = true;  // The parameter may have another integer type
     // The loop variable is an ordinary variable: the body reads and writes it through the
     // scope, so its references lower to variable references rather than to constants
     AstVar* const varp
@@ -3425,7 +3419,6 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     stepp->dtypep(intT.dtp);
     loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, stepp});
     if (testLast) loopp->addStmtsp(loopTestp);
-    m_actualTypes.clear();
     m_objects.erase(stmt.loopDeclp);
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
         new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initp},
@@ -3500,7 +3493,7 @@ bool Lowering::staticReportNameText(const Expr& name, std::string& text) const {
         return true;
     }
     const Object* const objectp = findObject(name);
-    if (!objectp || objectp->kind != Object::CONSTANT || objectp->type.typeName != "character"
+    if (!objectp || objectp->kind != Object::CONSTANT || !objectp->type.isCharacter()
         || objectp->type.width != 8) {
         return false;
     }
@@ -3590,12 +3583,10 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         if (&instantiated(expr) != &expr) return appendStaticReportText(instantiated(expr), fmt);
         // A function of constant actuals folds to its characters, as a constant
         // initialized from it does; an aggregate in a message is a string
-        const bool aggregate = expr.kind == Expr::AGG_POSITIONAL || expr.kind == Expr::AGG_NAMED;
-        const VType anyLength = openStringType(expr.flp);
         VType type;
-        if (!aggregate && (!actualType(expr, type) || type.elemWidth != 8)) return false;
+        if (!actualType(expr, type) || !isCharacterArray(type)) return false;
         if (readsObject(expr) || callsImpure(expr)) return false;
-        AstNodeExpr* const valuep = lowerExpr(expr, aggregate ? &anyLength : nullptr);
+        AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
         if (!valuep) {
             discardPendingStmts();
             return false;
@@ -3751,7 +3742,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
             return true;
         }
-        if (type.kind == VType::ENUM || type.typeName == "character") {
+        if (type.kind == VType::ENUM || type.isCharacter()) {
             AstNodeExpr* const textp = lowerEnumImage(expr, type);
             if (!textp) break;
             fmt += "%s";
@@ -3762,7 +3753,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         if ((type.kind == VType::LOGIC || type.kind == VType::BIT) && type.width == 1) {
             AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
             if (!valuep) break;
-            const bool boolean = type.typeName == "boolean";
+            const bool boolean = type.isBoolean();
             AstConst* const constp = boolean ? nullptr : foldStatic(valuep);
             if (constp) {
                 valuep->deleteTree();
@@ -3802,9 +3793,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         // The decimal digits of an integer, as integer'image gives them
         if (!isToStringCall(expr) || expr.args.size() != 1) break;
         VType type;
-        if (!actualType(*expr.args[0], type) && !typeOfOperand(*expr.args[0], nullptr, type)) {
-            break;
-        }
+        if (!actualType(*expr.args[0], type)) break;
         // The literals of an enumeration without character literals are their own text
         const std::vector<std::string>& literals = type.literals.data();
         if (type.kind == VType::ENUM
@@ -3881,7 +3870,7 @@ VType Lowering::severityType(FileLine* flp) const {
     type.width = 2;
     type.setBounds(0, 3, true);
     type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 2);
-    type.typeName = "severity_level";
+    type.basep = m_std.severityp;
     type.literals.assign({"note", "warning", "error", "failure"});
     return type;
 }
@@ -3907,7 +3896,7 @@ AstNodeStmt* Lowering::reportBody(FileLine* flp, Stmt::Severity severity,
     if (!severityExprp) return body(severity);
     const VType type = severityType(flp);
     VType valueType;
-    if (actualType(*severityExprp, valueType) && valueType.typeName != type.typeName) {
+    if (actualType(*severityExprp, valueType) && valueType.basep != type.basep) {
         severityExprp->flp->v3error(
             "VHDL: severity is not of type 'severity_level' (IEEE 1076-2008 10.3).");
         return nullptr;

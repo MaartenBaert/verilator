@@ -30,9 +30,6 @@
 
 namespace vhdlnative {
 
-//! Whether a value is a BOOLEAN, which a one-bit lowered value does not show
-bool Lowering::isBooleanValue(const Expr& expr) { return isBooleanType(expr.basep); }
-
 bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                                 bool left) {
     FileLine* const flp = expr.flp;
@@ -40,7 +37,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         return appendWriteValue(*expr.a, fmt, argsp, field, left);
     }
     // to_string of a boolean is its image, whose length only the value gives
-    if (isToStringCall(expr) && expr.args.size() == 1 && isBooleanValue(*expr.args[0])) {
+    if (isToStringCall(expr) && expr.args.size() == 1 && isBooleanType(expr.args[0]->basep)) {
         return appendWriteValue(*expr.args[0], fmt, argsp, field, left);
     }
     std::string staticFmt;
@@ -59,7 +56,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     bool enumImage = false;
     if (expr.kind == Expr::ATTR && expr.text == "image" && expr.args.size() == 1) {
         enumImage = formalType(specOf(*expr.a, flp), enumType)
-                    && (enumType.kind == VType::ENUM || enumType.typeName == "character");
+                    && (enumType.kind == VType::ENUM || enumType.isCharacter());
     }
     AstNodeExpr* const valuep
         = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, nullptr);
@@ -95,12 +92,10 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     };
     if (type.kind == VType::INT && !type.isPhysical()) return take('d', valuep);
     // %c ignores a width
-    if (type.typeName == "character" && type.width == 8) {
-        return take(field > 0 ? 's' : 'c', valuep);
-    }
+    if (type.isCharacter() && type.width == 8) { return take(field > 0 ? 's' : 'c', valuep); }
     if ((type.kind == VType::LOGIC || type.kind == VType::BIT || type.kind == VType::BOOLEAN)
         && type.width == 1) {
-        if (type.kind != VType::BOOLEAN && !isBooleanValue(expr)) return take('b', valuep);
+        if (!isBooleanType(expr.basep)) return take('b', valuep);
         const auto textOf = [&](const char* text) -> AstNodeExpr* {
             AstNodeExpr* const stringp = new AstCvtPackString{flp, makeStringConst(flp, text)};
             stringp->dtypep(findBasic(flp, VBasicDTypeKwd::STRING));
@@ -113,8 +108,8 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         return take('s', condp);
     }
     // A string is a vector of character codes, which %s prints as text
-    if (type.typeName == "string" && type.elemWidth == 8) return take('s', valuep);
-    if (type.kind == VType::VECTOR && type.typeName != "string") return take('b', valuep);
+    if (type.isString() && type.elemWidth == 8) return take('s', valuep);
+    if (type.kind == VType::VECTOR && !type.isString()) return take('b', valuep);
     valuep->deleteTree();
     unsupportedError(flp, "write of a value of this type to a line");
     return false;
@@ -519,7 +514,7 @@ AstNodeStmt* Lowering::lowerTextRead(const Stmt& stmt, const Expr& call, bool he
     if (!targetp || !actualType(*call.args[1], type) || !type.dtp
         || !(type.kind == VType::INT || type.kind == VType::LOGIC || type.kind == VType::BIT
              || type.kind == VType::VECTOR)
-        || type.typeName == "string") {
+        || type.isString()) {
         unsupportedError(flp, "'read' into this type");
         return nullptr;
     }

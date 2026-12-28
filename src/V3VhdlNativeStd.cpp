@@ -151,6 +151,27 @@ const TypeDef* Declarations::predefinedp(const std::string& name) {
     return nullptr;
 }
 
+static const TypeDef* packageTypep(Declarations& all, const char* package, const char* name) {
+    for (const Declaration* const declp : all.standardp(package)->declared(name)) {
+        if (declp->cls == NameClass::TYPE) return declp->typep;
+    }
+    v3fatalSrc("Type '" << name << "' is missing in the table");
+    return nullptr;
+}
+
+StandardTypes::StandardTypes(Declarations& all)
+    : booleanp{all.predefinedp("boolean")}
+    , bitp{all.predefinedp("bit")}
+    , characterp{all.predefinedp("character")}
+    , severityp{all.predefinedp("severity_level")}
+    , integerp{all.predefinedp("integer")}
+    , realp{all.predefinedp("real")}
+    , timep{all.predefinedp("time")}
+    , stringp{all.predefinedp("string")}
+    , logicp{packageTypep(all, "std_logic_1164", "std_ulogic")}
+    , sfixedp{packageTypep(all, "fixed_pkg", "unresolved_sfixed")}
+    , ufixedp{packageTypep(all, "fixed_pkg", "unresolved_ufixed")} {}
+
 //######################################################################
 // Regions of standard packages
 
@@ -178,6 +199,7 @@ void Region::declareStandard(const std::string& entry) {
             entry == "universal_real" ? TypeDef::UNIVERSAL_REAL : TypeDef::UNIVERSAL_INTEGER);
         defp->name = entry;
         Declaration* const declp = m_all.newDecl(NameClass::TYPE, entry);
+        defp->declp = declp;
         declp->typep = defp;
         declp->standard = true;
         list.push_back(declp);
@@ -203,6 +225,7 @@ void Region::declareStandard(const std::string& entry) {
                    {"access", TypeDef::ACCESS}, {"file", TypeDef::FILE}};
             TypeDef* const defp = m_all.newType(kinds.at(reader.word()));
             defp->name = entry;
+            defp->declp = declp;
             defp->regionp = this;
             if (std::string{m_tablep->name} != "standard") defp->scope = name;
             declp->typep = defp;

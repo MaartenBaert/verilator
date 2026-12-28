@@ -38,7 +38,7 @@ VType Lowering::fixedType(FileLine* flp, bool isSigned, int left, int right) con
                             isSigned ? VSigning::SIGNED : VSigning::UNSIGNED, left - right + 1);
     type.setBounds(left, right, false);
     type.elemWidth = 1;
-    type.typeName = isSigned ? "sfixed" : "ufixed";
+    type.basep = isSigned ? m_std.sfixedp : m_std.ufixedp;
     return type;
 }
 
@@ -500,7 +500,7 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
     };
     if (fn == "to_slv" || fn == "to_sulv") {
         VType slv = vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, type.width);
-        slv.typeName = "std_logic_vector";
+        slv.basep = expr.basep;
         return noteFixed(expr, resizeExpr(valuep, slv, flp), slv);
     }
     if (fn == "resize") {
@@ -533,7 +533,7 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
         AstNodeExpr* const castp = resizeExpr(resizedp, numeric, flp);
         if (fn == "to_integer") { return resizeExpr(castp, intType(flp), flp); }
         VType named = numeric;
-        named.typeName = wantSigned ? "signed" : "unsigned";
+        named.basep = expr.basep;
         return noteFixed(expr, castp, named);
     }
     // to_sfixed / to_ufixed
@@ -581,8 +581,7 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
             = fixedAlign(flp, valuep, type, resultType.staticLeft(), resultType.staticRight());
         return noteFixed(expr, resizeExpr(gridp, resultType, flp), resultType);
     }
-    const bool numeric = type.typeName == "signed" || type.typeName == "unsigned"
-                         || type.typeName == "u_signed" || type.typeName == "u_unsigned";
+    const bool numeric = type.isVector() && type.signing != VSigning::NOSIGN;
     if (numeric && haveBounds) {
         // A signed or unsigned value converts as an integer: bits `width-1 downto 0`
         const VType asFixed = fixedType(flp, type.isSigned(), type.width - 1, 0);

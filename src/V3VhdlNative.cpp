@@ -34,6 +34,7 @@
 #include "V3FileLine.h"
 #include "V3Global.h"
 #include "V3VhdlNativeAst.h"
+#include "V3VhdlNativeBind.h"
 #include "V3VhdlNativeLower.h"
 
 #include <algorithm>
@@ -501,6 +502,7 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
 //! can bind to any of them
 void prepareModules(EmitContext& ctx) {
     ctx.design.declarations = ctx.library.declarations;
+    ctx.design.standard.reset(new vhdlnative::StandardTypes{*ctx.design.declarations});
     ctx.design.externalConstants = ctx.library.externalConstants;
     ctx.design.readAttributes = ctx.library.readAttributes;
     ctx.design.timedUpdates = ctx.library.timedUpdates;

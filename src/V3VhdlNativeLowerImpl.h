@@ -72,7 +72,7 @@ struct Object final {
         ALIAS  // Another name for an object or a part of one
     } kind = VARIABLE;
     VType type;  // Resolved type, see `typed`
-    bool typed = false;  // The type is known. An integer without one is a universal one.
+    bool typed = false;  // The type is known
     bool constant = false;  // VARIABLE: it is a constant
     AstVar* varp = nullptr;  // VARIABLE
     const Expr* initp = nullptr;  // VARIABLE: the value of a constant
@@ -91,10 +91,8 @@ struct Object final {
     bool isVariable() const { return kind == VARIABLE; }
     bool isAlias() const { return kind == ALIAS; }
     bool isInteger() const { return kind == INTEGER || kind == EARLY; }
-    //! Its type, null if that is not known. The type of a literal is what the context expects.
-    const VType* typep() const {
-        return typed && kind != LITERAL && kind != ALIAS ? &type : nullptr;
-    }
+    //! Its type, null if that is not known
+    const VType* typep() const { return typed && kind != ALIAS ? &type : nullptr; }
 };
 using ObjectMap = std::map<const Declaration*, Object>;
 using TypeMap = std::map<const Declaration*, VType>;  // Types, subtypes and views
@@ -447,9 +445,12 @@ struct ScopeSave final {
 //! The name of the type that a mark denotes if it is one of a standard package, else empty
 const std::string& standardMark(const Declaration* declp);
 inline const std::string& standardMark(const TypeSpec& spec) { return standardMark(spec.declp); }
+//! Whether a type or subtype of a standard package has a resolution function
+bool isResolvedMark(const std::string& mark);
 
 class Lowering final {
     AstNetlist* const m_rootp;  // Netlist to emit into
+    const StandardTypes& m_std;  // Types of standard packages
     AstModule* m_modp = nullptr;  // Module being emitted
     //! What the bodies of a package see, valid only for the exports it came from
     struct PackageScope final {
@@ -566,7 +567,6 @@ class Lowering final {
                 std::swap(it->first->valuep, it->second);
                 it->second->deleteTree();
             }
-            if (!m_values.empty()) m_lowering.m_actualTypes.clear();
         }
         void noteChange(const std::shared_ptr<EvalVar>& evalp) {
             m_values.emplace_back(evalp, evalp->valuep->cloneTree(false));
@@ -688,7 +688,6 @@ class Lowering final {
     };
     void setKnown(const KnownObjects& known) {
         m_known = known;
-        m_actualTypes.clear();  // The width of a slice may depend on it
     }
     //! Forget everything: other statements run before the next one, a loop repeats or a wait
     void forgetValues() {
@@ -836,7 +835,6 @@ class Lowering final {
         bool mixed = false;  // The returns have different bounds
         bool padded = false;  // They are strings of different lengths
     };
-    VType typeOfReturn(const Expr& value, AstNodeExpr* valuep);
     bool noteReturn(FileLine* flp, VType type, AstNodeStmt*& stmtsp);
     void joinReturns(ReturnFrame& frame, AstNodeStmt*& stmtsp);
     AstVar* newResultVar(FileLine* flp, const std::string& name, const VType& type);
@@ -850,8 +848,6 @@ class Lowering final {
     AstPackage* m_pkgp = nullptr;  // Package whose signals are being emitted
     std::vector<std::pair<const AstVar*, AstPackage*>> m_packageSignals;  // Of that package
     std::map<std::string, PackageScope> m_packageScopes;  // Built by packageScope
-    //! Element structure of an array dtype, including a function result's return type
-    std::map<AstNodeDType*, VType> m_arrayDtypes;
     //! Owns what VType::originp points to, such as the low bound of a formal whose actual is
     //! a slice `v(i to i + 3)`
     std::vector<AstNodeExpr*> m_origins;
@@ -946,7 +942,10 @@ class Lowering final {
         elem.kind = type.kwd == VBasicDTypeKwd::BIT ? VType::BIT : VType::LOGIC;
         elem.dtp = findBasic(flp, type.kwd);
         // Named, so an element is no longer a logic value that boolean's overload would take
-        elem.typeName = type.kwd == VBasicDTypeKwd::BIT ? "bit" : "std_logic";
+        elem.basep = type.basep                        ? type.basep->elementp
+                     : type.kwd == VBasicDTypeKwd::BIT ? m_std.bitp
+                                                       : m_std.logicp;
+        elem.resolved = type.resolved;
         return elem;
     }
     VType intType(FileLine* flp) const {
@@ -954,7 +953,7 @@ class Lowering final {
         type.kind = VType::INT;
         type.width = 32;
         type.dtp = findBasic(flp, VBasicDTypeKwd::INT);
-        type.typeName = "integer";
+        type.basep = m_std.integerp;
         return type;
     }
 
@@ -988,7 +987,7 @@ class Lowering final {
         type.dtp = findBasic(flp, VBasicDTypeKwd::DOUBLE);
         type.width = 64;
         type.kwd = VBasicDTypeKwd::DOUBLE;
-        type.typeName = "real";
+        type.basep = m_std.realp;
         type.leftValue = std::numeric_limits<double>::lowest();
         type.rightValue = std::numeric_limits<double>::max();
         return type;
@@ -1001,7 +1000,7 @@ class Lowering final {
         type.width = 64;
         type.kwd = VBasicDTypeKwd::LONGINT;
         type.dtp = findBasic(flp, VBasicDTypeKwd::LONGINT);
-        type.typeName = "time";
+        type.basep = m_std.timep;
         type.leftValue
             = mark == "time" ? static_cast<double>(std::numeric_limits<int64_t>::min()) : 0;
         type.rightValue = static_cast<double>(std::numeric_limits<int64_t>::max());
@@ -1012,7 +1011,7 @@ class Lowering final {
         VType type;
         type.kind = VType::LOGIC;
         type.dtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
-        type.typeName = "std_ulogic";
+        type.basep = m_std.logicp;
         return type;
     }
     VType typeOfDType(AstNodeDType* dtp) const {
@@ -1028,12 +1027,10 @@ class Lowering final {
         if (basicp->keyword() == VBasicDTypeKwd::INT
             || basicp->keyword() == VBasicDTypeKwd::LONGINT) {
             type.kind = VType::INT;
-            type.typeName = "integer";
-            type.universal = true;
+            type.basep = m_std.integerp;
         } else if (basicp->keyword() == VBasicDTypeKwd::DOUBLE) {
             type.kind = VType::REAL;
-            type.typeName = "real";
-            type.universal = true;
+            type.basep = m_std.realp;
         } else if (basicp->isRanged()) {
             // A ranged width-1 dtype is a one-element vector, not a scalar
             type.kind = VType::VECTOR;
@@ -1041,16 +1038,9 @@ class Lowering final {
             type.signing = basicp->isNosign()
                                ? VSigning::NOSIGN
                                : (dtp->isSigned() ? VSigning::SIGNED : VSigning::UNSIGNED);
-            if (basicp->keyword() == VBasicDTypeKwd::BIT) {
-                type.typeName = "bit_vector";
-            } else if (type.signing == VSigning::SIGNED) {
-                type.typeName = "signed";
-            } else if (type.signing == VSigning::UNSIGNED) {
-                type.typeName = "unsigned";
-            }
         } else {
             type.kind = basicp->keyword() == VBasicDTypeKwd::BIT ? VType::BIT : VType::LOGIC;
-            type.typeName = type.kind == VType::BIT ? "bit" : "std_ulogic";
+            type.basep = type.kind == VType::BIT ? m_std.bitp : m_std.logicp;
         }
         if (isNullDType(dtp)) {
             type.width = 0;
@@ -1081,25 +1071,10 @@ class Lowering final {
         m_enumDtypes[dtp] = out;
         return true;
     }
-    //! Type of a lowered operand. A designator keeps the declared array structure,
-    //! which a packed dtype does not carry.
-    VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const {
-        UASSERT_OBJ(nodep->dtypep(), nodep, "VHDL expression has no data type");
-        VType type;
-        const Expr& operand = plainOperand(expr, false);
-        if (typeOfDesignator(operand, type) && type.width == valueWidth(nodep)) return type;
-        const auto exprIt = m_exprTypes.find(operand.serial);
-        if (exprIt != m_exprTypes.end() && exprIt->second.nodep == nodep) {
-            return exprIt->second.type;
-        }
-        // An enumeration value has the ENUM type its declared objects have
-        if (enumTypeOfDType(nodep->dtypep(), type)) return type;
-        const auto arrayIt = m_arrayDtypes.find(nodep->dtypep());
-        if (arrayIt != m_arrayDtypes.end() && arrayIt->second.width == nodep->width()) {
-            return arrayIt->second;
-        }
-        return typeOfDType(nodep->dtypep());
-    }
+    //! Type of a lowered operand: the base type of the expression, with the bounds of the value
+    VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const;
+    AstNodeExpr* typeValue(const Expr& expr, AstNodeExpr* nodep);
+    const VType* typeInContext(const Expr& expr, const VType* contextp, VType& own) const;
 
     //! Whether a value of this type is an aggregate, which never folds as an integer
     static bool isAggregateType(const VType& type) {
@@ -1301,7 +1276,6 @@ class Lowering final {
     }
     //! A new entry for a declaration, which replaces what an earlier elaboration of it gave
     Object& declareObject(const Declaration* declp, Object&& object) {
-        m_actualTypes.clear();
         return m_objects[declp] = std::move(object);
     }
     void declareInteger(const Declaration* declp, int64_t value, const VType* typep) {
@@ -1340,6 +1314,7 @@ class Lowering final {
     bool resolveType(const TypeSpec& spec, VType& out);
     static bool constrainedTwice(const TypeSpec& spec, const VType& type);
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);
+    bool resolveStandardType(const TypeSpec& spec, const std::string& mark, VType& out);
     bool predefinedArrayType(FileLine* flp, const std::string& mark, VType& out) const;
     //! What the mark of a type stands for here, or in another scope. Null for a type of a standard
     //! package, for anything that is no type, and for a type that is not known yet
@@ -1473,7 +1448,7 @@ class Lowering final {
     //! Apply a record subtype's per-member ranges, widening each constrained element
     bool applyMemberConstraints(const TypeSpec& spec, VType& out);
     //! Complete a record type with unconstrained members from a constant's aggregate
-    bool typeOfOperand(const Expr& value, const VType* contextp, VType& type);
+    bool typeOfOperand(const Expr& value, VType& type);
     void sizeAggregateType(const Expr& agg, VType& type);
     //! Deep copy of a subtype indication, for a constraint completed from a value
     static TypeSpec copySpec(const TypeSpec& spec);
@@ -1594,12 +1569,6 @@ class Lowering final {
                || mark == "unsigned" || mark == "signed";
     }
 
-    //! An unconstrained vector object whose value is a bit string: the literal fixes the
-    //! width, e.g. `constant c : std_logic_vector := "0011"`
-    bool isLiteralSizedVector(const TypeSpec& type, const Expr* initp) const {
-        return initp && initp->kind == Expr::BITS_LIT && isUnconstrainedVectorMark(type);
-    }
-
     //! The predefined functions that return the text of a value
     static bool isToStringFunction(const std::string& name) {
         return name == "to_string" || name == "to_binary_string" || name == "to_bstring"
@@ -1608,13 +1577,8 @@ class Lowering final {
     }
     //! Whether values of a type are strings, whose literals are characters
     static bool isCharacterArray(const VType& type) {
-        return type.typeName == "string"
-               || (type.kind == VType::ARRAY && type.elemp && type.elemp->typeName == "character");
-    }
-    //! Whether a context is an array of a declared enumeration type
-    static bool isEnumArray(const VType* typep) {
-        return typep && typep->kind == VType::ARRAY && typep->elemp
-               && typep->elemp->kind == VType::ENUM;
+        return type.isString()
+               || (type.kind == VType::ARRAY && type.elemp && type.elemp->isCharacter());
     }
     //! The type of a string of a given length: 8-bit character codes indexed from 1 up
     VType stringType(FileLine* flp, int length) const {
@@ -1622,14 +1586,14 @@ class Lowering final {
         type.kind = VType::ARRAY;
         type.elemp
             = std::make_shared<VType>(vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, 8));
-        type.elemp->typeName = "character";
+        type.elemp->basep = m_std.characterp;
         type.elemWidth = 8;
         type.kwd = VBasicDTypeKwd::LOGIC;
         type.signing = VSigning::NOSIGN;
         type.setBounds(1, length, true);
         type.width = 8 * length;
         type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, type.width);
-        type.typeName = "string";
+        type.basep = m_std.stringp;
         type.indexLeft = VBound{1};
         return type;
     }
@@ -1646,33 +1610,17 @@ class Lowering final {
         return VSigning::NOSIGN;
     }
     //! The type a vector mark names, without an index range
-    static VType unconstrainedVectorType(const std::string& mark) {
+    static VType unconstrainedVectorType(const Declaration* markp) {
+        const std::string& mark = standardMark(markp);
         VType type;
         type.kind = VType::VECTOR;
         type.kwd = mark == "bit_vector" ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC;
         type.signing = vectorSigning(mark);
         type.width = 0;
-        type.typeName = mark == "u_signed" ? "signed" : (mark == "u_unsigned" ? "unsigned" : mark);
+        type.basep = markp->typep;
+        type.resolved = isResolvedMark(mark);
         return type;
     }
-    //! The type such a value has: the mark's element type and the literal's width
-    VType literalVectorType(FileLine* flp, const std::string& mark, int width) const {
-        const VBasicDTypeKwd kwd
-            = mark == "bit_vector" ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC;
-        VType type = vectorType(flp, kwd, vectorSigning(mark), width);
-        type.typeName = mark == "u_signed" ? "signed" : (mark == "u_unsigned" ? "unsigned" : mark);
-        return type;
-    }
-
-    //! The type a bit string gives an unconstrained vector mark: its bounds run up from the
-    //! left of the natural index subtype (IEEE 1076-2008 9.3.2)
-    VType sizedLiteralType(FileLine* flp, const std::string& mark, int width) {
-        VType type = literalVectorType(flp, mark, width);
-        type.setBounds(0, width - 1, true);
-        type.dtp = rangeDType(flp, type);
-        return type;
-    }
-
     bool isIntrinsic(const std::string& name) const {
         static const char* const names[] = {"is_x",
                                             "is_x01",
@@ -1718,16 +1666,17 @@ class Lowering final {
         }
         return false;
     }
-    AstNodeExpr* lowerIntrinsic(const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerIntrinsic(const Expr& expr);
     AstNodeExpr* lowerIntrinsicStdMatch(FileLine* flp, const std::vector<ExprP>& argsp);
     AstNodeExpr* lowerIntrinsicResize(FileLine* flp, const std::string& fn,
-                                      const std::vector<ExprP>& argsp, const VType* contextp);
+                                      const std::vector<ExprP>& argsp);
     //! Fixed-point types of ieee.fixed_pkg (V3VhdlNativeLowerFixed.cpp)
     static bool isFixedName(const std::string& name);
     bool fixedPointKnown(FileLine* flp, const VType& type);
     static bool isFixedType(const VType& type) {
-        return type.kind == VType::VECTOR
-               && (type.typeName == "sfixed" || type.typeName == "ufixed");
+        return type.kind == VType::VECTOR && type.basep && !type.basep->flp
+               && (type.basep->name == "unresolved_sfixed"
+                   || type.basep->name == "unresolved_ufixed");
     }
     static bool isFixedFunction(const Expr& expr);
     VType fixedType(FileLine* flp, bool isSigned, int left, int right) const;
@@ -1821,15 +1770,13 @@ class Lowering final {
     AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerExprKind(const Expr& expr, const VType* contextp);
-    AstNodeExpr* lowerCharLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerCharLiteral(FileLine* flp, const Expr& expr, const VType& type);
+    AstNodeExpr* lowerStringLiteral(FileLine* flp, const Expr& expr, const VType& type);
     AstNodeExpr* makeNow(FileLine* flp);
-    static bool checkLiteralElements(FileLine* flp, const Expr& expr, const VType* contextp);
-    AstNodeExpr* lowerBitStringLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
-    AstNodeExpr* lowerEnumArrayLiteral(FileLine* flp, const Expr& expr, VType type);
     //! Report a name that nothing visible declares
     AstNodeExpr* unknownName(const Expr& expr) const;
-    AstNodeExpr* lowerName(FileLine* flp, const Expr& expr, const VType* contextp);
-    AstNodeExpr* lowerQualification(FileLine* flp, const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerName(FileLine* flp, const Expr& expr);
+    AstNodeExpr* lowerQualification(FileLine* flp, const Expr& expr);
     AstNodeExpr* lowerUnary(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerCall(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerTypeConversion(FileLine* flp, const Expr& expr, const VType* contextp);
@@ -1837,7 +1784,7 @@ class Lowering final {
     AstNodeExpr* lowerRealElement(const Expr& expr, const VType& type);
     AstNodeExpr* lowerRealPartsEqual(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp,
                                      const VType& type);
-    AstNodeExpr* lowerOthersAssociation(FileLine* flp, const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerOthersAssociation(FileLine* flp, const Expr& expr, const VType& type);
     //! Lowered operands of a binary expression with their resolved VHDL types
     struct BinaryOperands final {
         AstNodeExpr* lp = nullptr;  // Lowered left operand
@@ -1848,16 +1795,10 @@ class Lowering final {
     //! Rejects a static integer result that overflows a 32-bit integer
     bool binaryStaticFits(FileLine* flp, const Expr& expr);
     AstNodeExpr* foldRealRelation(FileLine* flp, const Expr& expr, const std::string& op);
-    bool isCharacterArrayOperand(const Expr& other);
-    bool lowerBinaryOperands(const Expr& expr, const std::string& op, bool logicalOp,
-                             const VType* contextp, BinaryOperands& ops);
+    bool lowerBinaryOperands(const Expr& expr, BinaryOperands& ops);
     AstNodeExpr* lowerMatchingRelation(FileLine* flp, const Expr& expr, const std::string& op,
                                        BinaryOperands& ops);
     void reconcileRelationOperands(FileLine* flp, const Expr& expr, BinaryOperands& ops);
-    void typeLiteralOperand(FileLine* flp, const Expr& side, AstNodeExpr*& operandp, VType& opType,
-                            const VType& otherType, const VType* contextp);
-    void reSignBitStringLiteral(FileLine* flp, const Expr& side, AstNodeExpr*& operandp,
-                                VType& opType, const VType& modelType);
     AstNodeExpr* lowerRelation(FileLine* flp, const Expr& expr, const std::string& cmpOp,
                                BinaryOperands& ops, AstNodeDType* bitDtp);
     AstNodeExpr* lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops);
@@ -1871,7 +1812,7 @@ class Lowering final {
                                       const VType& to);
     AstNodeExpr* lowerVectorArithmetic(FileLine* flp, const Expr& expr, const std::string& op,
                                        BinaryOperands& ops);
-    AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerBinary(const Expr& expr);
     bool callsAny(const Expr& expr, SubprogramDecl::Behaviour least) const;
     //! Whether an expression has a call that may give another value later, or have an effect
     bool callsImpure(const Expr& expr) const { return callsAny(expr, SubprogramDecl::VARIES); }
@@ -2086,7 +2027,6 @@ class Lowering final {
     static bool isTextioProcedure(const std::string& name);
     AstVar* textioVar(FileLine* flp, const char* role, AstNodeDType* dtp);
     AstVar* textioObject(const Expr& expr, VType::Kind kind, FileLine* flp);
-    bool isBooleanValue(const Expr& expr);
     bool appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                           bool left);
     AstNodeExpr* timeText(FileLine* flp, AstNodeExpr* valuep, int64_t unit,
@@ -2161,9 +2101,8 @@ class Lowering final {
         int offset = 0;  // Bit offset of the segment
         int width = 1;  // Bit width of the segment
         const Expr* exprp = nullptr;  // Value covering the segment
+        bool part = false;  // It is a part of the array, not the value of each element
     };
-    bool packedBitAggregateApplies(const Expr& expr, const VType& type);
-    AstNodeExpr* lowerPackedBitAggregate(FileLine* flp, const Expr& expr, const VType& type);
     bool collectRecordAggregateSegments(FileLine* flp, const Expr& expr, const VType& type,
                                         std::vector<AggregateSegment>& segments,
                                         const Expr*& othersValuep);
@@ -2183,7 +2122,6 @@ class Lowering final {
     //! Replicate an element value `count` times, folding a constant and chunking a
     //! run-time replication to stay below the Verilator replication limit
     AstNodeExpr* repeatValue(FileLine* flp, AstNodeExpr* valuep, int count, AstNodeDType* dtp);
-    bool deriveAggregateType(const Expr& expr, VType& out);
     AstNodeExpr* lowerSelectedExpr(const Expr& expr);
     const VType* typeOfName(const Expr& expr) const;
     const VType* discreteRangeType(const Expr& expr) const;
@@ -2270,7 +2208,6 @@ class Lowering final {
     //! A case alternative none of whose choices can be selected
     bool deadArm(const std::vector<ExprP>& choices) const;
     std::set<uint64_t> m_deadChoices;  // By serial
-    VType selectorType(const Expr& selector, AstNodeDType* dtp);
     //! Whether a choice list holds a range wider than can be expanded
     bool choiceListWide(const std::vector<ExprP>& choices);
     //! The condition that the selector is one of the constants or inside a wide range. The
@@ -2293,10 +2230,7 @@ class Lowering final {
     //! Whether a type has a resolution function: std_logic and the arrays built from
     //! it do, so several drivers are legal (IEEE 1076-2008 6.4.2.3)
     static bool isResolvedType(const VType& type) {
-        if (type.typeName == "std_logic" || type.typeName == "std_logic_vector"
-            || type.typeName == "unsigned" || type.typeName == "signed") {
-            return true;
-        }
+        if (type.resolved) return true;
         // A composite is resolved when every scalar subelement is (IEEE 1076-2008
         // 6.4.2.3); a record's fields and an array's element carry their own types
         if (type.isVector()) return type.elemp && isResolvedType(*type.elemp);
@@ -2313,8 +2247,10 @@ class Lowering final {
     //! The statement that reports a run-time error and ends the run when `condp` holds
     AstNodeStmt* makeRuntimeErrorStmt(FileLine* flp, AstNodeExpr* condp,
                                       const std::string& message);
-    void addRuntimeError(FileLine* flp, AstNodeExpr* condp, const std::string& message);
-    bool aggregateBounds(const Expr& agg, const VType* indexp, int64_t& low, int64_t& high);
+    //! Whether a value in an array aggregate has the type of that, not of its elements
+    static bool isArrayPart(const Expr& value) { return value.role == Expr::ROLE_PART; }
+    bool associatedLength(const Expr& value, int64_t& length);
+    bool aggregateRange(const Expr& agg, const VType& type, VType& range);
     //! Bounds an unconstrained array target takes from an aggregate's own choices
     void constrainAggregateType(const Expr& agg, VType& type);
     AstNodeStmt* lowerStmt(const Stmt& stmt);
@@ -2357,61 +2293,15 @@ class Lowering final {
     void registerSubprograms(const std::vector<SubprogramDecl>& decls, int frame, int part = -1);
     static std::vector<std::pair<const FormalDecl*, const DeclaredName*>>
     formalSlots(const SubprogramDecl& sub);
-    //! One expression's type as overload resolution sees it: whether it has one of its own
-    //! and, when it does, that type
-    struct ActualType final {
-        bool known = false;
-        VType type;
-    };
-    //! Types inferred while lowering one expression. A binary node types its whole left
-    //! operand, so without this a chain of N operators infers N(N+1)/2 nodes. The map is
-    //! empty whenever no expression is being lowered, and is dropped when one ends, since
-    //! its entries refer to nodes of that expression.
-    mutable std::map<uint64_t, ActualType> m_actualTypes;  // By serial
-    //! Serials of the nodes of the expression being lowered. Only these are memoized, since the
-    //! body of a function that it calls can have other types in the next call.
-    mutable std::set<uint64_t> m_loweredNodes;
-    //! Nesting of open memos, so only the outermost one collects nodes and clears
-    mutable int m_memoDepth = 0;
-    //! Keeps the inference results of one expression's nodes alive, from the statement that
-    //! lowers it until the last nested lowering returns.
-    struct TypeMemo final {
-        const Lowering& lower;
-        //! Keep the nodes of one expression while no other memo is open
-        TypeMemo(const Lowering& lowering, const Expr& expr)
-            : lower{lowering} {
-            if (lower.m_memoDepth++ == 0) lower.collectExprNodes(expr, lower.m_loweredNodes);
-        }
-        //! Keep the nodes of an expression the lowering has not reached yet
-        explicit TypeMemo(const Lowering& lowering)
-            : lower{lowering} {
-            ++lower.m_memoDepth;
-        }
-        ~TypeMemo() {
-            if (--lower.m_memoDepth == 0) {
-                lower.m_actualTypes.clear();
-                lower.m_loweredNodes.clear();
-            }
-        }
-        VL_UNCOPYABLE(TypeMemo);
-    };
-    //! Record the nodes of an expression, so its inference results can be kept
-    static void collectExprNodes(const Expr& expr, std::set<uint64_t>& nodes);
     bool actualType(const Expr& expr, VType& out) const;
-    bool actualTypeUncached(const Expr& expr, VType& out) const;
-    bool actualTypeUnary(const Expr& expr, VType& out) const;
-    bool actualTypeBinary(const Expr& expr, VType& out) const;
-    bool binaryResultType(FileLine* flp, const std::string& op, const VType& aType,
-                          const VType& bType, VType& out) const;
-    bool actualTypeName(const Expr& expr, VType& out) const;
-    bool actualTypeConversion(const Expr& expr, VType& out) const;
-    bool actualTypeAttr(const Expr& expr, VType& out) const;
-    bool actualTypeCall(const Expr& expr, VType& out) const;
     bool formalType(const TypeSpec& spec, VType& out, const ScopeSave* scopep = nullptr) const;
     //! The type of a standard package with this name, without bounds if it is an array
-    bool openStandardType(FileLine* flp, const std::string& mark, VType& out) const;
-    static bool typesMatch(const VType& formal, const VType& actual);
-    static bool sameBaseType(const VType& lhs, const VType& rhs);
+    bool openStandardType(FileLine* flp, const Declaration* markp, VType& out) const;
+    bool openStandardMark(FileLine* flp, const Declaration* markp, const std::string& mark,
+                          VType& out) const;
+    //! The type of the values of a base type, without the bounds that a subtype has. Null for a
+    //! type that is not supported or not known.
+    bool openType(FileLine* flp, const TypeDef* typep, VType& out) const;
     bool lengthConforms(const VType& target, const Expr& value, const char* what) const;
     AstNodeExpr* lowerValue(const Expr& value, const VType& target, const char* what,
                             bool dead = false);
@@ -2441,8 +2331,6 @@ class Lowering final {
         UASSERT_OBJ(expr.declp, expr.flp, "Operation without a declaration");
         return expr.declp->targetp()->package;
     }
-    const VType* baseContext(const Expr& expr, const TypeSpec& mark, VType& base,
-                             const ScopeSave* scopep = nullptr) const;
     //! Bind a name of the callee, over an enclosing name of the same spelling it hides
     static void bindName(InlineEnv& env, const Declaration* declp, InlineBinding&& binding);
     //! The formals hide what the scope of the declaration calls by their names, so a value
@@ -2483,7 +2371,9 @@ class Lowering final {
     bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, const ScopeSave& base,
                                InlineEnv& env, Copies* copiesp, EvalBacks* backsp);
     AstNodeExpr* lowerFunctionCall(const Expr& call);
-    void noteCallType(const Expr& call, AstNodeExpr* resultp, const VType& type);
+    void noteCallType(const Expr& call, AstNodeExpr* resultp, const VType& type) {
+        m_exprTypes[call.serial] = LoweredType{resultp, type};
+    }
     AstNodeExpr* holdInTemp(FileLine* flp, const std::string& name, AstNodeExpr* valuep);
     AstNodeExpr* lowerExternalName(const Expr& expr);
     const Object* localAlias(const Expr& name) const;
@@ -2554,6 +2444,7 @@ public:
     explicit Lowering(AstNetlist* rootp, const PackageTable::Impl* packagesp = nullptr,
                       const ModuleMap* modulesp = nullptr, Design* designp = nullptr)
         : m_rootp{rootp}
+        , m_std{*designp->standard}
         , m_modulesp{modulesp}
         , m_packagesp{packagesp}
         , m_designp{designp} {}
