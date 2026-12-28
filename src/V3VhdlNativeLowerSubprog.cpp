@@ -531,8 +531,9 @@ AstNodeExpr* Lowering::typeValue(const Expr& expr, AstNodeExpr* nodep) {
         type.signing = base.signing;
         nodep->dtypep(rangeDType(expr.flp, type));
     }
-    if (type.isSigned() && (VN_IS(nodep, Concat) || VN_IS(nodep, Replicate))) {
-        // These are unsigned for the width pass
+    if (type.isSigned() && !VN_IS(nodep, VarRef) && !VN_IS(nodep, Const)
+        && !VN_IS(nodep, Signed)) {
+        // The width pass finds the signedness of other nodes by the rules of Verilog
         AstNodeExpr* const signedp = new AstSigned{expr.flp, nodep};
         signedp->dtypep(nodep->dtypep());
         const auto it = m_exprTypes.find(expr.serial);

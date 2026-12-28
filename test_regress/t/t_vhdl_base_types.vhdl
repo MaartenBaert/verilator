@@ -46,6 +46,11 @@ begin
     assert signed'(s(0), u(0)) = -2 and signed'(1 downto 0 => s(0)) = -1 severity failure;
     assert unsigned(s(0 downto 0)) > 0 and unsigned(signed'(s(0) & u(0))) > 0 severity failure;
     assert not (rec'(elem => s(0 downto 0)) = rec'(elem => "11")) severity failure;
+    -- An operator with one bit keeps the sign too, and a conversion takes it away
+    assert (s or v(0)) < u and u > (v(1) and s) and (s xor v(0)) < 0 severity failure;
+    assert minimum(u, s xor v(0)) = -15 and resize(s and v(1), 9) = "111110001" severity failure;
+    assert shift_right(s or v(0), 1) = -8 and (s or v(0)) * u = -210 severity failure;
+    assert unsigned(s or v(0)) > unsigned(u) and unsigned(s xor u) > 14 severity failure;
     -- The smaller one of numbers, and of arrays
     assert minimum(s(3 downto 0), u(3 downto 0)) = -2 severity failure;
     assert maximum(s(3 downto 0), u) = 14 and minimum(u, s(3 downto 0)) = 1 severity failure;
