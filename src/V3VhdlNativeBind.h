@@ -143,6 +143,8 @@ struct Declaration final {
     const Declaration* deferredp = nullptr;  // The deferred constant that it completes
     const Expr* initp = nullptr;  // CONSTANT: its value, once that is bound
     int64_t factor = 1;  // UNIT: the step units in it
+    // An array: the first place where another index range with as many elements would matter
+    FileLine* rangeUsep = nullptr;
     const ComponentDecl* componentp = nullptr;  // COMPONENT
     std::string package;  // Table: the package, without its library
     // Table: the function that this one is another name of, and how the bounds of its result

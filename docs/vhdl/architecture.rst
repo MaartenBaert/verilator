@@ -23,7 +23,7 @@ The driver is ``V3VhdlParseImp::finish()``, which calls
 
 .. code-block:: text
 
-   files --> parse --> DesignLibrary --> lowerPackages --> createModules
+   files --> parse --> DesignLibrary --> bind --> lowerPackages --> createModules
          --> per-entity lower --> V3 AST --> V3 passes
 
 ---------------
@@ -38,6 +38,9 @@ File                                                    Role
 ``src/V3VhdlNativeAst.h``                               The frontend's own syntax tree
 ``src/V3VhdlNativeLexer.cpp``                           Lexer: tokens, including VHDL literals
 ``src/V3VhdlNativeParse.cpp``                           Parser: design units to ``DesignLibrary``
+``src/V3VhdlNativeBind.h``, ``.cpp``                    Binder: the declaration of each name, base types
+``src/V3VhdlNativeStd.h``, ``.cpp``                     Declarations of the standard packages
+``src/V3VhdlNativeStdTable.h``                          Their table, made by ``nodist/vhdl_std_table``
 ``src/V3VhdlNativeLower.h``, ``.cpp``                   Public lowering entry point
 ``src/V3VhdlNativeLower*.cpp``                          Nine per-construct lowering units
 ``src/V3VhdlNativeLowerImpl.h``                         Shared declarations of the ``Lowering`` pass
@@ -74,10 +77,8 @@ carry an ``Expr`` tree. An expression is a tagged node: literals, names,
 ``PAREN``, ``UNARY``, ``BINARY``, ``INDEX``, ``CALL``, ``SLICE``, ``ATTR``,
 ``QUAL``, ``SELECTED``, and the three aggregate forms.
 
-One detail matters throughout the lowering: a name with arguments parses as an
-``INDEX`` whose prefix is a name, and only becomes a ``CALL`` once the prefix is
-known to name a subprogram. Code that looks for a call must therefore consult
-the prefix as well as a folded ``CALL`` name.
+A name with arguments parses as an ``INDEX`` whose prefix is a name. The binder makes it a ``CALL``
+or a ``CONVERSION`` if that is what the prefix denotes, so the lowering need not look at it again.
 
 ------------------
 Parse
@@ -133,6 +134,35 @@ clause (12.3, 12.4), and once in its region unless it is overloadable. The names
 predefined packages are listed in ``predefinedNames``. Values are not looked at, so an index out
 of range in a generate that is not taken is no error.
 
+-------
+Binding
+-------
+
+``bindDesign`` gives each name, operator, literal, aggregate and call of the source the one
+declaration that it denotes, by the rules for visibility and overloading (IEEE 1076-2008 12.3 to
+12.5), and one base type. It runs once, before elaboration, over all units, also those that no
+instance uses.
+
+- ``Declaration`` is anything with a name: an object, a type, a literal, a unit, a subprogram.
+  ``Expr::declp`` points to it. The operators that a type declares implicitly have one as well.
+- ``TypeDef`` is a base type, and ``Expr::basep`` points to it. A subtype or an alias has that of
+  its type.
+- ``Region`` is a declarative region with what is directly visible in it and through use clauses.
+- The declarations of the standard packages come from a table, which ``nodist/vhdl_std_table``
+  makes from the VHDL source. It also has a rule for the index range of each result, see
+  ``V3VhdlNativeStd.h``.
+
+``options`` finds the types that a part of an expression can have, from the leaves up, and
+``settle`` chooses one from the context, from the root down. No choice, or more than one, is an
+error that names what was found. ``rewriteCall`` puts the actuals in the order of the formals. Code
+that treats a function or an operator in a special way asks which declaration was bound, never for
+its name: ``callsStandard``, ``standardMark``. The lowering makes some expressions of its own,
+which have to have a declaration and a type too.
+
+The binder also notes where an index range matters, and not only the number of elements
+(``Declaration::rangeUsep``): it does not for elements taken by their place, such as ``x(i)`` for
+an ``i`` in ``x'range``.
+
 -----------
 Elaboration
 -----------
@@ -169,25 +199,21 @@ Its state is what makes VHDL's declarative parts work:
 ======================================================  ============================================
 Member                                                  Meaning
 ======================================================  ============================================
-``m_scope``                                             Objects visible now, by name
-``m_types``                                             Types visible now
-``m_consts``, ``m_preConsts``                           Integer constants, folded and pre-scanned
-``m_realConsts``, ``m_enumConsts``                      Real and enumeration constants
-``m_subprograms``                                       Subprograms visible now, by name and frame
+``m_objects``                                           Objects and literals, by declaration
+``m_types``                                             Types with their ranges, by declaration
+``m_subprograms``                                       Bodies of subprograms, by declaration
+``m_exprTypes``                                         Subtypes of the values that were lowered
 ``m_moduleScope``                                       The scope of the unit's declarative part
 ``m_localParts``                                        The scopes of the enclosing nested parts
 ``m_packageScopes``                                     What the bodies of each package see
 ``m_loops``                                             Active loops, for ``exit`` and ``next``
-``m_varVals``                                           Inline bindings of a called subprogram
+``m_inlinep``                                           Values of the formals of a called subprogram
 ======================================================  ============================================
 
-**Names.** ``lowerExpr`` resolves a ``NAME`` against the inline bindings, the
-integer, real and enumeration constants, and then ``m_scope``. Anything else is
-an alias, a subprogram call with no parentheses, or an unknown identifier. The
-same order is used by the type resolver, so a name means one thing everywhere.
-A selected name whose prefix is a package is looked up in that package alone.
-``lowerExpr`` returns null only with a diagnostic, as its caller then drops the
-statement: it reports the expression itself when nothing else was reported.
+**Names.** A name is looked up by its declaration, first in the values of the formals and locals of
+the call being lowered, and then in ``m_objects`` or in the package that declares it.
+``lowerExpr`` returns null only with a diagnostic, as its caller then drops the statement: it
+reports the expression itself when nothing else was reported.
 
 **Types.** ``registerTypes`` walks a declarative part and models each type as a
 ``VType``: ``LOGIC``, ``BIT``, ``BOOLEAN``, ``INT``, ``VECTOR``, ``ARRAY``,
@@ -196,16 +222,22 @@ range names a constant the part declares later, and retried when that constant
 is elaborated. ``resolveType`` retries a first use the same way, so a type is
 never resolved against a half-built part.
 
-**Type checks.** ``valueConforms`` decides whether a value has the base type its place needs:
-the target of an assignment, an element of an aggregate, a qualified operand, a choice, an
-attribute parameter, a message or a delay. ``operatorConforms`` does the same for the operands
-of an operator that no visible declaration defines, and ``rangeConforms`` for the bounds of a
-range. All three ask ``actualType`` for the type of an expression and accept one it cannot
-tell. A type declared by a range has a name of its own, so it does not mix with ``integer`` or
-``real``. ``VType::universal`` marks a literal, and any number whose type is not recorded, such
-as a loop parameter: it fits every type of its kind.
+**The type of a value.** The base type of an expression comes from the binder, and ``openType``
+gives the ``VType`` for it, without ranges. At the end of ``lowerExpr``, ``noteSubtype`` adds the
+index ranges and records the result for the node: those of the object for a name, those of the
+operand for a conversion to an unconstrained type, and for a standard function or operator what
+the rule of its declaration says (``BoundsRule``). A call of a function of the source has those of
+the value it returns, and an aggregate or a literal records its own when it is lowered.
+``typeOfLowered`` reads the record. A value without one is an internal error, so no code guesses
+a range from the width of a node. Each call has records of its own, as a recursive body lowers
+the same expressions again.
 
-``lowerValue`` lowers a value for a target and checks both type and length. The width of the
+By the source of ``std_logic_1164``, ``a and b`` has the range ``1 to n``, while a netlist gives it
+``n - 1 downto 0``, as it does for every standard function. The lowering follows the source.
+``VType::boundsOfp`` marks such a range, and ``noteRange`` reports it with ``VHDLAUDIT`` where an
+object takes it and the binder found that the code can tell.
+
+``lowerValue`` lowers a value for a target and checks its length. The width of the
 lowered value is its length, whatever expression gives it. A wrong length is an error only when
 the value is assigned, so ``maybeDead`` leaves out the branches that constants may keep from
 running, and the errors are collected in ``Design::lengthErrors`` until every instance is known:
@@ -228,13 +260,12 @@ declarations.
 **Scopes.** A ``ScopeSave`` holds every name table, so ``restoreScope`` changes
 what all names mean at once. A subprogram body, the types and defaults of its
 formals, and the designator of an alias see what is visible at their declaration,
-whoever uses them: ``declaredScope`` gives that scope for a visible subprogram. For
+whoever uses them: ``declaredScope`` gives that scope for a subprogram. For
 one of a package it is ``packageScope``, built from empty tables out of the
 package's own declarations and its ``use`` clauses, once for all calls. A
 ``SubprogramRef`` names the package or the package instance it came from, as the
 instances of a generic package share their declarations. ``PackageInfo`` keeps
 what only the body declares apart, so no ``use`` clause imports it.
-The interface of an instantiated entity is read in its ``entityScope`` likewise.
 
 **Attributes.** The parser turns ``attribute k : t`` into a subtype ``'k`` and ``attribute k of s :
 signal is v`` into a constant ``s'k`` of it, and reads ``s'k`` as a name, so evaluation, use
@@ -243,8 +274,7 @@ attributes that some expression reads. The others, such as those for a synthesis
 the type of their value checked.
 
 **Subprograms.** ``registerSubprograms`` records each declaration with the frame or the nested
-part it belongs to; ``visibleSubprograms`` leaves out a declaration that a homograph in an inner
-region hides. There are two ways to run a body, and ``lowerFunctionCall`` decides which one before
+part it belongs to, and ``calledRef`` finds the one that the binder chose for a call. There are two ways to run a body, and ``lowerFunctionCall`` decides which one before
 it tries. A call whose actuals are constants, or variables that ``knowsValue`` finds a value for, of
 a function that ``varies`` does not tell to depend on anything else, is static: ``evaluate``
 computes its value during elaboration. It holds each variable of the body as an ``EvalVar`` with a
@@ -274,8 +304,7 @@ body run in order, wherever the call is and whichever way it runs: ``orderOf`` d
 copied to a temporary where it is read, so that the pending statements have the order of the
 source, and ``lowerShortCircuit`` puts those of a right operand under an ``if``, as well as one that
 can stop the simulation or print something. ``skipsOperand``
-says which operators have one that may not run, from the types of the operands and the context, and
-one with an effect is refused where these do not tell. While a body is evaluated, the variables are
+says which operators have one that may not run, by the type of the declared operator. While a body is evaluated, the variables are
 constants and lowering an operand computes it. So each operand is lowered once and in order, and
 code that lowers one only for its type does so under a ``TypeProbe``, which undoes its effects in
 both ways. The value of a name is read after its indices have run, which ``findPlace`` does there.
@@ -285,10 +314,6 @@ is lowered without a use for its value, for the calls in it, goes through ``lowe
 ``--debug-check``, ``CallCheck`` counts how often each call that may have an effect is lowered on one
 path through a statement of the source, and any number but one is an internal error. Code that leaves
 out an operand because elaboration decides that it does not run says so with ``noteSkipped``.
-
-Selection among several declarations of the same name is by the types of the actuals and then by
-the type the context expects, and only to choose: a candidate is excluded only when more than one
-is visible, so a single candidate is never validated by the filter.
 
 **Real elements.** An array or record is a packed vector, so it holds a real element as the 64
 bits of its double. ``packedElementValue`` reads one through ``AstBitsToRealD``, also as a target,

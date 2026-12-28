@@ -2885,9 +2885,10 @@ List Of Warnings
    keeps its value in a process without a clock, combinational logic that may
    depend on itself, a shared variable of several processes, a signal with
    several drivers, a delay or a wait for time, an array or record parameter
-   that overlaps something else that the subprogram accesses, or an attribute
-   such as ``'stable``. Some of these, such as a latch, may be intended and
-   synthesize well.
+   that overlaps something else that the subprogram accesses, an attribute
+   such as ``'stable``, or an array whose index range is another one after
+   synthesis, where the code depends on it. Some of these, such as a latch, may
+   be intended and synthesize well.
 
    Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLAUDIT``.
 

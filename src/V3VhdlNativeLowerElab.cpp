@@ -2602,7 +2602,7 @@ AstNodeStmt* Lowering::lowerWire(const Concurrent& stmt) {
     }
     AstNodeExpr* const lhsp = lowerDesignator(*stmt.target, true);
     if (!lhsp) return nullptr;
-    const VType ltype = typeOfTarget(*stmt.target, lhsp);
+    const VType ltype = typeOfLowered(*stmt.target, lhsp);
     // A bare `x <= unaffected;` never assigns x. The target is lowered first, so its name
     // is still checked. A whole null array is a no-op, and a zero-width assignment fails in
     // V3Width.

@@ -371,6 +371,8 @@ void Region::declareImplicit(const std::string& op) {
                   declp->ofTypep = typep;
                   declp->flp = typep->flp;
                   declp->typep = resultp;
+                  if (logical || shift || op == "not") declp->bounds = "=1";
+                  if (op == "to_string") declp->bounds = "1<n";
                   static const char* const formalNames[] = {"l", "r", "x", "y"};
                   for (const TypeDef* const formalp : formals) {
                       Declaration::Formal formal;

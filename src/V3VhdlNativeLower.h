@@ -176,6 +176,7 @@ struct Design final {
         std::string message;  // What to report
     };
     std::vector<AuditNote> auditNotes;
+    std::unordered_set<const FileLine*> notedRanges;  // Places with a note by noteRange
     // Concurrent assignments of only 'H' and 'L' -> their levels, one for all or one a bit. None
     // where they are given under a condition, which no pull can model.
     std::unordered_map<const AstNode*, std::string> weakDrivers;

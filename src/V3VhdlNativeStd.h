@@ -36,7 +36,8 @@
 //
 //   LEFT>RIGHT, LEFT<RIGHT       `downto` and `to`, with sums of
 //                                n1 length, h1 highest and l1 lowest index, s1 value of an
-//                                integer, max(a,b), min(a,b), n1/3 rounded up, numbers
+//                                integer, max(a,b), min(a,b), n1/3 rounded up, numbers, and n
+//                                the length of the result
 //   =1                           the range of that operand
 //   RULE~CONDITION~RULE          the second one if n1=1 or h1<0
 //   ?                            depends on the values, or could not be measured

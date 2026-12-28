@@ -101,6 +101,12 @@ class Binder final {
     // is valid until the end of its own expression. Never clear it otherwise.
     std::unordered_map<const Expr*, Options> m_options;
     std::unordered_set<std::string> m_reported;  // Messages with their place, each only once
+    // Array objects that have the index range of another one, null for one of their own
+    std::unordered_map<const Declaration*, const Declaration*> m_rangeOf;
+    // Parameters of loops over the index range of an object
+    std::unordered_map<const Declaration*, const Declaration*> m_placeLoops;
+    // Values that follow from such a range, unless they were taken as places in the same range
+    std::unordered_map<const Expr*, std::pair<const Declaration*, FileLine*>> m_places;
     std::size_t m_bound = 0;  // Expressions with a type
     std::size_t m_unknown = 0;  // Without one, after a message
 
@@ -1301,6 +1307,59 @@ class Binder final {
                      expr.kind == Expr::BINARY || expr.kind == Expr::UNARY);
         }
         settleOperands(expr, chosen);
+        noteRangeUse(expr);
+    }
+
+    //==================================================================
+    // Where the index range of an object matters, and not only its length. It does not where the
+    // code takes elements by their place: `x(i)` for an `i` in `x'range`, or `x(x'left)`.
+
+    //! The object with the index range of an array: itself, or the one it takes that from
+    const Declaration* rangedObject(const Expr& expr) const {
+        if (expr.kind != Expr::NAME || !expr.declp || !expr.declp->isObject()) return nullptr;
+        const Declaration* declp = expr.declp;
+        while (true) {
+            const auto it = m_rangeOf.find(declp);
+            const Declaration* const nextp = it == m_rangeOf.end() ? declp->aliasOfp : it->second;
+            if (!nextp || nextp == declp) break;
+            declp = nextp;
+        }
+        return declp->typep && declp->typep->kind == TypeDef::ARRAY ? declp : nullptr;
+    }
+    static void rangeMatters(const Declaration* const declp, FileLine* const flp) {
+        FileLine*& firstp = const_cast<Declaration*>(declp)->rangeUsep;
+        if (!firstp || flp->operatorCompare(*firstp) < 0) firstp = flp;
+    }
+    //! The object whose range an expression is, or whose elements it counts. That matters unless
+    //! the caller takes it as a place.
+    const Declaration* takePlace(const Expr& expr) {
+        const auto it = m_places.find(&expr);
+        if (it == m_places.end()) return nullptr;
+        const Declaration* const declp = it->second.first;
+        m_places.erase(it);
+        return declp;
+    }
+    void noteRangeUse(const Expr& expr) {
+        if (expr.kind == Expr::NAME) {
+            const auto it = m_placeLoops.find(expr.declp);
+            if (it != m_placeLoops.end()) m_places[&expr] = {it->second, expr.flp};
+            return;
+        }
+        if (expr.kind != Expr::ATTR && expr.kind != Expr::INDEX && expr.kind != Expr::SLICE)
+            return;
+        const Declaration* const declp = expr.a ? rangedObject(*expr.a) : nullptr;
+        if (!declp) return;
+        if (expr.kind == Expr::ATTR) {
+            if (expr.text == "left" || expr.text == "right" || expr.text == "range"
+                || expr.text == "reverse_range") {
+                m_places[&expr] = {declp, expr.flp};
+            } else if (expr.text == "high" || expr.text == "low" || expr.text == "ascending") {
+                rangeMatters(declp, expr.flp);
+            }
+        } else if (expr.kind == Expr::SLICE || expr.args.empty()
+                   || takePlace(*expr.args[0]) != declp) {
+            rangeMatters(declp, expr.flp);
+        }
     }
 
     //! Bind the actuals of a call and put them in the order of their formals. The defaults of a
@@ -1525,6 +1584,7 @@ class Binder final {
                 for (ExprP& choicep : expr.choices[i]) {
                     if (isOthers(*choicep)) continue;
                     range |= bindChoice(*choicep, type.indexes[dimension]);
+                    if (isRange(*choicep)) (void)takePlace(*choicep);
                 }
             }
             element(*expr.args[i], range);
@@ -1673,6 +1733,7 @@ class Binder final {
         }
         expr.basep = typep;
         expr.role = Expr::ROLE_TYPE;
+        noteRangeUse(expr);
         if (wantp && typep && typep != wantp) {
             error(expr.flp, "a range of " + typeName(typep) + " where one of " + typeName(wantp)
                                 + " is needed");
@@ -1923,10 +1984,17 @@ class Binder final {
                               : decl.kind == Decl::VARIABLE ? NameClass::VARIABLE
                                                             : NameClass::FILE;
         const TypeDef* typep = nullptr;
+        const Declaration* rangeOfp = nullptr;
         {
             Pending pending{m_regionp};
             for (const auto& name : decl.names) pending.add(name.first);
             typep = bindType(decl.type);
+            // An object with `x'range` or `x'subtype`
+            if (decl.type.hasRange && !decl.type.right && decl.type.left->text == "range") {
+                rangeOfp = takePlace(*decl.type.left);
+            } else if (!decl.type.elementMark && decl.type.objectPrefix) {
+                rangeOfp = rangedObject(*decl.type.objectPrefix);
+            }
             if (decl.init) bindOr(decl.init, decl.kind == Decl::FILE ? m_stringp : typep);
             bind(decl.fileMode, m_fileModep);
         }
@@ -1935,6 +2003,7 @@ class Binder final {
             name.declp = declp;
             declp->flp = decl.flp;
             declp->typep = typep;
+            if (rangeOfp) m_rangeOf[declp] = rangeOfp;
             if (cls == NameClass::CONSTANT) {
                 declp->initp = decl.init.get();
                 declp->deferred = !decl.init;
@@ -2098,6 +2167,7 @@ class Binder final {
                 declp = m_all.newDecl(
                     objectp && objectp->isObject() ? objectp->cls : NameClass::CONSTANT, name);
                 if (rootp == &designator) declp->aliasOfp = objectp;
+                if (alias.mark.hasRange) m_rangeOf[declp] = nullptr;
                 declp->typep = typep;
             } else {
                 const Declaration* const targetp = denoted.decls[0];
@@ -3112,6 +3182,9 @@ class Binder final {
                 typep = bindRange(stmt.b, stmt.c, nullptr);
             }
             stmt.loopDeclp = declare(NameClass::CONSTANT, stmt.loopVar, stmt.flp, typep);
+            if (const Declaration* const declp = stmt.c ? nullptr : takePlace(*stmt.b)) {
+                m_placeLoops[stmt.loopDeclp] = declp;
+            }
             bindStatements(stmt.body);
             break;
         }
@@ -3303,6 +3376,9 @@ class Binder final {
                 typep = bindRange(stmt.lo, stmt.hi, nullptr);
             }
             stmt.loopDeclp = declare(NameClass::CONSTANT, stmt.loopVar, stmt.flp, typep);
+            if (const Declaration* const declp = stmt.hi ? nullptr : takePlace(*stmt.lo)) {
+                m_placeLoops[stmt.loopDeclp] = declp;
+            }
             declareLabels(stmt.body);
             declareLocal(stmt);
             bindBodyOf(stmt.body);
@@ -3404,6 +3480,7 @@ public:
             for (const std::unique_ptr<Concurrent>& stmtp : unit.stmts) bindConcurrent(*stmtp);
         }
         for (Architecture& arch : m_library.archs) bindArchitecture(arch);
+        for (const auto& entry : m_places) rangeMatters(entry.second.first, entry.second.second);
         UINFO(1, "BIND count " << m_bound << " expressions bound, " << m_unknown << " unknown, "
                                << m_reported.size() << " messages");
     }

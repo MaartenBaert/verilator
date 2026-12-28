@@ -148,6 +148,8 @@ public:
     // concatenation takes (IEEE 1076-2008 9.3.3.3, 9.2.5)
     VBound indexLeft{0};
     bool indexAscending = true;
+    // Array: the standard function whose source gives these bounds, where a netlist has others
+    const Declaration* boundsOfp = nullptr;
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
     // Range constraint of a bit, boolean or std_logic subtype, as positions in the type; -1
     // when unconstrained
@@ -176,6 +178,7 @@ public:
         m_originp = originp;
         m_runtimeBounds = originp != nullptr;
         m_eitherDirection = false;
+        boundsOfp = nullptr;
     }
     //! The index range of so many elements from a left bound on
     void setBounds(const VBound& left, bool newAscending, int64_t count) {
@@ -195,6 +198,7 @@ public:
         m_originp = other.m_originp;
         m_runtimeBounds = other.m_runtimeBounds;
         m_eitherDirection = other.m_eitherDirection;
+        boundsOfp = other.boundsOfp;
     }
     //! The same bounds, which are `shift` more if they count from `originp`
     void rebase(AstNodeExpr* originp, int64_t shift) {

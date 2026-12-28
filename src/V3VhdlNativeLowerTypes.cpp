@@ -879,24 +879,14 @@ const Expr& Lowering::plainOperand(const Expr& expr, bool converted) const {
     }
 }
 
-//! Give the type of a lowered value the bounds of the object or the slice that it is, which may
-//! only be known at run time. False after an error.
+//! Give the type of a lowered value that is a slice bounds that are only known at run time, where
+//! only its length is known so far. False after an error.
 bool Lowering::takeOrigin(const Expr& actual, VType& type) {
     const Expr* const slicep = &plainOperand(actual, true);
     const int span = type.length() - 1;
-    if (!type.isVector() || isFixedType(type) || type.indexp || span < 0) {
+    if (!type.isVector() || isFixedType(type) || type.indexp || span < 0
+        || slicep->kind != Expr::SLICE || !slicep->c) {
         return true;  // A null slice has a placeholder
-    }
-    if (slicep->kind != Expr::SLICE || !slicep->c) {
-        VType operand;
-        const auto it = m_exprTypes.find(slicep->serial);
-        if (slicep != &actual
-            && (typeOfDesignator(*slicep, operand)
-                || (it != m_exprTypes.end() && (operand = it->second.type, true)))
-            && operand.isVector() && operand.hasBounds() && operand.length() == type.length()) {
-            type.takeBounds(operand);
-        }
-        return true;
     }
     const bool ascending = slicep->text != "downto";
     int64_t left = 0;

@@ -123,7 +123,7 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
         return;
     }
     // IEEE 1076-2008 5.3.2.2: an explicit value must have the declared type's length. The
-    // width is not visible to valueConforms for a literal or a simple designator; an
+    // checks above do not see the width of a literal or a simple designator; an
     // operator expression takes its width from the context instead.
     const bool sized = initp->kind == Expr::STRING_LIT || initp->kind == Expr::BITS_LIT
                        || initp->kind == Expr::NAME || initp->kind == Expr::SELECTED

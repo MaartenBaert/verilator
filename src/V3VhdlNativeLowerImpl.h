@@ -854,14 +854,15 @@ class Lowering final {
     std::set<const AstVar*> m_heldOrigins;  // The temporaries among them, which do not change
     //! The enumeration type behind a dtype; its literal list is built once per dtype
     mutable std::map<AstNodeDType*, VType> m_enumDtypes;
-    //! The array structure of one lowering of an expression, which its packed dtype loses
+    //! The subtype that one lowering of an expression has
     struct LoweredType final {
-        const AstNodeExpr* nodep;  // The lowered expression the type belongs to
-        VType type;  // Its array structure
+        const AstNodeExpr* nodep;  // The value
+        VType type;
     };
-    //! Latest lowering of each aggregate or concatenation, by the serial of the expression.
-    //! An earlier one is dropped when the next starts, as its node may be gone.
-    std::map<uint64_t, LoweredType> m_exprTypes;
+    using ExprTypes = std::map<uint64_t, LoweredType>;  // By the serial of the expression
+    //! Those of the latest lowering of each array or record in the body being lowered, see
+    //! noteSubtype. An earlier one is dropped when the next starts, as its node may be gone.
+    ExprTypes m_exprTypes;
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
     std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
     // Generic and port associations of an instance, where they are not the ones written: those
@@ -1074,6 +1075,9 @@ class Lowering final {
     //! Type of a lowered operand: the base type of the expression, with the bounds of the value
     VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const;
     AstNodeExpr* typeValue(const Expr& expr, AstNodeExpr* nodep);
+    void noteSubtype(const Expr& expr, AstNodeExpr* nodep);
+    void resultBounds(const Expr& call, VType& type);
+    bool noted(const Expr& expr, VType& type) const;
     const VType* typeInContext(const Expr& expr, const VType* contextp, VType& own) const;
 
     //! Whether a value of this type is an aggregate, which never folds as an integer
@@ -1276,6 +1280,7 @@ class Lowering final {
     }
     //! A new entry for a declaration, which replaces what an earlier elaboration of it gave
     Object& declareObject(const Declaration* declp, Object&& object) {
+        if (object.typed) noteRange("'" + declp->name + "'", declp->rangeUsep, object.type);
         return m_objects[declp] = std::move(object);
     }
     void declareInteger(const Declaration* declp, int64_t value, const VType* typep) {
@@ -1704,7 +1709,7 @@ class Lowering final {
                                     const std::vector<ExprP>& argsp);
     AstNodeExpr* makeMinMax(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp, bool maximum);
     AstNodeExpr* lowerArrayMinMax(const Expr& array, bool maximum);
-    AstNodeExpr* lowerIntrinsicMinMax(FileLine* flp, const std::string& fn,
+    AstNodeExpr* lowerIntrinsicMinMax(const Expr& expr, const std::string& fn,
                                       const std::vector<ExprP>& argsp);
     //! Unary reduction `and`/`or`/`xor` and their negations
     AstNodeExpr* makeReduction(FileLine* flp, AstNodeExpr* operandp, const std::string& op);
@@ -1870,8 +1875,10 @@ class Lowering final {
     AstNodeExpr* lowerRealBinary(FileLine* flp, const std::string& op, BinaryOperands& ops);
     AstNodeExpr* lowerDesignator(const Expr& expr, bool write);
     AstNodeExpr* lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
-    AstNodeExpr* lowerRangeAttrSlice(FileLine* flp, const Expr& rangeExpr, AstNodeExpr* basep,
+    AstNodeExpr* lowerRangeAttrSlice(const Expr& expr, const Expr& rangeExpr, AstNodeExpr* basep,
                                      const VType& baseType);
+    AstNodeExpr* lowerSliceOf(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
+                              const VType& range);
     AstNodeExpr* lowerIndexChain(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
     AstNodeExpr* lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
     bool sliceRange(const Expr& expr, const VType& baseType, VType& range);
@@ -2134,7 +2141,6 @@ class Lowering final {
     bool typeOfPrefix(const Expr& prefix, VType& out) const;
     AstNodeExpr* lowerAlias(const Object& alias, bool write);
     void registerAlias(const AliasDecl& alias);
-    VType typeOfTarget(const Expr& target, AstNodeExpr* lhsp) const;
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
     AstNodeStmt* lowerSelected(const Concurrent& conc);
     //! Lowered pieces of a selected assignment, shared by its conditional and case forms
@@ -2280,8 +2286,9 @@ class Lowering final {
     AstNodeStmt* lowerAggregateAssign(FileLine* flp, const Expr& target, const Expr& value,
                                       bool variable, bool continuous);
     void lowerProcess(const Process& process);
+    void noteRange(const std::string& what, FileLine* usep, const VType& type) const;
     //! Note a construct of the module that may simulate unlike the synthesized logic
-    void auditNote(FileLine* flp, const std::string& message, bool sensitivity = false) {
+    void auditNote(FileLine* flp, const std::string& message, bool sensitivity = false) const {
         m_designp->auditNotes.push_back({m_modp, sensitivity, flp, message});
     }
     //! The signals of a sensitivity list. False if one is refused
@@ -2332,7 +2339,7 @@ class Lowering final {
         return expr.declp->targetp()->package;
     }
     //! Bind a name of the callee, over an enclosing name of the same spelling it hides
-    static void bindName(InlineEnv& env, const Declaration* declp, InlineBinding&& binding);
+    void bindName(InlineEnv& env, const Declaration* declp, InlineBinding&& binding) const;
     //! The formals hide what the scope of the declaration calls by their names, so a value
     //! known only at run time is not mistaken for a constant (IEEE 1076-2008 12.3)
     void captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env);
@@ -2417,6 +2424,7 @@ class Lowering final {
         InlineEnv& m_env;
         InlineEnv* const m_outerEnvp;
         const ScopeSave m_outer;
+        ExprTypes m_outerTypes;  // A recursive body lowers the expressions of this one again
         bool m_entered = false;
 
     public:

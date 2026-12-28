@@ -1177,7 +1177,7 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
         ctx.selectorp->deleteTree();
         return nullptr;
     }
-    ctx.targetType = typeOfTarget(*conc.target, ctx.lhsp);
+    ctx.targetType = typeOfLowered(*conc.target, ctx.lhsp);
     ctx.selDtp = ctx.selectorp->dtypep();
     ctx.selectorType = typeOfLowered(*conc.selector, ctx.selectorp);
     if (!discreteSelectorType(ctx.selectorType)) {
@@ -1540,7 +1540,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     if (!sized) return lowerDynamicSliceAssign(stmt, variable);
     AstNodeExpr* lhsp = lowerDesignator(*stmt.target, true);
     if (!lhsp) return nullptr;
-    const VType ltype = typeOfTarget(*stmt.target, lhsp);
+    const VType ltype = typeOfLowered(*stmt.target, lhsp);
     AstNodeExpr* rhsp = nullptr;
     if (ltype.isVector() && isRunWidthSlice(*stmt.value)) {
         // It has the target's length whenever the statement runs
@@ -3150,7 +3150,7 @@ bool Lowering::needsStatic(const Expr& expr, const DeclSet& names, bool inReport
         static const std::set<std::string> s_runTime{
             "integer", "natural",          "positive",          "real",
             "signed",  "std_logic_vector", "std_ulogic_vector", "unsigned"};
-        return !s_runTime.count(expr.text) || needs(*expr.a);
+        return !s_runTime.count(standardMark(expr.declp)) || needs(*expr.a);
     }
     case Expr::CALL: break;
     default: return true;

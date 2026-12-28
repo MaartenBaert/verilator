@@ -263,7 +263,8 @@ bool Lowering::skipsOperand(const Expr& expr) {
         return false;
     }
     UASSERT_OBJ(expr.declp, expr.flp, "Operator without a declaration");
-    const TypeDef* const typep = expr.declp->targetp()->formals[0].typep;
+    // Not one of a bit and an array, whose length the right operand gives
+    const TypeDef* const typep = expr.declp->targetp()->typep;
     return isBooleanType(typep) || isBitType(typep);
 }
 
@@ -302,33 +303,216 @@ const VType* Lowering::typeInContext(const Expr& expr, const VType* contextp, VT
 
 VType Lowering::typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const {
     UASSERT_OBJ(nodep->dtypep(), nodep, "VHDL expression has no data type");
+    const auto it = m_exprTypes.find(expr.serial);
+    if (it != m_exprTypes.end() && it->second.nodep == nodep) return it->second.type;
     const Expr& operand = plainOperand(expr, false);
-    const int width = valueWidth(nodep);
     VType type;
-    if (typeOfDesignator(operand, type) && type.width == width) return type;
-    const auto exprIt = m_exprTypes.find(operand.serial);
-    if (exprIt != m_exprTypes.end() && exprIt->second.nodep == nodep) return exprIt->second.type;
-    VType packed = typeOfDType(nodep->dtypep());
-    if (!openType(operand.flp, operand.basep, type)) {
-        packed.basep = nullptr;
-        return packed;
+    if (typeOfDesignator(operand, type) && type.width == valueWidth(nodep)) return type;
+    if (!openType(operand.flp, operand.basep, type)) return typeOfDType(nodep->dtypep());
+    if (!type.isConstrained()) {
+        v3fatalSrc("VHDL array without an index range at " << expr.flp->ascii() << ", kind "
+                                                           << static_cast<int>(operand.kind));
     }
-    if (type.dtp && type.width == width) return type;
-    packed.basep = type.basep;
-    if (type.kind == VType::VECTOR) {
-        if (packed.isVector()) {
-            type.takeBounds(packed);
-        } else {
-            type.setBounds(width - 1, 0, false);
-        }
-    } else if (type.kind == VType::ARRAY && type.elemWidth && !(width % type.elemWidth)) {
-        type.setBounds(type.indexLeft, type.indexAscending, width / type.elemWidth);
-    } else if (type.dtp) {
-        return packed;  // Only the packed form of its parts is known
-    }
-    type.width = width;
+    type.width = valueWidth(nodep);
     type.dtp = nodep->dtypep();
     return type;
+}
+
+//! An index range that follows from those of the operands by a rule of the table (see
+//! V3VhdlNativeStd.h)
+class BoundsRule final {
+    const std::string& m_rule;
+    std::size_t m_pos = 0;
+    const std::vector<VType>& m_arrays;  // The operands that are arrays
+    const std::vector<const Expr*>& m_integersps;  // and those that are integers
+    const std::function<bool(const Expr&, int64_t&)> m_evalInt;
+    const int64_t m_length;  // Of the result
+    bool m_known = true;
+
+    bool skip(const char* textp) {
+        if (m_rule.compare(m_pos, std::strlen(textp), textp) != 0) return false;
+        m_pos += std::strlen(textp);
+        return true;
+    }
+    int64_t number() {
+        int64_t value = 0;
+        while (std::isdigit(static_cast<unsigned char>(m_rule[m_pos]))) {
+            value = value * 10 + (m_rule[m_pos++] - '0');
+        }
+        return value;
+    }
+    int64_t term() {
+        const bool larger = skip("max(");
+        if (larger || skip("min(")) {
+            const int64_t first = sum();
+            skip(",");
+            const int64_t second = sum();
+            skip(")");
+            return larger ? std::max(first, second) : std::min(first, second);
+        }
+        const char what = m_rule[m_pos];
+        if (std::isdigit(static_cast<unsigned char>(what))) return number();
+        ++m_pos;
+        if (what == 'n' && !std::isdigit(static_cast<unsigned char>(m_rule[m_pos]))) {
+            return m_length;
+        }
+        const std::size_t position = static_cast<std::size_t>(number()) - 1;
+        if (what == 's') {
+            int64_t value = 0;
+            if (position >= m_integersps.size() || !m_evalInt(*m_integersps[position], value)) {
+                m_known = false;
+            }
+            return value;
+        }
+        UASSERT(position < m_arrays.size(), "Rule for the bounds of another operand");
+        const VType& array = m_arrays[position];
+        if (what == 'n') {
+            const int64_t length = array.length();
+            if (!skip("/")) return length;
+            const int64_t divisor = number();
+            return (length + divisor - 1) / divisor;
+        }
+        if (!array.hasStaticBounds()) {
+            m_known = false;
+            return 0;
+        }
+        return what == 'h' ? array.high().offset() : array.low().offset();
+    }
+    int64_t sum() {
+        int64_t value = skip("-") ? -term() : term();
+        while (true) {
+            if (skip("+")) {
+                value += term();
+            } else if (skip("-")) {
+                value -= term();
+            } else {
+                return value;
+            }
+        }
+    }
+    void range(VType& type) {
+        if (skip("?")) {
+            m_known = false;
+            return;
+        }
+        if (skip("=")) {
+            type.takeBounds(m_arrays.at(static_cast<std::size_t>(number()) - 1));
+            return;
+        }
+        const int64_t left = sum();
+        const bool ascending = m_rule[m_pos++] == '<';
+        type.setBounds(left, sum(), ascending);
+    }
+
+public:
+    BoundsRule(const std::string& rule, const std::vector<VType>& arrays,
+               const std::vector<const Expr*>& integersps,
+               std::function<bool(const Expr&, int64_t&)> evalInt, int64_t length)
+        : m_rule{rule}
+        , m_arrays{arrays}
+        , m_integersps{integersps}
+        , m_evalInt{std::move(evalInt)}
+        , m_length{length} {}
+    //! False if elaboration does not know the bounds
+    bool apply(VType& type) {
+        range(type);
+        if (m_known && skip("~")) {
+            const int64_t value = sum();
+            const bool holds = skip("=") ? value == sum() : (skip("<"), value < sum());
+            skip("~");
+            if (holds) range(type);
+        }
+        return m_known && type.hasBounds();  // Not of an operand without
+    }
+};
+
+//! Give an array type the bounds of the result of an operator or a function that is not in the
+//! source. The operands are lowered already.
+void Lowering::resultBounds(const Expr& call, VType& type) {
+    const Declaration& declaration = *call.declp->targetp();
+    std::vector<VType> arrays;
+    std::vector<const Expr*> integersps;
+    for (std::size_t i = 0; i < declaration.formals.size(); ++i) {
+        const Expr* const operandp = call.kind == Expr::CALL ? actualOf(call, i)
+                                     : i                     ? call.b.get()
+                                                             : call.a.get();
+        if (!operandp) break;  // The defaults are last
+        const TypeDef* const typep = declaration.formals[i].typep;
+        if (typep->isInteger()) integersps.push_back(operandp);
+        if (typep->kind != TypeDef::ARRAY) continue;
+        VType operand;
+        if (!noted(*operandp, operand) && !typeOfOperand(*operandp, operand)) {
+            openType(operandp->flp, operandp->basep, operand);
+        }
+        arrays.push_back(operand);
+    }
+    const auto evaluate
+        = [this](const Expr& expr, int64_t& value) { return evalInt(expr, value); };
+    const int64_t length = type.elemWidth ? type.width / type.elemWidth : 0;
+    BoundsRule rule{declaration.bounds, arrays, integersps, evaluate, length};
+    if (!rule.apply(type)) {
+        type.setLength(length, type.indexAscending, true);
+        return;
+    }
+    // GHDL gives the result of every standard function and operator this range in a netlist
+    const bool netlist = !type.ascending && type.low().offset() == 0;
+    type.boundsOfp = length && !netlist ? &declaration : nullptr;
+    UASSERT_OBJ(type.length() == length, call.flp,
+                "Rule '" << declaration.bounds << "' for the bounds of '" << declaration.name
+                         << "' gives " << type.length() << " elements, not " << length);
+}
+
+//! The type of the latest lowering of an array or a record
+bool Lowering::noted(const Expr& expr, VType& type) const {
+    const auto it = m_exprTypes.find(expr.serial);
+    if (it == m_exprTypes.end()) return false;
+    type = it->second.type;
+    return true;
+}
+
+//! Note the subtype of an array or a record that was just lowered: its base type, with the bounds
+//! that the standard gives this kind of expression
+void Lowering::noteSubtype(const Expr& expr, AstNodeExpr* nodep) {
+    if (!expr.basep
+        || (expr.basep->kind != TypeDef::ARRAY && expr.basep->kind != TypeDef::RECORD)) {
+        return;
+    }
+    const auto it = m_exprTypes.find(expr.serial);
+    if (it != m_exprTypes.end() && it->second.nodep == nodep) return;
+    VType type;
+    const int width = valueWidth(nodep);
+    if (!typeOfDesignator(expr, type) || !type.isConstrained() || type.width != width) {
+        if (!openType(expr.flp, expr.basep, type) || !type.isVector()) return;
+        type.width = width;
+        type.dtp = nodep->dtypep();
+        VType operand;
+        if (expr.kind == Expr::PAREN || expr.kind == Expr::CONVERSION
+            || (expr.kind == Expr::ATTR && expr.a && expr.a->basep == expr.basep)) {
+            // The one of the operand or the prefix
+            if (!noted(*expr.a, operand) && !typeOfDesignator(*expr.a, operand)) {
+                v3fatalSrc("VHDL array without an index range, " << expr.a->flp->ascii()
+                                                                 << " kind " << int(expr.a->kind));
+            }
+            if (type.elemp && operand.elemp) type.elemp = operand.elemp;
+            type.elemWidth = operand.elemWidth;
+            type.takeBounds(operand);
+        } else if (expr.kind == Expr::ATTR) {  // A string
+            type.setBounds(VBound{1}, true, width / type.elemWidth);
+        } else {
+            if (!expr.declp || !expr.declp->targetp()->standard) {
+                v3fatalSrc("VHDL array without an index range, " << expr.flp->ascii() << " kind "
+                                                                 << int(expr.kind));
+            }
+            if (type.elemp && !type.elemp->isConstrained()) {
+                const Expr* const operandp
+                    = expr.kind == Expr::CALL ? actualOf(expr, 0) : expr.a.get();
+                if (operandp && noted(*operandp, operand)) type.elemp = operand.elemp;
+                type.elemWidth = type.elemp->width;
+            }
+            resultBounds(expr, type);
+        }
+    }
+    m_exprTypes[expr.serial] = LoweredType{nodep, type};
 }
 
 //! Give a value the data type of its base type. A slice of one element or a concatenation does
@@ -472,8 +656,7 @@ void Lowering::checkLength(const VType& target, const Expr& value, const AstNode
     // Arrays of arrays of one width may still differ in shape
     VType source;
     if (!isNull && valuep->width() == target.width
-        && (target.kind != VType::ARRAY || !typeOfDesignator(value, source)
-            || sameShape(target, source))) {
+        && (target.kind != VType::ARRAY || !noted(value, source) || sameShape(target, source))) {
         return;
     }
     m_designp->lengthErrors.push_back(
@@ -549,7 +732,22 @@ AstNodeExpr* Lowering::inlineBinding(const Expr& name, const InlineBinding& bind
     return clonep;
 }
 
-void Lowering::bindName(InlineEnv& env, const Declaration* declp, InlineBinding&& binding) {
+//! Report an array whose index range comes from the source of a standard function, if a netlist
+//! has another one and the code depends on more than its length: at `usep`, unless that is null
+void Lowering::noteRange(const std::string& what, FileLine* usep, const VType& type) const {
+    if (!usep || !type.boundsOfp || !type.isVector() || !type.hasStaticBounds()
+        || !m_designp->notedRanges.insert(usep).second) {
+        return;
+    }
+    auditNote(usep, "The index range of " + what + " is " + std::to_string(type.left().offset())
+                        + (type.ascending ? " to " : " downto ")
+                        + std::to_string(type.right().offset()) + " by the source of "
+                        + type.boundsOfp->describe() + ", but " + std::to_string(type.length() - 1)
+                        + " downto 0 in a netlist");
+}
+
+void Lowering::bindName(InlineEnv& env, const Declaration* declp, InlineBinding&& binding) const {
+    noteRange("'" + declp->name + "'", declp->rangeUsep, binding.type);
     InlineBinding& slot = env[declp];
     if (slot.exprp) slot.exprp->deleteTree();
     slot = std::move(binding);
@@ -1096,7 +1294,9 @@ AstNodeExpr* Lowering::evalFileInit(const SubprogramDecl& subp, const Expr& call
     if (static_cast<int>(result.bits.size()) < retType.width) {
         result.bits.insert(result.bits.begin(), retType.width - result.bits.size(), '0');
     }
-    return makeBitsConst(call.flp, retType.dtp, result.bits);
+    AstNodeExpr* const imagep = makeBitsConst(call.flp, retType.dtp, result.bits);
+    m_exprTypes[call.serial] = LoweredType{imagep, retType};
+    return imagep;
 }
 
 //! Whether a statement writes to a line or prints one
@@ -1399,7 +1599,7 @@ AstNodeExpr* Lowering::evalPlace(const Expr& target, EvalPlace& place) {
     }
     AstNodeExpr* readp = lowerDesignator(target, false);
     if (!readp) return nullptr;
-    place.type = typeOfTarget(target, readp);
+    place.type = typeOfLowered(target, readp);
     if (findPlace(target, readp, place)) return readp;
     readp->deleteTree();
     return nullptr;
@@ -2097,6 +2297,7 @@ Lowering::BodyScope::BodyScope(Lowering& lowering, FileLine* flp, const Subprogr
     }
     ++depth;
     m_entered = true;
+    m_outerTypes.swap(lowering.m_exprTypes);
     lowering.pushInlineFrame(ref, env);
     lowering.restoreScope(base);
     lowering.m_inlineFrames.back().liveScope = lowering.saveScope();
@@ -2108,6 +2309,7 @@ Lowering::BodyScope::~BodyScope() {
     if (!m_entered) return;
     m_lowering.m_inlineFrames.pop_back();
     m_lowering.m_inlinep = m_outerEnvp;
+    m_lowering.m_exprTypes.swap(m_outerTypes);
     m_lowering.restoreScope(m_outer);
     --m_lowering.m_functionDepth[&m_subp];
 }
