@@ -308,39 +308,29 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
     for (const GenericDecl& gen : specp->generics)
         for (const auto& name : gen.names) items.push_back({&gen, name.first});
     const std::vector<PortAssoc>& assocs = inst.genericAssociations;
-    const bool positional = std::any_of(assocs.begin(), assocs.end(),
-                                        [](const PortAssoc& a) { return a.formal.empty(); });
-    for (size_t k = 0; k < items.size(); ++k) {
-        const GenericDecl& gen = *items[k].declp;
+    for (const Item& item : items) {
+        const GenericDecl& gen = *item.declp;
         if (!bindGenericSubprograms(inst.flp, gen, nullptr, inst.subprogramActuals)) {
             freeBindings(bindings);
             return;
         }
         if (gen.isSubprogram) {
-            bindings[items[k].folded].isSubprogram = true;
+            bindings[item.folded].isSubprogram = true;
             continue;
         }
         const PortAssoc* assocp = nullptr;
-        if (positional) {
-            if (k < assocs.size()) assocp = &assocs[k];
-        } else {
-            for (const PortAssoc& a : assocs)
-                if (a.formal == items[k].folded) assocp = &a;
+        for (const PortAssoc& a : assocs) {
+            if (a.formal == item.folded) assocp = &a;
         }
-        if (!assocp) {
+        if (!assocp || !assocp->actual) {
             if (!gen.init) {
-                inst.flp->v3error("VHDL: package generic '" + items[k].folded + "' of '"
+                inst.flp->v3error("VHDL: package generic '" + item.folded + "' of '"
                                   + inst.baseName + "' is not bound in instance '" + inst.spelling
                                   + "'.");
                 freeBindings(bindings);
                 return;
             }
             continue;  // The generic keeps its own default value
-        }
-        if (!assocp->actual) {
-            assocp->flp->v3error("VHDL: 'open' is not allowed on a package generic association.");
-            freeBindings(bindings);
-            return;
         }
         GenericBinding binding;
         if (gen.isType) {
@@ -359,7 +349,7 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
                 return;
             }
         }
-        bindings[items[k].folded] = binding;
+        bindings[item.folded] = binding;
     }
     // Publish the spec and body under the instance name, with the generics bound
     emitPackage(*specp, table, &bindings, inst.name);

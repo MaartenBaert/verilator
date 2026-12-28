@@ -229,12 +229,14 @@ class Parser:
         self.take("]")
         self.take(";")
         want = [self.base(x) for x in marks]
-        for sub in list(self.p.subs):
+        for sub in self.p.subs + self.lib["standard"].subs:
             if sub[1] == target and [self.base(f[2]) for f in sub[4]] == want and self.base(
                     sub[3]) == self.base(result):
                 self.p.subs.append((sub[0], name, sub[2] or target, sub[3], sub[4]))
                 return
-        # Of an operation that a type of the package has implicitly
+        # The operation that a type of the package has implicitly (IEEE 1076-2008 5.7)
+        if target != "to_string":
+            raise SyntaxError("%s: alias %s of an unknown %s" % (self.p.name, name, target))
         self.p.subs.append(("F", name, target, result, [("", "value", marks[0], "")]))
 
     def base(self, mark):

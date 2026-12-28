@@ -109,7 +109,7 @@ static bool roundReal(double real, int64_t& value) {
 bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
     switch (expr.kind) {
     case Expr::INT_LIT: value = expr.intValue; return true;
-    case Expr::PHYS_LIT: return physicalValue(*m_designp, expr, value);
+    case Expr::PHYS_LIT: return physicalValue(expr, value);
     case Expr::NAME: return evalIntName(expr, value);
     case Expr::ATTR: return evalIntAttribute(expr, value);
     case Expr::PAREN:
@@ -193,6 +193,7 @@ static bool isStandardType(const TypeDef* typep, const char* name) {
     return typep && !typep->flp && typep->name == name;
 }
 bool isLogicType(const TypeDef* typep) { return isStandardType(typep, "std_ulogic"); }
+bool isBooleanType(const TypeDef* typep) { return isStandardType(typep, "boolean"); }
 bool isBitType(const TypeDef* typep) { return isStandardType(typep, "bit"); }
 
 //! Integer value of a name
@@ -204,6 +205,12 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
         return constValue(*boundp, value);
     }
     const Object* const objectp = findObject(expr);
+    if (!objectp && expr.declp && expr.declp->cls == NameClass::LITERAL) {
+        // Of a standard package
+        const std::vector<std::string>& literals = expr.declp->typep->literals;
+        value = std::find(literals.begin(), literals.end(), expr.declp->name) - literals.begin();
+        return true;
+    }
     if (!objectp) return unitValue(expr, value);
     switch (objectp->kind) {
     case Object::VARIABLE:
@@ -233,12 +240,8 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
 //! The value of a unit of a physical type
 bool Lowering::unitValue(const Expr& expr, int64_t& value) const {
     if (!expr.declp || expr.declp->cls != NameClass::UNIT) return false;
-    Expr literal{Expr::PHYS_LIT};
-    literal.flp = expr.flp;
-    literal.text = expr.declp->targetp()->name;
-    literal.spelling = expr.spelling;
-    literal.realValue = 1;
-    return physicalValue(*m_designp, literal, value);
+    value = expr.declp->targetp()->factor;
+    return true;
 }
 
 //! Integer value of an attribute of a type mark, including its position attributes
@@ -472,16 +475,22 @@ std::string exactText(double value) {
     return "r" + std::to_string(bits);
 }
 
-//! What an expression calls here, or which declaration it names otherwise. A subprogram of an
-//! inlined body may read what that call bound.
-std::string Lowering::subprogramKey(const Expr& expr) const {
+//! What an expression calls here, or which declaration it names otherwise
+std::string Lowering::declarationKey(const Expr& expr) const {
     if (!expr.declp) return "";
-    if (expr.kind != Expr::CALL) return cvtToHex(expr.declp->targetp());
-    const SubprogramRef ref = calledRef(expr);
+    return expr.kind == Expr::CALL ? subprogramKey(calledRef(expr))
+                                   : cvtToHex(expr.declp->targetp());
+}
+
+//! A subprogram with all that its body can see: the instances of a generic package and the
+//! iterations of a generate statement share its declaration, and one of an inlined body may read
+//! what that call bound
+std::string Lowering::subprogramKey(const SubprogramRef& ref) const {
     if (ref.standardp) return cvtToHex(ref.standardp);
-    std::string key = cvtToHex(ref.declp);
-    if (ref.frame >= 0) key += "@" + std::to_string(m_inlineFrames[ref.frame].serial);
-    return key;
+    const int serial = ref.frame >= 0 ? m_inlineFrames[ref.frame].serial
+                       : ref.scopep   ? ref.scopep->serial
+                                      : 0;
+    return cvtToHex(ref.declp) + ref.unit + (ref.frame >= 0 ? "@" : "/") + std::to_string(serial);
 }
 
 //! The unknown that stands for a value that `key` tells how to compute. Two equal keys are
@@ -643,7 +652,7 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
         if (rhs.isConstant(constant)) return lhs.times(constant);
     }
     if (callsStandard(expr) && expr.text == "now") return KnownValue::unknown(++m_unknownSeq);
-    std::string key = std::to_string(expr.kind) + expr.text + subprogramKey(expr) + " "
+    std::string key = std::to_string(expr.kind) + expr.text + declarationKey(expr) + " "
                       + std::to_string(expr.intValue) + " " + exactText(expr.realValue)
                       + std::to_string(static_cast<unsigned char>(expr.charValue));
     if (expr.kind == Expr::STRING_LIT || expr.kind == Expr::BITS_LIT) {
@@ -660,7 +669,7 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
     for (const ExprP* const partp : {&expr.a, &expr.b, &expr.c}) addOperand(partp->get());
     for (std::size_t i = 0; i < expr.args.size(); ++i) {
         addOperand(expr.args[i].get());
-        if (i < expr.formalNames.size()) key += "=" + expr.formalNames[i];
+        if (expr.kind == Expr::CALL) key += "=" + std::to_string(expr.formalOf(i));
         if (i >= expr.choices.size()) continue;
         for (const ExprP& choicep : expr.choices[i]) addOperand(choicep.get());
     }
@@ -688,7 +697,7 @@ KnownValue Lowering::valueOfName(const Expr& name, bool recorded) const {
         AstNodeExpr* const nodep = bindingp->nodep();
         return nodep ? valueOfNode(nodep, recorded) : KnownValue::unknown(++m_unknownSeq);
     }
-    std::string key = name.text;
+    std::string key = declarationKey(name);
     double real = 0;
     if (const Object* const objectp = findObject(name)) {
         if (objectp->isVariable()) return valueOfVar(objectp->varp, recorded);
@@ -696,11 +705,9 @@ KnownValue Lowering::valueOfName(const Expr& name, bool recorded) const {
             const AliasScope scope{*this, *objectp};
             return valueOf(*objectp->designatorp, recorded, false);
         }
-        if (objectp->valuep) key += cvtToHex(objectp->valuep.get());
+        if (objectp->valuep) return valueOfNode(objectp->valuep.get(), recorded);
     } else if (const VType* const typep = findType(name.declp)) {
         key += cvtToHex(typep->dtp) + typep->shapeText();
-    } else {
-        key += subprogramKey(name);
     }
     if (isRealConst(name, &real)) key += "=" + exactText(real);
     return unknownOf(key);
@@ -971,11 +978,7 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
         return nullptr;
     }
     const auto slots = formalSlots(subp);
-    const auto named = [](const std::string& name) { return !name.empty(); };
-    if (slots.size() != call.args.size()
-        || std::any_of(call.formalNames.begin(), call.formalNames.end(), named)) {
-        return nullptr;
-    }
+    if (slots.size() != call.args.size()) return nullptr;
     ScopeSave base;
     InlineEnv env;
     self.captureBaseFor(ref, base, env);
@@ -1077,7 +1080,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
     case Expr::INT_LIT: value = static_cast<double>(expr.intValue); return true;
     case Expr::PHYS_LIT: {
         int64_t scaled = 0;
-        if (!physicalValue(*m_designp, expr, scaled)) return false;
+        if (!physicalValue(expr, scaled)) return false;
         value = static_cast<double>(scaled);
         return true;
     }
@@ -1182,11 +1185,11 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
             constp->deleteTree();
             return true;
         }
-        const std::string& fn = expr.text;
-        if (expr.args.size() == 2) {
+        const std::string& fn = call.text;
+        if (call.args.size() == 2) {
             double lhs = 0.0;
             double rhs = 0.0;
-            if (!evalReal(*expr.args[0], lhs) || !evalReal(*expr.args[1], rhs)) return false;
+            if (!evalReal(*call.args[0], lhs) || !evalReal(*call.args[1], rhs)) return false;
             if (fn == "realmax" || fn == "maximum") {
                 value = lhs >= rhs ? lhs : rhs;
             } else if (fn == "realmin" || fn == "minimum") {
@@ -1201,9 +1204,9 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
             }
             return true;
         }
-        if (expr.args.size() != 1) return false;
+        if (call.args.size() != 1) return false;
         double operand = 0.0;
-        if (!evalReal(*expr.args[0], operand)) return false;
+        if (!evalReal(*call.args[0], operand)) return false;
         if (fn == "ceil") {
             value = std::ceil(operand);
         } else if (fn == "floor") {
@@ -1314,7 +1317,12 @@ ExprP Lowering::valueLiteral(const Expr& attr) const {
         if (type.isPhysical()) {
             if (unit.kind != Token::ID || (number && lexer.next().kind != Token::END))
                 return nullptr;
+            Region* const regionp = attr.basep ? attr.basep->regionp : nullptr;
+            const DeclarationList unitps
+                = regionp ? regionp->operationsOf(attr.basep, unit.text) : DeclarationList{};
+            if (unitps.empty()) return nullptr;
             literalp = make(Expr::PHYS_LIT);
+            literalp->declp = unitps[0];
             literalp->text = unit.text;
             literalp->spelling = unit.spelling;
             literalp->realValue = !number ? 1.0
@@ -1333,7 +1341,7 @@ ExprP Lowering::valueLiteral(const Expr& attr) const {
         } else if (!sign && first.kind == Token::ID && type.kind == VType::ENUM
                    && type.declares(first.text)) {
             literalp = positionOf(first.text);
-        } else if (!sign && first.kind == Token::ID && type.typeName == "boolean"
+        } else if (!sign && first.kind == Token::ID && isBooleanType(attr.basep)
                    && (first.text == "true" || first.text == "false")) {
             literalp = make(first.text == "true" ? Expr::TRUE_LIT : Expr::FALSE_LIT);
             literalp->text = first.text;
@@ -1382,13 +1390,6 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
     case Expr::PAREN: return evalCond(*expr.a, value);
     case Expr::TRUE_LIT: value = true; return true;
     case Expr::FALSE_LIT: value = false; return true;
-    case Expr::NAME: {
-        if (expr.text == "true" || expr.text == "false") {
-            value = expr.text == "true";
-            return true;
-        }
-        return false;
-    }
     case Expr::CALL: {
         const Expr& call = instantiated(expr);
         if (call.kind != Expr::CALL) return evalCond(call, value);
@@ -1873,7 +1874,6 @@ void Lowering::registerType(const TypeDecl& decl) {
         // Like the predefined `time', a physical value is a count of the step unit, so the
         // type is a plain 64-bit integer and only the literals carry the units
         type = timeType(flp);
-        addPhysicalUnits(decl, *m_designp);
         if (!applyRange(decl.base, type)) return;
         type.literals.assign({decl.units.front().name});  // The unit of its 'image
         break;

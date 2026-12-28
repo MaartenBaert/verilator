@@ -826,7 +826,7 @@ AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
     case Expr::INT_LIT: return makeIntConst(flp, expr.intValue);
     case Expr::PHYS_LIT: {
         int64_t scaled = 0;
-        if (!physicalValue(*m_designp, expr, scaled)) return nullptr;
+        if (!physicalValue(expr, scaled)) return nullptr;
         return makeTimeConst(flp, scaled);
     }
     case Expr::REAL_LIT: return makeRealConst(flp, expr.realValue);

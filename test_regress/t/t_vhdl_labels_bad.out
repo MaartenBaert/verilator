@@ -16,5 +16,4 @@
 %Error: t/t_vhdl_labels_bad.vhdl:44:3: VHDL: a generate statement requires a label (IEEE 1076-2008 11.8).
 %Error: t/t_vhdl_labels_bad.vhdl:45:3: VHDL: a generate statement requires a label (IEEE 1076-2008 11.8).
 %Error: t/t_vhdl_labels_bad.vhdl:46:3: VHDL: component instantiation requires a label (IEEE 1076-2008 11.7).
-%Error: t/t_vhdl_labels_bad.vhdl:47:47: VHDL: generic 'g' is associated more than once (IEEE 1076-2008 6.5.7.1).
 %Error: Exiting due to

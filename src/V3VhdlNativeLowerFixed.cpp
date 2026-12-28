@@ -301,24 +301,6 @@ AstNodeExpr* Lowering::lowerFixedUnary(FileLine* flp, const Expr& expr, AstNodeE
 //======================================================================
 // Functions
 
-namespace {
-//! The overflow or rounding style a resize or to_[su]fixed argument names
-bool fixedStyleName(const Expr& arg, bool& saturate, bool& round, bool& isOverflow) {
-    if (arg.kind != Expr::NAME) return false;
-    if (arg.text == "fixed_saturate" || arg.text == "fixed_wrap") {
-        saturate = arg.text == "fixed_saturate";
-        isOverflow = true;
-        return true;
-    }
-    if (arg.text == "fixed_round" || arg.text == "fixed_truncate") {
-        round = arg.text == "fixed_round";
-        isOverflow = false;
-        return true;
-    }
-    return false;
-}
-}  // namespace
-
 //! Whether an operator or a function is one of the fixed-point packages that lowers here
 bool Lowering::isFixedFunction(const Expr& expr) {
     const std::string& package = standardPackage(expr);
@@ -457,16 +439,26 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
     FileLine* const flp = expr.flp;
     const std::string& fn = expr.text;
     const std::vector<ExprP>& argsp = expr.args;
-    // The trailing style arguments, by position or by name
-    bool saturate = true;  // fixed_pkg's defaults: fixed_saturate and fixed_round
-    bool round = true;
+    // The styles are the last formals
+    int64_t wrap = 0;  // fixed_pkg's defaults: fixed_saturate, fixed_round and fixed_guard_bits
+    int64_t truncate = 0;
+    int64_t guard = FIXED_GUARD_BITS;
     size_t positional = argsp.size();
     for (size_t i = 0; i < argsp.size(); ++i) {
-        bool overflow = false;
-        if (fixedStyleName(*argsp[i], saturate, round, overflow)) {
-            positional = std::min(positional, i);
+        const std::string& formal = expr.declp->targetp()->formals[expr.formalOf(i)].name;
+        int64_t* const stylep = formal == "overflow_style" ? &wrap
+                                : formal == "round_style"  ? &truncate
+                                : formal == "guard_bits"   ? &guard
+                                                           : nullptr;
+        if (!stylep) continue;
+        positional = std::min(positional, i);
+        if (!evalInt(*argsp[i], *stylep) || *stylep < 0) {
+            unsupportedError(argsp[i]->flp, formal + " that is not static");
+            return nullptr;
         }
     }
+    const bool saturate = !wrap;
+    const bool round = !truncate;
     // Static bounds or size: `(arg, left, right)`, `(arg, size_res)` or a lone `left`/`size`
     VType sizeRes;
     int64_t first = 0;
@@ -569,18 +561,6 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
     if (left < right) return fail(fn + " result has an ascending or null range.");
     const VType resultType = fixedType(flp, toSigned, left, right);
     if (realArg) {
-        // guard_bits follows the styles: `(arg, size_res, ...)` has it one place earlier
-        int64_t guard = FIXED_GUARD_BITS;
-        const size_t guardAt = haveSize || (argsp.size() > 1 && sizeRes.isVector()) ? 4 : 5;
-        for (size_t i = 0; i < argsp.size(); ++i) {
-            const bool named = i < expr.formalNames.size() && !expr.formalNames[i].empty();
-            if (named ? expr.formalNames[i] != "guard_bits" : i != guardAt) continue;
-            if (!staticInt(argsp[i], guard) || guard < 0) {
-                unsupportedError(flp, "guard_bits that is not a static natural");
-                if (valuep) valuep->deleteTree();
-                return nullptr;
-            }
-        }
         const int guardBits = static_cast<int>(guard);
         return noteFixed(
             expr,

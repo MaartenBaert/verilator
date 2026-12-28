@@ -134,11 +134,6 @@ struct Design final {
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
     // First port of each entity whose index ranges are those of the actual, not the entity's
     std::unordered_map<const EntityUnit*, const PortDecl*> unconstrainedPorts;
-    // Physical unit name -> multiple of its type's step unit, and the names two physical
-    // types give different multiples to, which no literal can name without its type
-    std::unordered_map<std::string, int64_t> unitFactors;
-    // Unit names with conflicting multiples; no literal can name them
-    std::unordered_set<std::string> ambiguousUnits;
     // Names some external name reads as a constant, which then needs a variable to be found
     std::set<std::string> externalConstants;
     std::set<std::string> forcedExternals;  // Names of the signals that external names force
@@ -215,7 +210,6 @@ void collectUnconstrainedPorts(const DesignLibrary& library, AstNetlist* rootp,
                                const PackageTable& table, Design& design) VL_MT_DISABLED;
 
 //! Record the physical unit names declared by the packages and entities of the library
-void collectPhysicalUnits(const DesignLibrary& library, Design& design) VL_MT_DISABLED;
 
 //! Point every reference to a package signal at its package, which the references of one
 //! unit cannot name themselves

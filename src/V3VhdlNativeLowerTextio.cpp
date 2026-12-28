@@ -31,23 +31,7 @@
 namespace vhdlnative {
 
 //! Whether a value is a BOOLEAN, which a one-bit lowered value does not show
-bool Lowering::isBooleanValue(const Expr& expr) {
-    if (expr.kind == Expr::TRUE_LIT || expr.kind == Expr::FALSE_LIT) return true;
-    if (expr.kind == Expr::PAREN) return expr.a && isBooleanValue(*expr.a);
-    if (expr.kind == Expr::UNARY && expr.text == "not") return expr.a && isBooleanValue(*expr.a);
-    if (expr.kind == Expr::BINARY && expr.a) {
-        const std::string& op = expr.text;
-        if (op == "=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
-            return true;
-        }
-        if (op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor"
-            || op == "xnor") {
-            return isBooleanValue(*expr.a);
-        }
-    }
-    VType type;
-    return actualType(expr, type) && type.typeName == "boolean";
-}
+bool Lowering::isBooleanValue(const Expr& expr) { return isBooleanType(expr.basep); }
 
 bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                                 bool left) {
@@ -211,7 +195,7 @@ AstNodeExpr* Lowering::lowerTimeWrite(const Expr& call) {
             unsupportedError(unitExpr.flp, "'write' of a time in this unit");
             return nullptr;
         }
-        unitName = unitExpr.text;
+        unitName = unitExpr.declp->targetp()->name;
     }
     AstNodeExpr* const valuep = lowerExpr(*call.args[1], &type);
     return valuep ? timeText(flp, valuep, unit, unitName) : nullptr;
@@ -418,26 +402,32 @@ AstNodeStmt* Lowering::lowerFileOpenClose(const Stmt& stmt, const Expr& call, bo
     AstVar* const filevarp = textioObject(*call.args[0], VType::FILE, flp);
     if (!filevarp) return nullptr;
     if (!open) { return new AstFClose{flp, new AstVarRef{flp, filevarp, VAccess::READ}}; }
-    return makeFileOpen(flp, filevarp, *call.args[1], call.args[2]->text);
+    return makeFileOpen(flp, filevarp, *call.args[1], call.args[2].get());
 }
 
-//! `f = $fopen (name, mode)` for the VHDL file open mode `modeName`
+//! How $fopen names a value of file_open_kind. A declaration without `open` reads (IEEE 1076-2008
+//! 6.4.2.5).
+bool Lowering::fileOpenMode(const Expr* modep, char& mode) const {
+    int64_t position = 0;
+    if (modep && !evalInt(*modep, position)) return false;
+    mode = std::string{"rwa"}.at(static_cast<std::size_t>(position));
+    return true;
+}
+
+//! `f = $fopen (name, mode)`
 AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
-                                    const std::string& modeName) {
-    const char* mode = nullptr;
-    // A declaration without `open` reads (IEEE 1076-2008 6.4.2.5)
-    if (modeName == "read_mode" || modeName.empty()) mode = "r";
-    if (modeName == "write_mode") mode = "w";
-    if (modeName == "append_mode") mode = "a";
-    if (!mode) {
-        unsupportedError(flp, "file open mode '" + modeName + "'");
+                                    const Expr* modep) {
+    char mode = 0;
+    if (!fileOpenMode(modep, mode)) {
+        unsupportedError(modep->flp, "file open mode that is not static");
         return nullptr;
     }
     AstNodeExpr* const namep = lowerExpr(nameExpr, nullptr);
     if (!namep) return nullptr;
     AstNodeStmt* const pendingp = takePendingStmts();
-    AstNodeStmt* const openp = new AstAssign{flp, new AstVarRef{flp, filevarp, VAccess::WRITE},
-                                             new AstFOpen{flp, namep, makeStringConst(flp, mode)}};
+    AstNodeStmt* const openp
+        = new AstAssign{flp, new AstVarRef{flp, filevarp, VAccess::WRITE},
+                        new AstFOpen{flp, namep, makeStringConst(flp, std::string{mode})}};
     return pendingp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, openp) : openp;
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: a physical unit name two physical types give different values to
+# DESCRIPTION: Verilator: VHDL maps that associate a formal wrongly
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,10 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_physical_units_unsup.vhdl'
-
-# The VHDL frontend refuses a physical literal of a user-declared type, so only its
-# message is pinned here
+test.top_filename = 't/t_vhdl_map_bad.vhdl'
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

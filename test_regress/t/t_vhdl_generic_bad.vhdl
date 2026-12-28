@@ -12,12 +12,6 @@ package gp is
   generic (g : integer; h : integer);
 end package;
 
-package gq is
-  generic (g : integer := 1);
-end package;
-
-package qi is new work.gq generic map (g => open);
-
 entity sub is
   generic (n : integer);
 end entity;

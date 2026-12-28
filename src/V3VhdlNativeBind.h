@@ -118,6 +118,7 @@ struct Declaration final {
         PortMode mode = PortMode::IN;
         bool isFile = false;
         bool hasDefault = false;
+        const Expr* initp = nullptr;  // The default, in a declaration of the source
         std::string defaultValue;  // Of an integer in the table: the literal or a constant
     };
     NameClass cls;
@@ -136,6 +137,7 @@ struct Declaration final {
     bool converse = false;  // VIEW, an alias: it is the converse of that
     const Declaration* deferredp = nullptr;  // The deferred constant that it completes
     const Expr* initp = nullptr;  // CONSTANT: its value, once that is bound
+    int64_t factor = 1;  // UNIT: the step units in it
     const ComponentDecl* componentp = nullptr;  // COMPONENT
     std::string package;  // Table: the package, without its library
     // Table: the function that this one is another name of, and how the bounds of its result
@@ -298,6 +300,8 @@ public:
 //! Write a call of `decl` as what it is, now that this is known: a predefined operator as UNARY or
 //! BINARY, any other function or procedure as CALL, under the name of its declaration
 void rewriteCall(Expr& expr, const Declaration& decl) VL_MT_DISABLED;
+//! The value of a bound physical literal in step units. False after a message.
+bool physicalValue(const Expr& expr, int64_t& out) VL_MT_DISABLED;
 
 }  // namespace vhdlnative
 

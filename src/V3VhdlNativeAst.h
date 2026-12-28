@@ -255,7 +255,7 @@ struct Expr final {
         UNARY,  // text=operator, a
         BINARY,  // text=operator, a, b
         INDEX,  // a=prefix, args. As parsed, also a call without named actuals or a conversion
-        CALL,  // Subprogram call: args=actuals, formalNames=associated formal of each actual.
+        CALL,  // Subprogram call: args=actuals, see formalNames and formalPlaces.
                // As parsed, text=folded name, a=the whole name if it is an expanded one. Once
                // bound, every call but that of a predefined operator, text=name of its declaration
         CONVERSION,  // a=operand, text=type mark. Made by the binder
@@ -284,8 +284,11 @@ struct Expr final {
     // AGG_NAMED: the choices associated with each element value; an empty list marks a
     // positional association
     std::vector<std::vector<ExprP>> choices;
-    // CALL: the formal associated with each actual; empty for a positional actual
+    // CALL, as parsed: the formal associated with each actual, empty for a positional actual
     std::vector<std::string> formalNames;
+    // CALL, once bound: the actuals are in the order of the formals. The place of the formal of
+    // each, or empty if these are the first ones.
+    std::vector<std::size_t> formalPlaces;
     std::shared_ptr<const TypeSpec> typeSpec;  // EXTERNAL: the subtype; shared by copies
     // UNARY/BINARY: the predefined operator, not a user's. STRING_LIT: of type string
     bool predefined = false;
@@ -325,6 +328,10 @@ struct Expr final {
 
     explicit Expr(Kind kind_)
         : kind{kind_} {}
+    //! CALL, once bound: the place of the formal of an actual
+    std::size_t formalOf(std::size_t actual) const {
+        return formalPlaces.empty() ? actual : formalPlaces[actual];
+    }
 };
 
 struct Stmt;
@@ -349,6 +356,7 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->charValue = expr.charValue;
     out->bits = expr.bits;
     out->formalNames = expr.formalNames;
+    out->formalPlaces = expr.formalPlaces;
     out->typeSpec = expr.typeSpec;
     out->predefined = expr.predefined;
     out->source = expr.source;
@@ -526,7 +534,7 @@ struct Decl final {
     DeclaredNames names;
     TypeSpec type;  // Subtype indication of the declared objects
     ExprP init;  // Initial value, if any
-    std::string fileMode;  // FILE: the open mode
+    ExprP fileMode;  // FILE: the open mode, null for reading
     DeclPlace place;
     explicit Decl(Kind kind_)
         : kind{kind_} {}
@@ -675,12 +683,10 @@ struct SubprogramDecl final {
     std::set<const Declaration*> defaultNamed;
     //! What a call does, each of these more than the one before
     enum Behaviour : uint8_t {
-        UNKNOWN,  // The lowering did not ask yet
         SILENT,  // It only gives a value, the same one for the same actuals
         REPORTS,  // It may also print something or stop the simulation
         VARIES  // It may give another value later, or have an effect
     };
-    mutable Behaviour behaviour = UNKNOWN;
     std::vector<Decl> files;  // As in LocalDecls
     DeclPlace place;  // That of its specification
     const Declaration* declp = nullptr;  // What the binder made of it, one for a body too

@@ -107,7 +107,7 @@ struct SubprogramRef final {
     const Declaration* standardp = nullptr;  // The one of a standard package or type instead
     int part = -1;  // Index in m_localParts of the nested part that declares it, or -1
     int frame = -1;  // Active inline frame that owns it, or -1
-    std::string unit;  // Package or package instance that publishes it, or empty
+    std::string unit;  // Package or package instance that it is written in, or empty
     //! What its body sees where a declarative part of an entity or process declares it.
     const ScopeSave* scopep = nullptr;
 };
@@ -441,6 +441,7 @@ struct ScopeSave final {
     LayeredMap<ObjectMap> objects;  // See m_objects
     LayeredMap<TypeMap> types;  // See m_types
     LayeredMap<std::map<const Declaration*, SubprogramRef>> subprograms;  // See m_subprograms
+    int serial = 0;  // Of a nested declarative part: tells the iterations of a generate apart
 };
 
 //! The name of the type that a mark denotes if it is one of a standard package, else empty
@@ -477,6 +478,7 @@ class Lowering final {
     //! An active inlining: the body, the scope its callee captures, and its bindings
     struct InlineFrame final {
         const SubprogramDecl* declp = nullptr;  // The subprogram body being inlined
+        std::string unit;  // As in SubprogramRef
         ScopeSave liveScope;  // Grows with procedure locals
         InlineEnv* envp = nullptr;  // Bindings of this inlining
         int serial = 0;  // Tells the inlinings of a subprogram apart
@@ -489,8 +491,8 @@ class Lowering final {
     const InlineEnv& activeEnv() const { return *m_inlinep; }
     std::deque<InlineFrame> m_inlineFrames;  // Active inlinings, innermost last
     int m_inlineSeq = 0;  // Number of inlinings so far
-    void pushInlineFrame(const SubprogramDecl* subp, InlineEnv& env) {
-        m_inlineFrames.push_back(InlineFrame{subp, ScopeSave{}, &env});
+    void pushInlineFrame(const SubprogramRef& ref, InlineEnv& env) {
+        m_inlineFrames.push_back(InlineFrame{ref.declp, ref.unit, ScopeSave{}, &env});
         m_inlineFrames.back().serial = ++m_inlineSeq;
     }
     std::map<const SubprogramDecl*, int> m_functionDepth;  // Active inlinings of a subprogram
@@ -599,6 +601,7 @@ class Lowering final {
     //! Scopes of the enclosing block, generate and process declarative parts, innermost last;
     //! a subprogram such a part declares evaluates against it
     std::deque<ScopeSave> m_localParts;
+    int m_partSeq = 0;  // Number of such parts so far
     //! What the generic subprograms of the instance being lowered stand for. The scope of one may
     //! be in the lowering of the parent.
     std::map<const Declaration*, SubprogramRef> m_genericActuals;
@@ -1516,7 +1519,8 @@ class Lowering final {
     }
     //! The value of a bound or an index
     AstNodeExpr* makeIndex(FileLine* flp, const VBound& index) const;
-    std::string subprogramKey(const Expr& expr) const;
+    std::string declarationKey(const Expr& expr) const;
+    std::string subprogramKey(const SubprogramRef& ref) const;
     KnownValue valueOfBound(const VBound& bound, bool recorded) const;
     bool leavesBoundsOpen(const Declaration* markp) const;
     const Expr& plainOperand(const Expr& expr, bool converted) const;
@@ -2023,18 +2027,24 @@ class Lowering final {
     class LocalPart final {
         Lowering& m_lowering;  // Lowering whose part this is
         const ScopeGuard m_guard;  // Hides the part's declarations again
+        const int m_serial;
 
     public:
         explicit LocalPart(Lowering& lowering)
             : m_lowering{lowering}
-            , m_guard{lowering} {
+            , m_guard{lowering}
+            , m_serial{++lowering.m_partSeq} {
             m_lowering.m_localParts.emplace_back();
+            m_lowering.m_localParts.back().serial = m_serial;
         }
         ~LocalPart() { m_lowering.m_localParts.pop_back(); }
         //! Where the part is in m_localParts, for the subprograms it declares
         int index() const { return static_cast<int>(m_lowering.m_localParts.size()) - 1; }
         //! The part's subprograms see what it has declared so far (IEEE 1076-2008 12.2)
-        void declared() { m_lowering.m_localParts.back() = m_lowering.saveScope(); }
+        void declared() {
+            m_lowering.m_localParts.back() = m_lowering.saveScope();
+            m_lowering.m_localParts.back().serial = m_serial;
+        }
     };
     void emitProcessDecls(LocalPart& part, const Process& process);
     bool loopRange(const Stmt& stmt, VType& range);
@@ -2092,7 +2102,8 @@ class Lowering final {
     AstNodeStmt* lowerTextRead(const Stmt& stmt, const Expr& call, bool hex);
     AstNodeStmt* lowerFileOpenClose(const Stmt& stmt, const Expr& call, bool open);
     AstNodeStmt* makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
-                              const std::string& modeName);
+                              const Expr* modep);
+    bool fileOpenMode(const Expr* modep, char& mode) const;
     AstNodeExpr* lowerEndfile(const Expr& expr);
     //! A failing assertion reports, and `severity failure` ends the run
     AstNodeStmt* lowerAssert(const Stmt& stmt);
@@ -2408,6 +2419,11 @@ class Lowering final {
                      const char* what) const;
     static bool sameShape(const VType& target, const VType& value);
     SubprogramDecl::Behaviour behaviourOf(const SubprogramRef& ref) const;
+    //! A subprogram without its frame or scope, which its text does not depend on. The instances
+    //! of a generic package share their declarations.
+    using SubprogramText = std::pair<const SubprogramDecl*, std::string>;
+    static SubprogramText textOf(const SubprogramRef& ref) { return {ref.declp, ref.unit}; }
+    mutable std::map<SubprogramText, SubprogramDecl::Behaviour> m_behaviours;
     SubprogramRef calledRef(const Declaration& decl, const ScopeSave* scopep = nullptr) const;
     SubprogramRef calledRef(const Expr& call) const;
     void noteNested(const std::vector<SubprogramDecl>& decls);
@@ -2496,10 +2512,10 @@ class Lowering final {
         AstNodeExpr* valuep = nullptr;  // The result
         VType type;  // Its type, if its data type does not have all of it
     };
-    AstNodeStmt* expandSubprogram(const Expr& callExpr, const SubprogramDecl& subp, InlineEnv& env,
+    AstNodeStmt* expandSubprogram(const Expr& callExpr, const SubprogramRef& ref, InlineEnv& env,
                                   ScopeSave& base, FnExpansion* fnp);
     bool changesObjects(const AstNodeStmt* stmtsp) const;
-    AstNodeStmt* runBody(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
+    AstNodeStmt* runBody(const Expr& call, const SubprogramRef& ref, InlineEnv& env,
                          ScopeSave& base, AstNodeStmt* prologsp, Copies& copies, FnExpansion* fnp);
     void settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stmtsp);
     AstNodeExpr* returnValue(const Stmt& stmt, VType& type);
@@ -2514,7 +2530,7 @@ class Lowering final {
         bool m_entered = false;
 
     public:
-        BodyScope(Lowering& lowering, FileLine* flp, const SubprogramDecl& subp, InlineEnv& env,
+        BodyScope(Lowering& lowering, FileLine* flp, const SubprogramRef& ref, InlineEnv& env,
                   const ScopeSave& base);
         ~BodyScope();
         //! False if the recursion does not end, which is reported
@@ -2613,8 +2629,7 @@ public:
                                     AstModule*& modp);
     bool specializeInstancePorts(const Concurrent& conc, const EntityUnit* entityp,
                                  AstModule*& modp, PortBoundsMap& portBounds);
-    bool collectInstancePorts(const Concurrent& conc, AstModule* modp,
-                              std::vector<AstVar*>& ports);
+    static std::vector<AstVar*> instancePorts(const AstModule* modp);
     static const VField* findRecordField(const VType& rec, const std::string& member);
     AstNodeExpr* instanceDeclaredDefault(const Concurrent& conc, const EntityUnit* entityp,
                                          const AstVar* portp, const VType& aggType,
@@ -2629,7 +2644,7 @@ public:
                          AstNodeExpr*& actualp);
     bool resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, const Expr& part,
                            const VType& portType, VType& type, int& lsb);
-    bool bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t portIndex, AstPin*& pinsp);
+    bool bindInstancePort(InstancePortBind& ctx, AstVar* portp, AstPin*& pinsp);
 
     void emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
                      const GenericBindings* bindingsp = nullptr,
@@ -2642,9 +2657,6 @@ public:
 };
 
 // Helpers shared by the lowering translation units
-bool predefinedUnit(const std::string& unit, int64_t& out);
-bool physicalValue(const Design& design, const Expr& expr, int64_t& out);
-void addPhysicalUnits(const TypeDecl& decl, Design& design);
 bool mentionsRealValue(const Expr& expr);
 //! A function of ieee.math_real that this frontend folds and lowers on doubles
 bool isMathRealFunction(const std::string& name);
@@ -2662,8 +2674,9 @@ bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool readsFile(const SubprogramDecl& subp);
 std::string exactText(double value);
 bool isUnconstrainedMark(const std::string& mark);
-//! Whether a base type is std_ulogic, or bit
+//! Whether a base type is std_ulogic, boolean or bit
 bool isLogicType(const TypeDef* typep);
+bool isBooleanType(const TypeDef* typep);
 bool isBitType(const TypeDef* typep);
 bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);
 bool unconstrainedVectorSpec(const TypeSpec& spec);

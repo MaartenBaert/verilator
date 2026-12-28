@@ -662,8 +662,7 @@ static ExprP selectLeaf(const Expr& actual, const ViewInfo::Leaf& leaf, size_t s
     return out;
 }
 
-//! Name the positional associations after the component's declarations, and give what is left open
-//! the default written there, which comes before the entity's
+//! Give what is left open the default that the component has, which comes before the entity's
 void Lowering::mapComponentAssocs(const Concurrent& conc) {
     m_genericAssocs.erase(&conc);
     m_portAssocs.erase(&conc);
@@ -671,14 +670,8 @@ void Lowering::mapComponentAssocs(const Concurrent& conc) {
     const auto map = [&](const std::vector<PortAssoc>& assocs, const auto& decls) {
         std::vector<PortAssoc> out;
         for (const PortAssoc& assoc : assocs) out.push_back(copyPortAssoc(assoc));
-        size_t position = 0;
         for (const auto& decl : decls) {
             for (const auto& name : decl.names) {
-                if (position < out.size() && out[position].formal.empty()) {
-                    out[position].formal = name.first;
-                    out[position].formalSpelling = name.second;
-                }
-                ++position;
                 for (PortAssoc& assoc : out) {
                     if (decl.init && assoc.formal == name.first && assoc.formalPart
                         && !assoc.actual) {
@@ -723,24 +716,14 @@ bool Lowering::expandViewAssocs(const Concurrent& conc, const EntityUnit* entity
         return true;
     }
     std::vector<PortAssoc> out;
-    for (size_t i = 0; i < instanceAssocs(conc).size(); ++i) {
-        const PortAssoc& assoc = instanceAssocs(conc)[i];
-        const bool positional = assoc.formal.empty();
-        if (positional && i >= flat.size()) {
-            out.push_back(copyPortAssoc(assoc));  // Reported as excess when the ports are bound
-            continue;
-        }
-        const std::string formal = positional ? flat[i].first : assoc.formal;
+    for (const PortAssoc& assoc : instanceAssocs(conc)) {
+        const std::string& formal = assoc.formal;
         const PortDecl* declp = nullptr;
         for (const auto& entry : flat) {
             if (entry.first == formal) declp = entry.second;
         }
         if (!declp || !declp->isView) {
             out.push_back(copyPortAssoc(assoc));
-            if (positional) {
-                out.back().formal = formal;
-                out.back().formalSpelling = spellings[formal];
-            }
             continue;
         }
         VType objType;
@@ -811,7 +794,7 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
                 m_modp->addStmtsp(varp);
                 addSharedVariable(varp);
                 AstNodeStmt* const openp
-                    = decl.init ? makeFileOpen(decl.flp, varp, *decl.init, decl.fileMode)
+                    = decl.init ? makeFileOpen(decl.flp, varp, *decl.init, decl.fileMode.get())
                                 : nullptr;
                 if (openp) m_modp->addStmtsp(new AstInitialStatic{decl.flp, openp});
                 continue;
@@ -1226,44 +1209,22 @@ bool Lowering::bindInstanceGenerics(const Concurrent& conc, const EntityUnit& en
     const auto mappedIt = m_genericAssocs.find(&conc);
     const std::vector<PortAssoc>& assocs
         = mappedIt == m_genericAssocs.end() ? conc.genericAssociations : mappedIt->second;
-    // Positional associations come first and fill the generics in order; named ones follow
-    const size_t positionalCount = static_cast<size_t>(
-        std::count_if(assocs.begin(), assocs.end(),
-                      [](const PortAssoc& assoc) { return assoc.formal.empty(); }));
-    if (positionalCount > items.size()) {
-        flp->v3error("VHDL: instance of '" + entity.spelling
-                     + "' binds more generics than the entity has.");
-        return false;
-    }
-    std::set<std::string> whole;  // Generics associated as a whole
+    // The names that a component declares are not those of the entity
     for (const PortAssoc& assoc : assocs) {
-        if (assoc.formal.empty()) continue;
-        const auto itemIt
-            = std::find_if(items.begin(), items.end(), [&](const InstanceGeneric& item) {
-                  return item.folded == assoc.formal;
-              });
-        if (itemIt == items.end()) {
+        if (std::none_of(items.begin(), items.end(), [&](const InstanceGeneric& item) {
+                return item.folded == assoc.formal;
+            })) {
             assoc.flp->v3error("VHDL: entity '" + entity.spelling + "' has no generic '"
                                + assoc.formalSpelling + "'.");
             return false;
         }
-        if (static_cast<size_t>(itemIt - items.begin()) < positionalCount
-            || (!assoc.formalPart && !whole.insert(assoc.formal).second)) {
-            assoc.flp->v3error("VHDL: generic '" + assoc.formalSpelling
-                               + "' is associated more than once (IEEE 1076-2008 6.5.7.1).");
-            return false;
-        }
     }
-    for (size_t k = 0; k < items.size(); ++k) {
+    for (const InstanceGeneric& item : items) {
         const PortAssoc* assocp = nullptr;
-        if (k < positionalCount) {
-            assocp = &assocs[k];
-        } else {
-            for (const PortAssoc& assoc : assocs) {
-                if (assoc.formal == items[k].folded) assocp = &assoc;
-            }
+        for (const PortAssoc& assoc : assocs) {
+            if (assoc.formal == item.folded) assocp = &assoc;
         }
-        if (!bindOneGeneric(conc, entity, items[k], assocp, bindings)) {
+        if (!bindOneGeneric(conc, entity, item, assocp, bindings)) {
             freeGenericBindings(bindings);
             return false;
         }
@@ -1455,20 +1416,9 @@ void Lowering::constrainType(FileLine* flp, VType& type, const VType& from) cons
 bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
                               const PortDecl& port, VType& out) {
     const std::string& portName = port.names.front().first;
-    int targetIndex = -1;
-    int index = 0;
-    for (const PortDecl& candidate : entity.ports) {
-        for (const auto& name : candidate.names) {
-            if (name.first == portName) targetIndex = index;
-            ++index;
-        }
-    }
     std::vector<const PortAssoc*> assocs;
-    for (size_t i = 0; i < instanceAssocs(conc).size(); ++i) {
-        const PortAssoc& assoc = instanceAssocs(conc)[i];
-        if (assoc.formal.empty() ? static_cast<int>(i) == targetIndex : assoc.formal == portName) {
-            assocs.push_back(&assoc);
-        }
+    for (const PortAssoc& assoc : instanceAssocs(conc)) {
+        if (assoc.formal == portName) assocs.push_back(&assoc);
     }
     VType base;
     formalType(port.type, base);
@@ -1710,14 +1660,6 @@ bool Lowering::checkComponentConformance(const Concurrent& conc, const EntityUni
             ok = false;
         }
     }
-    for (const PortAssoc& assoc : instanceAssocs(conc)) {
-        if (componentPorts.count(assoc.formal)) continue;
-        assoc.flp->v3error("VHDL: component '" + component.spelling + "' has no port "
-                           + (assoc.formal.empty() ? "for a positional association"
-                                                   : "'" + assoc.formalSpelling + "'")
-                           + ".");
-        ok = false;
-    }
     return ok;
 }
 
@@ -1778,27 +1720,16 @@ bool Lowering::specializeInstancePorts(const Concurrent& conc, const EntityUnit*
     return true;
 }
 
-//! Collect the module's ports in pin order and reject excess positional associations
-bool Lowering::collectInstancePorts(const Concurrent& conc, AstModule* modp,
-                                    std::vector<AstVar*>& ports) {
-    FileLine* const flp = conc.flp;
+//! The ports of a module in pin order
+std::vector<AstVar*> Lowering::instancePorts(const AstModule* modp) {
+    std::vector<AstVar*> ports;
     for (AstNode* const itemp : modp->stmtspList()) {
         AstVar* const varp = VN_CAST(itemp, Var);
         if (varp && varp->isIO()) ports.push_back(varp);
     }
     std::sort(ports.begin(), ports.end(),
               [](const AstVar* lp, const AstVar* rp) { return lp->pinNum() < rp->pinNum(); });
-    // Associations without a formal name are positional: they map to the next port
-    const size_t positionalCount = static_cast<size_t>(
-        std::count_if(instanceAssocs(conc).begin(), instanceAssocs(conc).end(),
-                      [](const PortAssoc& assoc) { return assoc.formal.empty(); }));
-    if (positionalCount > ports.size()) {
-        flp->v3error("VHDL: instance of '" + conc.instanceName
-                     + "' associates more ports than "
-                       "the entity has.");
-        return false;
-    }
-    return true;
+    return ports;
 }
 
 const VField* Lowering::findRecordField(const VType& rec, const std::string& member) {
@@ -2087,7 +2018,7 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
                 unsupportedError(assocp->flp, "conversion of a part of a formal");
                 return false;
             }
-            VType converted = unconstrainedVectorType(assocp->conversion->text);
+            VType converted = unconstrainedVectorType(standardMark(assocp->conversion->declp));
             constrainType(assocp->flp, converted, connection.type);
             connection.type = converted;
         }
@@ -2178,29 +2109,12 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
 }
 
 //! Bind one port's associations and append the resulting pin
-bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t portIndex,
-                                AstPin*& pinsp) {
+bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, AstPin*& pinsp) {
     const Concurrent& conc = ctx.conc;
     FileLine* const flp = conc.flp;
     std::vector<const PortAssoc*> assocs;
-    {
-        // A positional association belongs to the port at its position; the named ones
-        // that follow it name their port
-        for (size_t i = 0; i < instanceAssocs(conc).size(); ++i) {
-            const PortAssoc& assoc = instanceAssocs(conc)[i];
-            if (assoc.formal.empty() ? i == portIndex : assoc.formal == portp->name()) {
-                assocs.push_back(&assoc);
-            }
-        }
-        // A whole port may be associated once; only a part of it (a slice or a record
-        // element) may be associated alongside another part
-        if (assocs.size() > 1
-            && std::any_of(assocs.begin(), assocs.end(),
-                           [](const PortAssoc* assocp) { return !assocp->formalPart; })) {
-            flp->v3error("VHDL: port '" + assocs.front()->formalSpelling
-                         + "' is associated more than once.");
-            return false;
-        }
+    for (const PortAssoc& assoc : instanceAssocs(conc)) {
+        if (assoc.formal == portp->name()) assocs.push_back(&assoc);
     }
     // The data type of a port is a flat vector, so its actual conforms to the declared type, with
     // the index ranges this instance fixed. The port of a view element only has a data type.
@@ -2250,24 +2164,21 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     if (!selectInstanceArchitecture(conc, entityp, modp)) return nullptr;
     PortBoundsMap portBounds;
     if (!specializeInstancePorts(conc, entityp, modp, portBounds)) return nullptr;
-    std::vector<AstVar*> ports;
-    if (!collectInstancePorts(conc, modp, ports)) return nullptr;
+    const std::vector<AstVar*> ports = instancePorts(modp);
     InstancePortBind ctx{conc, entityp, false, {}};
     AstPin* pinsp = nullptr;
-    for (size_t portIndex = 0; portIndex < ports.size(); ++portIndex) {
-        if (!bindInstancePort(ctx, ports[portIndex], portIndex, pinsp)) return nullptr;
+    for (AstVar* const portp : ports) {
+        if (!bindInstancePort(ctx, portp, pinsp)) return nullptr;
     }
-    {
-        for (const PortAssoc& assoc : instanceAssocs(conc)) {
-            if (assoc.formal.empty()) continue;
-            const bool known = std::any_of(ports.begin(), ports.end(), [&](const AstVar* portp) {
-                return portp->name() == assoc.formal;
-            });
-            // An entity without an architecture, itself reported, got no ports
-            if (!known && m_designp->archs.count(conc.instanceName)) {
-                flp->v3error("VHDL: entity '" + conc.instanceName + "' has no port '"
-                             + assoc.formalSpelling + "'.");
-            }
+    // The names that a component declares are not those of the entity
+    for (const PortAssoc& assoc : instanceAssocs(conc)) {
+        const bool known = std::any_of(ports.begin(), ports.end(), [&](const AstVar* portp) {
+            return portp->name() == assoc.formal;
+        });
+        // An entity without an architecture, itself reported, got no ports
+        if (!known && m_designp->archs.count(conc.instanceName)) {
+            flp->v3error("VHDL: entity '" + conc.instanceName + "' has no port '"
+                         + assoc.formalSpelling + "'.");
         }
     }
     for (const auto& conversion : ctx.conversions) {
@@ -2330,34 +2241,15 @@ void Lowering::emitLocalDecls(LocalPart& part, const LocalDecls& items, const ch
     part.declared();
 }
 
-//! The association of a block's generic or port at `position` in its clause, or the named
-//! one for `folded`. Positional associations come first, so the k-th one is at position k.
-static const PortAssoc* blockAssocFor(const std::vector<PortAssoc>& assocs, size_t position,
+//! The first association of a generic or a port of a block
+static const PortAssoc* blockAssocFor(const std::vector<PortAssoc>& assocs,
                                       const std::string& folded) {
-    size_t positionalSeen = 0;
-    for (const PortAssoc& assoc : assocs) {
-        if (assoc.formal.empty()) {
-            if (positionalSeen++ == position) return &assoc;
-        } else if (assoc.formal == folded) {
-            return &assoc;
-        }
-    }
-    return nullptr;
-}
-
-//! Whether a block's associations bind only names it declares: `declared` names, of which
-//! `namedMatched` are named by an association
-static bool blockAssocsDeclared(const std::vector<PortAssoc>& assocs, size_t declared,
-                                size_t namedMatched) {
-    const size_t positionalCount = static_cast<size_t>(
-        std::count_if(assocs.begin(), assocs.end(),
-                      [](const PortAssoc& assoc) { return assoc.formal.empty(); }));
-    return positionalCount <= declared && namedMatched == assocs.size() - positionalCount;
+    const auto it = std::find_if(assocs.begin(), assocs.end(),
+                                 [&](const PortAssoc& assoc) { return assoc.formal == folded; });
+    return it == assocs.end() ? nullptr : &*it;
 }
 
 bool Lowering::bindBlockGenericActuals(const Concurrent& conc, GenericValues& values) {
-    size_t position = 0;
-    size_t namedMatched = 0;
     for (const GenericDecl& gen : conc.generics) {
         if (gen.isType || gen.isSubprogram) {
             unsupportedError(gen.flp, "block generic that is a type or subprogram");
@@ -2369,14 +2261,8 @@ bool Lowering::bindBlockGenericActuals(const Concurrent& conc, GenericValues& va
             return false;
         }
         for (const auto& name : gen.names) {
-            const PortAssoc* const assocp
-                = blockAssocFor(conc.genericAssociations, position++, name.first);
-            if (!assocp) continue;
-            if (!assocp->formal.empty()) ++namedMatched;
-            if (!assocp->actual) {
-                assocp->flp->v3error("VHDL: 'open' is not allowed on a generic association.");
-                return false;
-            }
+            const PortAssoc* const assocp = blockAssocFor(conc.genericAssociations, name.first);
+            if (!assocp || !assocp->actual) continue;
             int64_t value = 0;
             if (!evalInt(*assocp->actual, value)) {
                 // Lowering reports a name that is not declared, and returns nothing for it
@@ -2388,10 +2274,6 @@ bool Lowering::bindBlockGenericActuals(const Concurrent& conc, GenericValues& va
             }
             values[name.declp] = value;
         }
-    }
-    if (!blockAssocsDeclared(conc.genericAssociations, position, namedMatched)) {
-        conc.flp->v3error("VHDL: block binds a generic that it does not declare.");
-        return false;
     }
     return true;
 }
@@ -2449,21 +2331,17 @@ bool Lowering::bindBlockPorts(const Concurrent& conc) {
     // Every actual is resolved before any port name is declared, since a port may share the
     // name of the signal its actual names
     std::vector<std::pair<const Declaration*, Object>> ports;
-    size_t position = 0;
-    size_t namedMatched = 0;
     for (const PortDecl& port : conc.ports) {
         if (port.isView) {
             unsupportedError(port.flp, "block view port");
             return false;
         }
         for (const auto& name : port.names) {
-            const PortAssoc* const assocp
-                = blockAssocFor(conc.associations, position++, name.first);
+            const PortAssoc* const assocp = blockAssocFor(conc.associations, name.first);
             if (!assocp || !assocp->actual) {
                 unsupportedError(port.flp, "block port '" + name.second + "' without an actual");
                 return false;
             }
-            if (!assocp->formal.empty()) ++namedMatched;
             const Expr& actual = *assocp->actual;
             if (actual.kind != Expr::NAME || assocp->formalPart) {
                 unsupportedError(assocp->flp, "block port map that is not a whole signal");
@@ -2477,10 +2355,6 @@ bool Lowering::bindBlockPorts(const Concurrent& conc) {
             if (!matchBlockPortRange(port, name.second, signalp->type)) return false;
             ports.emplace_back(name.declp, *signalp);
         }
-    }
-    if (!blockAssocsDeclared(conc.associations, position, namedMatched)) {
-        conc.flp->v3error("VHDL: block binds a port that it does not declare.");
-        return false;
     }
     // The port is the actual itself, so it needs no driver and no delta cycle of its own
     for (const auto& port : ports) declareObject(port.first, Object{port.second});

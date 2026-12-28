@@ -54,6 +54,7 @@ void Lowering::registerSubprograms(const std::vector<SubprogramDecl>& decls, int
         ref.declp = &decl;
         ref.part = part;
         ref.frame = frame;
+        if (frame >= 0) ref.unit = m_inlineFrames[frame].unit;
         ref.scopep = frame >= 0 ? nullptr : part >= 0 ? &m_localParts[part] : &m_moduleScope;
     }
 }
@@ -105,12 +106,8 @@ const SubprogramDecl* Lowering::calledDecl(const Expr& call) const {
 }
 
 const Expr* Lowering::actualOf(const Expr& call, std::size_t formal) {
-    const std::vector<Declaration::Formal>& formals = call.declp->targetp()->formals;
-    if (formal >= formals.size()) return nullptr;
-    const std::string& name = formals[formal].name;
     for (std::size_t i = 0; i < call.args.size(); ++i) {
-        const bool named = i < call.formalNames.size() && !call.formalNames[i].empty();
-        if (named ? call.formalNames[i] == name : i == formal) return call.args[i].get();
+        if (call.formalOf(i) == formal) return call.args[i].get();
     }
     return nullptr;
 }
@@ -156,13 +153,14 @@ bool Lowering::callsAny(const Expr& expr, SubprogramDecl::Behaviour least) const
 //! or that of a function that it calls. An impure one may do so anywhere.
 SubprogramDecl::Behaviour Lowering::behaviourOf(const SubprogramRef& ref) const {
     if (ref.standardp) return SubprogramDecl::SILENT;
-    if (ref.declp->behaviour != SubprogramDecl::UNKNOWN) return ref.declp->behaviour;
+    const auto known = m_behaviours.find(textOf(ref));
+    if (known != m_behaviours.end()) return known->second;
     static const std::set<std::string> reporting{"writeline", "tee", "finish", "stop"};
     bool reports = false;
-    std::set<const SubprogramDecl*> seen;
+    std::set<SubprogramText> seen;
     const std::function<bool(const SubprogramRef&)> reads = [&](const SubprogramRef& used) {
         const SubprogramDecl& subp = *used.declp;
-        if (!seen.insert(&subp).second) return false;
+        if (!seen.insert(textOf(used)).second) return false;
         reports |= subp.reports;
         if (subp.readsExternal) return true;
         const ScopeSave& scope = declaredScope(used);
@@ -186,10 +184,10 @@ SubprogramDecl::Behaviour Lowering::behaviourOf(const SubprogramRef& ref) const 
         }
         return false;
     };
-    ref.declp->behaviour = reads(ref) ? SubprogramDecl::VARIES
-                           : reports  ? SubprogramDecl::REPORTS
-                                      : SubprogramDecl::SILENT;
-    return ref.declp->behaviour;
+    const SubprogramDecl::Behaviour behaviour = reads(ref) ? SubprogramDecl::VARIES
+                                                : reports  ? SubprogramDecl::REPORTS
+                                                           : SubprogramDecl::SILENT;
+    return m_behaviours[textOf(ref)] = behaviour;
 }
 
 //! Whether a subprogram opens a file to build its result while the design is elaborated
@@ -266,11 +264,7 @@ bool Lowering::actualTypeUncached(const Expr& expr, VType& out) const {
         out.universal = true;
         return true;
     case Expr::PHYS_LIT: {
-        // A unit that a type of the design declares does not tell which type it is
-        int64_t factor = 0;
-        if (!predefinedUnit(expr.text, factor) || m_designp->unitFactors.count(expr.text)) {
-            return false;
-        }
+        if (!expr.declp->targetp()->standard) return false;
         out = timeType(expr.flp);
         return true;
     }
@@ -392,8 +386,7 @@ bool Lowering::skipsOperand(const Expr& expr) {
     }
     UASSERT_OBJ(expr.declp, expr.flp, "Operator without a declaration");
     const TypeDef* const typep = expr.declp->targetp()->formals[0].typep;
-    return typep->scope.empty() && !typep->flp
-           && (typep->name == "boolean" || typep->name == "bit");
+    return isBooleanType(typep) || isBitType(typep);
 }
 
 //! Result type of a predefined or package operator that is neither relational nor matching
@@ -523,9 +516,9 @@ bool Lowering::actualTypeName(const Expr& expr, VType& out) const {
         out.typeName = "real";
         return true;
     }
-    // A unit without its number, `n * ns`; one of the design does not tell its type here either
+    // A unit without its number, `n * ns`
     int64_t unit = 0;
-    if (unitValue(expr, unit) && !m_designp->unitFactors.count(expr.text)) {
+    if (unitValue(expr, unit) && expr.declp->targetp()->standard) {
         out = timeType(expr.flp);
         return true;
     }
@@ -989,12 +982,10 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
                                      EvalBacks* backsp) {
     const bool lvalueFormals = sub.kind == SubprogramDecl::PROCEDURE;
     const auto slots = formalSlots(sub);
-    std::size_t positional = 0;
-    for (std::size_t i = 0; i < call.args.size(); ++i)
-        if (i >= call.formalNames.size() || call.formalNames[i].empty()) ++positional;
     std::set<std::string> given;  // Formals with an actual
-    for (std::size_t s = 0; s < positional; ++s) given.insert(slots[s].second->first);
-    given.insert(call.formalNames.begin(), call.formalNames.end());
+    for (std::size_t i = 0; i < call.args.size(); ++i) {
+        given.insert(slots.at(call.formalOf(i)).second->first);
+    }
     // The marks and defaults of the formals are written in the declaration, so its scope
     // gives them their meaning; only the actuals belong to the caller
     std::map<const FormalDecl*, VType> formalTypes;
@@ -1017,19 +1008,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         it->second.exprp = nullptr;
     }
     // The actuals are evaluated in the order of the formals, as GHDL does for a procedure
-    std::vector<std::size_t> order(call.args.size());
-    std::iota(order.begin(), order.end(), 0);
-    const auto slotOf = [&](std::size_t i) {
-        if (i >= call.formalNames.size() || call.formalNames[i].empty()) return i;
-        const auto it = std::find_if(slots.begin(), slots.end(), [&](const auto& slot) {
-            return slot.second->first == call.formalNames[i];
-        });
-        return static_cast<std::size_t>(it - slots.begin());
-    };
-    std::stable_sort(order.begin(), order.end(),
-                     [&](std::size_t a, std::size_t b) { return slotOf(a) < slotOf(b); });
-    for (const std::size_t i : order) {
-        const auto& slot = slots.at(slotOf(i));
+    for (std::size_t i = 0; i < call.args.size(); ++i) {
+        const auto& slot = slots.at(call.formalOf(i));
         const FormalDecl* const formalp = slot.first;
         const std::string& formalName = slot.second->first;
         if (!lvalueFormals && formalp->mode != PortMode::IN) {
@@ -1430,8 +1410,8 @@ AstNodeExpr* Lowering::evalFileInit(const SubprogramDecl& subp, const Expr& call
                 unsupportedError(decl.flp, "file name that is not a string constant");
                 return nullptr;
             }
-            if (!decl.fileMode.empty() && decl.fileMode != "read"
-                && decl.fileMode != "read_mode") {
+            char mode = 0;
+            if (!fileOpenMode(decl.fileMode.get(), mode) || mode != 'r') {
                 unsupportedError(decl.flp, "file opened for writing");
                 return nullptr;
             }
@@ -1594,7 +1574,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call) {
         m_exprTypes.erase(call.serial);
     }
     FnExpansion fn;
-    AstNodeStmt* const stmtsp = runBody(call, subp, env, base, prologsp, copies, &fn);
+    AstNodeStmt* const stmtsp = runBody(call, ref, env, base, prologsp, copies, &fn);
     if (stmtsp) addPendingStmt(stmtsp);
     noteCall(call, ref);
     return fn.valuep;
@@ -1626,8 +1606,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
     // a recursion. A nested function may also see what its parent has.
     std::string key;
     if (!subp.impure && ref.frame < 0) {
-        // The instances of a generic package share their declarations
-        key = cvtToHex(&subp) + cvtToHex(ref.scopep) + ref.unit + (m_evalReports ? "/r" : "/");
+        key = subprogramKey(ref) + (m_evalReports ? "/r" : "/");
         for (const auto& entry : env) {
             const AstConst* const constp = VN_CAST(entry.second.nodep(), Const);
             if (!constp) {
@@ -1662,7 +1641,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
     AstNodeStmt* const outerPendingp = takePendingStmts();
     EvalEnd end = EvalEnd::ERROR;
     {
-        const BodyScope body{*this, call.flp, subp, env, base};
+        const BodyScope body{*this, call.flp, ref, env, base};
         m_retFrames.emplace_back();
         ReturnFrame& frame = m_retFrames.back();
         frame.function = true;
@@ -1882,7 +1861,7 @@ bool Lowering::evalProcedure(const Stmt& stmt, int depth) {
     {
         VL_RESTORER(m_callCheckp);
         m_callCheckp = nullptr;
-        const BodyScope body{*this, call.flp, *subp, env, base};
+        const BodyScope body{*this, call.flp, ref, env, base};
         m_retFrames.emplace_back();
         AstNodeStmt* initsp = nullptr;
         if (body.entered() && declareLocals(*subp, env, true, initsp)) {
@@ -2194,7 +2173,7 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& expr) {
         if (prologsp) prologsp->deleteTree();
         return nullptr;
     }
-    return runBody(callExpr, *subp, env, base, prologsp, copies, nullptr);
+    return runBody(callExpr, ref, env, base, prologsp, copies, nullptr);
 }
 
 //! Bind a formal to a variable that stands for the actual in its binding: that gives it the value
@@ -2299,13 +2278,13 @@ bool Lowering::changesObjects(const AstNodeStmt* stmtsp) const {
 //! Run a call as statements, once the actuals are bound: `prologsp` evaluates them, and the body
 //! and the copies back follow. A function leaves its result in `fnp`, whose value is null after an
 //! error. Without a function, null is a call without an effect.
-AstNodeStmt* Lowering::runBody(const Expr& call, const SubprogramDecl& subp, InlineEnv& env,
+AstNodeStmt* Lowering::runBody(const Expr& call, const SubprogramRef& ref, InlineEnv& env,
                                ScopeSave& base, AstNodeStmt* prologsp, Copies& copies,
                                FnExpansion* fnp) {
     AstNodeStmt* stmtsp = nullptr;
     {
         const KnownScope scope{*this};
-        stmtsp = expandSubprogram(call, subp, env, base, fnp);
+        stmtsp = expandSubprogram(call, ref, env, base, fnp);
     }
     stmtsp = AstNode::addNextNull(prologsp, stmtsp);
     if (fnp && fnp->valuep && !m_inProcess && m_inlineFrames.empty() && changesObjects(stmtsp)) {
@@ -2487,28 +2466,28 @@ void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stm
     if (fn.type.dtp) noteCallType(call, valuep, fn.type);
 }
 
-Lowering::BodyScope::BodyScope(Lowering& lowering, FileLine* flp, const SubprogramDecl& subp,
+Lowering::BodyScope::BodyScope(Lowering& lowering, FileLine* flp, const SubprogramRef& ref,
                                InlineEnv& env, const ScopeSave& base)
     : m_lowering{lowering}
-    , m_subp{subp}
+    , m_subp{*ref.declp}
     , m_env{env}
     , m_outerEnvp{lowering.m_inlinep}
     , m_outer{lowering.saveScope()} {
     // An actual may call this same subprogram again: nesting is not recursion. The end of a
     // recursion has to be static, as each call is expanded.
     if (lowering.m_inlineFrames.empty()) lowering.m_recursiveCalls = 0;
-    int& depth = lowering.m_functionDepth[&subp];
+    int& depth = lowering.m_functionDepth[&m_subp];
     if (depth >= MAX_RECURSION_DEPTH
         || (depth > 0 && ++lowering.m_recursiveCalls > MAX_FOLD_ITERATIONS)) {
-        unsupportedError(flp,
-                         std::string{"recursive call of "}
-                             + (subp.kind == SubprogramDecl::PROCEDURE ? "procedure" : "function")
-                             + " '" + subp.spelling + "' that does not end on a static condition");
+        unsupportedError(
+            flp, std::string{"recursive call of "}
+                     + (m_subp.kind == SubprogramDecl::PROCEDURE ? "procedure" : "function") + " '"
+                     + m_subp.spelling + "' that does not end on a static condition");
         return;
     }
     ++depth;
     m_entered = true;
-    lowering.pushInlineFrame(&subp, env);
+    lowering.pushInlineFrame(ref, env);
     lowering.restoreScope(base);
     lowering.m_inlineFrames.back().liveScope = lowering.saveScope();
     lowering.m_inlinep = &env;
@@ -2653,8 +2632,9 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
 
 //! Expand a subprogram body as statements, once its formals are bound in `env`, which is
 //! deleted here. A function (`fnp` set) leaves its result in `fnp->valuep`.
-AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDecl& subp,
+AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramRef& ref,
                                         InlineEnv& env, ScopeSave& base, FnExpansion* fnp) {
+    const SubprogramDecl& subp = *ref.declp;
     VL_RESTORER(m_order);
     m_order = Order::UNKNOWN;
     VL_RESTORER(m_callCheckp);
@@ -2665,7 +2645,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     AstNodeStmt* resultp = nullptr;
     ReturnFrame frame;
     {
-        const BodyScope body{*this, callExpr.flp, subp, env, base};
+        const BodyScope body{*this, callExpr.flp, ref, env, base};
         AstJumpBlock* const endp = new AstJumpBlock{subp.flp, nullptr};
         frame.endp = endp;
         frame.function = fnp;

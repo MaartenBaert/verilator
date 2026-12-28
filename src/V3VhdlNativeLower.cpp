@@ -140,84 +140,14 @@ PackageTable::PackageTable()
     : m_implp{new Impl} {}
 PackageTable::~PackageTable() = default;
 
-//! The multiple of the step unit that a predefined unit of `time' stands for, or false for
-//! any other name. A physical type's own unit of the same name shadows the predefined one.
-bool predefinedUnit(const std::string& unit, int64_t& out) {
-    // The step unit of `time' is the femtosecond, so 2 sec is 2e15 and needs 64 bits
-    static const std::pair<const char*, int64_t> timeUnits[] = {{"fs", 1},
-                                                                {"fsec", 1},
-                                                                {"ps", 1000},
-                                                                {"psec", 1000},
-                                                                {"ns", 1000000},
-                                                                {"nsec", 1000000},
-                                                                {"us", 1000000000},
-                                                                {"usec", 1000000000},
-                                                                {"ms", 1000000000000},
-                                                                {"msec", 1000000000000},
-                                                                {"sec", 1000000000000000},
-                                                                {"min", 60000000000000000},
-                                                                {"hr", 3600000000000000000}};
-    for (const std::pair<const char*, int64_t>& timeUnit : timeUnits) {
-        if (unit == timeUnit.first) {
-            out = timeUnit.second;
-            return true;
-        }
-    }
-    return false;
-}
-
-//! Value of a physical literal: the abstract literal scaled to its type's step unit. The
-//! literal names its unit but not its type, so the name is looked up in the table every
-//! physical type's declaration adds to, which spans the design.
-bool physicalValue(const Design& design, const Expr& expr, int64_t& out) {
-    if (design.ambiguousUnits.count(expr.text)) {
-        unsupportedError(expr.flp, "physical unit '" + expr.spelling + "' of two types");
-        return false;
-    }
-    int64_t factor = 1;  // An abstract literal written without a unit names the step unit
-    if (!expr.text.empty()) {
-        const auto it = design.unitFactors.find(expr.text);
-        if (it != design.unitFactors.end()) {
-            factor = it->second;
-        } else if (!predefinedUnit(expr.text, factor)) {
-            expr.flp->v3error("Unknown VHDL physical unit: '" + expr.spelling + "'.");
-            return false;
-        }
-    }
-    // An integer literal stays exact, which a double does not beyond 2**53
-    const int64_t count = expr.intValue;
-    if (count > 0 && expr.realValue == static_cast<double>(count)
-        && count <= std::numeric_limits<int64_t>::max() / factor) {
-        out = count * factor;
-        return true;
-    }
-    out = std::llround(expr.realValue * static_cast<double>(factor));
-    return true;
-}
-
-//! Record one physical type's unit names and their multiples of the step unit. The first
-//! declaration sets the step; each later one names an earlier unit of any physical type, or
-//! a predefined one.
-void addPhysicalUnits(const TypeDecl& decl, Design& design) {
-    int64_t factor = 1;
-    for (const TypeDecl::Unit& unit : decl.units) {
-        if (unit.value && !physicalValue(design, *unit.value, factor)) return;
-        const auto seen = design.unitFactors.find(unit.name);
-        // Two physical types that are not each other's scope may give one name a different
-        // multiple; only the expected type tells a literal which one it means
-        if (seen != design.unitFactors.end() && seen->second != factor) {
-            design.ambiguousUnits.insert(unit.name);
-        }
-        design.unitFactors[unit.name] = factor;
-    }
-}
-
 //! Whether the expression converts to a real somewhere: such a conversion has no form
 //! in the model, so the expression it belongs to must fold at elaboration time
 bool mentionsRealValue(const Expr& expr) {
     if (expr.kind == Expr::REAL_LIT) return true;
-    if (expr.kind == Expr::CONVERSION && expr.text == "real") return true;
-    if (expr.kind == Expr::CALL && isMathRealFunction(expr.text)) return true;
+    if ((expr.kind == Expr::CONVERSION || expr.kind == Expr::CALL) && expr.basep
+        && expr.basep->isReal()) {
+        return true;
+    }
     if (expr.a && mentionsRealValue(*expr.a)) return true;
     if (expr.b && mentionsRealValue(*expr.b)) return true;
     for (const ExprP& argp : expr.args) {
@@ -399,19 +329,6 @@ void collectUnconstrainedPorts(const DesignLibrary& library, AstNetlist* rootp,
             break;
         }
     }
-}
-
-//! Record the physical unit names of every package and entity, each with the multiple of
-//! its type's step unit. A generic default is lowered before the declarations of the unit
-//! that owns it, so a literal's unit has to be findable among types not elaborated yet.
-void collectPhysicalUnits(const DesignLibrary& library, Design& design) {
-    const auto scan = [&design](const std::vector<TypeDecl>& types) {
-        for (const TypeDecl& decl : types) {
-            if (decl.kind == TypeDecl::PHYSICAL) addPhysicalUnits(decl, design);
-        }
-    };
-    for (const PackageUnit& pkg : library.packages) scan(pkg.types);
-    for (const EntityUnit& entity : library.entities) scan(entity.types);
 }
 
 bool entityNeedsSpecialization(const EntityUnit& entity, const Design& design) {

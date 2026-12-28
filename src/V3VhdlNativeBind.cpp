@@ -137,6 +137,7 @@ class Binder final {
     const TypeDef* const m_stringp = m_all.predefinedp("string");
     const TypeDef* const m_timep = m_all.predefinedp("time");
     const TypeDef* const m_severityp = m_all.predefinedp("severity_level");
+    const TypeDef* const m_fileModep = m_all.predefinedp("file_open_kind");
     const TypeDef* const m_universalIntegerp = m_all.universalIntegerp();
     const TypeDef* const m_universalRealp = m_all.universalRealp();
 
@@ -391,6 +392,8 @@ class Binder final {
             }
         }
         if (!packages.empty()) {
+            if (StdPackageTable::findPackage("standard")->find(name))
+                packages += " and 'standard'";
             return "'" + name + "' is not visible, because the packages " + packages
                    + " both declare it (IEEE 1076-2008 12.4)";
         }
@@ -1158,9 +1161,10 @@ class Binder final {
                 out.any = Options::ACCESS;
                 return out;
             }
-            const DeclarationList& decls = lookup(name);
+            const Denoted denoted = expr.a ? denote(*expr.a) : Denoted{};
+            const DeclarationList& decls = expr.a ? denoted.decls : lookup(name);
             if (decls.empty()) {
-                error(expr.flp, whyInvisible(name));
+                error(expr.flp, expr.a ? whyInvisible(selected(*expr.a)) : whyInvisible(name));
                 return Options::unknown();
             }
             if (expr.kind == Expr::PHYS_LIT && decls[0]->cls != NameClass::UNIT) {
@@ -1299,8 +1303,8 @@ class Binder final {
         settleOperands(expr, chosen);
     }
 
-    //! Bind the actuals of a call and put them in the order of their formals. Without `open` and
-    //! defaults in between, no formal has to be named then.
+    //! Bind the actuals of a call and put them in the order of their formals. The defaults of a
+    //! generic subprogram are its own, and not those of its actual, which the instance gives.
     void settleActuals(const Declaration& decl, Expr& call) {
         const Match match = matchCall(decl, call.args, call.formalNames);
         std::map<std::size_t, ExprP> actuals;
@@ -1309,16 +1313,23 @@ class Binder final {
             settle(*call.args[i], decl.formals[match.formals[i]].typep);
             actuals[match.formals[i]] = std::move(call.args[i]);
         }
+        for (std::size_t i = 0; i < decl.formals.size() && decl.targetp()->generic; ++i) {
+            const Expr* const initp = decl.formals[i].initp;
+            if (initp && !actuals.count(i)) actuals[i] = cloneExpr(*initp);
+        }
         call.args.clear();
         call.formalNames.clear();
         for (auto& entry : actuals) {
-            const bool gap = entry.first != call.args.size() || !call.formalNames.empty();
-            if (gap) {
-                call.formalNames.resize(call.args.size());
-                call.formalNames.push_back(decl.formals[entry.first].name);
-            }
+            call.formalPlaces.push_back(entry.first);
             call.args.push_back(std::move(entry.second));
         }
+        if (actuals.empty() || actuals.rbegin()->first + 1 == actuals.size()) {
+            call.formalPlaces.clear();
+        }
+    }
+    void makeCall(Expr& expr, const Declaration& decl) {
+        settleActuals(decl, expr);
+        rewriteCall(expr, decl);
     }
     void settleIndexes(const TypeDef& prefix, std::vector<ExprP>& args) {
         for (std::size_t i = 0; i < args.size(); ++i) {
@@ -1336,7 +1347,7 @@ class Binder final {
             prefix.declp = chosen.declp;
             prefix.basep = chosen.declp->typep;
             prefix.role = Expr::ROLE_VALUE;
-            if (!chosen.declp->isObject()) rewriteCall(prefix, *chosen.declp);
+            if (!chosen.declp->isObject()) makeCall(prefix, *chosen.declp);
             nameDeclared(prefix);
             return;
         }
@@ -1385,6 +1396,9 @@ class Binder final {
             if (expr.declp->deferredp) expr.declp = expr.declp->deferredp;
             expr.kind = Expr::NAME;
             expr.text = expr.declp->name;
+        } else if (targetp->cls == NameClass::UNIT) {
+            expr.kind = Expr::NAME;
+            expr.text = targetp->name;
         } else {
             return;
         }
@@ -1399,14 +1413,11 @@ class Binder final {
             if (expr.b) settle(*expr.b, chosen.declp->formals[1].typep);
             rewriteCall(expr, *chosen.declp);
             break;
-        case Expr::CALL:
-            settleActuals(*chosen.declp, expr);
-            rewriteCall(expr, *chosen.declp);
-            break;
+        case Expr::CALL: makeCall(expr, *chosen.declp); break;
         case Expr::NAME:
         case Expr::TRUE_LIT:
         case Expr::FALSE_LIT:
-            if (chosen.role == Expr::ROLE_CALL) rewriteCall(expr, *chosen.declp);
+            if (chosen.role == Expr::ROLE_CALL) makeCall(expr, *chosen.declp);
             nameDeclared(expr);
             break;
         case Expr::INDEX:
@@ -1417,8 +1428,7 @@ class Binder final {
                 break;
             }
             if (chosen.role == Expr::ROLE_CALL) {
-                settleActuals(*chosen.declp, expr);
-                rewriteCall(expr, *chosen.declp);
+                makeCall(expr, *chosen.declp);
                 break;
             }
             settlePrefix(*expr.a, chosen);
@@ -1436,10 +1446,11 @@ class Binder final {
             break;
         case Expr::SELECTED:
             if (chosen.role == Expr::ROLE_FIELD) settlePrefix(*expr.a, chosen);
-            if (chosen.role == Expr::ROLE_CALL) rewriteCall(expr, *chosen.declp);
+            if (chosen.role == Expr::ROLE_CALL) makeCall(expr, *chosen.declp);
             nameDeclared(expr);
             break;
         case Expr::QUAL: settle(*expr.a, chosen.typep); break;
+        case Expr::PHYS_LIT: expr.a.reset(); break;
         default: break;
         }
     }
@@ -1916,6 +1927,7 @@ class Binder final {
             for (const auto& name : decl.names) pending.add(name.first);
             typep = bindType(decl.type);
             if (decl.init) bindOr(decl.init, decl.kind == Decl::FILE ? m_stringp : typep);
+            bind(decl.fileMode, m_fileModep);
         }
         for (DeclaredName& name : decl.names) {
             Declaration* const declp = m_all.newDecl(cls, name.first);
@@ -1986,7 +1998,8 @@ class Binder final {
             (void)bindRange(decl.base.left, decl.base.right, nullptr);
             for (TypeDecl::Unit& unit : decl.units) {
                 bind(unit.value, defp);
-                declare(NameClass::UNIT, unit.name, unit.flp, defp);
+                Declaration* const declp = declare(NameClass::UNIT, unit.name, unit.flp, defp);
+                if (unit.value) (void)physicalValue(*unit.value, declp->factor);
             }
             break;
         case TypeDecl::SUBTYPE: {
@@ -2144,6 +2157,7 @@ class Binder final {
                     out.mode = formal.mode;
                     out.isFile = formal.isFile;
                     out.hasDefault = formal.init != nullptr;
+                    out.initp = formal.init.get();
                     decl.formals.push_back(out);
                     const NameClass cls = formal.isFile                     ? NameClass::FILE
                                           : out.cls == FormalDecl::SIGNAL   ? NameClass::SIGNAL
@@ -2602,33 +2616,67 @@ class Binder final {
         }
         return prefix.typep;
     }
+    //! Give each association of a map the name of its formal, so that nothing after this counts
+    //! positions, and find the formals (6.5.7.1). Null after a message.
+    std::vector<const Declaration::Formal*>
+    formalsOf(std::vector<PortAssoc>& map, const std::vector<Declaration::Formal>& formals,
+              const std::string& what, FileLine* const flp) {
+        std::vector<const Declaration::Formal*> out;
+        std::map<const Declaration::Formal*, bool> given;  // Whether as a whole
+        const auto find = [&](const std::string& name) {
+            const auto it = std::find_if(
+                formals.begin(), formals.end(),
+                [&](const Declaration::Formal& formal) { return formal.name == name; });
+            return it == formals.end() ? nullptr : &*it;
+        };
+        for (PortAssoc& assoc : map) {
+            // Those without a name come first
+            const bool positional = assoc.formal.empty();
+            const Declaration::Formal* formalp = nullptr;
+            bool conversion = false;
+            if (!positional) {
+                assoc.formal = foldedName(assoc.formal);
+                formalp = find(assoc.formal);
+                // Only the formal of a port can have a conversion
+                conversion = !formalp && what == "port" && isConversionForm(assoc);
+                if (conversion) formalp = find(takeOperandName(assoc));
+            } else if (out.size() < formals.size()) {
+                formalp = &formals[out.size()];
+                assoc.formal = formalp->name;
+                assoc.formalSpelling = formalp->name;
+            }
+            out.push_back(formalp);
+            if (!formalp) {
+                error(assoc.flp ? assoc.flp : flp, positional
+                                                       ? "more actuals than " + what + "s"
+                                                       : "no " + what + " '" + assoc.formal + "'");
+                continue;
+            }
+            const bool whole = !assoc.formalPart
+                               || (conversion && assoc.formalPart->args[0]->kind == Expr::NAME);
+            const auto it = given.emplace(formalp, whole);
+            if (!it.second && (whole || it.first->second)) {
+                error(assoc.flp ? assoc.flp : flp,
+                      what + " '" + assoc.formalSpelling
+                          + "' is associated more than once (IEEE 1076-2008 6.5.7.1)");
+            }
+        }
+        return out;
+    }
     //! Bind the actuals of the generics of a unit, and take the types and subprograms among them
     void bindGenericMap(std::vector<PortAssoc>& map,
                         const std::vector<Declaration::Formal>& generics, TypeMap& types,
                         FileLine* const flp, std::vector<SubprogramActual>& subprograms) {
         using Formal = Declaration::Formal;
         std::map<const Formal*, PortAssoc*> given;
-        std::size_t position = 0;
-        for (PortAssoc& assoc : map) {
-            const Formal* formalp = nullptr;
-            if (assoc.formal.empty()) {
-                if (position < generics.size()) formalp = &generics[position];
-                ++position;
-            } else {
-                const std::string name = foldedName(assoc.formal);
-                for (const Formal& generic : generics) {
-                    if (generic.name == name) formalp = &generic;
-                }
+        const std::vector<const Formal*> formalps = formalsOf(map, generics, "generic", flp);
+        for (std::size_t i = 0; i < map.size(); ++i) {
+            if (!formalps[i]) continue;
+            if (map[i].formalPart) {
+                given[formalps[i]] = nullptr;  // In parts
+            } else if (map[i].actual) {
+                given[formalps[i]] = &map[i];
             }
-            if (!formalp) {
-                error(assoc.flp ? assoc.flp : flp, "no generic '" + assoc.formal + "'");
-                continue;
-            }
-            if (!assoc.formalPart) {
-                if (assoc.actual) given[formalp] = &assoc;
-                continue;
-            }
-            given[formalp] = nullptr;  // In parts
         }
         // The other generics can depend on the types, wherever these are in the map
         for (const Formal& formal : generics) {
@@ -2685,12 +2733,9 @@ class Binder final {
                 }
             }
         }
-        for (PortAssoc& assoc : map) {
-            if (!assoc.formalPart) continue;
-            for (const Formal& formal : generics) {
-                if (formal.name != foldedName(assoc.formal)) continue;
-                bindFormalPart(assoc, formal, substitute(formal.typep, types));
-            }
+        for (std::size_t i = 0; i < map.size(); ++i) {
+            if (!formalps[i] || !map[i].formalPart) continue;
+            bindFormalPart(map[i], *formalps[i], substitute(formalps[i]->typep, types));
         }
     }
     static void addSubprogramActual(const Declaration& formal, const Declaration* const actualp,
@@ -2991,8 +3036,7 @@ class Binder final {
                                                 : "ambiguous:" + candidates);
         }
         traceUse(name.flp, best[0]);
-        settleActuals(*best[0], expr);
-        rewriteCall(expr, *best[0]);
+        makeCall(expr, *best[0]);
     }
 
     //! The values that one assignment with alternatives gives its target
@@ -3095,33 +3139,17 @@ class Binder final {
     }
     void bindPortMap(std::vector<PortAssoc>& map, const std::vector<Declaration::Formal>& ports,
                      TypeMap& types) {
-        std::size_t position = 0;
-        for (PortAssoc& assoc : map) {
-            const Declaration::Formal* formalp = nullptr;
-            const auto find = [&](const std::string& name) {
-                for (const Declaration::Formal& port : ports) {
-                    if (port.name == name) formalp = &port;
-                }
-            };
-            if (assoc.formal.empty()) {
-                if (position < ports.size()) formalp = &ports[position];
-                ++position;
-            } else {
-                find(assoc.formal);
-            }
-            const bool conversion = !formalp && isConversionForm(assoc);
-            if (conversion) {
-                const std::string& name = takeOperandName(assoc);
-                find(name);
-            }
-            if (!formalp) {
-                error(assoc.flp, assoc.formal.empty() ? "more actuals than ports"
-                                                      : "no port '" + assoc.formal + "'");
-                continue;
-            }
-            const TypeDef* const typep = substitute(formalp->typep, types);
+        const std::vector<const Declaration::Formal*> formalps
+            = formalsOf(map, ports, "port", nullptr);
+        for (std::size_t i = 0; i < map.size(); ++i) {
+            if (!formalps[i]) continue;
+            PortAssoc& assoc = map[i];
+            const TypeDef* const typep = substitute(formalps[i]->typep, types);
             if (assoc.formalPart) {
-                bindFormalPart(assoc, *formalp, typep);
+                // The prefix of a part is the port itself, that of a conversion a function or type
+                const bool conversion
+                    = isConversionForm(assoc) && rootOf(*assoc.formalPart).text != assoc.formal;
+                bindFormalPart(assoc, *formalps[i], typep);
                 if (conversion) splitConversion(assoc);
             } else {
                 bindOr(assoc.actual, typep);
@@ -3136,11 +3164,11 @@ class Binder final {
     }
     //! Take the port that the operand of a conversion names as the formal
     static const std::string& takeOperandName(PortAssoc& assoc) {
-        const Expr* rootp = assoc.formalPart->args[0].get();
-        while (rootp->a) rootp = rootp->a.get();
-        assoc.formalSpelling = rootp->spelling;
-        return assoc.formal = rootp->text;
+        const Expr& root = rootOf(*assoc.formalPart->args[0]);
+        assoc.formalSpelling = root.spelling;
+        return assoc.formal = root.text;
     }
+    static const Expr& rootOf(const Expr& name) { return name.a ? rootOf(*name.a) : name; }
     //! Take a conversion that is bound out of the formal part
     static void splitConversion(PortAssoc& assoc) {
         const Expr::Kind kind = assoc.formalPart->kind;
@@ -3385,6 +3413,20 @@ void rewriteCall(Expr& expr, const Declaration& decl) {
     expr.a = std::move(expr.args[0]);
     if (expr.args.size() > 1) expr.b = std::move(expr.args[1]);
     expr.args.clear();
+}
+
+bool physicalValue(const Expr& expr, int64_t& out) {
+    if (!expr.declp || expr.declp->cls != NameClass::UNIT) return false;
+    const int64_t factor = expr.declp->targetp()->factor;
+    // An integer literal stays exact, which a double does not beyond 2**53
+    const int64_t count = expr.intValue;
+    if (count > 0 && expr.realValue == static_cast<double>(count)
+        && count <= std::numeric_limits<int64_t>::max() / factor) {
+        out = count * factor;
+        return true;
+    }
+    out = std::llround(expr.realValue * static_cast<double>(factor));
+    return true;
 }
 
 void bindDesign(DesignLibrary& library) {

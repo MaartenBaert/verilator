@@ -223,6 +223,9 @@ void Region::declareStandard(const std::string& entry) {
         }
         if (!declp->isSubprogram()) {
             declp->typep = standardTypep(reader.word());
+            for (const TimeUnit& timeUnit : TIME_UNITS) {
+                if (kind == 'U' && entry == timeUnit.name) declp->factor = timeUnit.factor;
+            }
             list.push_back(declp);
             continue;
         }

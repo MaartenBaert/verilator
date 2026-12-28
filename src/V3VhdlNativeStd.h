@@ -50,6 +50,7 @@
 #include "verilatedos.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace vhdlnative {
@@ -70,6 +71,20 @@ struct StdPackageTable final {
     const char* find(const std::string& entry) const;
     static const StdPackageTable* findPackage(const std::string& package);
 };
+
+//! The units of `time`, whose step unit is the femtosecond, so 2 sec is 2e15 and needs 64 bits
+struct TimeUnit final {
+    const char* name;
+    int64_t factor;  // In femtoseconds
+};
+static constexpr TimeUnit TIME_UNITS[] = {{"fs", 1},
+                                          {"ps", 1000},
+                                          {"ns", 1000000},
+                                          {"us", 1000000000},
+                                          {"ms", 1000000000000},
+                                          {"sec", 1000000000000000},
+                                          {"min", 60000000000000000},
+                                          {"hr", 3600000000000000000}};
 
 }  // namespace vhdlnative
 

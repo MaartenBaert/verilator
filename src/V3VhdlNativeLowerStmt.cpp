@@ -24,6 +24,7 @@
 #include "V3FileLine.h"
 #include "V3VhdlNativeLower.h"
 #include "V3VhdlNativeLowerImpl.h"
+#include "V3VhdlNativeStd.h"
 
 #include <algorithm>
 #include <cctype>
@@ -241,7 +242,6 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
     // literals can be told apart from a choice written twice
     const auto choiceText = [](const Expr& expr) -> std::string {
         if (expr.kind == Expr::CHAR_LIT) return std::string{"'"} + expr.charValue + "'";
-        if (expr.kind == Expr::NAME) return expr.text;
         if (expr.kind == Expr::INT_LIT) return std::to_string(expr.intValue);
         return std::string{};
     };
@@ -3665,10 +3665,9 @@ bool Lowering::realTextFormat(const Expr& expr, std::string& format, int64_t& un
         return true;
     }
     if (!type.isPhysical() || expr.args.size() != 2 || !evalInt(*expr.args[1], unit)) return false;
-    for (const char* const name : {"fs", "ps", "ns", "us", "ms", "sec", "min", "hr"}) {
-        int64_t value = 0;
-        if (!predefinedUnit(name, value) || value != unit) continue;
-        format = std::string{"%.15g "} + name;
+    for (const TimeUnit& timeUnit : TIME_UNITS) {
+        if (timeUnit.factor != unit) continue;
+        format = std::string{"%.15g "} + timeUnit.name;
         return true;
     }
     return false;

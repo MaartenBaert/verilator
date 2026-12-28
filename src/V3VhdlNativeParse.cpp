@@ -1016,6 +1016,22 @@ ExprP Parser::parsePrimary() {
             node->kind = Expr::PHYS_LIT;
             refer(m_cur);
             advance();  // The unit name
+            if (isSym(".")) {
+                node->a = std::make_unique<Expr>(Expr::NAME);
+                node->a->flp = node->flp;
+                node->a->text = node->text;
+                node->a->spelling = node->spelling;
+                while (acceptSym(".")) {
+                    ExprP selected = std::make_unique<Expr>(Expr::SELECTED);
+                    selected->flp = m_cur.flp;
+                    Token partTok;
+                    if (!takeId(partTok)) return nullptr;
+                    selected->text = partTok.text;
+                    selected->spelling = partTok.spelling;
+                    selected->a = std::move(node->a);
+                    node->a = std::move(selected);
+                }
+            }
         }
         // IEEE 1076-2008 5.2.3.2: the INTEGER range is implementation-defined; these are the
         // bounds this tool uses for the 32-bit check.
@@ -2000,10 +2016,8 @@ void Parser::parseFileDeclInto(std::vector<Decl>& decls) {
     parseTypeSpec(decl.type);
     if (m_failed) return;
     if (acceptId("open")) {
-        Token mode;
-        if (!takeId(mode)) return;
-        decl.fileMode = mode.spelling;
-        if (m_failed) return;
+        decl.fileMode = parseExpr();
+        if (!decl.fileMode) return;
     }
     // `is <logical name>` is optional: a file can be declared without one
     if (acceptId("is")) {
@@ -2724,14 +2738,6 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
             mixMode = 1;
             assoc.actual = parseExpr();
             if (!assoc.actual) return;
-        }
-        // Elements of a composite generic may be associated one by one
-        if (std::string{what} == "generic" && !assoc.formal.empty() && !assoc.formalPart
-            && std::any_of(out.begin(), out.end(), [&](const PortAssoc& other) {
-                   return other.formal == assoc.formal && !other.formalPart;
-               })) {
-            assoc.flp->v3error("VHDL: generic '" + assoc.formalSpelling
-                               + "' is associated more than once (IEEE 1076-2008 6.5.7.1).");
         }
         out.push_back(std::move(assoc));
         if (!acceptSym(",")) break;

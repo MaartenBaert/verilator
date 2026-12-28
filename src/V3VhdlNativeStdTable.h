@@ -974,7 +974,7 @@ static const StdEntry s_numeric_bit[] = {
      "=0|P write - - *l:textio.line value:signed ?justified:textio.side ?field:textio.widt"
      "h=0"},
     {"copyrightnotice", "C string"},
-    {"falling_edge", "F falling_edge boolean - value:bit"},
+    {"falling_edge", "F falling_edge boolean - $s:bit"},
     {"find_leftmost", "F - integer - arg:unsigned y:bit|F - integer - arg:signed y:bit"},
     {"find_rightmost", "F - integer - arg:unsigned y:bit|F - integer - arg:signed y:bit"},
     {"hex_read", "P hread - - *l:textio.line >value:unsigned >good:boolean|P hread - - *l:textio.line "
@@ -1027,7 +1027,7 @@ static const StdEntry s_numeric_bit[] = {
     {"resize", "F - signed s1-1>0 arg:signed new_size:natural|F - unsigned s1-1>0 arg:unsigned new_s"
      "ize:natural|F - unsigned n2-1>0 arg:unsigned size_res:unsigned|F - signed n2-1>0 arg"
      ":signed size_res:signed"},
-    {"rising_edge", "F rising_edge boolean - value:bit"},
+    {"rising_edge", "F rising_edge boolean - $s:bit"},
     {"rol", "F - unsigned n1-1>0 arg:unsigned count:integer|F - signed n1-1>0 arg:signed count:in"
      "teger"},
     {"ror", "F - unsigned n1-1>0 arg:unsigned count:integer|F - signed n1-1>0 arg:signed count:in"

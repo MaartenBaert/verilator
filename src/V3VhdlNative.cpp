@@ -261,15 +261,50 @@ void collectInstanceStmts(const std::vector<std::unique_ptr<vhdlnative::Concurre
     }
 }
 
+//! The value of each generic of the component that an instance names
+using ComponentValues = std::map<const vhdlnative::Declaration*, const vhdlnative::Expr*>;
+ComponentValues componentValues(const vhdlnative::Concurrent& instance) {
+    ComponentValues out;
+    if (!instance.componentp) return out;
+    for (const vhdlnative::GenericDecl& generic : instance.componentp->generics) {
+        for (const vhdlnative::DeclaredName& name : generic.names) {
+            const vhdlnative::Expr*& valuep = out[name.declp];
+            valuep = generic.init.get();
+            for (const vhdlnative::PortAssoc& given : instance.genericAssociations) {
+                if (given.formal == name.first && given.actual) valuep = given.actual.get();
+            }
+        }
+    }
+    return out;
+}
+
+//! Put the values of the generics of a component in the place of their names
+void replaceGenerics(vhdlnative::ExprP& exprp, const ComponentValues& values) {
+    if (!exprp) return;
+    const auto it = values.find(exprp->declp);
+    if (exprp->kind == vhdlnative::Expr::NAME && it != values.end() && it->second) {
+        exprp = vhdlnative::cloneExpr(*it->second);
+        return;
+    }
+    for (vhdlnative::ExprP* const partp : {&exprp->a, &exprp->b, &exprp->c}) {
+        replaceGenerics(*partp, values);
+    }
+    for (vhdlnative::ExprP& argp : exprp->args) replaceGenerics(argp, values);
+    for (std::vector<vhdlnative::ExprP>& choices : exprp->choices) {
+        for (vhdlnative::ExprP& choicep : choices) replaceGenerics(choicep, values);
+    }
+}
+
 //! The generic map of a binding indication gives the entity's generics a value of their own,
-//! over the one the instance's generic map gave. A name in it that is a generic of the
-//! component takes the actual the instance maps to it.
+//! over the one the instance's generic map gave
 void applyBindingGenericMap(const vhdlnative::ConfigurationUnit& config,
                             const vhdlnative::ConfigBinding& binding,
                             vhdlnative::Concurrent& instance) {
     instance.subprogramActuals.insert(instance.subprogramActuals.end(),
                                       binding.subprogramActuals.begin(),
                                       binding.subprogramActuals.end());
+    const ComponentValues values = componentValues(instance);
+    std::vector<vhdlnative::PortAssoc> assocs;
     for (const vhdlnative::PortAssoc& bound : binding.genericMap) {
         vhdlnative::PortAssoc assoc;
         assoc.flp = bound.flp;
@@ -277,15 +312,11 @@ void applyBindingGenericMap(const vhdlnative::ConfigurationUnit& config,
         assoc.formalSpelling = bound.formalSpelling;
         if (bound.actual) {
             assoc.actual = vhdlnative::cloneExpr(*bound.actual);
-            if (assoc.actual->kind == vhdlnative::Expr::NAME) {
-                for (const vhdlnative::PortAssoc& given : instance.genericAssociations) {
-                    if (given.formal == assoc.actual->text && given.actual) {
-                        assoc.actual = vhdlnative::cloneExpr(*given.actual);
-                        break;
-                    }
-                }
-            }
+            replaceGenerics(assoc.actual, values);
         }
+        assocs.push_back(std::move(assoc));
+    }
+    for (vhdlnative::PortAssoc& assoc : assocs) {
         const auto sameFormal
             = [&](const vhdlnative::PortAssoc& other) { return other.formal == assoc.formal; };
         const auto it = std::find_if(instance.genericAssociations.begin(),
@@ -469,9 +500,6 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
 //! Lower the declarative parts and create the module of every entity first, so instances
 //! can bind to any of them
 void prepareModules(EmitContext& ctx) {
-    // A physical literal names its unit but not its type, and a generic default lowers
-    // before the declarations around it, so the unit names are read from the library first
-    vhdlnative::collectPhysicalUnits(ctx.library, ctx.design);
     ctx.design.declarations = ctx.library.declarations;
     ctx.design.externalConstants = ctx.library.externalConstants;
     ctx.design.readAttributes = ctx.library.readAttributes;
