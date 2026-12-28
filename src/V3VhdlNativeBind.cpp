@@ -77,8 +77,13 @@ struct TypeMap final {
 };
 
 bool isOperatorName(const std::string& name) {
-    return !std::isalpha(static_cast<unsigned char>(name[0])) && name[0] != '\''
-           && name[0] != '\\';
+    // Those that are words are reserved, so nothing else has their names
+    static const std::unordered_set<std::string> s_words{
+        "abs", "and", "mod", "nand", "nor", "not", "or",   "rem",
+        "rol", "ror", "sla", "sll",  "sra", "srl", "xnor", "xor"};
+    return s_words.count(name)
+           || (!std::isalpha(static_cast<unsigned char>(name[0])) && name[0] != '\''
+               && name[0] != '\\');
 }
 
 std::string foldedName(const std::string& name) {
@@ -113,6 +118,12 @@ class Binder final {
     };
     std::map<std::string, PackageInfo> m_packages;
     std::set<const Declaration*> m_withBody;  // Subprograms with a body
+    struct OpenSubprogram final {
+        SubprogramDecl& subp;
+        const Region* regionp;
+        bool inDefault;  // Binding its formals
+    };
+    std::vector<OpenSubprogram> m_subprograms;  // Those around what is being bound
     std::map<const Declaration*, Region*> m_componentRegionps;  // Their generics and ports
     std::map<std::string, ContextUnit*> m_contexts;
     std::map<const ContextUnit*, const Region*> m_contextRegions;  // Null while it is being made
@@ -132,21 +143,22 @@ class Binder final {
     //==================================================================
     // Messages
 
-    void message(const char* kindp, FileLine* const flp, const std::string& text) {
-        const std::string line = (flp ? flp->ascii() : std::string{"?"}) + ": " + text;
-        if (!m_reported.insert(line).second) return;
-        UINFO(1, "BIND " << kindp << " " << line);
+    void error(FileLine* const flp, const std::string& text) {
+        if (m_reported.insert(flp->ascii() + text).second) flp->v3error("VHDL: " + text + ".");
     }
-    void error(FileLine* const flp, const std::string& text) { message("error", flp, text); }
     //! For a comparison with the cross references of GHDL
     void traceUse(FileLine* const flp, const Declaration* const declp, const bool infix = false) {
         const Declaration* const targetp = declp->targetp();
+        for (const OpenSubprogram& open : m_subprograms) {
+            const Region* scopep = targetp->inp;
+            while (scopep && scopep != open.regionp) scopep = scopep->parentp;
+            if (scopep) continue;  // Its own
+            open.subp.named.insert(targetp);
+            if (open.inDefault) open.subp.defaultNamed.insert(targetp);
+        }
         FileLine* const declFlp = (targetp->name == declp->name ? targetp : declp)->flp;
         UINFO(2, "BIND " << (infix ? "operator " : "use ") << flp->ascii() << " " << declp->name
                          << " " << (declFlp ? declFlp->ascii() : "standard"));
-    }
-    void unsupported(FileLine* const flp, const std::string& text) {
-        message("unsupported", flp, text);
     }
     static std::string typeName(const TypeDef* const typep) {
         return typep ? typep->describe() : "unknown type";
@@ -362,6 +374,13 @@ class Binder final {
                 return "'" + name + "' is not visible within its own declaration";
             }
         }
+        const std::size_t tick = name.find('\'');
+        if (tick != std::string::npos && name.back() != '\'') {  // Of an attribute specification
+            const std::string attribute = "attribute '" + name.substr(tick + 1) + "'";
+            return tick ? "'" + name.substr(0, tick) + "' has no " + attribute
+                              + " (IEEE 1076-2008 8.6)"
+                        : "unknown " + attribute;
+        }
         std::string packages;
         for (const Region* scopep = m_regionp; scopep; scopep = scopep->parentp) {
             for (const Region::Use& use : scopep->uses) {
@@ -373,13 +392,23 @@ class Binder final {
         }
         if (!packages.empty()) {
             return "'" + name + "' is not visible, because the packages " + packages
-                   + " both declare it";
+                   + " both declare it (IEEE 1076-2008 12.4)";
         }
-        return "no declaration of '" + name + "' is visible here";
+        // The package that a use clause is missing for, unless there are several
+        const char* unusedp = nullptr;
+        for (const char* const packagep :
+             {"std_logic_1164", "numeric_std", "math_real", "textio", "env", "fixed_pkg"}) {
+            if (!StdPackageTable::findPackage(packagep)->find(name)) continue;
+            if (unusedp) return "unknown identifier '" + name + "'";
+            unusedp = packagep;
+        }
+        if (!unusedp) return "unknown identifier '" + name + "'";
+        return "'" + name + "' is not visible; a use clause for package '" + unusedp
+               + "' is required in this design unit (IEEE 1076-2008 12.4)";
     }
     std::string whyInvisible(const std::vector<std::string>& names) {
         if (names.size() == 1 || lookup(names[0]).empty()) return whyInvisible(names[0]);
-        return "no declaration of '" + dotted(names) + "' is visible here";
+        return "unknown identifier '" + dotted(names) + "'";
     }
 
     //==================================================================
@@ -509,7 +538,7 @@ class Binder final {
         const Declaration* const declp = denoted.decls[0];
         traceUse(flp, declp);
         if (declp->cls != NameClass::TYPE) {
-            error(flp, "'" + dotted(names) + "' is a " + declp->describe() + ", not a type");
+            error(flp, "'" + dotted(names) + "' is not a type");
             return nullptr;
         }
         return declp->typep;
@@ -973,12 +1002,9 @@ class Binder final {
         }
         int64_t dimension = 1;
         if (!attr.args.empty() && !staticInteger(*attr.args[0], dimension)) {
+            // Which one it is follows from the value
             const bool same = std::all_of(type.indexes.begin(), type.indexes.end(),
                                           [&](const auto* p) { return p == type.indexes[0]; });
-            if (attr.args[0]->basep && !same) {
-                unsupported(attr.args[0]->flp, "the value of this dimension of " + typeName(&type)
-                                                   + ", whose indexes have different types");
-            }
             return same ? type.indexes[0] : nullptr;
         }
         if (dimension < 1 || dimension > static_cast<int64_t>(type.indexes.size())) {
@@ -1044,8 +1070,7 @@ class Binder final {
             error(expr.flp, "'" + name + " is a range, not a value");
             return Options::unknown();
         }
-        unsupported(expr.flp, "attribute '" + name);
-        return Options::unknown();
+        return Options::unknown();  // The lowering reports it as unsupported
     }
 
     Options selectedOptions(Expr& expr) {
@@ -1054,7 +1079,8 @@ class Binder final {
         // What the prefix names is no value, so this is not a record element
         const Denoted prefix = denote(*expr.a);
         if (prefix.regionp || prefix.library) {
-            error(expr.flp, "'" + expr.a->text + "' declares no '" + expr.text + "'");
+            error(expr.flp, "'" + expr.a->text + "' does not declare '" + expr.text
+                                + "' (IEEE 1076-2008 12.3)");
             return Options::unknown();
         }
         const Options& prefixes = options(*expr.a);
@@ -1094,7 +1120,10 @@ class Binder final {
         case Expr::INT_LIT: return universal(m_universalIntegerp);
         case Expr::REAL_LIT: return universal(m_universalRealp);
         case Expr::BITS_LIT:
-        case Expr::STRING_LIT: out.any = Options::STRING; return out;
+        case Expr::STRING_LIT:
+            if (expr.predefined) return one(m_stringp);
+            out.any = Options::STRING;
+            return out;
         case Expr::AGG_OTHERS:
         case Expr::AGG_POSITIONAL:
         case Expr::AGG_NAMED: out.any = Options::COMPOSITE; return out;
@@ -1196,6 +1225,7 @@ class Binder final {
         const Options found = options(expr);  // A copy, as binding operands adds others
         if (found.any == Options::UNKNOWN) {
             ++m_unknown;
+            expr.role = Expr::ROLE_UNKNOWN;
             expr.basep = wantp;
             return;
         }
@@ -1247,11 +1277,25 @@ class Binder final {
         settleOperands(expr, chosen);
     }
 
-    void settleActuals(const Declaration& decl, std::vector<ExprP>& actuals,
-                       const std::vector<std::string>& formalNames) {
-        const Match match = matchCall(decl, actuals, formalNames);
-        for (std::size_t i = 0; i < actuals.size(); ++i) {
-            if (!isOpen(actuals[i])) { settle(*actuals[i], decl.formals[match.formals[i]].typep); }
+    //! Bind the actuals of a call and put them in the order of their formals. Without `open` and
+    //! defaults in between, no formal has to be named then.
+    void settleActuals(const Declaration& decl, Expr& call) {
+        const Match match = matchCall(decl, call.args, call.formalNames);
+        std::map<std::size_t, ExprP> actuals;
+        for (std::size_t i = 0; i < call.args.size(); ++i) {
+            if (isOpen(call.args[i])) continue;
+            settle(*call.args[i], decl.formals[match.formals[i]].typep);
+            actuals[match.formals[i]] = std::move(call.args[i]);
+        }
+        call.args.clear();
+        call.formalNames.clear();
+        for (auto& entry : actuals) {
+            const bool gap = entry.first != call.args.size() || !call.formalNames.empty();
+            if (gap) {
+                call.formalNames.resize(call.args.size());
+                call.formalNames.push_back(decl.formals[entry.first].name);
+            }
+            call.args.push_back(std::move(entry.second));
         }
     }
     void settleIndexes(const TypeDef& prefix, std::vector<ExprP>& args) {
@@ -1269,7 +1313,8 @@ class Binder final {
             traceUse(prefix.flp, chosen.declp);
             prefix.declp = chosen.declp;
             prefix.basep = chosen.declp->typep;
-            prefix.role = chosen.declp->isObject() ? Expr::ROLE_VALUE : Expr::ROLE_CALL;
+            prefix.role = Expr::ROLE_VALUE;
+            if (!chosen.declp->isObject()) rewriteCall(prefix, *chosen.declp);
             return;
         }
         const Options& found = options(prefix);
@@ -1284,34 +1329,69 @@ class Binder final {
         }
     }
 
+    //! Write `mark(operand)` as the conversion that it is
+    static void makeConversion(Expr& expr, const Declaration& mark) {
+        expr.kind = Expr::CONVERSION;
+        expr.role = Expr::ROLE_CONVERSION;
+        expr.declp = &mark;
+        expr.basep = mark.typep;
+        expr.text = expr.a->text;
+        expr.spelling = expr.a->spelling;
+        expr.prefix = selected(*expr.a);
+        expr.prefix.pop_back();
+        expr.a = std::move(expr.args[0]);
+        expr.args.clear();
+    }
+
+    //! An alias of an enumeration literal is that literal
+    void nameLiteral(Expr& expr) {
+        const Declaration* const targetp = expr.declp ? expr.declp->targetp() : nullptr;
+        if (!targetp || targetp == expr.declp || targetp->cls != NameClass::LITERAL) return;
+        expr.kind = Expr::NAME;
+        expr.text = targetp->name;
+        expr.a.reset();
+        if (expr.text[0] == '\'') {
+            expr.kind = Expr::CHAR_LIT;
+            expr.charValue = expr.text[1];
+        } else if (targetp->typep == m_booleanp) {
+            expr.kind = expr.text == "true" ? Expr::TRUE_LIT : Expr::FALSE_LIT;
+        }
+    }
+
     void settleOperands(Expr& expr, const Option& chosen) {
         switch (expr.kind) {
         case Expr::UNARY:
         case Expr::BINARY:
             settle(*expr.a, chosen.declp->formals[0].typep);
             if (expr.b) settle(*expr.b, chosen.declp->formals[1].typep);
+            rewriteCall(expr, *chosen.declp);
             break;
         case Expr::CALL:
-            settleActuals(*chosen.declp, expr.args, expr.formalNames);
-            if (expr.a) expr.a->declp = chosen.declp;
+            settleActuals(*chosen.declp, expr);
+            rewriteCall(expr, *chosen.declp);
+            break;
+        case Expr::NAME:
+            if (chosen.role == Expr::ROLE_CALL) rewriteCall(expr, *chosen.declp);
+            nameLiteral(expr);
             break;
         case Expr::INDEX:
             if (chosen.role == Expr::ROLE_CONVERSION) {
-                expr.a->declp = chosen.declp;
-                expr.a->role = Expr::ROLE_TYPE;
-                expr.a->basep = chosen.typep;
                 settle(*expr.args[0], nullptr);
                 checkConversion(expr, *chosen.typep, expr.args[0]->basep);
+                makeConversion(expr, *chosen.declp);
                 break;
             }
             if (chosen.role == Expr::ROLE_CALL) {
-                settleActuals(*chosen.declp, expr.args, {});
-                expr.a->declp = chosen.declp;
-                expr.a->role = Expr::ROLE_CALL;
+                settleActuals(*chosen.declp, expr);
+                rewriteCall(expr, *chosen.declp);
                 break;
             }
             settlePrefix(*expr.a, chosen);
             settleIndexes(*chosen.prefixp, expr.args);
+            // The prefix is a call by now
+            if (chosen.role == Expr::ROLE_CALL_INDEX) expr.role = Expr::ROLE_INDEX;
+            if (chosen.role == Expr::ROLE_CALL_SLICE) expr.role = Expr::ROLE_SLICE;
+            expr.declp = nullptr;
             break;
         case Expr::SLICE:
             settlePrefix(*expr.a, chosen);
@@ -1321,6 +1401,8 @@ class Binder final {
             break;
         case Expr::SELECTED:
             if (chosen.role == Expr::ROLE_FIELD) settlePrefix(*expr.a, chosen);
+            if (chosen.role == Expr::ROLE_CALL) rewriteCall(expr, *chosen.declp);
+            nameLiteral(expr);
             break;
         case Expr::QUAL: settle(*expr.a, chosen.typep); break;
         default: break;
@@ -1448,10 +1530,14 @@ class Binder final {
                     continue;
                 }
                 const std::size_t field = type.fieldIndex(choicep->text);
-                if (choicep->kind != Expr::NAME || field == type.fields.size()) {
-                    error(choicep->flp,
-                          typeName(&type) + " has no element '" + choicep->text + "'");
-                    continue;
+                if (choicep->kind != Expr::NAME) {
+                    return error(choicep->flp, "a choice for " + typeName(&type)
+                                                   + " is not the name of an element"
+                                                     " (IEEE 1076-2008 9.3.3.2)");
+                }
+                if (field == type.fields.size()) {
+                    return error(choicep->flp,
+                                 typeName(&type) + " has no element '" + choicep->text + "'");
                 }
                 choicep->role = Expr::ROLE_FIELD;
                 choicep->basep = type.fields[field].second;
@@ -1509,8 +1595,15 @@ class Binder final {
                                   : "ambiguous condition");
             return;
         }
-        exprp->conditionp = decls[0];
         settle(*exprp, decls[0]->formals[0].typep);
+        if (decls[0]->targetp()->standard) return;  // The value of a logic type is the condition
+        Expr operand{exprp->kind};
+        std::swap(operand, *exprp);
+        exprp->flp = operand.flp;
+        exprp->place = operand.place;
+        exprp->args.push_back(std::make_unique<Expr>(std::move(operand)));
+        exprp->basep = m_booleanp;
+        rewriteCall(*exprp, *decls[0]);
     }
 
     //! `t`, `x'range` where a range is needed; a null type takes that of the range
@@ -1723,7 +1816,7 @@ class Binder final {
             if (field < recordp->fields.size()) {
                 typep = recordp->fields[field].second;
             } else if (recordp->kind == TypeDef::RECORD) {
-                error(nullptr, typeName(recordp) + " has no element '" + member.name + "'");
+                error(member.flp, typeName(recordp) + " has no element '" + member.name + "'");
                 return;
             }
         }
@@ -1752,7 +1845,8 @@ class Binder final {
         return declp;
     }
     //! Declare something in the innermost region, which may have no homograph of it (12.3)
-    void add(const Declaration* const declp) {
+    void add(Declaration* const declp) {
+        declp->inp = m_regionp;
         for (Region* scopep = m_regionp; scopep; scopep = scopep->extendsp) {
             for (const Declaration* const otherp : scopep->declared(declp->name)) {
                 if (otherp->implicit || scopep->isBorrowed(otherp)
@@ -1763,7 +1857,9 @@ class Binder final {
                     continue;
                 }
                 if (declp->isOverloadable() && otherp->targetp() == declp->targetp()) return;
-                error(declp->flp, declp->describe() + " is declared twice in this region");
+                error(declp->flp,
+                      declp->describe()
+                          + " is already declared in this region (IEEE 1076-2008 12.3)");
                 return;
             }
         }
@@ -2017,17 +2113,23 @@ class Binder final {
                 decl.typep = bindType(const_cast<TypeSpec&>(spec.returnType));
             }
         }
-        for (const Declaration* const formalp : formals) add(formalp);
+        for (Declaration* const formalp : formals) add(formalp);
     }
 
     void declareSubprogram(SubprogramDecl& subp) {
         const std::string name = foldedName(subp.name);
+        Region* const regionp = m_all.newRegion(name, m_regionp);
+        m_subprograms.push_back({subp, regionp, true});
+        declareSubprogram(subp, name, regionp);
+        m_subprograms.pop_back();
+    }
+    void declareSubprogram(SubprogramDecl& subp, const std::string& name, Region* const regionp) {
         const NameClass cls
             = subp.kind == SubprogramDecl::FUNCTION ? NameClass::FUNCTION : NameClass::PROCEDURE;
-        Region* const regionp = m_all.newRegion(name, m_regionp);
         Declaration* declp = m_all.newDecl(cls, name);
         declp->flp = subp.flp;
         declareSpecification(subp, *declp, regionp);
+        m_subprograms.back().inDefault = false;
         // A body completes its declaration, which may be in the package declaration
         const Declaration* earlierp = nullptr;
         for (Region* scopep = m_regionp; scopep && !earlierp; scopep = scopep->extendsp) {
@@ -2040,7 +2142,8 @@ class Binder final {
         if (earlierp) {
             const bool twice = !subp.hasBody || !m_withBody.insert(earlierp).second;
             if (twice) {
-                error(subp.flp, earlierp->describe() + " is declared twice in this region");
+                error(subp.flp, earlierp->describe()
+                                    + " is already declared in this region (IEEE 1076-2008 12.3)");
             }
         } else {
             add(declp);
@@ -2117,12 +2220,14 @@ class Binder final {
             if (use.decl.empty()) return m_regionp->use({nullptr, "", nullptr, nullptr, root});
             const Declaration* const unitp = unitDeclp(root, use.decl);
             if (!unitp) {
-                return error(use.flp, "library '" + root + "' has no unit '" + use.decl + "'");
+                return error(use.flp, "design unit '" + use.decl
+                                          + "' was not analyzed (IEEE 1076-2008 13.5)");
             }
             return m_regionp->use({nullptr, use.decl, unitp, nullptr, ""});
         }
         if (prefix.decls.empty() || prefix.decls[0]->cls != NameClass::PACKAGE) {
-            return error(use.flp, "no package '" + use.pkg + "'");
+            return error(use.flp,
+                         "design unit '" + use.pkg + "' was not analyzed (IEEE 1076-2008 13.5)");
         }
         if (!prefix.decls[0]->generics.empty() && !isAround(prefix.regionp)) {
             return error(use.flp, "'" + use.pkg + "' is a generic package, not an instance");
@@ -2132,7 +2237,8 @@ class Binder final {
         if (!use.decl.empty()) {
             const DeclarationList& decls = out.regionp->declared(use.decl);
             if (decls.empty()) {
-                return error(use.flp, "package '" + use.pkg + "' declares no '" + use.decl + "'");
+                return error(use.flp, "package '" + use.pkg + "' does not declare '" + use.decl
+                                          + "' (IEEE 1076-2008 12.3)");
             }
             if (decls[0]->cls == NameClass::TYPE) out.typep = decls[0]->typep;
         }
@@ -2155,7 +2261,9 @@ class Binder final {
             return use("numeric_std");
         }
         const auto it = m_contexts.find(name);
-        if (it == m_contexts.end()) return error(reference.flp, "no context '" + name + "'");
+        if (it == m_contexts.end())
+            return error(reference.flp,
+                         "design unit '" + name + "' was not analyzed (IEEE 1076-2008 13.5)");
         const Region* const regionp = regionOf(*it->second);
         if (!regionp) return error(reference.flp, "context '" + name + "' refers to itself");
         for (const std::string& libraryName : regionp->libraries) {
@@ -2242,6 +2350,11 @@ class Binder final {
             out.name = defp->name;
             out.typep = defp;
             decl.generics.push_back(out);
+            for (const char* const op : {"=", "/="}) {
+                for (const Declaration* const declp : m_regionp->operationsOf(defp, op)) {
+                    if (declp->generic) generic.subprogramps.push_back(declp);
+                }
+            }
             return;
         }
         if (generic.isSubprogram) {
@@ -2265,6 +2378,7 @@ class Binder final {
             out.declp = declp;
             out.hasDefault = !generic.defaultName.empty();
             decl.generics.push_back(out);
+            generic.subprogramps.push_back(declp);
             return;
         }
         {
@@ -2310,7 +2424,7 @@ class Binder final {
                 }
             }
         }
-        for (const Declaration* const signalp : signals) add(signalp);
+        for (Declaration* const signalp : signals) add(signalp);
     }
     void declareComponent(ComponentDecl& component) {
         Declaration* const declp = m_all.newDecl(NameClass::COMPONENT, component.name);
@@ -2355,7 +2469,9 @@ class Binder final {
     void bindPackageBody(PackageUnit& unit) {
         const auto it = m_packages.find(unit.name);
         Region* const specp = it == m_packages.end() ? nullptr : declarePackage(it->second);
-        if (!specp) return error(unit.flp, "no declaration of package '" + unit.name + "'");
+        if (!specp)
+            return error(unit.flp,
+                         "package body '" + unit.name + "' has no package specification");
         Region* const regionp = m_all.newRegion(unit.name, specp);
         regionp->extendsp = specp;
         const UnitScope scope{*this, regionp};
@@ -2494,7 +2610,7 @@ class Binder final {
                 if (assocp) {
                     Expr& actual = *assocp->actual;
                     if (actual.kind == Expr::ATTR) {
-                        unsupported(actual.flp, "an attribute as a generic subprogram");
+                        actual.role = Expr::ROLE_UNKNOWN;
                         continue;
                     }
                     const std::vector<std::string> names
@@ -2594,6 +2710,8 @@ class Binder final {
                 if (declp->implicit || templatep->isBorrowed(declp)) continue;
                 Declaration* const copyp = m_all.newDecl(declp->cls, declp->name);
                 *copyp = *declp;
+                copyp->templatep = declp->templatep ? declp->templatep : declp;
+                copyp->inp = regionp;
                 copyp->typep = substitute(declp->typep, types);
                 substitute(copyp->formals, types);
                 substitute(copyp->generics, types);
@@ -2614,11 +2732,7 @@ class Binder final {
     void bindStandardGeneric(Region& region, PortAssoc& assoc) {
         const TypeDef* typep = nullptr;
         for (const Declaration* const declp : region.declared(assoc.formal)) typep = declp->typep;
-        if (typep) {
-            bind(assoc.actual, typep);
-        } else {
-            unsupported(assoc.actual->flp, "generic '" + assoc.formal + "' of a standard package");
-        }
+        if (typep) bind(assoc.actual, typep);
     }
 
     EntityInfo* entityp(const std::string& name) {
@@ -2646,7 +2760,9 @@ class Binder final {
     }
     void bindArchitecture(Architecture& arch) {
         const EntityInfo* const infop = entityp(arch.entityName);
-        if (!infop) return error(arch.flp, "no entity '" + arch.entityName + "'");
+        if (!infop)
+            return error(arch.flp, "entity '" + arch.entityName
+                                       + "' was not analyzed (IEEE 1076-2008 13.5)");
         Region* const regionp = m_all.newRegion(arch.name, infop->declp->regionp);
         regionp->extendsp = infop->declp->regionp;
         const UnitScope scope{*this, regionp};
@@ -2810,7 +2926,10 @@ class Binder final {
             cost = match.conversions;
             best.push_back(declp);
         }
-        if (unknown) return;
+        if (unknown) {
+            expr.role = Expr::ROLE_UNKNOWN;
+            return;
+        }
         if (best.size() != 1) {
             std::string types;
             for (const ExprP& actualp : actuals) {
@@ -2823,9 +2942,8 @@ class Binder final {
                                                 : "ambiguous:" + candidates);
         }
         traceUse(name.flp, best[0]);
-        expr.declp = name.declp = best[0];
-        expr.role = Expr::ROLE_CALL;
-        settleActuals(*best[0], actuals, call ? expr.formalNames : std::vector<std::string>{});
+        settleActuals(*best[0], expr);
+        rewriteCall(expr, *best[0]);
     }
 
     //! The values that one assignment with alternatives gives its target
@@ -2942,56 +3060,46 @@ class Binder final {
             } else {
                 find(assoc.formal);
             }
-            // A conversion function: `f(port) => actual`
-            if (!formalp && assoc.formalPart && assoc.formalPart->kind == Expr::INDEX
-                && assoc.formalPart->args.size() == 1) {
-                bindFormalConversion(assoc, *assoc.formalPart, ports, types);
-                continue;
+            const bool conversion = !formalp && isConversionForm(assoc);
+            if (conversion) {
+                const std::string& name = takeOperandName(assoc);
+                find(name);
             }
             if (!formalp) {
-                error(assoc.flp, "no port '" + assoc.formal + "'");
+                error(assoc.flp, assoc.formal.empty() ? "more actuals than ports"
+                                                      : "no port '" + assoc.formal + "'");
                 continue;
             }
             const TypeDef* const typep = substitute(formalp->typep, types);
-            if (assoc.formalConversionName) {
-                const std::vector<std::string> names = selected(*assoc.formalConversionName);
-                const TypeDef* const markp = typeOfMark(names, assoc.formalConversionName->flp);
-                if (assoc.formalPart) {
-                    const ExprP actualp = std::move(assoc.actual);
-                    bindFormalPart(assoc, *formalp, typep);
-                    assoc.actual = std::move(const_cast<ExprP&>(actualp));
-                    if (markp) checkConversion(*assoc.formalPart, *markp, assoc.formalPart->basep);
-                } else if (markp && !isCloselyRelated(markp, typep)) {
-                    error(assoc.flp,
-                          "no conversion from " + typeName(typep) + " to " + typeName(markp));
-                }
-                if (assoc.actual) bindOr(assoc.actual, markp);
-                continue;
-            }
             if (assoc.formalPart) {
                 bindFormalPart(assoc, *formalp, typep);
+                if (conversion) splitConversion(assoc);
             } else {
                 bindOr(assoc.actual, typep);
                 bindOr(assoc.partDefault, typep);
             }
         }
     }
-    void bindFormalConversion(PortAssoc& assoc, Expr& expr,
-                              const std::vector<Declaration::Formal>& ports, TypeMap& types) {
-        const Expr* rootp = expr.args[0].get();
+    //! Whether a formal is written as `f(port)`, if `f` is not a port itself
+    static bool isConversionForm(const PortAssoc& assoc) {
+        return assoc.formalPart && assoc.formalPart->kind == Expr::INDEX
+               && assoc.formalPart->args.size() == 1;
+    }
+    //! Take the port that the operand of a conversion names as the formal
+    static const std::string& takeOperandName(PortAssoc& assoc) {
+        const Expr* rootp = assoc.formalPart->args[0].get();
         while (rootp->a) rootp = rootp->a.get();
-        for (const Declaration::Formal& port : ports) {
-            if (port.name != rootp->text) continue;
-            {
-                RegionScope scope{*this, ""};
-                declare(NameClass::SIGNAL, port.name, port.flp, substitute(port.typep, types));
-                VL_RESTORER_CLEAR(m_options);
-                settle(expr, nullptr);
-            }
-            bindOr(assoc.actual, expr.basep);
-            return;
-        }
-        error(assoc.flp, "no port '" + rootp->text + "'");
+        assoc.formalSpelling = rootp->spelling;
+        return assoc.formal = rootp->text;
+    }
+    //! Take a conversion that is bound out of the formal part
+    static void splitConversion(PortAssoc& assoc) {
+        const Expr::Kind kind = assoc.formalPart->kind;
+        if (kind != Expr::CONVERSION && kind != Expr::CALL) return;  // After an error
+        assoc.conversion = std::move(assoc.formalPart);
+        const Expr& operand
+            = kind == Expr::CALL ? *assoc.conversion->args[0] : *assoc.conversion->a;
+        if (operand.kind != Expr::NAME) assoc.formalPart = cloneExpr(operand);
     }
     static std::vector<std::string> selected(const Expr& expr) {
         if (expr.kind == Expr::SELECTED) return joined(selected(*expr.a), expr.text);
@@ -3003,9 +3111,10 @@ class Binder final {
         const Denoted denoted = denote(names);
         const Declaration* unitp = denoted.decls.empty() ? nullptr : denoted.decls[0];
         if (!stmt.entityInstantiation && !stmt.configurationInstantiation) {
-            if (unitp && unitp->cls != NameClass::COMPONENT) unitp = nullptr;
-            if (!unitp) {
-                error(stmt.flp, "no component '" + stmt.instanceName + "' is visible here");
+            if (!unitp || unitp->cls != NameClass::COMPONENT) {
+                error(stmt.flp, unitp ? "'" + stmt.instanceName + "' is not a component"
+                                      : whyInvisible(names));
+                unitp = nullptr;
             }
         } else {
             if (lookup(names[0]).empty()) error(stmt.flp, whyInvisible(names[0]));
@@ -3028,7 +3137,17 @@ class Binder final {
         // A Verilog module, whose ports have no VHDL type
         for (std::vector<PortAssoc>* const mapp :
              {&stmt.genericAssociations, &stmt.associations}) {
-            for (PortAssoc& assoc : *mapp) bind(assoc.actual, nullptr);
+            for (PortAssoc& assoc : *mapp) {
+                bind(assoc.actual, nullptr);
+                if (!isConversionForm(assoc)) continue;
+                const Denoted type = denote(*assoc.formalPart->a);
+                if (type.decls.empty() || type.decls[0]->cls != NameClass::TYPE) continue;
+                makeConversion(*assoc.formalPart, *type.decls[0]);
+                assoc.formalPart->args.push_back(cloneExpr(*assoc.formalPart->a));
+                (void)takeOperandName(assoc);
+                assoc.formalPart->args.clear();
+                splitConversion(assoc);
+            }
         }
     }
 
@@ -3196,24 +3315,30 @@ public:
 
 }  // namespace
 
-void Declarations::difference(const char* kindp, FileLine* const flp,
-                              const std::string& text) const {
-    const std::string line = flp->ascii() + ": " + text;
-    if (differences.insert(line).second) UINFO(1, "BIND differs in " << kindp << " " << line);
-}
-
-void reportComparison(const DesignLibrary& library) {
-    if (!library.declarations->traced) return;
-    std::string text;
-    for (const auto& entry : library.declarations->compared) {
-        text += " " + entry.first + " " + std::to_string(entry.second);
+void rewriteCall(Expr& expr, const Declaration& decl) {
+    const Declaration& target = *decl.targetp();
+    if (expr.kind == Expr::UNARY || expr.kind == Expr::BINARY) {
+        expr.args.push_back(std::move(expr.a));
+        if (expr.b) expr.args.push_back(std::move(expr.b));
+    } else if (expr.a) {
+        expr.spelling = expr.a->spelling;
+        expr.a.reset();
     }
-    UINFO(1, "BIND count compared:" << text);
+    expr.kind = Expr::CALL;
+    expr.role = Expr::ROLE_CALL;
+    expr.declp = &decl;
+    // A standard function that is another name of one lowers as that one
+    expr.text = target.implementation.empty() ? target.name : target.implementation;
+    expr.prefix.clear();
+    if (!target.standard || !isOperatorName(target.name)) return;
+    expr.kind = expr.args.size() == 1 ? Expr::UNARY : Expr::BINARY;
+    expr.a = std::move(expr.args[0]);
+    if (expr.args.size() > 1) expr.b = std::move(expr.args[1]);
+    expr.args.clear();
 }
 
 void bindDesign(DesignLibrary& library) {
     library.declarations = std::make_shared<Declarations>();
-    library.declarations->traced = debug() >= 1;
     Binder{library, *library.declarations}.bindAll();
 }
 

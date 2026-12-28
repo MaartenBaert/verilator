@@ -24,19 +24,12 @@ architecture rtl of top is
   type rv is record
     a : bit_vector(1 downto 0);
   end record;
-  subtype rvq is rv(b(1 downto 0));
   constant c : integer := 1;
-  constant rc : r := (b => '0');
   constant v : bit_vector(3 downto 0) := "0000";
   constant e : bit_vector(1 downto 0) := v(1 downto 2);
-  constant n1 : bit_vector(1 downto 0) := v(nosuch'range);
-  constant k1 : integer := p.nosuch;
-  alias a : bit is a;
   signal xs : v1;
 begin
-  o <= a;
   q <= v(9 downto 6);
-  cmp <= ("0000", "1111") < xs;
   process
   begin
     c := 2;

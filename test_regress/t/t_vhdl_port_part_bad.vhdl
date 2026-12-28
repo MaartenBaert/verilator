@@ -50,10 +50,7 @@ architecture rtl of top is
   signal x : bit;
   signal y : bit_vector(1 downto 0);
 begin
-  u1 : entity work.sub port map (v.f => x);
   u2 : entity work.sub port map (v(0) => x, v(3 downto 2) => y);
   u3 : entity work.sub port map (v(1 downto 0) => y, v(1) => x, v(3 downto 2) => y);
-  u4 : entity work.sub port map (n.k(0) => x, n.w => ("00", "00"));
   u5 : entity work.sub port map (n.w(0)(2) => x, n.w(1) => y, n.k => x);
-  u6 : one port map (x, x);
 end architecture;

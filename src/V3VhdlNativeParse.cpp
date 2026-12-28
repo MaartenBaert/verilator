@@ -207,7 +207,6 @@ class Parser final {
     std::vector<ScopeEvent> m_events;  // Name events since the last design unit
     std::vector<ScopeUnit> m_scopes;  // Name events of the parsed design units
     std::vector<std::string> m_tokens;  // Text of the tokens since the last design unit
-    std::set<std::string> m_defaults;  // The tokens in defaults of a list of formals
 
     void advance() {
         SourcePlace::nextToken();
@@ -1179,6 +1178,7 @@ ExprP Parser::parseDesignator() {
                 ExprP textp = std::make_unique<Expr>(Expr::STRING_LIT);
                 textp->flp = node->flp;
                 textp->spelling = node->text;
+                textp->predefined = true;
                 node = std::move(textp);
                 continue;
             }
@@ -1487,6 +1487,7 @@ bool Parser::parseMemberList(const TypeSpec& type, std::vector<TypeSpec::MemberC
         TypeSpec::MemberConstraint member;
         Token memberTok;
         if (!takeId(memberTok)) return false;
+        member.flp = memberTok.flp;
         member.name = memberTok.text;
         expectSym("(");
         if (isId("open")) {
@@ -2110,10 +2111,8 @@ void Parser::parseInterfaceList(std::vector<FormalDecl>& formals) {
         parseTypeSpec(formal.type);
         if (m_failed) return;
         if (acceptSym(":=")) {
-            const auto start = static_cast<std::ptrdiff_t>(m_tokens.size()) - 1;
             formal.init = parseExpr();
             if (!formal.init) return;
-            m_defaults.insert(m_tokens.begin() + start, m_tokens.end());
         }
         declare(formal.cls == FormalDecl::SIGNAL     ? NameClass::SIGNAL
                 : formal.cls == FormalDecl::VARIABLE ? NameClass::VARIABLE
@@ -2158,9 +2157,7 @@ bool Parser::parseSubprogramSpec(SubprogramDecl& sub) {
         unsupported("generic subprogram");
         return false;
     }
-    m_defaults.clear();
     parseInterfaceList(sub.formals);
-    sub.mentions = sub.defaultMentions = m_defaults;
     if (m_failed) return false;
     if (sub.kind == SubprogramDecl::FUNCTION) {
         if (!expectId("return")) return false;
@@ -2254,7 +2251,10 @@ void Parser::parseSubprogramInto(std::vector<SubprogramDecl>& out) {
         return;
     }
     note(ScopeEvent::CLOSE, sub.flp);
-    sub.mentions.insert(m_tokens.begin() + start, m_tokens.end());
+    for (auto it = m_tokens.begin() + start; it != m_tokens.end(); ++it) {
+        sub.reports = sub.reports || *it == "report" || *it == "assert";
+        sub.readsExternal = sub.readsExternal || *it == "<<";
+    }
     out.push_back(std::move(sub));
 }
 
@@ -2714,24 +2714,6 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
             }
             if (!formal) return;
             dropNames(events);  // Its names may be formals
-            // `signed(port) => actual` converts the port, or a part of it, between array types
-            // of one element type, which keeps its bits, so it can associate the port itself
-            const std::string mark = formal->kind == Expr::INDEX ? formal->a->text : "";
-            const bool vectorMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
-                                    || mark == "bit_vector" || mark == "unsigned"
-                                    || mark == "signed" || mark == "u_unsigned"
-                                    || mark == "u_signed";
-            const Expr::Kind operandKind
-                = vectorMark && formal->args.size() == 1 ? formal->args[0]->kind : Expr::INT_LIT;
-            if (operandKind == Expr::NAME || operandKind == Expr::SELECTED
-                || operandKind == Expr::INDEX || operandKind == Expr::SLICE) {
-                assoc.formalConversion = mark;
-                assoc.formalConversionSpelling = formal->a->spelling;
-                assoc.formalConversionName = std::move(formal->a);
-                assoc.conversionKeepsBits = true;
-                ExprP portName = std::move(formal->args[0]);
-                formal = std::move(portName);
-            }
             const Expr* rootp = formal.get();
             while (rootp->a) rootp = rootp->a.get();
             assoc.formal = rootp->text;

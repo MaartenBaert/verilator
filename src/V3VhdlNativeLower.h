@@ -184,10 +184,8 @@ struct Design final {
     std::unordered_map<const AstNode*, std::string> weakDrivers;
     // Targets of variable assignments, which are no drivers as those of a signal are
     std::unordered_set<const AstVar*> variableps;
-    // Functions that call the predefined function an alias renames, by alias declaration
-    std::map<const AliasDecl*, SubprogramDecl> aliasFunctions;
-    // Aliases of a predefined subprogram that has no such function
-    std::unordered_set<std::string> unmodelledAliases;
+    // Subprograms that are declared in another one: the body, or the declaration if it has none
+    std::unordered_map<const Declaration*, const SubprogramDecl*> nestedSubprograms;
     // Signals whose 'driving_value is read, and where
     std::vector<std::pair<const AstVar*, FileLine*>> drivingValues;
     bool realElements = false;  // Some object has a real element

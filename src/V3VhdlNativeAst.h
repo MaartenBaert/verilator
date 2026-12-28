@@ -228,8 +228,6 @@ struct DeclPlace final {
     SourcePlace begin;
     SourcePlace end;
     void close() { end = SourcePlace{}; }
-    bool hidesAt(const SourcePlace& use) const { return !use.isBefore(begin); }
-    bool visibleAt(const SourcePlace& use) const { return use.isAfter(end); }
 };
 
 //! Port mode as written in a port clause
@@ -256,9 +254,11 @@ struct Expr final {
         PAREN,  // a
         UNARY,  // text=operator, a
         BINARY,  // text=operator, a, b
-        INDEX,  // a=prefix, args
-        CALL,  // Subprogram call: text=folded name (a=prefix for a qualified name),
-               // args=actuals, formalNames=associated formal of each actual
+        INDEX,  // a=prefix, args. As parsed, also a call without named actuals or a conversion
+        CALL,  // Subprogram call: args=actuals, formalNames=associated formal of each actual.
+               // As parsed, text=folded name, a=the whole name if it is an expanded one. Once
+               // bound, every call but that of a predefined operator, text=name of its declaration
+        CONVERSION,  // a=operand, text=type mark. Made by the binder
         SLICE,  // a=prefix, b=left, c=right, text="downto"/"to"
         ATTR,  // a=prefix, text=attribute name, args=optional attribute parameter
         QUAL,  // a=operand, text=type mark of a type qualification
@@ -286,20 +286,18 @@ struct Expr final {
     std::vector<std::vector<ExprP>> choices;
     // CALL: the formal associated with each actual; empty for a positional actual
     std::vector<std::string> formalNames;
-    // CALL: actuals borrowed from another expression, one per actual, used instead of
-    // `args`. An index written as a call shares the actuals of the INDEX it came from, so
-    // inferring its type reads the nodes that keep their inferred types.
-    std::vector<const Expr*> borrowedArgs;
     std::shared_ptr<const TypeSpec> typeSpec;  // EXTERNAL: the subtype; shared by copies
-    bool predefined = false;  // UNARY/BINARY: the predefined operator, not a user's
+    // UNARY/BINARY: the predefined operator, not a user's. STRING_LIT: of type string
+    bool predefined = false;
     bool implied = false;  // UNARY/BINARY: made for a choice, which has the predefined operator
-    // The names before the type mark of a QUAL, before an operator called as a function, and those
-    // of the whole mark in a SLICE `v(mark range 3 downto 0)`
+    // The names before the type mark of a QUAL or a CONVERSION, before an operator called as a
+    // function, and those of the whole mark in a SLICE `v(mark range 3 downto 0)`
     std::vector<std::string> prefix;
     SourcePlace place;
     // What the binder found
     enum Role : uint8_t {
         ROLE_NONE,
+        ROLE_UNKNOWN,  // It has an operand whose type depends on something unsupported
         ROLE_VALUE,  // An object, a literal, a predefined operation or attribute
         ROLE_TYPE,  // A type, or a range
         ROLE_FIELD,  // A record element, or the object of an access value
@@ -314,7 +312,6 @@ struct Expr final {
     } role = ROLE_NONE;
     const Declaration* declp = nullptr;  // The object, literal, subprogram or type
     const TypeDef* basep = nullptr;  // The base type of the value
-    const Declaration* conditionp = nullptr;  // The operator `??` that makes it a condition
     //! Names this expression in tables. Its address does not, as an expression that is made
     //! later can have the same one.
     uint64_t serial = nextSerial();
@@ -326,22 +323,20 @@ struct Expr final {
         return ++s_serial;
     }
 
-    //! Number of actuals, borrowed or held
-    std::size_t actualCount() const {
-        return borrowedArgs.empty() ? args.size() : borrowedArgs.size();
-    }
-    //! One actual, or null for an open association
-    const Expr* actualp(const std::size_t i) const {
-        return i < actualCount() ? (borrowedArgs.empty() ? args[i].get() : borrowedArgs[i])
-                                 : nullptr;
-    }
-
     explicit Expr(Kind kind_)
         : kind{kind_} {}
 };
 
 struct Stmt;
 using StmtP = std::unique_ptr<Stmt>;
+
+//! Whether an expression or a part of it, but not a choice of an aggregate, is of some kind
+template <typename T_Func>
+bool anyPart(const Expr& expr, const T_Func& func) {
+    const auto any = [&](const ExprP& partp) { return partp && anyPart(*partp, func); };
+    return func(expr) || any(expr.a) || any(expr.b) || any(expr.c)
+           || std::any_of(expr.args.begin(), expr.args.end(), any);
+}
 
 //! Deep copy of an expression
 inline ExprP cloneExpr(const Expr& expr) {
@@ -364,7 +359,6 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->role = expr.role;
     out->declp = expr.declp;
     out->basep = expr.basep;
-    out->conditionp = expr.conditionp;
     out->a = expr.a ? cloneExpr(*expr.a) : ExprP{};
     out->b = expr.b ? cloneExpr(*expr.b) : ExprP{};
     out->c = expr.c ? cloneExpr(*expr.c) : ExprP{};
@@ -483,6 +477,7 @@ struct TypeSpec final {
     ExprP left, right;  // Range bounds, in written order; see hasRange
     // A record subtype constraint names a discrete range per member: rec_t(x(3 downto 0), ...)
     struct MemberConstraint final {
+        FileLine* flp = nullptr;
         std::string name;  // Folded member name
         bool ascending = false;  // "to", else "downto"
         ExprP lo, hi;  // Bounds in written order, e.g. 3 downto 0 -> lo=3, hi=0
@@ -539,6 +534,8 @@ struct GenericDecl final {
     ExprP init;  // Default value, if any
     std::shared_ptr<const SubprogramDecl> spec;  // The specification of a generic subprogram
     std::vector<std::string> defaultName;  // Its default: the name, or `<>`
+    // The generic subprograms it declares: itself, or the `=` and `/=` of a generic type
+    std::vector<const Declaration*> subprogramps;
     DeclPlace place;
 };
 
@@ -646,8 +643,6 @@ struct SubprogramDecl final {
     enum Kind : uint8_t { FUNCTION, PROCEDURE } kind;
     bool impure = false;  // `impure` prefix; no subprogram may read a signal yet
     bool hasBody = false;  // False for a package prototype with no body yet
-    // The predefined function that this one, made for an alias of it, calls
-    std::string predefined;
     FileLine* flp = nullptr;  // Source location
     std::string unitName;  // The package that declares it, if any: a body sees that package
     std::string name;  // Folded
@@ -660,8 +655,11 @@ struct SubprogramDecl final {
     std::vector<SubprogramDecl> subprograms;  // Nested declarations, visible in the body
     std::vector<UseClause> uses;  // Use clauses of the body
     std::vector<StmtP> body;  // Statements of the body
-    std::set<std::string> mentions;  // Every name and symbol in its text
-    std::set<std::string> defaultMentions;  // Those in the defaults of its formals
+    bool reports = false;  // Its text has a `report` or an `assert`
+    bool readsExternal = false;  // Its text has an external name
+    // The declarations outside of it that it names, and those that the defaults of its formals do
+    std::set<const Declaration*> named;
+    std::set<const Declaration*> defaultNamed;
     //! What a call does, each of these more than the one before
     enum Behaviour : uint8_t {
         UNKNOWN,  // The lowering did not ask yet
@@ -721,11 +719,9 @@ struct PortAssoc final {
     std::string actualUnit;
     // Use clauses of the configuration that has the actual, visible beside the architecture
     const std::vector<UseClause>* actualUsesp = nullptr;
-    // `f(port) => actual`: the conversion from the formal to the actual, empty when none
-    std::string formalConversion;
-    std::string formalConversionSpelling;
-    ExprP formalConversionName;  // The same as written
-    bool conversionKeepsBits = false;  // A conversion between vector types of one element
+    // `f(port) => actual`: the conversion from the formal to the actual, if any. The binder takes
+    // it from formalPart, which keeps the part of the port that is its operand.
+    ExprP conversion;
 };
 
 //! A component declaration: the interface a component instantiation binds to
@@ -999,8 +995,6 @@ void parseFile(const V3VhdlNativeFile& file, DesignLibrary& library) VL_MT_DISAB
 
 //! Give every name, operator, literal and call of the design its declaration and base type
 void bindDesign(DesignLibrary& library) VL_MT_DISABLED;
-//! Say how often the lowering was compared with it, with --debugi-V3VhdlNativeBind 1
-void reportComparison(const DesignLibrary& library) VL_MT_DISABLED;
 
 }  // namespace vhdlnative
 

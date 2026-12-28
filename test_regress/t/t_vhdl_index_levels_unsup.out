@@ -1,3 +1,4 @@
-%Error-UNSUPPORTED: t/t_vhdl_index_levels_unsup.vhdl:17:14: Unsupported: VHDL too many index constraints for the array type.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_index_levels_unsup.vhdl:17:24: VHDL: rtl.v cannot be constrained like this.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_index_levels_unsup.vhdl:17:32: VHDL: rtl.v cannot be constrained like this.
 %Error: Exiting due to

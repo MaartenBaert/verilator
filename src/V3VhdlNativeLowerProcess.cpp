@@ -1472,7 +1472,7 @@ void Lowering::emitAssociation(FileLine* flp, AstNodeStmt* stmtsp) {
         alwaysp, Design::ProcessInfo{Design::ProcessInfo::ASSOCIATION, {}, {}, {}, {}, {}});
 }
 
-Lowering::ScopeSave Lowering::saveScope() {
+ScopeSave Lowering::saveScope() {
     ScopeSave saved;
     saved.scope = m_scope.snapshot();
     saved.consts = m_consts.snapshot();
@@ -1626,9 +1626,6 @@ AstNodeStmt* Lowering::lowerDelayedAssign(const Stmt& stmt) {
     const Waveform& waveform = delays.waveforms[0];
     const VType time = timeType(stmt.flp);
     int64_t reject = 0;
-    if (delays.reject && !valueConforms(time, *delays.reject, "pulse rejection limit")) {
-        return nullptr;
-    }
     int64_t previous = 0;  // Time of the element before, while the times are static
     bool timesStatic = !waveform.after || evalInt(*waveform.after, previous);
     if (delays.reject && timesStatic && !m_maybeDead && evalInt(*delays.reject, reject)
@@ -1652,7 +1649,6 @@ AstNodeStmt* Lowering::lowerDelayedAssign(const Stmt& stmt) {
         if (!assignsp) return true;
         stmtsp = AstNode::addNextNull(stmtsp, assignsp);
         if (first && isStatic && fs == 0) return true;  // Due in the next delta
-        if (afterp && !valueConforms(time, *afterp, "delay")) return false;
         AstNodeExpr* const countp
             = isStatic ? makeTimeConst(stmt.flp, fs) : lowerExpr(*afterp, &time);
         if (!countp) return false;
@@ -2173,18 +2169,10 @@ void Lowering::addTargetSignals(const Expr& target, std::vector<AstNodeExpr*>& s
 void Lowering::addConcurrentSignals(const Concurrent& stmt, std::vector<AstNodeExpr*>& signalps) {
     if (stmt.kind == Concurrent::CALL) {
         const Expr& call = *stmt.value;
-        const SubprogramRef* refp = nullptr;
-        const SubprogramDecl* const subp = resolveCall(call, false, &refp);
-        if (!subp) return;
-        const auto slots = formalSlots(*subp);
-        for (std::size_t i = 0; i < call.args.size(); ++i) {
-            const bool named = i < call.formalNames.size() && !call.formalNames[i].empty();
-            for (std::size_t slot = 0; slot < slots.size(); ++slot) {
-                if (named ? slots[slot].second != call.formalNames[i] : slot != i) continue;
-                if (slots[slot].first->mode != PortMode::OUT) {
-                    addWaitSignals(*call.args[i], signalps);
-                }
-            }
+        const std::vector<Declaration::Formal>& formals = call.declp->targetp()->formals;
+        for (std::size_t i = 0; i < formals.size(); ++i) {
+            const Expr* const actualp = actualOf(call, i);
+            if (actualp && formals[i].mode != PortMode::OUT) addWaitSignals(*actualp, signalps);
         }
         return;
     }

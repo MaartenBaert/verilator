@@ -1,8 +1,8 @@
 %Error: t/t_vhdl_name_unknown_bad.vhdl:20:22: VHDL: unknown identifier 'bodyless'.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_name_unknown_bad.vhdl:39:31: VHDL: 'late' is used before its declaration (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_unknown_bad.vhdl:41:20: VHDL: 'kind_t' is used before its declaration (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_unknown_bad.vhdl:43:33: VHDL: 'f' is used before its declaration (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_unknown_bad.vhdl:39:31: VHDL: unknown identifier 'late'.
+%Error: t/t_vhdl_name_unknown_bad.vhdl:41:20: VHDL: unknown identifier 'kind_t'.
+%Error: t/t_vhdl_name_unknown_bad.vhdl:43:33: VHDL: unknown identifier 'f'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:53:49: VHDL: unknown identifier 'nodefault'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:54:18: VHDL: unknown identifier 'notype'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:55:41: VHDL: unknown identifier 'nobound'.
@@ -16,11 +16,10 @@
 %Error: t/t_vhdl_name_unknown_bad.vhdl:87:16: VHDL: unknown identifier 'nosignaltype'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:89:10: VHDL: unknown identifier 'noname'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:91:10: VHDL: unknown identifier 'to_integer'.
-%Error: t/t_vhdl_name_unknown_bad.vhdl:92:21: VHDL: package 'p' does not declare 'private' (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_unknown_bad.vhdl:93:22: VHDL: design unit 'nochild' was not analyzed (IEEE 1076-2008 13.5).
-%Error: t/t_vhdl_name_unknown_bad.vhdl:94:14: VHDL: unknown identifier 'nocomp'.
+%Error: t/t_vhdl_name_unknown_bad.vhdl:92:21: VHDL: 'p' does not declare 'private' (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_unknown_bad.vhdl:94:5: VHDL: unknown identifier 'nocomp'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:95:23: VHDL: unknown identifier 'nosens'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:100:15: VHDL: unknown identifier 'nowait'.
-%Error: t/t_vhdl_name_unknown_bad.vhdl:101:18: VHDL: unknown identifier 'nounit'.
+%Error: t/t_vhdl_name_unknown_bad.vhdl:101:16: VHDL: unknown identifier 'nounit'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:104:10: VHDL: unknown identifier 'p'.
 %Error: Exiting due to

@@ -50,15 +50,13 @@ bool Lowering::isBooleanValue(const Expr& expr) {
 }
 
 bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
-                                bool left, const VType* contextp) {
+                                bool left) {
     FileLine* const flp = expr.flp;
     if ((expr.kind == Expr::PAREN || expr.kind == Expr::QUAL) && expr.a) {
-        return appendWriteValue(*expr.a, fmt, argsp, field, left, contextp);
+        return appendWriteValue(*expr.a, fmt, argsp, field, left);
     }
     // to_string of a boolean is its image, whose length only the value gives
-    if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
-        && expr.a->text == "to_string" && expr.args.size() == 1 && expr.args[0]
-        && !userDeclarationShadows(expr) && isBooleanValue(*expr.args[0])) {
+    if (isToStringCall(expr) && expr.args.size() == 1 && isBooleanValue(*expr.args[0])) {
         return appendWriteValue(*expr.args[0], fmt, argsp, field, left);
     }
     std::string staticFmt;
@@ -84,7 +82,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
                     && (enumType.kind == VType::ENUM || enumType.typeName == "character");
     }
     AstNodeExpr* const valuep
-        = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, contextp);
+        = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, nullptr);
     if (!valuep) return false;
     if (isNullDType(valuep->dtypep())) {  // No characters, only the field
         valuep->deleteTree();
@@ -210,8 +208,8 @@ AstNodeExpr* Lowering::lowerTimeWrite(const Expr& call) {
     const VType type = timeType(flp);
     std::string unitName = "ns";
     int64_t unit = 1000000;
-    if (call.args.size() > 4) {
-        const Expr& unitExpr = *call.args[4];
+    if (const Expr* const unitp = actualOf(call, 4)) {
+        const Expr& unitExpr = *unitp;
         // Minutes and hours have no decimal places
         if (unitExpr.kind != Expr::NAME || !unitValue(unitExpr, unit) || unit % 60 == 0) {
             unsupportedError(unitExpr.flp, "'write' of a time in this unit");
@@ -250,8 +248,8 @@ AstVar* Lowering::textioObject(const Expr& expr, VType::Kind kind, FileLine* flp
     return varp;
 }
 
-AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const std::string& name) {
-    const Expr& call = *stmt.value;
+AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const Expr& call) {
+    const std::string& name = call.text;
     // swrite is the alias of write for a string (IEEE 1076-2008 16.4)
     if (name == "write" || name == "swrite") return lowerTextWrite(stmt, call, "");
     if (name == "hwrite") return lowerTextWrite(stmt, call, "to_hstring");
@@ -294,7 +292,9 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
     const bool isTime = conversion.empty() && call.args.size() > 1
                         && actualType(*call.args[1], valueType) && valueType.isPhysical()
                         && valueType.literals.empty();
-    if (call.args.size() < 2 || call.args.size() > (isTime ? 5U : 4U)) {
+    const Expr* const justp = actualOf(call, 2);
+    const Expr* const fieldp = actualOf(call, 3);
+    if (call.args.size() < 2 || (!isTime && actualOf(call, 4))) {
         unsupportedError(flp, "'write' with this argument list");
         return nullptr;
     }
@@ -312,16 +312,15 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
     // write (L, VALUE, JUSTIFIED := RIGHT, FIELD := 0)
     bool left = false;
     int64_t field = 0;
-    if (call.args.size() > 2) {
-        const Expr& just = *call.args[2];
-        if (just.kind != Expr::NAME || (just.text != "left" && just.text != "right")) {
+    if (justp) {
+        if (justp->kind != Expr::NAME || (justp->text != "left" && justp->text != "right")) {
             unsupportedError(flp, "'write' with a justification that is not left or right");
             argsp->deleteTree();
             return nullptr;
         }
-        left = just.text == "left";
+        left = justp->text == "left";
     }
-    if (call.args.size() > 3 && (!evalInt(*call.args[3], field) || field < 0)) {
+    if (fieldp && (!evalInt(*fieldp, field) || field < 0)) {
         unsupportedError(flp, "'write' with a field width that is not a constant");
         argsp->deleteTree();
         return nullptr;
@@ -339,13 +338,20 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
             new AstVarRef{flp, linep, VAccess::WRITE}});
     }
     const Expr* valuep = call.args[1].get();
-    Expr converted{Expr::INDEX};
+    Expr converted{Expr::CALL};
     if (!conversion.empty()) {
+        // The function for this type is in the package of the type
+        const TypeDef* const typep = call.declp->targetp()->formals[1].typep;
+        const DeclarationList& functions = typep->regionp->declared(conversion);
+        const auto it = std::find_if(functions.begin(), functions.end(), [&](const auto* declp) {
+            return declp->formals.size() == 1 && declp->formals[0].typep == typep;
+        });
+        UASSERT_OBJ(it != functions.end(), flp, "No function '" << conversion << "'");
         converted.flp = valuep->flp;
-        converted.a = std::make_unique<Expr>(Expr::NAME);
-        converted.a->flp = valuep->flp;
-        converted.a->text = converted.a->spelling = conversion;
+        converted.spelling = conversion;
         converted.args.push_back(cloneExpr(*valuep));
+        converted.basep = (*it)->typep;
+        rewriteCall(converted, **it);
         valuep = &converted;
     }
     if (!appendWriteValue(*valuep, fmt, argsp, static_cast<int>(field), left)) {

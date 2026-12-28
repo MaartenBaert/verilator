@@ -152,8 +152,6 @@ AstNodeExpr* Lowering::lowerBitStringLiteral(FileLine* flp, const Expr& expr,
 AstNodeExpr* Lowering::unknownName(const Expr& expr) const {
     if (m_foldedLines.count(expr.text)) {
         unsupportedError(expr.flp, "value of a line in a function that is folded");
-    } else if (m_designp->unmodelledAliases.count(expr.text)) {
-        unsupportedError(expr.flp, "alias of this predefined subprogram");
     } else if (expr.text.find('\'', 1) != std::string::npos) {
         const std::size_t tick = expr.spelling.rfind('\'');
         const std::string prefix = expr.text.substr(0, tick);
@@ -163,8 +161,6 @@ AstNodeExpr* Lowering::unknownName(const Expr& expr) const {
         }
         expr.flp->v3error("VHDL: '" + expr.spelling.substr(0, tick) + "' has no attribute '"
                           + expr.spelling.substr(tick + 1) + "' (IEEE 1076-2008 8.6).");
-    } else if (expr.text == "open") {
-        unsupportedError(expr.flp, "'open' as the actual of a subprogram parameter");
     } else {
         expr.flp->v3error("VHDL: unknown identifier '" + expr.spelling + "'.");
     }
@@ -202,28 +198,6 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
         if (AstNodeExpr* const aliasp = lowerAlias(expr, false)) return readKnown(aliasp);
         double realValue = 0.0;
         if (isRealConst(expr.text, &realValue)) return makeRealConst(flp, realValue);
-        if (expr.text == "now" && !m_subprograms.count(expr.text)) return makeNow(flp);
-        if (m_subprograms.count(expr.text)) {
-            // A function whose formals all have defaults may be called without
-            // parentheses; a procedure name alone is not a value
-            const std::vector<const SubprogramRef*> visible = visibleSubprograms(expr.text);
-            const bool anyFunction
-                = std::any_of(visible.begin(), visible.end(), [](const SubprogramRef* const refp) {
-                      return refp->declp->kind == SubprogramDecl::FUNCTION;
-                  });
-            if (!anyFunction) {
-                flp->v3error("VHDL: procedure '" + expr.spelling + "' used in an expression.");
-                return nullptr;
-            }
-            Expr call{Expr::CALL};
-            call.flp = flp;
-            call.text = expr.text;
-            call.spelling = expr.spelling;
-            call.serial = expr.serial;  // Under which the type of the result is noted
-            call.source = expr.source;
-            bindLike(call, expr);
-            return lowerFunctionCall(call, contextp);
-        }
         // A control character such as NUL is a literal of the character type, which a
         // context of eight bits stands for
         const int code = controlCharacterCode(expr.text);
@@ -252,7 +226,6 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
         }
         return unknownName(expr);
     }
-    compareName(expr, it->second.varp);
     return readKnown(new AstVarRef{flp, it->second.varp, VAccess::READ});
 }
 
@@ -280,7 +253,6 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
     const bool builtinVector = expr.text == "std_logic_vector" || expr.text == "std_ulogic_vector"
                                || expr.text == "bit_vector" || expr.text == "unsigned"
                                || expr.text == "signed";
-    if (!qualifiedConforms(expr)) return nullptr;
     TypeSpec markSpec;
     markSpec.flp = flp;
     markSpec.mark = expr.text;
@@ -380,9 +352,6 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
 }
 
 AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* contextp) {
-    bool userFound = false;
-    if (AstNodeExpr* const userp = lowerUserOperator(expr, contextp, userFound)) return userp;
-    if (userFound || !operatorConforms(expr)) return nullptr;
     // `not` yields its operand's type, so an aggregate operand takes the context's type
     // (IEEE 1076-2008 9.2.2, 9.3.3.1)
     const Expr* operandExprp = expr.a.get();
@@ -392,12 +361,7 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
     const bool aggregateOperand
         = expr.text == "not"
           && (operandExprp->kind == Expr::AGG_POSITIONAL || operandExprp->kind == Expr::AGG_NAMED);
-    // So does a call that only its result type tells apart from another
-    const bool sameType
-        = expr.text == "not" || expr.text == "-" || expr.text == "+" || expr.text == "abs";
-    const bool typedOperand
-        = aggregateOperand || (sameType && contextp && choosesByResult(*operandExprp));
-    AstNodeExpr* operandp = lowerExpr(*expr.a, typedOperand ? contextp : nullptr);
+    AstNodeExpr* operandp = lowerExpr(*expr.a, aggregateOperand ? contextp : nullptr);
     if (!operandp) return nullptr;
     const VType loweredType = typeOfLowered(*expr.a, operandp);
     if (isFixedType(loweredType)) {
@@ -461,23 +425,6 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
         return eqp;
     }
     if (expr.text == "not") {
-        VType operandType;
-        if (!actualType(*expr.a, operandType)) operandType = type;
-        // `not` is predefined for bit, boolean and arrays of them; an integer,
-        // enumeration or character array has no such operator (IEEE 1076-2008 9.2.2)
-        const bool logicArray = operandType.kind != VType::ARRAY || !operandType.elemp
-                                || (operandType.elemWidth == 1
-                                    && (operandType.elemp->typeName.empty()
-                                        || operandType.elemp->typeName == "std_ulogic"
-                                        || operandType.elemp->typeName == "bit"
-                                        || operandType.elemp->typeName == "boolean"));
-        if (operandType.kind == VType::INT || operandType.kind == VType::REAL
-            || operandType.kind == VType::ENUM || operandType.kind == VType::FILE
-            || operandType.kind == VType::LINE || !logicArray) {
-            flp->v3error("VHDL: 'not' operand is not a logic or bit value.");
-            operandp->deleteTree();
-            return nullptr;
-        }
         clearHighZ(operandp);
         AstNot* const notp = new AstNot{flp, operandp};
         notp->dtypep(type.dtp);
@@ -503,37 +450,6 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
     unsupportedError(flp, "unary operator '" + expr.text + "'");
     operandp->deleteTree();
     return nullptr;
-}
-
-//! Arguments to a function that has no formals index its result: `fun(0, 0)` is `fun`'s
-//! value indexed (IEEE 1076-2008 8.4). Null when the call is something else.
-ExprP Lowering::indexOfNoFormalCall(const Expr& expr) const {
-    if (expr.kind != Expr::INDEX || !expr.a || expr.a->kind != Expr::NAME || expr.args.empty()) {
-        return nullptr;
-    }
-    const auto candidates = visibleSubprograms(expr.a->text);
-    const bool noFormals = !candidates.empty()
-                           && std::all_of(candidates.begin(), candidates.end(),
-                                          [this](const SubprogramRef* const refp) {
-                                              const SubprogramDecl& subp = *refp->declp;
-                                              return subp.kind == SubprogramDecl::FUNCTION
-                                                     && formalSlots(subp).empty();
-                                          });
-    if (!noFormals) return nullptr;
-    ExprP indexed = std::make_unique<Expr>(Expr::INDEX);
-    indexed->flp = expr.flp;
-    indexed->a = std::make_unique<Expr>(Expr::CALL);
-    indexed->a->flp = expr.a->flp;
-    indexed->a->text = expr.a->text;
-    indexed->a->spelling = expr.a->spelling;
-    indexed->a->source = expr.a->source;
-    bindLike(*indexed, expr);
-    bindLike(*indexed->a, *expr.a);
-    if (expr.role == Expr::ROLE_CALL_INDEX) indexed->role = Expr::ROLE_INDEX;
-    if (expr.role == Expr::ROLE_CALL_SLICE) indexed->role = Expr::ROLE_SLICE;
-    indexed->declp = nullptr;
-    for (const ExprP& argp : expr.args) indexed->args.push_back(argp ? cloneExpr(*argp) : ExprP{});
-    return indexed;
 }
 
 //! The logic values of a constant as characters, the leftmost first. The model has one
@@ -680,127 +596,97 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
     return resultp;
 }
 
-AstNodeExpr* Lowering::lowerIndexedCall(FileLine* flp, const Expr& expr, const VType* contextp) {
+//! A call of a function of the design or of a standard package. An operator is UNARY or BINARY.
+AstNodeExpr* Lowering::lowerCall(FileLine* flp, const Expr& expr, const VType* contextp) {
+    if (!callsStandard(expr)) return lowerFunctionCall(expr);
+    const std::string& name = expr.text;
+    if (isFixedFunction(expr)) return lowerFixedCall(expr);
+    if (standardPackage(expr) == "math_real" && isMathRealFunction(name)) {
+        return lowerMathCall(expr);
+    }
+    if (name == "rising_edge" || name == "falling_edge") return lowerEdgeCall(expr);
+    if (name == "endfile") return lowerEndfile(expr);
+    if (name == "now") return makeNow(flp);
+    if (isIntrinsic(name)) return lowerIntrinsic(expr, contextp);
+    if (isToStringFunction(name)) {
+        AstNodeExpr* const stringp = lowerToString(flp, expr, name);
+        // A comparison with a string literal reads the literal as characters
+        if (stringp) {
+            m_exprTypes[expr.serial] = LoweredType{stringp, stringType(flp, stringp->width() / 8)};
+        }
+        return stringp;
+    }
+    if (name == "to_integer" || name == "to_unsigned" || name == "to_signed") {
+        return lowerIntegerFunction(expr, contextp);
+    }
+    unsupportedError(flp, "function '" + expr.spelling + "'");
+    return nullptr;
+}
+
+AstNodeExpr* Lowering::lowerTypeConversion(FileLine* flp, const Expr& expr,
+                                           const VType* contextp) {
     // An expression that converts a real back to an integer folds whole at
     // elaboration time: the real itself has no form in the model, but the integer
     // result does. math_pkg's `floor_log2` is `natural(log2(real(value)))`
-    if (expr.a && expr.a->kind == Expr::NAME
-        && (expr.a->text == "natural" || expr.a->text == "positive" || expr.a->text == "integer")
+    if ((expr.text == "natural" || expr.text == "positive" || expr.text == "integer")
         && mentionsRealValue(expr)) {
         int64_t foldedValue = 0;
         if (evalInt(expr, foldedValue)) return makeIntConst(flp, foldedValue);
     }
-    if (expr.a && namesPackageFunction(*expr.a)) return lowerFunctionCall(expr, contextp);
-    if (expr.a && expr.a->kind == Expr::NAME) {
-        if (expr.a->text == "rising_edge" || expr.a->text == "falling_edge") {
-            return lowerEdgeCall(expr);
-        }
-        if (expr.a->text == "endfile" && !m_subprograms.count("endfile")) {
-            return lowerEndfile(expr);
-        }
-        // A user subprogram shadows a standard-package function of the same name
-        if (m_subprograms.count(expr.a->text)) {
-            const ExprP indexedp = indexOfNoFormalCall(expr);
-            if (indexedp) return lowerIndexedCall(flp, *indexedp, contextp);
-            if (userDeclarationShadows(expr)) return lowerFunctionCall(expr, contextp);
-        } else if (isMathRealFunction(expr.a->text)) {
-            return lowerMathCall(expr);
-        }
-        if (isFixedFunction(expr.a->text)) {
-            bool handled = false;
-            AstNodeExpr* const fixedp = lowerFixedCall(expr, handled);
-            if (handled) return fixedp;
-        }
-        if (isIntrinsic(expr.a->text)) return lowerIntrinsic(expr, contextp);
-        if (isToStringFunction(expr.a->text)) {
-            AstNodeExpr* const stringp = lowerToString(flp, expr, expr.a->text);
-            // A comparison with a string literal reads the literal as characters
-            if (stringp)
-                m_exprTypes[expr.serial]
-                    = LoweredType{stringp, stringType(flp, stringp->width() / 8)};
-            return stringp;
-        }
-        if (isConversion(expr.a->text)) return lowerConversion(expr, contextp);
-        if (expr.a->text == "real") return lowerRealConversion(expr);
-        // A predefined scalar type mark applied to a value is the identity conversion
-        if (expr.a->text == "boolean" || expr.a->text == "bit" || expr.a->text == "std_logic"
-            || expr.a->text == "std_ulogic") {
-            if (expr.args.size() != 1) {
-                unsupportedError(flp, "type conversion with " + std::to_string(expr.args.size())
-                                          + " arguments");
-                return nullptr;
-            }
-            return lowerExpr(*expr.args[0], nullptr);
-        }
-        // A declared type mark applied to a value is a type conversion
-        const auto typeIt = m_types.find(expr.a->text);
-        if (expr.a->text == "string" && typeIt == m_types.end()) {
-            // It has the bounds of its operand (IEEE 1076-2008 9.3.6)
-            AstNodeExpr* const valuep
-                = expr.args.size() == 1 ? lowerExpr(*expr.args[0], nullptr) : nullptr;
-            VType type;
-            if (valuep) type = typeOfValue(*expr.args[0], valuep);
-            if (valuep && isCharacterArray(type)) {
-                m_exprTypes[expr.serial] = LoweredType{valuep, type};
-                return valuep;
-            }
-            if (valuep) valuep->deleteTree();
-            unsupportedError(flp, "type conversion to 'string'");
-            return nullptr;
-        }
-        if (typeIt != m_types.end()) {
-            if (expr.args.size() != 1) {
-                unsupportedError(flp, "type conversion with " + std::to_string(expr.args.size())
-                                          + " arguments");
-                return nullptr;
-            }
-            const VType& target = typeIt->second;
-            const bool number
-                = target.kind == VType::REAL || (target.isInt() && target.width == 32);
-            VType source;
-            if (number && actualType(*expr.args[0], source)
-                && !conversionRelated(target, source)) {
-                flp->v3error("VHDL: type conversion '" + expr.a->text
-                             + "' from an unrelated type.");
-                return nullptr;
-            }
-            AstNodeExpr* valuep
-                = lowerExpr(*expr.args[0], target.dtp && !number ? &target : nullptr);
-            if (!valuep) return nullptr;
-            const VType::Kind valueKind = typeOfDType(valuep->dtypep()).kind;
-            if (number && (valueKind == VType::INT || valueKind == VType::REAL)) {
-                return convertNumber(flp, valuep, target.kind);
-            }
-            if (!target.dtp) {
-                // A conversion to an unconstrained array takes its bounds from the
-                // operand. Closely related arrays have the same packed form, so the
-                // operand is the result; anything else has no representable size.
-                const VType valueType = typeOfDType(valuep->dtypep());
-                const VType targetElem = elementType(target, flp);
-                const VType valueElem = elementType(valueType, flp);
-                const bool sameType
-                    = !target.typeName.empty() && target.typeName == valueType.typeName;
-                const bool sameElement = target.isVector() && valueType.isVector()
-                                         && target.elemWidth == valueType.elemWidth
-                                         && targetElem.kind == valueElem.kind;
-                if (sameType || sameElement) {
-                    if (target.isVector()) {
-                        VType type = target;
-                        type.width = valueType.width;
-                        type.dtp = valuep->dtypep();
-                        type.takeBounds(typeOfValue(*expr.args[0], valuep));
-                        m_exprTypes[expr.serial] = LoweredType{valuep, type};
-                    }
-                    return valuep;
-                }
-                unsupportedError(flp, "conversion to unconstrained type '" + expr.a->text + "'");
-                valuep->deleteTree();
-                return nullptr;
-            }
-            return resizeExpr(valuep, target, flp);
-        }
+    if (isConversion(expr.text)) return lowerConversion(expr, contextp);
+    if (expr.text == "real") return lowerRealConversion(expr);
+    // A predefined scalar type mark applied to a value is the identity conversion
+    if (expr.text == "boolean" || expr.text == "bit" || expr.text == "std_logic"
+        || expr.text == "std_ulogic") {
+        return lowerExpr(*expr.a, nullptr);
     }
-    return lowerDesignator(expr, false);
+    // A declared type mark applied to a value is a type conversion
+    const auto typeIt = m_types.find(expr.text);
+    if (typeIt == m_types.end()) {
+        // A string has the bounds of its operand (IEEE 1076-2008 9.3.6)
+        AstNodeExpr* const valuep = lowerExpr(*expr.a, nullptr);
+        if (!valuep) return nullptr;
+        const VType type = typeOfValue(*expr.a, valuep);
+        if (expr.text == "string" && isCharacterArray(type)) {
+            m_exprTypes[expr.serial] = LoweredType{valuep, type};
+            return valuep;
+        }
+        valuep->deleteTree();
+        unsupportedError(flp, "type conversion to '" + expr.spelling + "'");
+        return nullptr;
+    }
+    const VType& target = typeIt->second;
+    const bool number = target.kind == VType::REAL || (target.isInt() && target.width == 32);
+    AstNodeExpr* valuep = lowerExpr(*expr.a, target.dtp && !number ? &target : nullptr);
+    if (!valuep) return nullptr;
+    const VType::Kind valueKind = typeOfDType(valuep->dtypep()).kind;
+    if (number && (valueKind == VType::INT || valueKind == VType::REAL)) {
+        return convertNumber(flp, valuep, target.kind);
+    }
+    if (target.dtp) return resizeExpr(valuep, target, flp);
+    // A conversion to an unconstrained array takes its bounds from the
+    // operand. Closely related arrays have the same packed form, so the
+    // operand is the result; anything else has no representable size.
+    const VType valueType = typeOfDType(valuep->dtypep());
+    const VType targetElem = elementType(target, flp);
+    const VType valueElem = elementType(valueType, flp);
+    const bool sameType = !target.typeName.empty() && target.typeName == valueType.typeName;
+    const bool sameElement = target.isVector() && valueType.isVector()
+                             && target.elemWidth == valueType.elemWidth
+                             && targetElem.kind == valueElem.kind;
+    if (!sameType && !sameElement) {
+        unsupportedError(flp, "conversion to unconstrained type '" + expr.spelling + "'");
+        valuep->deleteTree();
+        return nullptr;
+    }
+    if (target.isVector()) {
+        VType type = target;
+        type.width = valueType.width;
+        type.dtp = valuep->dtypep();
+        type.takeBounds(typeOfValue(*expr.a, valuep));
+        m_exprTypes[expr.serial] = LoweredType{valuep, type};
+    }
+    return valuep;
 }
 
 //! A real element is the bit pattern of its double, so the aggregate stays packed
@@ -827,7 +713,6 @@ AstNodeExpr* Lowering::lowerOthersAssociation(FileLine* flp, const Expr& expr,
     } else if (expr.a->kind == Expr::BITS_LIT && expr.a->bits.size() == 1) {
         bit = expr.a->bits[0];
     }
-    if (contextp->isVector() && !elementConforms(*contextp, *expr.a)) return nullptr;
     // A character or enumeration element takes the literal's own value, not a logic bit
     const VType* const elemp = contextp->elemp.get();
     const bool ownValue = elemp && (elemp->typeName == "character" || elemp->kind == VType::ENUM);
@@ -915,6 +800,10 @@ AstNodeExpr* Lowering::shareValue(const Expr& expr, AstNodeExpr* valuep) {
 
 AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     m_exprTypes.erase(expr.serial);
+    if (expr.role == Expr::ROLE_UNKNOWN) {
+        unsupportedError(expr.flp, "expression whose type depends on something unsupported");
+        return nullptr;
+    }
     if (AstNodeExpr* const valuep = sharedValue(expr)) return valuep;
     VL_RESTORER(m_order);
     decideOrder(expr);
@@ -944,7 +833,6 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
         resultp = nullp;
         m_exprTypes[expr.serial] = LoweredType{resultp, type};
     }
-    compareExpr(expr, resultp);
     if (resultp && expr.shared && hasToRun(expr)) return shareValue(expr, resultp);
     // Without a value the caller drops its statement, which must not go unnoticed
     if (!resultp && !Speculation::errorCount()) {
@@ -1009,24 +897,12 @@ AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
         return makeStringConst(flp, expr.spelling);
     }
     case Expr::BINARY: return lowerBinary(expr, contextp);
-    case Expr::INDEX: return lowerIndexedCall(flp, expr, contextp);
+    case Expr::INDEX: return lowerDesignator(expr, false);
+    case Expr::CONVERSION: return lowerTypeConversion(flp, expr, contextp);
     case Expr::CALL: {
-        // An operator-symbol call to a unary reduction, e.g. `"or"(a)`
-        const std::string& name = expr.text;
-        const bool reduction = name == "and" || name == "or" || name == "xor" || name == "nand"
-                               || name == "nor" || name == "xnor";
-        if (reduction && expr.args.size() == 1 && !m_subprograms.count(name)) {
-            AstNodeExpr* const operandp = lowerExpr(*expr.args[0], nullptr);
-            if (!operandp) return nullptr;
-            return makeReduction(flp, operandp, name);
-        }
-        // A call with named actuals, e.g. `resize(x, 3, -2, overflow_style => fixed_wrap)`
-        if (isFixedFunction(name) && !m_subprograms.count(name)) {
-            bool handled = false;
-            AstNodeExpr* const fixedp = lowerFixedCall(expr, handled);
-            if (handled) return fixedp;
-        }
-        return lowerFunctionCall(expr, contextp);
+        const Expr& call = instantiated(expr);
+        return call.kind == Expr::CALL ? lowerCall(flp, call, contextp)
+                                       : lowerExprKind(call, contextp);
     }
     case Expr::SLICE: return lowerDesignator(expr, false);
     case Expr::AGG_OTHERS: return lowerOthersAssociation(flp, expr, contextp);
@@ -1217,29 +1093,6 @@ bool Lowering::isCharacterArrayOperand(const Expr& other) {
     return otherType.kind == VType::ARRAY || otherType.typeName == "character";
 }
 
-//! Lower an index, bound or count. An enumeration can be an index too, but then the integer
-//! context fits no declaration and picks none.
-AstNodeExpr* Lowering::lowerIntExpr(const Expr& expr) {
-    VType type = intType(expr.flp);
-    type.universal = true;
-    return lowerExpr(expr, choosesByResult(expr) ? &type : nullptr);
-}
-
-//! Lower an operand in the context of its type. A scalar one keeps that type for the checks
-//! of the operator, since its data type is the same bit for a boolean and a std_logic.
-AstNodeExpr* Lowering::lowerTypedOperand(const Expr& expr, const VType* contextp) {
-    AstNodeExpr* const valuep = lowerExpr(expr, contextp);
-    if (valuep && contextp && !contextp->isVector()
-        && (choosesByResult(expr) || isLogicLiteral(expr))) {
-        const Expr* exprp = &expr;
-        while (exprp->kind == Expr::PAREN && exprp->a) exprp = exprp->a.get();
-        VType type = *contextp;
-        type.dtp = valuep->dtypep();
-        m_exprTypes[exprp->serial] = LoweredType{valuep, type};
-    }
-    return valuep;
-}
-
 bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool logicalOp,
                                    const VType* contextp, BinaryOperands& ops) {
     // Lower the side that is not a bare character literal first; a bare character
@@ -1247,31 +1100,6 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
     // compares character codes instead of mistaking `'a'` for a logic value.
     AstNodeExpr*& lp = ops.lp;
     AstNodeExpr*& rp = ops.rp;
-    std::array<VType, 2> types;
-    std::array<bool, 2> overloaded{};
-    const bool picked = pickOperandTypes(expr, contextp, types, overloaded);
-    if (overloaded[0] || overloaded[1]) {
-        // An operand without a context reports its ambiguity
-        lp = lowerTypedOperand(*expr.a, picked ? &types[0] : nullptr);
-        rp = lp ? lowerTypedOperand(*expr.b, picked ? &types[1] : nullptr) : nullptr;
-        return lp;
-    }
-    // The operands of a scalar logical operator have its result's type, which an operand
-    // that is an overloaded operator itself is chosen by. So do those of an integer sum.
-    const auto scalarContext = [&](const Expr& operand, const Expr& other) -> const VType* {
-        if (!choosesByResult(operand)) return nullptr;
-        if (contextp && contextp->isInt() && !contextp->isPhysical()
-            && (op == "+" || op == "-" || op == "*")) {
-            return contextp;
-        }
-        if (!logicalOp) return nullptr;
-        const auto scalar = [](const VType& type) {
-            return type.kind == VType::LOGIC || type.kind == VType::BIT;
-        };
-        VType& type = types[&operand == expr.a.get() ? 0 : 1];
-        if (actualType(other, type)) return scalar(type) ? &type : nullptr;
-        return contextp && scalar(*contextp) ? contextp : nullptr;
-    };
     // A character literal joined to a string or an array of enumeration values is an element
     const auto characterContext = [&](const Expr& operand, AstNodeExpr* loweredp) {
         VType type;
@@ -1303,13 +1131,13 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
         if (!lp) return false;
         rp = lowerExpr(*expr.b, operandType(*expr.b, bChar));
     } else if (bChar && !aChar) {
-        lp = lowerTypedOperand(*expr.a, scalarContext(*expr.a, *expr.b));
+        lp = lowerExpr(*expr.a, nullptr);
         if (!lp) return false;
         const VType lctx = characterContext(*expr.a, lp);
         const bool charCode = op != "&" || isCharacterArrayOperand(*expr.a);
         rp = lowerExpr(*expr.b, logicalOp || !charCode ? nullptr : &lctx);
     } else if (aChar && !bChar) {
-        rp = lowerTypedOperand(*expr.b, scalarContext(*expr.b, *expr.a));
+        rp = lowerExpr(*expr.b, nullptr);
         if (!rp) return false;
         const VType rctx = characterContext(*expr.b, rp);
         const bool charCode = op != "&" || isCharacterArrayOperand(*expr.b);
@@ -1406,16 +1234,16 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
                           && (known.isVector() || known.kind == VType::ARRAY
                               || (known.kind == VType::RECORD && aggregateOperand))
                       ? &ctxType
-                      : scalarContext(untyped, lowerLeftFirst ? *expr.a : *expr.b);
+                      : nullptr;
             if (lowerLeftFirst) {
                 lp = knownp;
-                rp = lowerTypedOperand(*expr.b, ctxp);
+                rp = lowerExpr(*expr.b, ctxp);
             } else {
                 // What the left operand's calls execute still runs first
                 AstNodeStmt* const rightPendingp = takePendingStmts();
                 m_pendingStmtp = outerPendingp;
                 rp = knownp;
-                lp = lowerTypedOperand(*expr.a, ctxp);
+                lp = lowerExpr(*expr.a, ctxp);
                 if (rightPendingp) addPendingStmt(rightPendingp);
                 if (probes) {
                     rp->deleteTree();
@@ -1423,9 +1251,9 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
                 }
             }
         } else {
-            lp = lowerTypedOperand(*expr.a, scalarContext(*expr.a, *expr.b));
+            lp = lowerExpr(*expr.a, nullptr);
             if (!lp) return false;
-            rp = lowerTypedOperand(*expr.b, scalarContext(*expr.b, *expr.a));
+            rp = lowerExpr(*expr.b, nullptr);
         }
     }
     return true;
@@ -1948,17 +1776,6 @@ AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperan
         }
     } else if (lt.isVector() && rt.isVector() && lt.kwd != rt.kwd) {
         unsupportedError(flp, "concatenation of mismatched element types");
-        lp->deleteTree();
-        rp->deleteTree();
-        return nullptr;
-    } else if (lt.isVector() && rt.isVector() && !lt.typeName.empty() && !rt.typeName.empty()
-               && (expr.a->kind == Expr::NAME || expr.a->kind == Expr::SELECTED
-                   || expr.a->kind == Expr::INDEX || expr.a->kind == Expr::SLICE)
-               && (expr.b->kind == Expr::NAME || expr.b->kind == Expr::SELECTED
-                   || expr.b->kind == Expr::INDEX || expr.b->kind == Expr::SLICE)
-               && !arrayBaseTypesRelated(lt.typeName, rt.typeName) && !isElementOfArray(lt, rt)
-               && !isElementOfArray(rt, lt)) {
-        flp->v3error("VHDL: concatenation of operands of unrelated array types.");
         lp->deleteTree();
         rp->deleteTree();
         return nullptr;
@@ -2567,6 +2384,17 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
     return resultp;
 }
 
+//! Whether an index, slice or record element selects from a function call. When the declared
+//! type leaves its bounds open, only the value of the call has them.
+static bool selectsFromCall(const Expr& expr) {
+    const Expr* namep = &expr;
+    while (namep->kind == Expr::INDEX || namep->kind == Expr::SLICE
+           || namep->kind == Expr::SELECTED) {
+        namep = namep->a.get();
+    }
+    return namep->kind == Expr::CALL;
+}
+
 //! Whether running this can stop the simulation or print something
 static bool canReport(const AstNode* nodesp) {
     for (const AstNode* nodep = nodesp; nodep; nodep = nodep->nextp()) {
@@ -2579,17 +2407,17 @@ static bool canReport(const AstNode* nodesp) {
     return false;
 }
 
-//! A logical operator for bit or boolean, which `type` is. The right operand is only evaluated if
+//! A logical operator for bit or boolean. The right operand is only evaluated if
 //! the left one does not give the result (IEEE 1076-2008 9.2.2). That makes a difference if it has
 //! an effect or reports an error. Any other one is evaluated anyway, as a branch costs more.
-AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr, const VType& type) {
+AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr) {
     FileLine* const flp = expr.flp;
     const bool conjunction = expr.text == "and" || expr.text == "nand";
     const bool negated = expr.text[0] == 'n';
     BinaryOperands ops;
     AstNodeExpr*& lhsp = ops.lp;
     AstNodeExpr*& rhsp = ops.rp;
-    lhsp = lowerTypedOperand(*expr.a, &type);
+    lhsp = lowerExpr(*expr.a, nullptr);
     if (m_evaluating) lhsp = evalConst(flp, lhsp);
     if (!lhsp) return nullptr;
     if (AstConst* const constp = foldStatic(lhsp)) {
@@ -2602,7 +2430,7 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr, const VType& type) {
         }
     }
     AstNodeStmt* const outerPendingp = takePendingStmts();
-    rhsp = lowerTypedOperand(*expr.b, &type);
+    rhsp = lowerExpr(*expr.b, nullptr);
     if (m_evaluating) rhsp = evalConst(flp, rhsp);
     AstNodeStmt* const pendingp = takePendingStmts();
     m_pendingStmtp = outerPendingp;
@@ -2615,7 +2443,6 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr, const VType& type) {
     if (!rhsp) return drop();
     ops.lt = typeOfLowered(*expr.a, lhsp);
     ops.rt = typeOfLowered(*expr.b, rhsp);
-    if (!logicalOperandsConform(*expr.a, *expr.b, ops.lt, ops.rt)) return drop();
     const auto inverted = [&](AstNodeExpr* nodep) {
         AstNodeExpr* const notp = new AstNot{flp, nodep};
         notp->dtypep(nodep->dtypep());
@@ -2647,45 +2474,19 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr, const VType& type) {
 AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     FileLine* const flp = expr.flp;
     const std::string& op = expr.text;
-    {
-        bool handled = false;
-        AstNodeExpr* const realp = lowerFixedRealBinary(flp, expr, handled);
-        if (handled) return realp;
+    if (isFixedFunction(expr)
+        && expr.declp->targetp()->formals[0].typep->isReal()
+               != expr.declp->targetp()->formals[1].typep->isReal()) {
+        return lowerFixedRealBinary(flp, expr);
     }
     if (!binaryStaticFits(flp, expr)) return nullptr;
-    const bool relationalOp = op == "=" || op == "/=" || op == "<" || op == "<=" || op == ">"
-                              || op == ">=" || op == "?=" || op == "?/=" || op == "?<"
-                              || op == "?<=" || op == "?>" || op == "?>=";
-    // An explicitly declared operator with matching parameter types takes precedence over
-    // the built-in operator of the same symbol
-    if (expr.a && expr.b) {
-        bool relation = false;
-        if (isUniversalRelation(expr) && foldCond(expr, relation)) {
-            return bitConst(flp, relation ? '1' : '0');
-        }
-        bool userFound = false;
-        if (AstNodeExpr* const userp = lowerUserOperator(expr, contextp, userFound)) return userp;
-        if (userFound || !operatorConforms(expr)) return nullptr;
-        // Checked before the real fold, which would otherwise compare a real with an integer
-        if (relationalOp && !relationalOperandsConform(*expr.a, *expr.b)) return nullptr;
-        if (AstNodeExpr* const bitp = foldRealRelation(flp, expr, op)) return bitp;
-    }
+    if (AstNodeExpr* const bitp = foldRealRelation(flp, expr, op)) return bitp;
     // A logical operator combines a scalar character literal element-wise with the
     // other operand (IEEE 1076-2008 9.2.2), so the literal stays a logic value and
     // never takes the character-code path an 8-bit operand context would give it.
     const bool logicalOp
         = op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor" || op == "xnor";
-    if (logicalOp) {
-        VType type;
-        const Skips skips = skipsOperand(expr, contextp, type);
-        if (skips == Skips::DECIDED) return lowerShortCircuit(expr, type);
-        if (skips == Skips::UNKNOWN && hasToRun(*expr.b)) {
-            unsupportedError(flp, "operator '" + op
-                                      + "' on operands of an unknown type, of which the right one "
-                                        "has an effect");
-            return nullptr;
-        }
-    }
+    if (skipsOperand(expr)) return lowerShortCircuit(expr);
     BinaryOperands ops;
     if (!lowerBinaryOperands(expr, op, logicalOp, contextp, ops)) return nullptr;
     AstNodeExpr*& lp = ops.lp;
@@ -2718,11 +2519,6 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     }
     if (lt.kind == VType::REAL || rt.kind == VType::REAL) return lowerRealBinary(flp, op, ops);
     if (isFixedType(lt) || isFixedType(rt)) return lowerFixedBinary(flp, expr, op, ops);
-    if (logicalOp && !logicalOperandsConform(*expr.a, *expr.b, lt, rt)) {
-        lp->deleteTree();
-        rp->deleteTree();
-        return nullptr;
-    }
     AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
     if (op == "?=" || op == "?/=") return lowerMatchingRelation(flp, expr, op, ops);
     // A matching relational operator compares like the plain operator, but a '-' in an
@@ -2780,26 +2576,11 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
 //! rising_edge/falling_edge: whether the signal has an event in this run, to the given level
 AstNodeExpr* Lowering::lowerEdgeCall(const Expr& expr) {
     FileLine* const flp = expr.flp;
-    if (expr.args.size() != 1) {
-        unsupportedError(flp, "edge function argument");
-        return nullptr;
-    }
-    // std_logic_1164 defines the edge functions for a scalar std_ulogic and STANDARD
-    // for a bit or a boolean (IEEE 1076-2008 16.3); a vector or an integer has no overload
-    VType argType;
-    if (actualType(*expr.args[0], argType)
-        && ((argType.kind != VType::LOGIC && argType.kind != VType::BIT
-             && argType.typeName != "boolean")
-            || argType.isVector())) {
-        flp->v3error("VHDL: " + expr.a->text
-                     + " operand is not a scalar std_ulogic, bit or boolean.");
-        return nullptr;
-    }
     EventTest test;
     if (!eventTest(*expr.args[0], test)) return nullptr;
     AstNodeDType* const logicp = findBasic(flp, VBasicDTypeKwd::LOGIC);
     AstNodeExpr* levelp = new AstVarRef{flp, test.levelp, VAccess::READ};
-    if (expr.a->text == "falling_edge") {
+    if (expr.text == "falling_edge") {
         levelp = new AstNot{flp, levelp};
         levelp->dtypep(logicp);
     }
@@ -2982,27 +2763,14 @@ static AstNodeExpr* withoutHighZ(AstNodeExpr* valuep) {
     return orp;
 }
 
-//! The operand of resize or a shift has the result's type, which picks among functions
-//! that differ in their result alone
-AstNodeExpr* Lowering::lowerSameTypeOperand(const Expr& expr, const VType* contextp) {
-    return lowerExpr(expr, overloadedTypes(expr).empty() ? nullptr : contextp);
-}
-
 AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr, const VType* contextp) {
     FileLine* const flp = expr.flp;
-    const std::string& fn = expr.a->text;
+    const std::string& fn = expr.text;
     const std::vector<ExprP>& argsp = expr.args;
     // The model is 2-state, so no value can be a metavalue
     if (fn == "is_x" || fn == "is_x01" || fn == "is_x01z" || fn == "is_ux01") {
         for (const ExprP& argp : argsp) {
-            // Its formal is a std_ulogic or a vector of those
-            std::vector<VType> types = overloadedTypes(*argp);
-            const auto other = [](const VType& type) {
-                return type.typeName == "boolean" || type.kwd != VBasicDTypeKwd::LOGIC
-                       || (type.isVector() ? type.elemWidth != 1 : type.kind != VType::LOGIC);
-            };
-            types.erase(std::remove_if(types.begin(), types.end(), other), types.end());
-            if (!lowerUnseen(*argp, types.size() == 1 ? &types[0] : nullptr)) return nullptr;
+            if (!lowerUnseen(*argp, nullptr)) return nullptr;
         }
         return bitConst(flp, '0');
     }
@@ -3041,8 +2809,8 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr, const VType* contextp) {
             unsupportedError(flp, "function '" + fn + "' without two arguments");
             return nullptr;
         }
-        AstNodeExpr* valuep = lowerSameTypeOperand(*argsp[0], contextp);
-        AstNodeExpr* amountp = valuep ? lowerIntExpr(*argsp[1]) : nullptr;
+        AstNodeExpr* valuep = lowerExpr(*argsp[0], nullptr);
+        AstNodeExpr* amountp = valuep ? lowerExpr(*argsp[1], nullptr) : nullptr;
         if (!valuep || !amountp) {
             if (valuep) valuep->deleteTree();
             if (amountp) amountp->deleteTree();
@@ -3071,7 +2839,7 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr, const VType* contextp) {
             return nullptr;
         }
         AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
-        AstNodeExpr* const amountp = valuep ? lowerIntExpr(*argsp[1]) : nullptr;
+        AstNodeExpr* const amountp = valuep ? lowerExpr(*argsp[1], nullptr) : nullptr;
         if (!valuep || !amountp) {
             if (valuep) valuep->deleteTree();
             if (amountp) amountp->deleteTree();
@@ -3177,8 +2945,8 @@ AstNodeExpr* Lowering::lowerIntrinsicStdMatch(FileLine* flp, const std::vector<E
 AstNodeExpr* Lowering::lowerIntrinsicResize(FileLine* flp, const std::string& fn,
                                             const std::vector<ExprP>& argsp,
                                             const VType* contextp) {
-    AstNodeExpr* valuep = fn == "resize" ? lowerSameTypeOperand(*argsp[0], contextp)
-                                         : lowerExpr(*argsp[0], nullptr);
+    AstNodeExpr* valuep
+        = fn == "resize" ? lowerExpr(*argsp[0], nullptr) : lowerExpr(*argsp[0], nullptr);
     if (!valuep) return nullptr;
     int64_t width = 0;
     if (!staticIntFold(argsp[1], width)) {
@@ -3381,12 +3149,7 @@ AstNodeExpr* Lowering::lowerIntrinsicFind(FileLine* flp, const std::string& fn,
 
 AstNodeExpr* Lowering::lowerRealConversion(const Expr& expr) {
     FileLine* const flp = expr.flp;
-    if (expr.args.size() != 1) {
-        unsupportedError(flp, "conversion 'real' with " + std::to_string(expr.args.size())
-                                  + " arguments");
-        return nullptr;
-    }
-    AstNodeExpr* const valuep = lowerExpr(*expr.args[0], nullptr);
+    AstNodeExpr* const valuep = lowerExpr(*expr.a, nullptr);
     if (!valuep) return nullptr;
     const VType valueType = typeOfDType(valuep->dtypep());
     if (valueType.kind == VType::REAL) return valuep;
@@ -3418,7 +3181,7 @@ AstNodeExpr* Lowering::convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::
 //! rest keep the reference body's comparisons, so its halfway cases and zero come out the same.
 AstNodeExpr* Lowering::lowerMathCall(const Expr& expr) {
     FileLine* const flp = expr.flp;
-    const std::string& fn = expr.a->text;
+    const std::string& fn = expr.text;
     std::vector<AstNodeExpr*> ops;
     const auto discardOperands = [&ops]() {
         for (AstNodeExpr* const opp : ops) opp->deleteTree();
@@ -3530,107 +3293,61 @@ AstNodeExpr* Lowering::lowerMathCall(const Expr& expr) {
     return resultp;
 }
 
+//! to_integer, to_unsigned and to_signed of numeric_std and numeric_std_unsigned
+AstNodeExpr* Lowering::lowerIntegerFunction(const Expr& expr, const VType* contextp) {
+    FileLine* const flp = expr.flp;
+    const std::string& name = expr.text;
+    if (name == "to_integer") {
+        AstNodeExpr* const valuep = lowerExpr(*expr.args[0], nullptr);
+        return valuep ? resizeExpr(valuep, intType(flp), flp) : nullptr;
+    }
+    int64_t width = 0;
+    const bool staticWidth
+        = staticIntFold(expr.args[1], width) && width >= 0 && width <= MAX_TYPE_WIDTH;
+    AstNodeExpr* const valuep = lowerExpr(*expr.args[0], nullptr);
+    if (!valuep) return nullptr;
+    // A width only the consumer knows takes that width: to_unsigned pads with
+    // zeros, and the elements beyond the run-time width are never selected
+    if (!staticWidth && name == "to_unsigned" && contextp && contextp->isVector()
+        && contextp->width > 0) {
+        return resizeExpr(valuep, *contextp, flp);
+    }
+    if (!staticWidth) {
+        explainNotStatic(expr.args[1].get());
+        unsupportedError(flp, "non-static or invalid conversion width");
+        valuep->deleteTree();
+        return nullptr;
+    }
+    const VType target = vectorType(flp, VBasicDTypeKwd::LOGIC,
+                                    name == "to_signed" ? VSigning::SIGNED : VSigning::UNSIGNED,
+                                    static_cast<int>(width));
+    return resizeExpr(valuep, target, flp);
+}
+
+//! A conversion to a predefined numeric or vector type
 AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) {
     FileLine* const flp = expr.flp;
-    const std::string& name = expr.a->text;
-    if (expr.args.size() == 2) {
-        if (name == "to_unsigned" || name == "to_signed") {
-            int64_t width = 0;
-            const bool staticWidth
-                = staticIntFold(expr.args[1], width) && width >= 0 && width <= MAX_TYPE_WIDTH;
-            // A width only the consumer knows takes that width: to_unsigned pads with
-            // zeros, and the elements beyond the run-time width are never selected
-            if (!staticWidth && name == "to_unsigned" && contextp && contextp->isVector()
-                && contextp->width > 0) {
-                AstNodeExpr* const operandp = lowerIntExpr(*expr.args[0]);
-                if (!operandp) return nullptr;
-                if (!typeOfDType(operandp->dtypep()).isInt()) {
-                    unsupportedError(flp, "to_unsigned of a non-integer value");
-                    operandp->deleteTree();
-                    return nullptr;
-                }
-                return resizeExpr(operandp, *contextp, flp);
-            }
-            AstNodeExpr* valuep = lowerIntExpr(*expr.args[0]);
-            if (!valuep) return nullptr;
-            const VType valueType = typeOfDType(valuep->dtypep());
-            if (!staticWidth) {
-                explainNotStatic(expr.args[1].get());
-                unsupportedError(flp, "non-static or invalid conversion width");
-                valuep->deleteTree();
-                return nullptr;
-            }
-            if (!valueType.isInt()) {
-                unsupportedError(flp, name + " of a non-integer value");
-                valuep->deleteTree();
-                return nullptr;
-            }
-            const VType target
-                = vectorType(flp, VBasicDTypeKwd::LOGIC,
-                             name == "to_signed" ? VSigning::SIGNED : VSigning::UNSIGNED,
-                             static_cast<int>(width));
-            return resizeExpr(valuep, target, flp);
-        }
-        unsupportedError(flp, "conversion '" + name + "' with two arguments");
-        return nullptr;
-    }
-    if (expr.args.size() != 1) {
-        unsupportedError(flp, "conversion '" + name + "' with " + std::to_string(expr.args.size())
-                                  + " arguments");
-        return nullptr;
-    }
+    const std::string& name = expr.text;
+    const Expr& operand = *expr.a;
     // A constant operand folds first: a real expression inside it never reaches the
     // model, which has no real type, and the conversion of a constant is a constant.
     // A vector-valued designator must not fold to an integer, or the conversion would
     // see a non-vector value.
     int64_t folded = 0;
     VType operandType;
-    const bool vectorOperand
-        = typeOfDesignator(*expr.args[0], operandType) && operandType.isVector();
+    const bool vectorOperand = typeOfDesignator(operand, operandType) && operandType.isVector();
     // A nested conversion takes this conversion's context for its run-time width. A
     // function call does not, even one whose return type is unconstrained: the type of a
     // conversion's operand is determined as a complete context, independent of the target
-    // type, so the target may not choose which overload the call denotes (IEEE 1076-2008
-    // 9.3.6, 12.5)
-    const bool operandNeedsContext = expr.args[0]->kind == Expr::INDEX && expr.args[0]->a
-                                     && isConversion(expr.args[0]->a->text);
-    AstNodeExpr* valuep = (!vectorOperand && evalInt(*expr.args[0], folded))
-                              ? makeIntConst(flp, folded)
-                              : lowerExpr(*expr.args[0], operandNeedsContext ? contextp : nullptr);
+    // type (IEEE 1076-2008 9.3.6, 12.5)
+    const bool operandNeedsContext
+        = operand.kind == Expr::CONVERSION || (callsStandard(operand) && !operand.args.empty());
+    AstNodeExpr* const valuep = (!vectorOperand && evalInt(operand, folded))
+                                    ? makeIntConst(flp, folded)
+                                    : lowerExpr(operand, operandNeedsContext ? contextp : nullptr);
     if (!valuep) return nullptr;
     UASSERT_OBJ(valuep->dtypep(), valuep, "VHDL conversion operand has no data type");
     const VType valueType = typeOfDType(valuep->dtypep());
-    // A type conversion needs closely related types. A conversion mark is not a
-    // subprogram, so `formalType` resolving it is what distinguishes the two.
-    {
-        TypeSpec targetSpec;
-        targetSpec.flp = flp;
-        targetSpec.mark = name;
-        VType targetType;
-        VType sourceType = valueType;
-        VType actual;
-        if (actualType(*expr.args[0], actual) && !actual.typeName.empty()) sourceType = actual;
-        if (formalType(targetSpec, targetType) && !conversionRelated(targetType, sourceType)) {
-            flp->v3error("VHDL: type conversion '" + name + "' from an unrelated type.");
-            valuep->deleteTree();
-            return nullptr;
-        }
-    }
-    if (name == "to_integer") {
-        // numeric_std declares to_integer only for unsigned and signed (IEEE 1076-2008
-        // 16.8.5); numeric_std_unsigned also declares it for a std_logic_vector, which
-        // it reads as an unsigned number (IEEE 1076.3)
-        const bool unsignedLogic = isUnsignedLogicVector(valueType);
-        if (!unsignedLogic
-            && (!valueType.isVector()
-                || (valueType.signing != VSigning::UNSIGNED
-                    && valueType.signing != VSigning::SIGNED))) {
-            flp->v3error("VHDL: to_integer operand is not unsigned or signed.");
-            valuep->deleteTree();
-            return nullptr;
-        }
-        return resizeExpr(valuep, intType(flp), flp);
-    }
     if (name == "integer" || name == "natural" || name == "positive") {
         if (valueType.isInt()) return valuep;
         if (valueType.kind == VType::REAL) return convertNumber(flp, valuep, VType::INT);
@@ -3715,7 +3432,6 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             return unknownName(expr);
         }
         AstVar* const varp = it->second.varp;
-        compareName(expr, varp);
         if (write && it->second.constant) {
             flp->v3error("VHDL: cannot assign to constant '" + expr.spelling + "'.");
             return nullptr;
@@ -3728,18 +3444,14 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
     }
     if (expr.kind == Expr::INDEX || expr.kind == Expr::SLICE) {
         const Expr& prefix = indexedPrefix(expr);
-        if (prefix.kind != Expr::NAME && prefix.kind != Expr::INDEX && prefix.kind != Expr::SLICE
-            && prefix.kind != Expr::SELECTED && prefix.kind != Expr::CALL
-            && !isDrivingValue(prefix)) {
+        // A slice of a function result is an expression, not a variable designator
+        const bool expressionPrefix = prefix.kind == Expr::CALL || prefix.kind == Expr::CONVERSION
+                                      || isDrivingValue(prefix);
+        if (!expressionPrefix && prefix.kind != Expr::NAME && prefix.kind != Expr::INDEX
+            && prefix.kind != Expr::SLICE && prefix.kind != Expr::SELECTED) {
             unsupportedError(flp, "selection of a non-name expression");
             return nullptr;
         }
-        // A slice of a function result is an expression, not a variable designator
-        const bool expressionPrefix
-            = isCallPrefix(prefix) || isDrivingValue(prefix)
-              || (prefix.kind == Expr::INDEX && prefix.a && prefix.a->kind == Expr::NAME
-                  && (m_subprograms.count(prefix.a->text) || isIntrinsic(prefix.a->text)
-                      || isConversion(prefix.a->text) || m_types.count(prefix.a->text)));
         AstNodeExpr* const basep
             = expressionPrefix ? lowerExpr(prefix, nullptr) : lowerDesignator(prefix, write);
         if (!basep) return nullptr;
@@ -3749,19 +3461,15 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
         }
         // Prefer the declared type: it keeps the element width of an array type
         VType baseType;
-        const ExprP noFormalsp = indexOfNoFormalCall(prefix);
-        if (!typeOfDesignator(noFormalsp ? *noFormalsp : prefix, baseType)) {
+        if (!typeOfDesignator(prefix, baseType)) {
             // An array a function returns is typed by its declared return type, which the
             // returned value's own data type does not carry: `f(x)(0)` selects an
-            // element, not a bit. A call with arguments reaches here as an index whose
-            // prefix is the name
-            const bool callPrefix
-                = prefix.kind == Expr::CALL
-                  || (prefix.kind == Expr::INDEX && prefix.a && prefix.a->kind == Expr::NAME
-                      && m_subprograms.count(prefix.a->text));
-            const SubprogramDecl* const subp
-                = callPrefix && !noFormalsp ? resolveCall(prefix, true, nullptr) : nullptr;
-            const auto typeIt = subp ? m_types.find(subp->returnType.mark) : m_types.end();
+            // element, not a bit
+            const SubprogramRef ref
+                = prefix.kind == Expr::CALL ? calledRef(prefix) : SubprogramRef{};
+            const SubprogramDecl* const subp = ref.declp;
+            VType returned;
+            const bool known = subp && formalType(subp->returnType, returned, &declaredScope(ref));
             const auto exprIt = m_exprTypes.find(prefix.serial);
             const auto shapeIt = m_arrayDtypes.find(basep->dtypep());
             const VType* const callTypep
@@ -3773,9 +3481,9 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             } else if (shapeIt != m_arrayDtypes.end() && shapeIt->second.width == basep->width()
                        && shapeIt->second.isVector()) {
                 baseType = shapeIt->second;  // The shape the body returned
-            } else if (subp && typeIt != m_types.end() && typeIt->second.kind == VType::ARRAY
+            } else if (known && returned.kind == VType::ARRAY && subp->returnType.mark != "string"
                        && !subp->returnType.hasRange && subp->returnType.constraintMark.empty()) {
-                baseType = typeIt->second;  // The element width survives only in the type
+                baseType = returned;  // The element width survives only in the type
             } else if (subp && subp->returnType.mark == "string") {
                 baseType = stringType(flp, basep->width() / 8);
             } else {
@@ -3811,8 +3519,8 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             unsupportedError(flp, "record element of an unconstrained array type");
             return nullptr;
         }
-        AstNodeExpr* const basep = isCallPrefix(*expr.a) ? lowerExpr(*expr.a, nullptr)
-                                                         : lowerDesignator(*expr.a, write);
+        AstNodeExpr* const basep = expr.a->kind == Expr::CALL ? lowerExpr(*expr.a, nullptr)
+                                                              : lowerDesignator(*expr.a, write);
         if (!basep) return nullptr;
         if (!field.width) {
             basep->deleteTree();
@@ -3881,26 +3589,6 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
         }
         const int levelWidth = levelType.elemWidth;
         const VType* const typep = levelType.indexp.get();
-        VType indexType;
-        const bool known
-            = actualType(*expr.args[ai], indexType) || actualKind(*expr.args[ai], indexType.kind);
-        const bool otherType
-            = !typep && known
-              && (indexType.kind == VType::REAL || indexType.isPhysical()
-                  || (!levelType.typeName.empty()  // Else only the packed form is known
-                      && (indexType.kind == VType::LOGIC || indexType.kind == VType::BIT
-                          || indexType.kind == VType::ENUM)));
-        if (otherType) {
-            expr.args[ai]->flp->v3error("VHDL: array index is "
-                                        + (indexType.typeName.empty()
-                                               ? "not an integer"
-                                               : "of type '" + indexType.typeName + "'")
-                                        + " (IEEE 1076-2008 8.4).");
-        }
-        if (otherType || (typep && !valueConforms(*typep, *expr.args[ai], "array index"))) {
-            curp->deleteTree();
-            return nullptr;
-        }
         VBound relative{0};
         if (!levelType.hasStaticBounds() && indexIn(levelType, *expr.args[ai], relative)) {
             const int offset = levelType.indexOffset(relative);
@@ -3920,7 +3608,7 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
         } else if (scalarp) {
             indexp = lowerExpr(*expr.args[ai], scalarp);
         } else {
-            indexp = lowerIntExpr(*expr.args[ai]);
+            indexp = lowerExpr(*expr.args[ai], nullptr);
         }
         if (!indexp) {
             curp->deleteTree();
@@ -3976,7 +3664,8 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
         return nullptr;
     }
     const VType index = intType(flp);
-    AstNodeExpr* const rightp = lowerUnseen(*expr.b, &index) ? lowerIntExpr(*expr.c) : nullptr;
+    AstNodeExpr* const rightp
+        = lowerUnseen(*expr.b, &index) ? lowerExpr(*expr.c, nullptr) : nullptr;
     if (!rightp) {
         basep->deleteTree();
         return nullptr;
@@ -4124,10 +3813,6 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
         basep->deleteTree();
         return nullptr;
     }
-    if (expr.b && expr.c && !rangeConforms(*expr.b, *expr.c)) {
-        basep->deleteTree();
-        return nullptr;
-    }
     VType type = baseType;
     if (!sliceRange(expr, baseType, type)) return lowerDynamicSlice(expr, basep, baseType);
     if (!lowerUnseenBounds(*expr.b, *expr.c, baseType.indexp.get())) {
@@ -4195,9 +3880,8 @@ AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
     if (!isRunWidthSlice(value)) return lowerExpr(value, &type);
     if (value.kind == Expr::PAREN) return lowerWideValue(*value.a, type);
     FileLine* const flp = value.flp;
-    if (!valueConforms(type, value, "assignment value", false)) return nullptr;
     if (hasToRun(*value.b)) {  // Only what it executes matters
-        AstNodeExpr* const leftp = lowerIntExpr(*value.b);
+        AstNodeExpr* const leftp = lowerExpr(*value.b, nullptr);
         if (!leftp) return nullptr;
         leftp->deleteTree();
     }
@@ -4207,7 +3891,7 @@ AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
     AstNodeExpr* const rightp = baseType.isVector() && baseType.elemWidth == type.elemWidth
                                         && baseType.ascending == (value.text != "downto")
                                         && baseType.hasBounds()
-                                    ? lowerIntExpr(*value.c)
+                                    ? lowerExpr(*value.c, nullptr)
                                     : nullptr;
     if (!rightp) {
         unsupportedError(flp, "slice of this value with a run-time width");
@@ -4250,8 +3934,8 @@ AstNodeStmt* Lowering::lowerDynamicSliceAssign(const Stmt& stmt, bool variable) 
         }
         return nullptr;
     }
-    AstNodeExpr* const leftp = lowerIntExpr(*slice.b);
-    AstNodeExpr* const rightp = lowerIntExpr(*slice.c);
+    AstNodeExpr* const leftp = lowerExpr(*slice.b, nullptr);
+    AstNodeExpr* const rightp = lowerExpr(*slice.c, nullptr);
     if (!rightp || !leftp) {
         basep->deleteTree();
         if (rightp) rightp->deleteTree();
@@ -4340,6 +4024,13 @@ AstNodeExpr* Lowering::lowerCond(const Expr& expr) {
 bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
     switch (expr.kind) {
     case Expr::ATTR: return isDrivingValue(expr) && typeOfDesignator(*expr.a, out);
+    case Expr::CONVERSION: {
+        // Its value has the bounds of the mark, if that has any
+        const auto typeIt = m_types.find(expr.text);
+        if (typeIt == m_types.end()) return false;
+        out = typeIt->second;
+        return out.isVector() && out.dtp && out.isConstrained();
+    }
     case Expr::NAME: {
         const VType* const typep = typeOfName(expr);
         if (typep) {
@@ -4376,28 +4067,18 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
             return true;
         }
         VType prefixType;
-        if (!expr.a
-            || !(typeOfPrefix(*expr.a, prefixType) || typeOfNamedCall(*expr.a, prefixType))) {
-            return false;
-        }
+        if (!expr.a || !typeOfPrefix(*expr.a, prefixType)) return false;
         if (prefixType.kind != VType::RECORD) return false;
         const int position = prefixType.indexOf(expr.text);
         if (position < 0) return false;
         out = *prefixType.fields[static_cast<std::size_t>(position)].type;
-        return out.dtp || !isPartOfCall(expr);
+        return out.dtp || !selectsFromCall(expr);
     }
     case Expr::INDEX:
     case Expr::SLICE: {
         VType prefixType;
         if (!expr.a || !typeOfPrefix(indexedPrefix(expr), prefixType)) return false;
         if (!prefixType.isVector()) return false;
-        const auto conversionIt
-            = expr.a->kind == Expr::NAME ? m_types.find(expr.a->text) : m_types.end();
-        if (conversionIt != m_types.end() && typeOfName(*expr.a) == &conversionIt->second) {
-            // The value of a conversion has the bounds of the mark, if that has any
-            out = prefixType;
-            return out.dtp && out.isConstrained();
-        }
         // A slice comes from an attribute range or from a subtype mark: `a'range`,
         // `a(a'range)`, `a(some_range_t)`
         const Expr* rangep = nullptr;
@@ -4426,7 +4107,7 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
                 current = elementType(current, expr.flp);
             }
             out = current;
-            return out.dtp || !isPartOfCall(expr);
+            return out.dtp || !selectsFromCall(expr);
         }
         // A slice keeps the element type over the sliced index range
         VType range;
@@ -4487,75 +4168,30 @@ const VType* Lowering::discreteRangeType(const Expr& expr) const {
     return &typeIt->second;
 }
 
-//! Whether an expression is a call of a visible function, written `f(...)` or `f`
-bool Lowering::isFunctionCall(const Expr& expr) const {
-    if (expr.kind == Expr::CALL) return true;
-    const Expr* const namep = expr.kind == Expr::INDEX ? expr.a.get() : &expr;
-    return (expr.kind == Expr::INDEX || expr.kind == Expr::NAME) && namep
-           && namep->kind == Expr::NAME && m_subprograms.count(namep->text)
-           && !m_scope.count(namep->text);
-}
-
-//! Whether the prefix of an index, slice or record element is a function call, not an object
-bool Lowering::isCallPrefix(const Expr& prefix) const {
-    if (prefix.kind == Expr::NAME) return false;
-    return isFunctionCall(prefix)
-           || (prefix.kind == Expr::INDEX && prefix.a && namesPackageFunction(*prefix.a));
-}
-
-//! Whether an index, slice or record element selects from a function call. When the declared
-//! type leaves its bounds open, only the value of the call has them.
-bool Lowering::isPartOfCall(const Expr& expr) const {
-    const Expr* prefixp = expr.a.get();
-    while (prefixp && !isCallPrefix(*prefixp)) prefixp = prefixp->a.get();
-    return prefixp;
-}
-
 //! Whether the value of an array attribute depends on calls in its prefix that may have an effect.
 //! The type of an element or a field has the bounds, so its name is not evaluated.
 bool Lowering::prefixHasEffect(const Expr& prefix) const {
     const Expr* namep = &prefix;
-    while (!isCallPrefix(*namep)
-           && (namep->kind == Expr::INDEX || namep->kind == Expr::SELECTED)) {
-        namep = namep->a.get();
-    }
+    while (namep->kind == Expr::INDEX || namep->kind == Expr::SELECTED) namep = namep->a.get();
     return hasToRun(*namep);
 }
 
 //! The type of the prefix of an index, slice or record element. The value of a call has a packed
 //! data type, which does not tell the elements of a nested array apart.
 bool Lowering::typeOfPrefix(const Expr& prefix, VType& out) const {
-    if (typeOfDesignator(prefix, out)) return true;
-    if (!isCallPrefix(prefix)) return false;
-    const ExprP indexedp = indexOfNoFormalCall(prefix);
-    return indexedp ? typeOfDesignator(*indexedp, out) : actualType(prefix, out);
-}
-
-//! The type of `f` or `pkg.f` as a call without actuals, for the `.x` that follows it. Inside
-//! the body of `f` the name `f.x` is the expanded name of its own `x`.
-bool Lowering::typeOfNamedCall(const Expr& prefix, VType& out) const {
-    std::string pkgName;
-    if (prefix.kind == Expr::SELECTED) {
-        return prefix.a && packageNameOf(*prefix.a, pkgName) && packageCallType(prefix, out);
-    }
-    if (prefix.kind != Expr::NAME || !isFunctionCall(prefix)) return false;
-    for (const InlineFrame& frame : m_inlineFrames) {
-        if (frame.declp && frame.declp->name == prefix.text) return false;
-    }
-    return actualType(prefix, out);
+    return typeOfDesignator(prefix, out) || (prefix.kind == Expr::CALL && actualType(prefix, out));
 }
 
 //! The type a function call returns, whose bounds only the call itself fixes
 bool Lowering::typeOfCall(const Expr& call, VType& out) {
-    if (!isFunctionCall(call)) return false;
-    return typeOfOperand(call, nullptr, out);
+    return call.kind == Expr::CALL && typeOfOperand(call, nullptr, out);
 }
 
 bool Lowering::resolveAttrDesignator(FileLine* flp, const Expr& prefix, AttrTypeInfo& info) {
     // A designator prefix such as a record element has no name to look up, but its
     // declared type fixes every static attribute, so resolve the type instead
     if (!typeOfDesignator(prefix, info.resolved) && !typeOfCall(prefix, info.resolved)) {
-        if (!isFunctionCall(prefix)) unsupportedError(flp, "attribute of a non-name prefix");
+        if (prefix.kind != Expr::CALL) unsupportedError(flp, "attribute of a non-name prefix");
         return false;
     }
     info.typep = &info.resolved;
@@ -4972,18 +4608,13 @@ AstNodeExpr* Lowering::lowerHistoryAttr(const Expr& expr) {
     const VType time = timeType(flp);
     int64_t fs = 0;
     if (!expr.args.empty()) {
-        const Expr& delay = *expr.args[0];
-        bool ok = valueConforms(time, delay, "attribute parameter");
-        if (ok && (!staticIntFold(expr.args[0], fs) || fs < 0)) {
-            ok = false;
+        if (!staticIntFold(expr.args[0], fs) || fs < 0) {
             if (fs < 0) {
                 flp->v3error("VHDL: parameter of attribute '" + attribute
                              + "' is negative (IEEE 1076-2008 16.2.4).");
             } else {
                 unsupportedError(flp, "parameter of attribute '" + attribute + "'");
             }
-        }
-        if (!ok) {
             signalp->deleteTree();
             return nullptr;
         }
@@ -5160,7 +4791,6 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
         info.resolved = timeType(flp);
         info.typep = &info.resolved;
     }
-    if (!attributeConforms(expr)) return nullptr;
     // Also a subtype of a logic mark, whose bounds are its own
     if ((info.typeMark
          && (expr.a->text == "bit" || expr.a->text == "std_logic" || expr.a->text == "std_ulogic"))
@@ -5297,14 +4927,10 @@ Lowering::AliasScope::~AliasScope() {
 }
 
 //! An alias takes the index bounds its mark declares; the bits come from the designator.
-//! An alias with a signature renames a subprogram instead, so it is registered as one.
 void Lowering::registerAlias(const AliasDecl& alias) {
     m_actualTypes.clear();
     if (!alias.designator) return;
-    if (alias.hasSignature) {
-        registerSubprogramAlias(alias);
-        return;
-    }
+    if (alias.hasSignature) return;  // Its uses are bound to what it stands for
     AliasInfo info;
     info.designatorp = alias.designator.get();
     info.part = static_cast<int>(m_localParts.size()) - 1;
@@ -5344,116 +4970,6 @@ void Lowering::registerAlias(const AliasDecl& alias) {
             if (formalType(spec, type)) m_types[alias.name] = type;
         }
     }
-}
-
-//! `alias name is pkg.designator[signature];` is a synonym: it takes the designator's
-//! declarations, so calls of the alias resolve like calls of the designator. Those with the
-//! base types the signature lists come along (IEEE 1076-2008 4.5.3), or all of them when a
-//! type is not modelled well enough to find one.
-void Lowering::registerSubprogramAlias(const AliasDecl& alias) {
-    m_actualTypes.clear();
-    const Expr& designator = *alias.designator;
-    if (designator.kind == Expr::SELECTED && designator.a) {
-        std::string pkg;
-        if (packageNameOf(*designator.a, pkg)) importPackage(pkg);
-    }
-    const auto it = m_subprograms.find(designator.text);
-    if (!it) {
-        // `alias z is x[return e]` renames an enumeration literal, which reads like any other
-        // alias; a predefined subprogram has no declaration
-        if (alias.signature.empty() && m_enumConsts.count(designator.text)) {
-            AliasInfo info;
-            info.designatorp = alias.designator.get();
-            declareName(alias.name);
-            m_aliases[alias.name] = info;
-            return;
-        }
-        if (const SubprogramDecl* const declp = aliasOfPredefined(alias)) {
-            std::vector<SubprogramRef>& refs = m_subprograms[alias.name];
-            if (std::none_of(refs.begin(), refs.end(),
-                             [=](const SubprogramRef& ref) { return ref.declp == declp; })) {
-                refs.push_back(SubprogramRef{declp, -1, -1, false, false, "", &m_moduleScope});
-            }
-        } else {
-            m_designp->unmodelledAliases.insert(alias.name);
-        }
-        return;
-    }
-    if (alias.name == designator.text) return;  // An alias may not rename its own designator
-    const auto named = [&](const SubprogramRef& ref) {
-        const std::vector<std::pair<const FormalDecl*, std::string>> slots
-            = formalSlots(*ref.declp);
-        const auto same = [this](const TypeSpec& declared, const TypeSpec& listed) {
-            VType declaredType;
-            VType listedType;
-            return formalType(declared, declaredType) && formalType(listed, listedType)
-                   && sameBaseType(declaredType, listedType);
-        };
-        const bool function = ref.declp->kind == SubprogramDecl::FUNCTION;
-        if (slots.size() != alias.signature.size()
-            || function == alias.signatureReturn.mark.empty()
-            || (function && !same(ref.declp->returnType, alias.signatureReturn))) {
-            return false;
-        }
-        for (std::size_t i = 0; i < slots.size(); ++i) {
-            if (!same(slots[i].first->type, alias.signature[i])) return false;
-        }
-        return true;
-    };
-    const bool anyNamed = std::any_of(it->second.begin(), it->second.end(), named);
-    std::vector<SubprogramRef>& refs = m_subprograms[alias.name];
-    for (const SubprogramRef& ref : it->second) {
-        if (anyNamed && !named(ref)) continue;
-        const bool known = std::any_of(refs.begin(), refs.end(), [=](const SubprogramRef& r) {
-            return r.declp == ref.declp;
-        });
-        if (known) continue;
-        refs.push_back(ref);
-        m_imported.insert(alias.name);
-    }
-}
-
-//! A function that calls the predefined one an alias renames, with the formals its signature
-//! lists; null when the alias renames something else
-const SubprogramDecl* Lowering::aliasOfPredefined(const AliasDecl& alias) {
-    const std::string& name = alias.designator->text;
-    if (alias.signatureReturn.mark.empty()
-        || !(isToStringFunction(name) || isIntrinsic(name) || isConversion(name)
-             || isMathRealFunction(name))) {
-        return nullptr;
-    }
-    const auto found = m_designp->aliasFunctions.find(&alias);
-    if (found != m_designp->aliasFunctions.end()) return &found->second;
-    SubprogramDecl function{SubprogramDecl::FUNCTION};
-    function.hasBody = true;
-    function.flp = alias.flp;
-    function.name = alias.name;
-    function.spelling = alias.spelling;
-    function.predefined = name;
-    function.returnType = copySpec(alias.signatureReturn);
-    const auto newName = [&](const std::string& text) {
-        ExprP namep = std::make_unique<Expr>(Expr::NAME);
-        namep->flp = alias.flp;
-        namep->text = text;
-        namep->spelling = text;
-        return namep;
-    };
-    ExprP callp = std::make_unique<Expr>(Expr::INDEX);
-    callp->flp = alias.flp;
-    callp->a = newName(name);
-    for (const TypeSpec& type : alias.signature) {
-        FormalDecl formal;
-        formal.flp = alias.flp;
-        formal.names.emplace_back("arg" + std::to_string(function.formals.size()), "");
-        formal.type = copySpec(type);
-        callp->args.push_back(newName(formal.names.front().first));
-        function.formals.push_back(std::move(formal));
-    }
-    auto returnp = std::make_unique<Stmt>(Stmt::RETURN);
-    returnp->flp = alias.flp;
-    returnp->value = std::move(callp);
-    function.body.push_back(std::move(returnp));
-    return &m_designp->aliasFunctions.emplace(&alias, std::move(function)).first->second;
 }
 
 //! Lower a use of an alias by lowering the designator it renames
@@ -5496,20 +5012,6 @@ bool Lowering::packageNameOf(const Expr& prefix, std::string& name) const {
     return false;
 }
 
-//! Whether an expanded name denotes a subprogram the package declares, or an alias of one, and
-//! not an object. A homograph visible here hides the declaration from the tables, so this
-//! checks the package's own lists.
-bool Lowering::namesPackageFunction(const Expr& expr) const {
-    std::string pkgName;
-    if (expr.kind != Expr::SELECTED || !expr.a || !packageNameOf(*expr.a, pkgName)) return false;
-    const PackageInfo& info = m_packagesp->packages.at(pkgName);
-    return std::any_of(info.subprograms.begin(), info.subprograms.end(),
-                       [&](const SubprogramDecl* const subp) { return subp->name == expr.text; })
-           || std::any_of(
-               info.subprogramAliases.begin(), info.subprogramAliases.end(),
-               [&](const AliasDecl* const aliasp) { return aliasp->name == expr.text; });
-}
-
 //! A name declared by a package
 AstNodeExpr* Lowering::lowerPackageMember(const Expr& expr, const std::string& pkgName) {
     FileLine* const flp = expr.flp;
@@ -5528,17 +5030,6 @@ AstNodeExpr* Lowering::lowerPackageMember(const Expr& expr, const std::string& p
     if (enumIt != info.enumConsts.end()) return enumIt->second->cloneTree(false);
     const auto sigIt = info.signals.find(expr.text);
     if (sigIt != info.signals.end()) return new AstVarRef{flp, sigIt->second.varp, VAccess::READ};
-    if (namesPackageFunction(expr)) {
-        // A function of the package called without parentheses, as a qualified call
-        Expr call{Expr::CALL};
-        call.flp = flp;
-        call.text = expr.text;
-        call.spelling = expr.spelling;
-        call.a = cloneExpr(expr);
-        call.serial = expr.serial;
-        bindLike(call, expr);
-        return lowerFunctionCall(call, nullptr);
-    }
     if (info.aliases.count(expr.text)) {
         unsupportedError(flp, "expanded name of the alias '" + expr.spelling + "'");
         return nullptr;
@@ -5556,8 +5047,7 @@ AstNodeExpr* Lowering::lowerSelectedExpr(const Expr& expr) {
     std::string pkgName;
     if (packageNameOf(*expr.a, pkgName)) return lowerPackageMember(expr, pkgName);
     VType prefixType;
-    if (!(typeOfPrefix(*expr.a, prefixType) || typeOfNamedCall(*expr.a, prefixType))
-        || prefixType.kind != VType::RECORD) {
+    if (!typeOfPrefix(*expr.a, prefixType) || prefixType.kind != VType::RECORD) {
         unsupportedError(flp, "selected name '" + expr.spelling + "'");
         return nullptr;
     }
@@ -5961,7 +5451,7 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                     if (valueType.isVector() && valueType.elemWidth == elemWidth) {
                         count = valueType.length();
                     }
-                } else if (kind == Expr::INDEX || kind == Expr::CALL
+                } else if (kind == Expr::INDEX || kind == Expr::CALL || kind == Expr::CONVERSION
                            || (elemWidth == 1 && (kind == Expr::BINARY || kind == Expr::UNARY))) {
                     // Only the lowered value knows the width of a conversion of a slice with a
                     // run-time position; an aggregate element has no type to lower with yet
@@ -6080,19 +5570,6 @@ bool Lowering::verifyAggregateCoverage(FileLine* flp, const VType& type,
     return true;
 }
 
-//! Whether an array aggregate takes a value: one of its element type or, for some of the
-//! elements, an array of its own type (IEEE 1076-2008 9.3.3.3)
-bool Lowering::elementConforms(const VType& type, const Expr& value) const {
-    if (type.typeName.empty()) return true;  // Only the packed form is known
-    const VType elem = elementType(type, value.flp);
-    VType own;
-    VType::Kind kind;
-    const bool isArray = actualType(value, own)
-                             ? sameBaseType(own, type)
-                             : !elem.isVector() && actualKind(value, kind) && isVectorKind(kind);
-    return valueConforms(isArray ? type : elem, value, "aggregate element", false);
-}
-
 AstNodeExpr* Lowering::lowerAggregateSegment(FileLine* flp, const VType& type,
                                              const AggregateSegment& segment) {
     // Value of one segment, typed and widened to the segment
@@ -6111,14 +5588,7 @@ AstNodeExpr* Lowering::lowerAggregateSegment(FileLine* flp, const VType& type,
                       ? vectorType(flp, type.kwd, VSigning::UNSIGNED, segment.width)
                       : vectorType(flp, type.kwd, type.signing, segment.width);
     }
-    if (type.isVector() && !elementConforms(type, *segment.exprp)) return nullptr;
-    if (segType.kind == VType::REAL) {
-        if (type.kind == VType::RECORD
-            && !valueConforms(segType, *segment.exprp, "aggregate element")) {
-            return nullptr;
-        }
-        return lowerRealElement(*segment.exprp, segType);
-    }
+    if (segType.kind == VType::REAL) return lowerRealElement(*segment.exprp, segType);
     AstNodeExpr* valuep = nullptr;
     if (type.isVector() && segment.width > type.elemWidth) {
         // A range association's value is either one element, repeated over the

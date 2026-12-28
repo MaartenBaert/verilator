@@ -267,6 +267,9 @@ void collectInstanceStmts(const std::vector<std::unique_ptr<vhdlnative::Concurre
 void applyBindingGenericMap(const vhdlnative::ConfigurationUnit& config,
                             const vhdlnative::ConfigBinding& binding,
                             vhdlnative::Concurrent& instance) {
+    instance.subprogramActuals.insert(instance.subprogramActuals.end(),
+                                      binding.subprogramActuals.begin(),
+                                      binding.subprogramActuals.end());
     for (const vhdlnative::PortAssoc& bound : binding.genericMap) {
         vhdlnative::PortAssoc assoc;
         assoc.flp = bound.flp;
@@ -1298,9 +1301,7 @@ class RuleChecker final {
             = prefixp && prefixp->kind == Expr::NAME ? prefixp->text : expr.text;
         std::vector<const Expr*> actuals;
         if (expr.kind != Expr::NAME) {
-            for (std::size_t i = 0; i < expr.actualCount(); ++i) {
-                actuals.push_back(expr.actualp(i));
-            }
+            for (const vhdlnative::ExprP& argp : expr.args) actuals.push_back(argp.get());
         }
         if (prefixp && prefixp->kind != Expr::NAME) read(*prefixp);
         // Outside a pure function a function call only reads; skip matching its overloads
@@ -2093,6 +2094,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     RuleChecker{}.check(ctx.library);
     if (V3Error::errorCount() != errorsBefore) return;
     vhdlnative::bindDesign(ctx.library);
+    if (V3Error::errorCount() != errorsBefore) return;
     expandContexts(ctx.library);
 
     ctx.topConfigp = findTopConfiguration(ctx.library);
@@ -2116,7 +2118,6 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
             if (varp && ctx.design.forcedExternals.count(varp->name())) varp->isContinuously(true);
         }
     }
-    vhdlnative::reportComparison(ctx.library);
     vhdlnative::packRealTargets(rootp, ctx.design);
     vhdlnative::checkDrivers(rootp, ctx.design);
     vhdlnative::checkDrivingValues(rootp, ctx.design);

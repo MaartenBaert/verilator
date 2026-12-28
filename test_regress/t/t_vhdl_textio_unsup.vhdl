@@ -26,7 +26,6 @@ begin
     readline(data, l);
     read(l, r);
     hread(l, v);
-    hread(l, i);
     file_open(s, data, "other.dat", read_mode);
     write(l, i, right, i);
     wait;

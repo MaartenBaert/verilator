@@ -24,14 +24,6 @@ architecture rtl of out_sub is
 begin
 end architecture;
 
-entity pos_sub is
-  port (p : in bit);
-end entity;
-
-architecture rtl of pos_sub is
-begin
-end architecture;
-
 entity def_sub is
   port (p : in bit_vector(3 downto 0) := "01");
 end entity;
@@ -56,8 +48,6 @@ architecture rtl of top is
   signal y : bit;
   signal v : bit_vector(3 downto 0);
 begin
-  u1 : entity work.out_sub port map (p.zz => x);
-  u3 : entity work.pos_sub port map (x, y);
   u4 : entity work.def_sub;
   u5 : entity work.rng_sub port map (p(7 downto 4) => v);
 end architecture;

@@ -9,6 +9,7 @@
 -- The math_real uniform procedure takes a seed pair and a result.
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.math_real.all;
 
 entity t is
   port (

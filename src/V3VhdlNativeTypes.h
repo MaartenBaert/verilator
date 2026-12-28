@@ -388,7 +388,6 @@ bool arrayBaseTypesRelated(const std::string& a, const std::string& b);
 bool literalIntegerExpr(const Expr& expr);
 bool isUniversalInteger(const Expr& expr);
 bool discreteSelectorType(const VType& type);
-bool charLiteralFits(const VType& target, char ch);
 bool scalarValue(const VType& type, int position);
 
 }  // namespace vhdlnative

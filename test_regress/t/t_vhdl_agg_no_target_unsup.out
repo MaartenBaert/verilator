@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_agg_no_target_unsup.vhdl:21:19: Unsupported: VHDL aggregate without a known target type.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_agg_no_target_unsup.vhdl:21:22: VHDL: ambiguous: function "="(string, string) return boolean, function "="(boolean_vector, boolean_vector) return boolean, function "="(bit_vector, bit_vector) return boolean, function "="(integer_vector, integer_vector) return boolean, function "="(real_vector, real_vector) return boolean, function "="(time_vector, time_vector) return boolean.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

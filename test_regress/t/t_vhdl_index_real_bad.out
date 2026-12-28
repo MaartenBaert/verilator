@@ -1,6 +1,6 @@
-%Error: t/t_vhdl_index_real_bad.vhdl:22:10: VHDL: array index is of type 'real' (IEEE 1076-2008 8.4).
+%Error: t/t_vhdl_index_real_bad.vhdl:22:8: VHDL: 'v' cannot be indexed with (real).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_index_real_bad.vhdl:23:11: VHDL: array index is of type 'boolean' (IEEE 1076-2008 8.4).
-%Error: t/t_vhdl_index_real_bad.vhdl:24:11: VHDL: array index is not an integer (IEEE 1076-2008 8.4).
-%Error: t/t_vhdl_index_real_bad.vhdl:25:11: VHDL: array index of type 'integer' does not have the target's base type 'color_t'.
+%Error: t/t_vhdl_index_real_bad.vhdl:23:9: VHDL: 'v' cannot be indexed with (boolean).
+%Error: t/t_vhdl_index_real_bad.vhdl:24:9: VHDL: 'v' cannot be indexed with (rtl.color_t).
+%Error: t/t_vhdl_index_real_bad.vhdl:25:9: VHDL: 'a' cannot be indexed with (universal_integer).
 %Error: Exiting due to

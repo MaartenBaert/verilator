@@ -46,6 +46,13 @@ namespace vhdlnative {
 void Lowering::preScanIntConstants(const std::vector<Decl>& decls) {
     for (const Decl& decl : decls) {
         if (decl.kind != Decl::CONSTANT || !decl.init) continue;
+        // The subprograms of this declarative part are not known yet
+        const bool early = anyPart(*decl.init, [&](const Expr& expr) {
+            if (expr.kind != Expr::CALL) return false;
+            const SubprogramRef ref = calledRef(*expr.declp);
+            return !ref.declp && !ref.standardp;
+        });
+        if (early) continue;
         const std::string& mark = decl.type.mark;
         const bool intMark = mark == "integer" || mark == "natural" || mark == "positive";
         if (!intMark) {
@@ -67,13 +74,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");
         return;
     }
-    if (isUnreadAttribute(names.front().first)) {
-        VType attribute;
-        if (formalType(type, attribute)) {
-            valueConforms(attribute, *initp, "attribute value", false);
-        }
-        return;
-    }
+    if (isUnreadAttribute(names.front().first)) return;
     if (deferredOk && deferUnresolvedConstant(names, type, *initp, flp)) return;
     // Such a literal cannot size the constant either
     if (isUnconstrainedVectorMark(type) && initp->kind == Expr::STRING_LIT) {
@@ -83,7 +84,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
     ConstantTypeInfo info;
     if (!resolveConstantType(type, *initp, flp, info)) return;
     VType& constType = info.type;
-    if (!partsConform(*initp) || !valueConforms(constType, *initp, "constant value")) return;
+    if (!lengthConforms(constType, *initp, "constant value")) return;
     // A packed constant of that many bits is copied once per write into it, so a memory
     // image is reported rather than folded
     if (constType.width > MAX_FOLD_CONST_WIDTH) {
@@ -161,37 +162,14 @@ bool Lowering::deferUnresolvedConstant(
     const Expr& init, FileLine* flp) {
     // A call whose body this pass cannot read: the body's pass completes the constant
     // rather than reporting the call. Only a function of the package itself has none yet.
-    // A name with arguments parses as an indexed name and becomes a call once the prefix
-    // names a subprogram.
-    std::string callName;
-    const Expr* namep = nullptr;
-    if (init.kind == Expr::CALL) {
-        callName = init.text;
-        namep = &init;
-    } else if (init.kind == Expr::INDEX && init.a) {
-        callName = init.a->text;
-        namep = init.a.get();
-    } else if (init.kind == Expr::NAME) {
-        // A function may be called by naming it alone when its formals have defaults
-        callName = init.text;
-        namep = &init;
-    }
-    if (callName.empty()) return false;
-    // A call qualified by a package name imports it, as resolving the call does
-    std::string packageName;
-    if (namep && namep->kind == Expr::SELECTED && namep->a
-        && packageNameOf(*namep->a, packageName)) {
-        importPackage(packageName);
-    }
-    const auto refs = visibleSubprograms(callName);
-    const bool anyBody
-        = std::any_of(refs.begin(), refs.end(),
-                      [](const SubprogramRef* const refp) { return refp->declp->hasBody; });
-    if (!refs.empty() && !anyBody) {
-        m_deferredConsts.push_back(DeferredConst{names, &type, &init, flp, m_unitName});
-        return true;
-    }
-    return false;
+    const bool lacksBody = anyPart(init, [&](const Expr& expr) {
+        if (expr.kind != Expr::CALL) return false;
+        const SubprogramRef ref = calledRef(expr);
+        return ref.declp && !ref.declp->hasBody;
+    });
+    if (!lacksBody) return false;
+    m_deferredConsts.push_back(DeferredConst{names, &type, &init, flp, m_unitName});
+    return true;
 }
 
 //! Fix a constant's type from its declaration and initializer, lowering a value early
@@ -348,6 +326,14 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
                                         [](const PortAssoc& a) { return a.formal.empty(); });
     for (size_t k = 0; k < items.size(); ++k) {
         const GenericDecl& gen = *items[k].declp;
+        if (!bindGenericSubprograms(inst.flp, gen, nullptr, inst.subprogramActuals)) {
+            freeBindings(bindings);
+            return;
+        }
+        if (gen.isSubprogram) {
+            bindings[items[k].folded].isSubprogram = true;
+            continue;
+        }
         const PortAssoc* assocp = nullptr;
         if (positional) {
             if (k < assocs.size()) assocp = &assocs[k];
@@ -356,12 +342,6 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
                 if (a.formal == items[k].folded) assocp = &a;
         }
         if (!assocp) {
-            if (gen.isSubprogram) {  // Its `is <>` or named default is not modelled
-                unsupportedError(inst.flp, "subprogram generic '" + items[k].folded
-                                               + "' left to its default");
-                freeBindings(bindings);
-                return;
-            }
             if (!gen.init) {
                 inst.flp->v3error("VHDL: package generic '" + items[k].folded + "' of '"
                                   + inst.baseName + "' is not bound in instance '" + inst.spelling
@@ -373,13 +353,6 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
         }
         if (!assocp->actual) {
             assocp->flp->v3error("VHDL: 'open' is not allowed on a package generic association.");
-            freeBindings(bindings);
-            return;
-        }
-        if (gen.isSubprogram) {
-            // Packages are lowered without an instantiation scope, so the actual subprogram
-            // (which lives in the caller) cannot be resolved here
-            unsupportedError(assocp->flp, "generic subprogram parameter on a package");
             freeBindings(bindings);
             return;
         }

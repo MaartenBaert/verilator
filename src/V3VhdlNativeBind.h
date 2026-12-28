@@ -134,11 +134,14 @@ struct Declaration final {
     const TypeDef* ofTypep = nullptr;  // The type whose declaration declares it implicitly
     const Declaration* aliasOfp = nullptr;  // The same thing under its own name
     const Expr* initp = nullptr;  // CONSTANT: its value, once that is bound
+    std::string package;  // Table: the package, without its library
     // Table: the function that this one is another name of, and how the bounds of its result
     // follow from the operands (see V3VhdlNativeStd.h)
     std::string implementation;
     std::string bounds;
     Region* regionp = nullptr;  // PACKAGE, or the region of a subprogram, process or block
+    const Region* inp = nullptr;  // Where the source declares it
+    const Declaration* templatep = nullptr;  // Of an instance: the one of the generic package
 
     Declaration(NameClass cls_, std::string name_)
         : cls{cls_}
@@ -188,12 +191,6 @@ class Declarations final {
     std::map<std::string, Region*> m_standard;  // Regions of the standard packages
 
 public:
-    // To compare the lowering with the binder
-    bool traced = false;
-    mutable std::map<std::string, std::size_t> compared;  // Number of comparisons of each kind
-    mutable std::set<std::string> differences;
-    void difference(const char* kindp, FileLine* flp, const std::string& text) const;
-
     TypeDef* newType(TypeDef::Kind kind) {
         m_types.emplace_back(kind);
         return &m_types.back();
@@ -294,6 +291,10 @@ public:
     bool isStandard() const { return m_tablep; }
     VL_UNCOPYABLE(Region);
 };
+
+//! Write a call of `decl` as what it is, now that this is known: a predefined operator as UNARY or
+//! BINARY, any other function or procedure as CALL, under the name of its declaration
+void rewriteCall(Expr& expr, const Declaration& decl) VL_MT_DISABLED;
 
 }  // namespace vhdlnative
 

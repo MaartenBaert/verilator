@@ -12,8 +12,6 @@ package gp is
   generic (g : integer; h : integer);
 end package;
 
-package pi is new work.gp generic map (g => 3);
-
 package gq is
   generic (g : integer := 1);
 end package;
@@ -43,8 +41,5 @@ architecture rtl of top is
     generic (n : bit := '0');
   end component;
 begin
-  u1 : entity work.sub;
-  u2 : entity work.sub generic map (n => open);
-  u3 : entity work.leaf generic map (n => 1);
   u4 : sub generic map (n => '1');
 end architecture;

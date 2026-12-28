@@ -414,7 +414,6 @@ set(COMMON_SOURCES
     V3VhdlNativeBind.cpp
     V3VhdlNativeLexer.cpp
     V3VhdlNativeLower.cpp
-    V3VhdlNativeLowerCompare.cpp
     V3VhdlNativeLowerElab.cpp
     V3VhdlNativeLowerExpr.cpp
     V3VhdlNativeLowerFixed.cpp

@@ -1,12 +1,12 @@
-%Error: t/t_vhdl_operator_undef_bad.vhdl:25:32: VHDL: operator 'mod' is not defined for operands of type 'real' and 'real' (IEEE 1076-2008 9.2).
+%Error: t/t_vhdl_operator_undef_bad.vhdl:25:32: VHDL: no operator 'mod' for (universal_real, universal_real) is visible here.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_operator_undef_bad.vhdl:26:34: VHDL: operator '*' is not defined for operands of type 'time' and 'time' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_operator_undef_bad.vhdl:27:33: VHDL: operator '+' is not defined for operands of type 'time' and 'integer' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_operator_undef_bad.vhdl:29:13: VHDL: operator '<' is not defined for operands of type 'rec_t' and 'rec_t' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_operator_undef_bad.vhdl:30:11: VHDL: operator '?=' is not defined for operands of type 'integer' and 'integer' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_operator_undef_bad.vhdl:31:11: VHDL: operator '?/=' is not defined for operands of type 'boolean' and 'boolean' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_operator_undef_bad.vhdl:32:12: VHDL: operator 'rem' is not defined for operands of type 'real' and 'real' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_operator_undef_bad.vhdl:33:12: VHDL: operator '*' is not defined for operands of type 'real' and 'integer' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_operator_undef_bad.vhdl:37:8: VHDL: operator '??' is not defined for type 'integer' (IEEE 1076-2008 9.2.9).
-%Error: t/t_vhdl_operator_undef_bad.vhdl:40:8: VHDL: operator '??' is not defined for type 'boolean' (IEEE 1076-2008 9.2.9).
+%Error: t/t_vhdl_operator_undef_bad.vhdl:26:34: VHDL: no operator '*' for (time, time) is visible here.
+%Error: t/t_vhdl_operator_undef_bad.vhdl:27:33: VHDL: no operator '+' for (time, universal_integer) is visible here.
+%Error: t/t_vhdl_operator_undef_bad.vhdl:29:13: VHDL: no operator '<' for (rtl.rec_t, rtl.rec_t) is visible here.
+%Error: t/t_vhdl_operator_undef_bad.vhdl:30:11: VHDL: no operator '?=' for (integer, integer) is visible here.
+%Error: t/t_vhdl_operator_undef_bad.vhdl:31:11: VHDL: no operator '?/=' for (boolean, boolean) is visible here.
+%Error: t/t_vhdl_operator_undef_bad.vhdl:32:12: VHDL: no operator 'rem' for (real, universal_real) is visible here.
+%Error: t/t_vhdl_operator_undef_bad.vhdl:33:12: VHDL: no operator '*' for (real, universal_integer) is visible here.
+%Error: t/t_vhdl_operator_undef_bad.vhdl:37:8: VHDL: no operator '??' for (integer) is visible here.
+%Error: t/t_vhdl_operator_undef_bad.vhdl:40:8: VHDL: no operator '??' for (boolean) is visible here.
 %Error: Exiting due to

@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_index_scalar_unsup.vhdl:18:8: Unsupported: VHDL index or slice of a non-array value.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_index_scalar_unsup.vhdl:18:8: VHDL: 'b' cannot be indexed with (universal_integer).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

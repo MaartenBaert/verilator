@@ -194,6 +194,7 @@ void Region::declareStandard(const std::string& entry) {
                {'F', NameClass::FUNCTION}, {'P', NameClass::PROCEDURE}};
         Declaration* const declp = m_all.newDecl(classes.at(kind), entry);
         declp->standard = true;
+        declp->package = m_tablep->name;
         if (kind == 'T') {
             static const std::map<std::string, TypeDef::Kind> kinds
                 = {{"enum", TypeDef::ENUM},     {"integer", TypeDef::INTEGER},

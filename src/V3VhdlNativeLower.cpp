@@ -133,19 +133,6 @@ bool discreteSelectorType(const VType& type) {
     return false;
 }
 
-//! Whether a character literal may adopt `target`'s type (IEEE 1076-2008 9.3.2, 15.6)
-bool charLiteralFits(const VType& target, char ch) {
-    if (target.kind == VType::INT || target.kind == VType::REAL || target.kind == VType::FILE
-        || target.kind == VType::LINE) {
-        return false;
-    }
-    if (target.kind == VType::LOGIC) return target.typeName != "boolean";
-    if (target.kind == VType::BIT) return true;
-    if (target.kind == VType::ENUM) return target.declares(std::string{"'"} + ch + "'");
-    // A character is modelled as its eight-bit code
-    return target.isVector() && target.width == 8 && target.typeName == "character";
-}
-
 //! Elaborated contents of one package, publishable to the units that use it
 //! An alias: the designator it renames, and the type its mark declares
 
@@ -229,10 +216,8 @@ void addPhysicalUnits(const TypeDecl& decl, Design& design) {
 //! in the model, so the expression it belongs to must fold at elaboration time
 bool mentionsRealValue(const Expr& expr) {
     if (expr.kind == Expr::REAL_LIT) return true;
-    if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
-        && (expr.a->text == "real" || isMathRealFunction(expr.a->text))) {
-        return true;
-    }
+    if (expr.kind == Expr::CONVERSION && expr.text == "real") return true;
+    if (expr.kind == Expr::CALL && isMathRealFunction(expr.text)) return true;
     if (expr.a && mentionsRealValue(*expr.a)) return true;
     if (expr.b && mentionsRealValue(*expr.b)) return true;
     for (const ExprP& argp : expr.args) {

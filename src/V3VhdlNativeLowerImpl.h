@@ -20,6 +20,7 @@
 #include "verilatedos.h"
 
 #include "V3Global.h"
+#include "V3VhdlNativeBind.h"
 #include "V3VhdlNativeLower.h"
 #include "V3VhdlNativeTypes.h"
 
@@ -77,6 +78,19 @@ struct PackageSignal final {
     VType type;  // Resolved type of the signal
 };
 
+struct ScopeSave;
+
+//! What a call calls, or what a generic subprogram stands for
+struct SubprogramRef final {
+    const SubprogramDecl* declp = nullptr;  // The declaration, or the body once it is known
+    const Declaration* standardp = nullptr;  // The one of a standard package or type instead
+    int part = -1;  // Index in m_localParts of the nested part that declares it, or -1
+    int frame = -1;  // Active inline frame that owns it, or -1
+    std::string unit;  // Package or package instance that publishes it, or empty
+    //! What its body sees where a declarative part of an entity or process declares it.
+    const ScopeSave* scopep = nullptr;
+};
+
 struct PackageInfo final {
     std::map<std::string, AliasInfo> aliases;  // Aliases by folded name
     std::map<std::string, PackageSignal> signals;  // Signals by folded name
@@ -87,10 +101,9 @@ struct PackageInfo final {
     std::map<std::string, AstConst*> enumConsts;  // Enumeration literals by folded name
     std::set<std::string> ambiguousLiterals;  // Literals declared by more than one type
     std::map<std::string, double> realConsts;  // Elaboration-time reals, by folded name
-    std::vector<const SubprogramDecl*> subprograms;  // Prototypes and bodies, by declaration
+    std::map<const Declaration*, SubprogramRef> subprograms;  // Also those of its body
     std::map<std::string, const ComponentDecl*> components;  // Folded name -> declaration
     std::vector<std::pair<std::string, std::string>> uses;  // Packages its `use` made visible
-    std::vector<const AliasDecl*> subprogramAliases;  // Synonyms, re-registered on import
     std::vector<std::unique_ptr<AstConst>> owned;  // Owns the constants above
     std::set<std::string> declared;  // Names the specification declares, which are the public ones
     // What only the body declares: visible in the package's own bodies and to no user of the
@@ -115,7 +128,7 @@ struct GenericBinding final {
     bool hasValueType = false;  // Whether valueType is set
     VType valueType;  // The declared type, specialized by the actual's bounds
     AstConst* valuep = nullptr;  // Typed constant; cloned when registered, else owned here
-    const SubprogramDecl* subp = nullptr;  // The actual of a generic subprogram parameter
+    bool isSubprogram = false;  // It is in m_genericActuals
 };
 using GenericBindings = std::map<std::string, GenericBinding>;
 
@@ -414,53 +427,42 @@ public:
     }
 };
 
+//! An object that a name denotes
+struct VarInfo final {
+    AstVar* varp = nullptr;  // Signal or variable this name denotes
+    VType type;  // Resolved type of the name
+    bool constant = false;  // A constant with a value only elaboration gives
+    const Expr* initp = nullptr;  // The value of a constant that is a variable here
+};
+
+//! Module-level declarations a process hides, restored when it ends
+struct ScopeSave final {
+    LayeredMap<std::map<std::string, VarInfo>> scope;  // Visible signals and ports
+    LayeredMap<std::map<std::string, int64_t>> consts;  // Integer constants
+    // Integer constants visible while registering types
+    LayeredMap<std::map<std::string, int64_t>> preConsts;
+    LayeredMap<std::map<std::string, double>> realConsts;  // Real constants
+    LayeredMap<std::map<std::string, VType>> types;  // Declared types by folded name
+    LayeredSet<std::set<std::string>> ambiguousTypes;  // Type names from two packages
+    // Objects more than one use clause made visible, and the package each name came from
+    LayeredSet<std::set<std::string>> ambiguousObjects;
+    LayeredMap<std::map<std::string, std::string>> objectFrom;
+    LayeredSet<std::set<std::string>> ambiguousLiterals;  // Literals from two types
+    LayeredSet<std::set<std::string>> useImported;  // Names a use clause made visible
+    LayeredMap<std::map<std::string, AstConst*>> constValues;  // Typed constants
+    LayeredMap<std::map<std::string, VType>> constTypes;  // Type of each typed constant
+    LayeredMap<std::map<std::string, AstConst*>> enumConsts;  // Enumeration literals
+    LayeredMap<std::map<const Declaration*, SubprogramRef>> subprograms;  // See m_subprograms
+    // Visible component declarations by folded name
+    LayeredMap<std::map<std::string, const ComponentDecl*>> components;
+    LayeredSet<std::set<std::string>> stdUses;  // Standard packages the clause names
+    LayeredMap<std::map<std::string, AliasInfo>> aliases;  // Visible aliases
+    LayeredSet<std::set<std::string>> imported;  // Names that came from a used package
+};
+
 class Lowering final {
     AstNetlist* const m_rootp;  // Netlist to emit into
     AstModule* m_modp = nullptr;  // Module being emitted
-    struct VarInfo final {
-        AstVar* varp = nullptr;  // Signal or variable this name denotes
-        VType type;  // Resolved type of the name
-        bool constant = false;  // A constant with a value only elaboration gives
-        const Expr* initp = nullptr;  // The value of a constant that is a variable here
-    };
-    struct ScopeSave;
-    //! A visible subprogram: its declaration and whether a process declared it
-    struct SubprogramRef final {
-        const SubprogramDecl* declp = nullptr;  // Declaration of the subprogram
-        int part = -1;  // Index in m_localParts of the nested part that declares it, or -1
-        int frame = -1;  // Active inline frame that owns it, or -1
-        bool imported = false;  // Came from another unit, so a local homograph hides it
-        bool ownSpec = false;  // This unit's own specification: the body completes it
-        std::string unit;  // Package or package instance that publishes it, or empty
-        //! What its body sees where a declarative part of an entity or process declares it.
-        //! The actual of a generic subprogram points into the lowering of the parent.
-        const ScopeSave* scopep = nullptr;
-    };
-    //! Module-level declarations a process hides, restored when it ends
-    struct ScopeSave final {
-        LayeredMap<std::map<std::string, VarInfo>> scope;  // Visible signals and ports
-        LayeredMap<std::map<std::string, int64_t>> consts;  // Integer constants
-        // Integer constants visible while registering types
-        LayeredMap<std::map<std::string, int64_t>> preConsts;
-        LayeredMap<std::map<std::string, double>> realConsts;  // Real constants
-        LayeredMap<std::map<std::string, VType>> types;  // Declared types by folded name
-        LayeredSet<std::set<std::string>> ambiguousTypes;  // Type names from two packages
-        // Objects more than one use clause made visible, and the package each name came from
-        LayeredSet<std::set<std::string>> ambiguousObjects;
-        LayeredMap<std::map<std::string, std::string>> objectFrom;
-        LayeredSet<std::set<std::string>> ambiguousLiterals;  // Literals from two types
-        LayeredSet<std::set<std::string>> useImported;  // Names a use clause made visible
-        LayeredMap<std::map<std::string, AstConst*>> constValues;  // Typed constants
-        LayeredMap<std::map<std::string, VType>> constTypes;  // Type of each typed constant
-        LayeredMap<std::map<std::string, AstConst*>> enumConsts;  // Enumeration literals
-        // Visible subprograms by folded name
-        LayeredMap<std::map<std::string, std::vector<SubprogramRef>>> subprograms;
-        // Visible component declarations by folded name
-        LayeredMap<std::map<std::string, const ComponentDecl*>> components;
-        LayeredSet<std::set<std::string>> stdUses;  // Standard packages the clause names
-        LayeredMap<std::map<std::string, AliasInfo>> aliases;  // Visible aliases
-        LayeredSet<std::set<std::string>> imported;  // Names that came from a used package
-    };
     //! What the bodies of a package see, valid only for the exports it came from
     struct PackageScope final {
         size_t serial = 0;  // Exports serial of the package table when it was built
@@ -599,8 +601,12 @@ class Lowering final {
         bool failed() const { return m_speculation.failed() || m_errors.size() != m_found; }
         VL_UNCOPYABLE(Trying);
     };
-    // Visible subprograms by folded name
-    LayeredMap<std::map<std::string, std::vector<SubprogramRef>>> m_subprograms;
+    //! The subprograms of this unit and of the parts and bodies around what is lowered, and what
+    //! each generic one stands for. Those of a package are in its PackageInfo.
+    LayeredMap<std::map<const Declaration*, SubprogramRef>> m_subprograms;
+    //! Calls of generic subprograms whose actual is an operator or function of a standard package,
+    //! written as that, by the serial of the call and the actual
+    mutable std::map<std::pair<uint64_t, const Declaration*>, ExprP> m_instantiated;
     // Visible components by folded name
     LayeredMap<std::map<std::string, const ComponentDecl*>> m_components;
     bool m_passive = false;  // Lowering the entity statement part, which may not assign
@@ -608,8 +614,9 @@ class Lowering final {
     //! Scopes of the enclosing block, generate and process declarative parts, innermost last;
     //! a subprogram such a part declares evaluates against it
     std::deque<ScopeSave> m_localParts;
-    //! Subprograms bound to this unit's generics, by the folded name of the generic
-    std::map<std::string, SubprogramRef> m_genericActuals;
+    //! What the generic subprograms of the instance being lowered stand for. The scope of one may
+    //! be in the lowering of the parent.
+    std::map<const Declaration*, SubprogramRef> m_genericActuals;
     int m_procVarSeq = 0;  // Disambiguates procedure local variables
     // Signals and ports by folded name
     LayeredMap<std::map<std::string, VarInfo>> m_scope;
@@ -891,7 +898,6 @@ class Lowering final {
     //! Latest lowering of each aggregate or concatenation, by the serial of the expression.
     //! An earlier one is dropped when the next starts, as its node may be gone.
     std::map<uint64_t, LoweredType> m_exprTypes;
-    mutable std::set<const SubprogramDecl*> m_checkedReturns;  // Seen by checkReturns
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
     std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
     LayeredMap<std::map<std::string, AliasInfo>> m_aliases;  // Aliases visible in the unit
@@ -1491,7 +1497,7 @@ class Lowering final {
     }
     //! The value of a bound or an index
     AstNodeExpr* makeIndex(FileLine* flp, const VBound& index) const;
-    std::string subprogramsKey(const Expr& name) const;
+    std::string subprogramKey(const Expr& expr) const;
     KnownValue valueOfBound(const VBound& bound, bool recorded) const;
     bool leavesBoundsOpen(const std::string& mark) const;
     const Expr& plainOperand(const Expr& expr, bool converted) const;
@@ -1509,7 +1515,6 @@ class Lowering final {
     bool evalIntAttribute(const Expr& expr, int64_t& value) const;
     bool evalAttrArgument(const Expr& expr, const VType& type, int64_t& value) const;
     bool evalIntBinary(const Expr& expr, int64_t& value) const;
-    bool evalIntIndex(const Expr& expr, int64_t& value) const;
     //! Text of a string operand whose characters are fixed at elaboration
     bool stringOperandText(const Expr& expr, std::string& out) const;
     ExprP valueLiteral(const Expr& attr) const;
@@ -1689,7 +1694,6 @@ class Lowering final {
         }
         return false;
     }
-    AstNodeExpr* lowerSameTypeOperand(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerIntrinsic(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerIntrinsicStdMatch(FileLine* flp, const std::vector<ExprP>& argsp);
     AstNodeExpr* lowerIntrinsicResize(FileLine* flp, const std::string& fn,
@@ -1701,8 +1705,7 @@ class Lowering final {
         return type.kind == VType::VECTOR
                && (type.typeName == "sfixed" || type.typeName == "ufixed");
     }
-    bool fixedPackageUsed() const;
-    bool isFixedFunction(const std::string& name) const;
+    static bool isFixedFunction(const Expr& expr);
     VType fixedType(FileLine* flp, bool isSigned, int left, int right) const;
     AstNodeExpr* noteFixed(const Expr& expr, AstNodeExpr* nodep, const VType& type);
     AstNodeExpr* fixedAlign(FileLine* flp, AstNodeExpr* valuep, const VType& type, int high,
@@ -1716,15 +1719,14 @@ class Lowering final {
     AstNodeExpr* lowerFixedUnary(FileLine* flp, const Expr& expr, AstNodeExpr* operandp,
                                  const VType& type);
     //! `handled` is false when the call is not a fixed-point one (numeric_std's resize)
-    AstNodeExpr* lowerFixedCall(const Expr& expr, bool& handled);
-    AstNodeExpr* lowerFixedRealBinary(FileLine* flp, const Expr& expr, bool& handled);
+    AstNodeExpr* lowerFixedCall(const Expr& expr);
+    AstNodeExpr* lowerFixedRealBinary(FileLine* flp, const Expr& expr);
     static constexpr int FIXED_GUARD_BITS = 3;  // fixed_pkg's fixed_guard_bits
     AstNodeExpr* fixedConstFromReal(FileLine* flp, double real, const VType& type, bool saturate,
                                     bool round, int guard);
     AstNodeExpr* fixedFromRealValue(FileLine* flp, AstNodeExpr* realp, const VType& type,
                                     bool saturate, bool round, int guard);
     //! Whether an operand is a real, static or not
-    bool isRealOperand(const Expr& expr) const;
     AstNodeExpr* lowerIntrinsicFind(FileLine* flp, const std::string& fn,
                                     const std::vector<ExprP>& argsp);
     AstNodeExpr* makeMinMax(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp, bool maximum);
@@ -1805,8 +1807,8 @@ class Lowering final {
     AstNodeExpr* lowerName(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerQualification(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerUnary(FileLine* flp, const Expr& expr, const VType* contextp);
-    AstNodeExpr* lowerIndexedCall(FileLine* flp, const Expr& expr, const VType* contextp);
-    ExprP indexOfNoFormalCall(const Expr& expr) const;
+    AstNodeExpr* lowerCall(FileLine* flp, const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerTypeConversion(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerToString(FileLine* flp, const Expr& expr, const std::string& name);
     AstNodeExpr* lowerRealElement(const Expr& expr, const VType& type);
     AstNodeExpr* lowerRealPartsEqual(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp,
@@ -1823,8 +1825,6 @@ class Lowering final {
     bool binaryStaticFits(FileLine* flp, const Expr& expr);
     AstNodeExpr* foldRealRelation(FileLine* flp, const Expr& expr, const std::string& op);
     bool isCharacterArrayOperand(const Expr& other);
-    AstNodeExpr* lowerIntExpr(const Expr& expr);
-    AstNodeExpr* lowerTypedOperand(const Expr& expr, const VType* contextp);
     bool lowerBinaryOperands(const Expr& expr, const std::string& op, bool logicalOp,
                              const VType* contextp, BinaryOperands& ops);
     AstNodeExpr* lowerMatchingRelation(FileLine* flp, const Expr& expr, const std::string& op,
@@ -1888,15 +1888,14 @@ class Lowering final {
         return m_order == Order::FIXED && callsImpure(part);
     }
     //! Whether an operator does without its right operand if the left one gives the result
-    enum class Skips : uint8_t { NEVER, DECIDED, UNKNOWN };
-    bool mayBeUserOperator(const Expr& expr, const VType* contextp, const VType& type) const;
-    Skips skipsOperand(const Expr& expr, const VType* contextp, VType& type) const;
-    AstNodeExpr* lowerShortCircuit(const Expr& expr, const VType& type);
+    static bool skipsOperand(const Expr& expr);
+    AstNodeExpr* lowerShortCircuit(const Expr& expr);
     //! Lexicographic ordering of two VHDL arrays; consumes the operands
     AstNodeExpr* lowerArrayRelation(FileLine* flp, const std::string& cmpOp, const VType& lt,
                                     const VType& rt, AstNodeExpr*& lp, AstNodeExpr*& rp,
                                     AstNodeDType* bitDtp);
     AstNodeExpr* lowerConversion(const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerIntegerFunction(const Expr& expr, const VType* contextp);
     //! `real(x)`: an integer converted to a double, or a real itself
     AstNodeExpr* lowerRealConversion(const Expr& expr);
     AstNodeExpr* convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::Kind kind) const;
@@ -2034,8 +2033,7 @@ class Lowering final {
     //! no modelled text, with `failp` set to where the refusal points
     bool appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
                           FileLine*& failp);
-    bool isPredefinedConcat(const Expr& expr) const;
-    bool isToStringCall(const Expr& expr) const;
+    static bool isToStringCall(const Expr& expr);
     bool realTextFormat(const Expr& expr, std::string& format, int64_t& unit);
     bool staticRealText(const Expr& expr, std::string& text);
     bool appendRealText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp);
@@ -2060,11 +2058,11 @@ class Lowering final {
     AstVar* textioObject(const Expr& expr, VType::Kind kind, FileLine* flp);
     bool isBooleanValue(const Expr& expr);
     bool appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
-                          bool left, const VType* contextp = nullptr);
+                          bool left);
     AstNodeExpr* timeText(FileLine* flp, AstNodeExpr* valuep, int64_t unit,
                           const std::string& unitName);
     AstNodeExpr* lowerTimeWrite(const Expr& call);
-    AstNodeStmt* lowerTextioCall(const Stmt& stmt, const std::string& name);
+    AstNodeStmt* lowerTextioCall(const Stmt& stmt, const Expr& call);
     AstNodeStmt* lowerFileWrite(const Stmt& stmt, const Expr& call);
     AstNodeStmt* lowerTextWrite(const Stmt& stmt, const Expr& call, const std::string& conversion);
     AstNodeStmt* lowerWriteline(const Stmt& stmt, const Expr& call, bool tee);
@@ -2107,9 +2105,7 @@ class Lowering final {
         const VType* typep = nullptr;  // Type the attribute applies to, null when unknown
         bool typeMark = false;  // The prefix names a type, not an object
     };
-    bool isFunctionCall(const Expr& expr) const;
     bool typeOfCall(const Expr& call, VType& out);
-    bool typeOfNamedCall(const Expr& prefix, VType& out) const;
     bool resolveAttrDesignator(FileLine* flp, const Expr& prefix, AttrTypeInfo& info);
     void resolveAttrNameType(FileLine* flp, const Expr& prefix, AttrTypeInfo& info);
     AstNodeExpr* lowerEventAttr(const Expr& expr);
@@ -2165,16 +2161,11 @@ class Lowering final {
     const Expr& indexedPrefix(const Expr& expr) const;
     bool lowerSkippedBounds(const Expr& outer, const Expr& prefix);
     bool typeOfDesignator(const Expr& expr, VType& out) const;
-    bool isCallPrefix(const Expr& prefix) const;
-    bool isPartOfCall(const Expr& expr) const;
     bool prefixHasEffect(const Expr& prefix) const;
     bool typeOfPrefix(const Expr& prefix, VType& out) const;
     bool packageNameOf(const Expr& prefix, std::string& name) const;
-    bool namesPackageFunction(const Expr& expr) const;
     AstNodeExpr* lowerAlias(const Expr& nameExpr, bool write);
     void registerAlias(const AliasDecl& alias);
-    void registerSubprogramAlias(const AliasDecl& alias);
-    const SubprogramDecl* aliasOfPredefined(const AliasDecl& alias);
     AstNodeExpr* lowerPackageMember(const Expr& expr, const std::string& pkgName);
     VType typeOfTarget(const Expr& target, AstNodeExpr* lhsp) const;
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
@@ -2348,11 +2339,8 @@ class Lowering final {
     struct ActivationEmitter;
     void registerSubprograms(const std::vector<SubprogramDecl>& decls, int frame, int part = -1);
     void registerComponents(const std::vector<ComponentDecl>& components);
-    bool subprogramMatches(const Expr& call, const SubprogramDecl& sub, std::string& why) const;
     static std::vector<std::pair<const FormalDecl*, std::string>>
     formalSlots(const SubprogramDecl& sub);
-    bool markKind(const std::string& mark, VType::Kind& out) const;
-    bool actualKind(const Expr& expr, VType::Kind& out) const;
     //! One expression's type as overload resolution sees it: whether it has one of its own
     //! and, when it does, that type
     struct ActualType final {
@@ -2397,90 +2385,41 @@ class Lowering final {
     bool actualTypeUncached(const Expr& expr, VType& out) const;
     bool actualTypeUnary(const Expr& expr, VType& out) const;
     bool actualTypeBinary(const Expr& expr, VType& out) const;
-    bool predefinedBinaryType(const Expr& expr, VType& out) const;
     bool binaryResultType(FileLine* flp, const std::string& op, const VType& aType,
                           const VType& bType, VType& out) const;
-    std::vector<VType> overloadedTypes(const Expr& expr) const;
-    bool operatorTakes(FileLine* flp, const std::string& op, const VType& lhs, const VType& rhs,
-                       const VType* contextp) const;
-    bool pickOperandTypes(const Expr& expr, const VType* contextp, std::array<VType, 2>& types,
-                          std::array<bool, 2>& overloaded) const;
     bool actualTypeName(const Expr& expr, VType& out) const;
-    bool actualTypeIndex(const Expr& expr, VType& out) const;
+    bool actualTypeConversion(const Expr& expr, VType& out) const;
     bool actualTypeAttr(const Expr& expr, VType& out) const;
-    bool packageCallType(const Expr& name, VType& out) const;
     bool actualTypeCall(const Expr& expr, VType& out) const;
     bool formalType(const TypeSpec& spec, VType& out, const ScopeSave* scopep = nullptr) const;
     static bool typesMatch(const VType& formal, const VType& actual);
     static bool sameBaseType(const VType& lhs, const VType& rhs);
-    static bool kindAccepts(VType::Kind formal, VType::Kind actual);
-    //! Whether a value belongs to the target's base type, for an assignment, a return
-    //! or a generic actual (IEEE 1076-2008 10.5.1, 10.5.2, 12.5)
-    bool valueConforms(const VType& target, const Expr& value, const char* what,
-                       bool checkShape = true) const;
+    bool lengthConforms(const VType& target, const Expr& value, const char* what) const;
     AstNodeExpr* lowerValue(const Expr& value, const VType& target, const char* what,
                             bool dead = false);
-    void checkReturns(const SubprogramRef& ref) const;
-    bool elementConforms(const VType& type, const Expr& value) const;
-    bool operatorConforms(const Expr& expr) const;
-    bool attributeConforms(const Expr& expr) const;
-    bool qualifiedConforms(const Expr& expr) const;
-    bool partsConform(const Expr& expr) const;
     void checkLength(const VType& target, const Expr& value, const AstNodeExpr* valuep,
                      const char* what) const;
-    bool rangeConforms(const Expr& left, const Expr& right, bool discrete = true) const;
-    bool choicesConform(const VType& selType, const std::vector<ExprP>& choices) const;
     static bool sameShape(const VType& target, const VType& value);
-    //! Whether a type conversion's target and operand types are closely related
-    //! (IEEE 1076-2008 9.3.6)
-    static bool conversionRelated(const VType& target, const VType& source);
-    //! Whether two operands of a logical operator have the same element type
-    bool logicalOperandsConform(const Expr& a, const Expr& b, const VType& aLowered,
-                                const VType& bLowered) const;
-    //! Whether two operands of a relational operator have related base types
-    bool relationalOperandsConform(const Expr& a, const Expr& b) const;
-    bool formalsAccept(const Expr& call, const SubprogramRef& ref) const;
-    bool formalsExact(const Expr& call, const SubprogramRef& ref) const;
-    bool userDeclarationShadows(const Expr& call) const;
-    bool callsLibrary(const Expr& call) const;
-    std::vector<const SubprogramRef*> visibleSubprograms(const std::string& name) const;
-    std::vector<const SubprogramRef*> namedSubprograms(const Expr& name) const;
     SubprogramDecl::Behaviour behaviourOf(const SubprogramRef& ref) const;
-    const SubprogramDecl* resolveCall(const Expr& call, bool function,
-                                      const SubprogramRef** foundpp = nullptr,
-                                      const VType* contextp = nullptr);
-    bool choosesByResult(const Expr& expr) const;
+    SubprogramRef calledRef(const Declaration& decl, const ScopeSave* scopep = nullptr) const;
+    SubprogramRef calledRef(const Expr& call) const;
+    void noteNested(const std::vector<SubprogramDecl>& decls);
+    const SubprogramDecl* calledDecl(const Expr& call) const;
+    bool hasBody(const Expr& call, const SubprogramRef& ref) const;
+    const Expr& instantiated(const Expr& expr) const;
+    //! Whether an expression calls a function of a standard package or a predefined one
+    static bool callsStandard(const Expr& expr) {
+        return expr.kind == Expr::CALL && expr.declp && expr.declp->targetp()->standard;
+    }
+    //! The actual of a formal, by the position of that, or null if it has its default
+    static const Expr* actualOf(const Expr& call, std::size_t formal);
+    //! The package of the function or operator that an expression calls, if that is a standard one
+    static const std::string& standardPackage(const Expr& expr) {
+        UASSERT_OBJ(expr.declp, expr.flp, "Operation without a declaration");
+        return expr.declp->targetp()->package;
+    }
     const VType* baseContext(const Expr& expr, const TypeSpec& mark, VType& base,
                              const ScopeSave* scopep = nullptr) const;
-    std::vector<const SubprogramRef*> userOperators(const Expr& expr, const VType* contextp,
-                                                    bool withoutBody = false) const;
-    //! Whether an infix or prefix expression is an operation of the language or of a standard
-    //! package, which the folders know
-    bool isPredefinedOperation(const Expr& expr) const {
-        return m_universalOperands || userOperators(expr, nullptr, true).empty();
-    }
-    //! Whether both operands of a relation are universal integers. They are only converted, to a
-    //! type that has operators of its own, if there is no other meaning (IEEE 1076-2008 9.3.6).
-    static bool isUniversalRelation(const Expr& expr) {
-        static const std::set<std::string> relations{"=", "/=", "<", "<=", ">", ">="};
-        return expr.kind == Expr::BINARY && relations.count(expr.text)
-               && isUniversalInteger(*expr.a) && isUniversalInteger(*expr.b);
-    }
-    mutable bool m_universalOperands = false;  // An operand of such a relation is folded
-    bool userOperatorType(const Expr& expr, VType& out, bool& decided) const;
-    // Compare with what the binder found (V3VhdlNativeLowerCompare.cpp)
-    std::unordered_map<uint64_t, const SubprogramDecl*> m_comparedCalls;  // By Expr::serial
-    const Declarations* comparing() const;
-    void compareName(const Expr& expr, const AstVar* varp) const;
-    void compareCall(const Expr& expr, const SubprogramDecl* subp) const;
-    void compareExpr(const Expr& expr, AstNodeExpr* resultp) const;
-    //! Give an expression that stands for another one its binding
-    static void bindLike(Expr& expr, const Expr& other) {
-        expr.role = other.role;
-        expr.declp = other.declp;
-        expr.basep = other.basep;
-    }
-    AstNodeExpr* lowerUserOperator(const Expr& expr, const VType* contextp, bool& found);
     //! Bind a name of the callee, over an enclosing name of the same spelling it hides
     static void bindName(InlineEnv& env, const std::string& name, InlineBinding&& binding);
     //! The formals hide what the scope of the declaration calls by their names, so a value
@@ -2521,8 +2460,7 @@ class Lowering final {
     using EvalBacks = std::vector<std::pair<std::shared_ptr<EvalVar>, EvalPlace>>;
     bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, const ScopeSave& base,
                                InlineEnv& env, Copies* copiesp, EvalBacks* backsp);
-    AstNodeExpr* lowerFunctionCall(const Expr& call, const VType* contextp,
-                                   const SubprogramRef* forcedp = nullptr);
+    AstNodeExpr* lowerFunctionCall(const Expr& call);
     void noteCallType(const Expr& call, AstNodeExpr* resultp, const VType& type);
     AstNodeExpr* holdInTemp(FileLine* flp, const std::string& name, AstNodeExpr* valuep);
     AstNodeExpr* lowerExternalName(const Expr& expr);
@@ -2650,8 +2588,8 @@ public:
     static void freeGenericBindings(GenericBindings& bindings);
     bool bindTypeGeneric(const PortAssoc& assoc, const std::string& folded,
                          GenericBindings& bindings);
-    bool bindSubprogramGeneric(const PortAssoc& assoc, const std::string& folded,
-                               GenericBindings& bindings);
+    bool bindGenericSubprograms(FileLine* flp, const GenericDecl& gen, const GenericDecl* likep,
+                                const std::vector<SubprogramActual>& actuals);
     bool bindRealGeneric(const PortAssoc& assoc, const std::string& folded,
                          GenericBindings& bindings);
     bool bindStringGeneric(const InstanceGeneric& item, const PortAssoc& assoc,
@@ -2718,12 +2656,9 @@ bool hasMetavalues(const VType& type);
 AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
-bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);
-bool isLogicLiteral(const Expr& expr);
 bool readsFile(const SubprogramDecl& subp);
 std::string exactText(double value);
 bool isUnconstrainedMark(const std::string& mark);
-bool isVectorKind(const VType::Kind kind);
 bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);
 bool unconstrainedVectorSpec(const TypeSpec& spec);
 void clearHighZ(AstNodeExpr* exprp);

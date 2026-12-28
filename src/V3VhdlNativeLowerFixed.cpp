@@ -46,10 +46,6 @@ bool Lowering::isFixedName(const std::string& name) {
     return name == "sfixed" || name == "ufixed" || name == "u_sfixed" || name == "u_ufixed";
 }
 
-bool Lowering::fixedPackageUsed() const {
-    return m_stdUses.count("fixed_pkg") || m_stdUses.count("fixed_generic_pkg");
-}
-
 //! Whether elaboration fixes the binary point; reports it otherwise
 bool Lowering::fixedPointKnown(FileLine* flp, const VType& type) {
     if (type.hasStaticBounds()) return true;
@@ -323,19 +319,14 @@ bool fixedStyleName(const Expr& arg, bool& saturate, bool& round, bool& isOverfl
 }
 }  // namespace
 
-bool Lowering::isFixedFunction(const std::string& name) const {
-    return fixedPackageUsed()
-           && (name == "resize" || name == "to_sfixed" || name == "to_ufixed" || name == "to_slv"
-               || name == "to_sulv" || name == "to_signed" || name == "to_unsigned"
-               || name == "to_integer");
-}
-
-bool Lowering::isRealOperand(const Expr& expr) const {
-    VType type;
-    if (actualType(expr, type)) return type.kind == VType::REAL;
-    // A fixed-point call with real arguments has no type here, and does not fold
-    double value = 0;
-    return mentionsReal(expr) && evalReal(expr, value);
+//! Whether an operator or a function is one of the fixed-point packages that lowers here
+bool Lowering::isFixedFunction(const Expr& expr) {
+    const std::string& package = standardPackage(expr);
+    if (package != "fixed_pkg" && package != "fixed_generic_pkg") return false;
+    const std::string& name = expr.text;
+    return expr.kind == Expr::BINARY || name == "resize" || name == "to_sfixed"
+           || name == "to_ufixed" || name == "to_slv" || name == "to_sulv" || name == "to_signed"
+           || name == "to_unsigned" || name == "to_integer";
 }
 
 //! A static real converted as to_ufixed and to_sfixed do it (fixed_generic_pkg-body): the
@@ -432,24 +423,13 @@ AstNodeExpr* Lowering::fixedFromRealValue(FileLine* flp, AstNodeExpr* realp, con
 }
 
 //! `fixed op real` and `real op fixed`: the real takes the other operand's bounds
-AstNodeExpr* Lowering::lowerFixedRealBinary(FileLine* flp, const Expr& expr, bool& handled) {
-    handled = false;
-    if (!fixedPackageUsed() || !expr.a || !expr.b) return nullptr;
-    const bool realLeft = isRealOperand(*expr.a);
-    if (realLeft == isRealOperand(*expr.b)) return nullptr;
+AstNodeExpr* Lowering::lowerFixedRealBinary(FileLine* flp, const Expr& expr) {
+    const bool realLeft = expr.declp->targetp()->formals[0].typep->isReal();
     const Expr& realExpr = realLeft ? *expr.a : *expr.b;
     const Expr& fixedExpr = realLeft ? *expr.b : *expr.a;
     AstNodeExpr* const fixedp = lowerExpr(fixedExpr, nullptr);
-    if (!fixedp) {
-        handled = true;
-        return nullptr;
-    }
+    if (!fixedp) return nullptr;
     const VType fixedT = typeOfLowered(fixedExpr, fixedp);
-    if (!isFixedType(fixedT)) {
-        fixedp->deleteTree();
-        return nullptr;
-    }
-    handled = true;
     if (!fixedPointKnown(flp, fixedT)) {
         fixedp->deleteTree();
         return nullptr;
@@ -473,10 +453,9 @@ AstNodeExpr* Lowering::lowerFixedRealBinary(FileLine* flp, const Expr& expr, boo
     return lowerFixedBinary(flp, expr, expr.text, ops);
 }
 
-AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr, bool& handled) {
-    handled = true;
+AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
     FileLine* const flp = expr.flp;
-    const std::string& fn = expr.a ? expr.a->text : expr.text;
+    const std::string& fn = expr.text;
     const std::vector<ExprP>& argsp = expr.args;
     // The trailing style arguments, by position or by name
     bool saturate = true;  // fixed_pkg's defaults: fixed_saturate and fixed_round
@@ -494,15 +473,7 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr, bool& handled) {
     int64_t second = 0;
     bool haveSize = false;  // A lone integer, or the length of a size_res vector
     bool haveBounds = false;
-    // Named bounds may be written in either order
-    size_t leftAt = 1;
-    size_t rightAt = 2;
-    for (size_t i = 0; i < expr.formalNames.size(); ++i) {
-        if (expr.formalNames[i] == "left_index") leftAt = i;
-        if (expr.formalNames[i] == "right_index") rightAt = i;
-    }
-    if (positional > std::max(leftAt, rightAt) && staticInt(argsp[leftAt], first)
-        && staticInt(argsp[rightAt], second)) {
+    if (positional > 2 && staticInt(argsp[1], first) && staticInt(argsp[2], second)) {
         haveBounds = true;
     } else if (positional == 2 && fn != "resize" && staticInt(argsp[1], first)) {
         haveSize = true;
@@ -517,22 +488,14 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr, bool& handled) {
             haveSize = true;
         }
     }
-    // The argument first: a call that does not take a fixed-point value is another package's
     double real = 0;
-    const bool toFixed = fn == "to_sfixed" || fn == "to_ufixed";
-    bool realArg = toFixed && isRealOperand(*argsp[0]);
+    const bool realArg = expr.declp->targetp()->formals[0].typep->isReal();
     AstNodeExpr* valuep = nullptr;
     VType type;
     if (!realArg || !evalReal(*argsp[0], real)) {
         valuep = lowerExpr(*argsp[0], nullptr);
         if (!valuep) return nullptr;
         type = typeOfLowered(*argsp[0], valuep);
-        realArg = toFixed && type.kind == VType::REAL;
-        if (!toFixed && !isFixedType(type)) {
-            handled = false;  // numeric_std's resize, to_signed, ...
-            valuep->deleteTree();
-            return nullptr;
-        }
     }
     if (isFixedType(type) && fn != "to_slv" && fn != "to_sulv" && !fixedPointKnown(flp, type)) {
         valuep->deleteTree();

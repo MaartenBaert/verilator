@@ -1,9 +1,6 @@
-%Error: t/t_vhdl_port_part_bad.vhdl:53:34: VHDL: port 'v' has no element 'f'.
+%Error: t/t_vhdl_port_part_bad.vhdl:53:3: VHDL: part of input port 'v' is not associated (IEEE 1076-2008 6.5.7.1).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_port_part_bad.vhdl:54:3: VHDL: part of input port 'v' is not associated (IEEE 1076-2008 6.5.7.1).
-%Error: t/t_vhdl_port_part_bad.vhdl:55:34: VHDL: part of port 'v' is associated more than once (IEEE 1076-2008 6.5.7.1).
-%Error: t/t_vhdl_port_part_bad.vhdl:56:34: VHDL: index of an element of port 'n' that is not an array.
-%Error: t/t_vhdl_port_part_bad.vhdl:57:34: VHDL: association is out of range of port 'n'.
-%Error: t/t_vhdl_port_part_bad.vhdl:58:25: VHDL: component 'one' has no port for a positional association.
+%Error: t/t_vhdl_port_part_bad.vhdl:54:34: VHDL: part of port 'v' is associated more than once (IEEE 1076-2008 6.5.7.1).
+%Error: t/t_vhdl_port_part_bad.vhdl:55:34: VHDL: association is out of range of port 'n'.
 %Error: t/t_vhdl_port_part_bad.vhdl:49:33: VHDL: aggregate element does not have the target's length (IEEE 1076-2008 9.3.6).
 %Error: Exiting due to

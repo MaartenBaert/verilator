@@ -69,6 +69,10 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
               m_constTypes[folded] = type;
           };
     for (const GenericDecl& gen : generics) {
+        for (const Declaration* const declp : gen.subprogramps) {
+            const auto it = m_genericActuals.find(declp);
+            if (it != m_genericActuals.end()) m_subprograms[declp] = it->second;
+        }
         for (const auto& name : gen.names) {
             if (unbound) continue;  // An earlier generic has no value, so nothing can elaborate
             if (gen.isType) {
@@ -86,20 +90,9 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                 continue;
             }
             if (gen.isSubprogram) {
-                if (bindingsp) {
-                    const auto it = bindingsp->find(name.first);
-                    if (it != bindingsp->end() && it->second.subp) {
-                        if (!probe) {
-                            declareName(name.first);
-                            m_subprograms[name.first].push_back(m_genericActuals.at(name.first));
-                        }
-                        continue;
-                    }
-                }
-                if (!probe) {
-                    ok = false;  // A subprogram generic has no elaboratable default
-                    unbound = true;
-                }
+                if (probe || (bindingsp && bindingsp->count(name.first))) continue;
+                ok = false;  // A subprogram generic has no elaboratable default
+                unbound = true;
                 continue;
             }
             if (gen.type.mark == "real") {
@@ -219,7 +212,10 @@ void Lowering::importInfo(const PackageInfo& info, const std::string& name,
         if (!only.empty() && key != only && !attribute && !comesWithType(key)) return false;
         for (const PackageInfo* infop = ownp; infop; infop = infop->privatep.get()) {
             if (!infop->declared.count(key)) continue;
-            return overloadable && (infop->enumConsts.count(key) || m_subprograms.count(key));
+            return overloadable
+                   && (infop->enumConsts.count(key)
+                       || std::any_of(infop->subprograms.begin(), infop->subprograms.end(),
+                                      [&](const auto& subp) { return subp.first->name == key; }));
         }
         return true;
     };
@@ -335,37 +331,8 @@ void Lowering::importInfo(const PackageInfo& info, const std::string& name,
         m_components[component.first] = component.second;
         noteImport(component.first, true, false);
     }
-    // Of the operators that come with a type, only the ones on that type
-    const auto onNamedType = [&](const SubprogramDecl& subp) {
-        return std::any_of(
-            subp.formals.begin(), subp.formals.end(), [&](const FormalDecl& formal) {
-                const auto it = info.types.find(formal.type.mark);
-                return it != info.types.end() && it->second.typeName == namedType->second.typeName;
-            });
-    };
-    for (const SubprogramDecl* const subp : info.subprograms) {
-        if (!wants(subp->name, true)) continue;
-        if (!only.empty() && subp->name != only && !onNamedType(*subp)) continue;
-        std::vector<SubprogramRef>& refs = m_subprograms[subp->name];
-        const bool known = std::any_of(refs.begin(), refs.end(), [&](const SubprogramRef& ref) {
-            return ref.declp == subp && ref.unit == name;
-        });
-        if (known) continue;
-        // A declaration this unit makes itself hides an imported homograph, so importing
-        // it again must not undo that (IEEE 1076-2008 12.4)
-        if (!ownSpec && std::any_of(refs.begin(), refs.end(), [&](const SubprogramRef& ref) {
-                return (!ref.imported || ref.ownSpec) && homograph(*ref.declp, *subp);
-            })) {
-            continue;
-        }
-        refs.push_back(SubprogramRef{subp, -1, -1, true, ownSpec, name, nullptr});
-        m_imported.insert(subp->name);
-    }
-    // A synonym is resolved here, where the subprogram it designates is visible too
-    for (const AliasDecl* const aliasp : info.subprogramAliases) {
-        if ((!only.empty() && aliasp->name != only) || !wants(aliasp->name, true)) continue;
-        registerSubprogramAlias(*aliasp);
-    }
+    if (!ownSpec) return;
+    for (const auto& subp : info.subprograms) m_subprograms[subp.first] = subp.second;
 }
 
 void Lowering::eraseObject(const std::string& folded) {
@@ -390,7 +357,6 @@ void Lowering::declareName(const std::string& folded, bool overloadable) {
     if (overloadable) return;
     m_enumConsts.erase(folded);
     m_ambiguousLiterals.erase(folded);
-    m_subprograms.erase(folded);
     m_imported.erase(folded);
 }
 
@@ -405,7 +371,7 @@ bool Lowering::rejectAmbiguous(FileLine* flp, const std::string& folded,
 //! What a body of the package sees: the package's own declarations, then what its `use`
 //! clauses make visible (IEEE 1076-2008 12.3, 12.4). Nothing of the unit that calls it is
 //! visible there, so one scope serves every call until another package is published.
-const Lowering::ScopeSave& Lowering::packageScope(const std::string& name) const {
+const ScopeSave& Lowering::packageScope(const std::string& name) const {
     // The tables are the caller's again on return, so a const folder may build a scope too
     Lowering& self = const_cast<Lowering&>(*this);
     PackageScope& entry = self.m_packageScopes[name];
@@ -426,7 +392,7 @@ const Lowering::ScopeSave& Lowering::packageScope(const std::string& name) const
 
 //! What the interface of an entity sees without its generics: what its `use` clauses make
 //! visible, and its own types
-const Lowering::ScopeSave& Lowering::entityScope(const EntityUnit& entity) const {
+const ScopeSave& Lowering::entityScope(const EntityUnit& entity) const {
     const auto found = m_entityScopes.find(&entity);
     if (found != m_entityScopes.end()) return found->second;
     Lowering& self = const_cast<Lowering&>(*this);
@@ -449,12 +415,7 @@ static void mergePackageInfo(PackageInfo& dest, PackageInfo& info) {
         dest.realConsts[realConst.first] = realConst.second;
     }
     for (std::unique_ptr<AstConst>& constp : info.owned) dest.owned.push_back(std::move(constp));
-    for (const SubprogramDecl* const subp : info.subprograms) {
-        if (std::find(dest.subprograms.begin(), dest.subprograms.end(), subp)
-            == dest.subprograms.end()) {
-            dest.subprograms.push_back(subp);
-        }
-    }
+    for (const auto& subp : info.subprograms) dest.subprograms[subp.first] = subp.second;
     for (const auto& signal : info.signals) dest.signals[signal.first] = signal.second;
     for (const auto& component : info.components) {
         dest.components[component.first] = component.second;
@@ -465,9 +426,6 @@ static void mergePackageInfo(PackageInfo& dest, PackageInfo& info) {
         if (std::find(dest.uses.begin(), dest.uses.end(), use) == dest.uses.end()) {
             dest.uses.push_back(use);
         }
-    }
-    for (const AliasDecl* const aliasp : info.subprogramAliases) {
-        dest.subprogramAliases.push_back(aliasp);
     }
     if (info.privatep) mergePackageInfo(*dest.privatep, *info.privatep);
 }
@@ -593,33 +551,17 @@ PackageInfo Lowering::publishedInfo(const PackageUnit& pkg, const PackageInfo* s
         (info.declared.count(component.name) ? info : priv).components[component.name]
             = &component;
     }
-    // A declaration only the body makes is private to it, unless it completes one the
-    // specification published; poc's configuration declares `ite` in its body, and
-    // open-logic's `ppcOr` calls `log2ceil` of the math package, which is inlined with that
-    // package's scope
     m_subprograms.forEach([&](const auto& entry) {
-        for (const SubprogramRef& ref : entry.second) {
-            if (ref.imported) continue;
-            const bool completesSpec = std::any_of(
-                entry.second.begin(), entry.second.end(), [&](const SubprogramRef& other) {
-                    return other.ownSpec && homograph(*other.declp, *ref.declp);
-                });
-            std::vector<const SubprogramDecl*>& decls
-                = (pkg.isBody && !completesSpec ? priv : info).subprograms;
-            if (std::find(decls.begin(), decls.end(), ref.declp) == decls.end()) {
-                decls.push_back(ref.declp);
-            }
-        }
+        SubprogramRef& ref = info.subprograms[entry.first] = entry.second;
+        // The actual of a generic one has its own scope
+        if (ref.scopep != &m_moduleScope) return;
+        ref.unit = m_unitName;
+        ref.scopep = nullptr;
     });
     for (const auto& use : pkg.uses) {
         const std::pair<std::string, std::string> entry{use.pkg, use.decl};
         if (std::find(info.uses.begin(), info.uses.end(), entry) == info.uses.end()) {
             info.uses.push_back(entry);
-        }
-    }
-    for (const AliasDecl& alias : pkg.aliases) {
-        if (alias.hasSignature) {
-            (info.declared.count(alias.name) ? info : priv).subprogramAliases.push_back(&alias);
         }
     }
     m_types.clear();
@@ -693,10 +635,11 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     }
     registerTypes(pkg.types, pkg.decls);
     registerComponents(pkg.components);
-    // Subprograms are visible to the declarative items below, including deferred
-    // constants, and to an alias renaming one of them
+    // Subprograms are visible to the declarative items below, including deferred constants
     registerSubprograms(pkg.subprograms, -1);
-    for (const AliasDecl& alias : pkg.aliases) registerAlias(alias);
+    for (const AliasDecl& alias : pkg.aliases) {
+        if (!alias.hasSignature) registerAlias(alias);
+    }
     // Preliminary snapshot: a constant's value may already call a subprogram, whose body
     // evaluates against this scope and not against whatever the caller has
     m_moduleScope = saveScope();
@@ -727,7 +670,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
 
 bool Lowering::emitPrelude(const EntityUnit& entity, const Architecture& arch,
                            const GenericBindings* bindingsp) {
-    m_subprograms.clear();  // Packages published these only through importPackage
+    m_subprograms.clear();
     m_components.clear();
     m_objectFrom.clear();
     m_ambiguousObjects.clear();
@@ -1048,14 +991,21 @@ bool Lowering::findViewByName(const EntityUnit* entityp, const std::string& name
                           depth + 1);
 }
 
+//! Whether a conversion on the formal side is one between vectors of one element type, so that it
+//! can associate the port itself
+static bool keepsBits(const Expr& conversion) {
+    return conversion.kind == Expr::CONVERSION
+           && (isUnconstrainedMark(conversion.text) || conversion.text == "u_unsigned"
+               || conversion.text == "u_signed")
+           && conversion.text != "string";
+}
+
 static PortAssoc copyPortAssoc(const PortAssoc& in) {
     PortAssoc out;
     out.flp = in.flp;
     out.formal = in.formal;
     out.formalSpelling = in.formalSpelling;
-    out.formalConversion = in.formalConversion;
-    out.formalConversionSpelling = in.formalConversionSpelling;
-    out.conversionKeepsBits = in.conversionKeepsBits;
+    if (in.conversion) out.conversion = cloneExpr(*in.conversion);
     out.actualUnit = in.actualUnit;
     out.actualUsesp = in.actualUsesp;
     if (in.formalPart) out.formalPart = cloneExpr(*in.formalPart);
@@ -1153,31 +1103,14 @@ bool Lowering::expandViewAssocs(const Concurrent& conc, const EntityUnit* entity
             spellings[name.first] = name.second;
         }
     }
-    const auto isConversion = [&](const PortAssoc& assoc) {
-        const Expr* const partp = assoc.formalPart.get();
-        return partp && partp->kind == Expr::INDEX && partp->a->kind == Expr::NAME
-               && partp->args.size() == 1 && partp->args[0]->kind == Expr::NAME
-               && !spellings.count(assoc.formal) && spellings.count(partp->args[0]->text);
-    };
     if (std::none_of(entityp->ports.begin(), entityp->ports.end(),
-                     [](const PortDecl& port) { return port.isView; })
-        && std::none_of(instanceAssocs(conc).begin(), instanceAssocs(conc).end(), isConversion)) {
+                     [](const PortDecl& port) { return port.isView; })) {
         return true;
     }
     std::vector<PortAssoc> out;
     for (size_t i = 0; i < instanceAssocs(conc).size(); ++i) {
         const PortAssoc& assoc = instanceAssocs(conc)[i];
         const bool positional = assoc.formal.empty();
-        if (isConversion(assoc)) {
-            PortAssoc conv = copyPortAssoc(assoc);
-            conv.formalConversion = assoc.formal;
-            conv.formalConversionSpelling = assoc.formalSpelling;
-            conv.formal = assoc.formalPart->args[0]->text;
-            conv.formalSpelling = assoc.formalPart->args[0]->spelling;
-            conv.formalPart.reset();
-            out.push_back(std::move(conv));
-            continue;
-        }
         if (positional && i >= flat.size()) {
             out.push_back(copyPortAssoc(assoc));  // Reported as excess when the ports are bound
             continue;
@@ -1485,32 +1418,30 @@ bool Lowering::bindTypeGeneric(const PortAssoc& assoc, const std::string& folded
     return true;
 }
 
-bool Lowering::bindSubprogramGeneric(const PortAssoc& assoc, const std::string& folded,
-                                     GenericBindings& bindings) {
-    // The actual names a subprogram visible where the instance is declared, or one of a package
-    const Expr& actual = *assoc.actual;
-    const SubprogramRef* refp = nullptr;
-    std::string pkgName;
-    if (actual.kind == Expr::SELECTED && actual.a && packageNameOf(*actual.a, pkgName)) {
-        const auto it = packageScope(pkgName).subprograms.find(actual.text);
-        if (it && !it->second.empty()) refp = &it->second.back();
-    } else {
-        const std::vector<const SubprogramRef*> visible = visibleSubprograms(actual.text);
-        if (!visible.empty()) refp = visible.back();
+//! Find what the generic subprograms stand for that a generic declares, which for a generic type
+//! are its `=` and `/=`. `likep` is another declaration of the generic, which the actuals may be
+//! for.
+bool Lowering::bindGenericSubprograms(FileLine* flp, const GenericDecl& gen,
+                                      const GenericDecl* likep,
+                                      const std::vector<SubprogramActual>& actuals) {
+    for (std::size_t i = 0; i < gen.subprogramps.size(); ++i) {
+        const Declaration* const formalp = gen.subprogramps[i];
+        const Declaration* const otherp
+            = likep && i < likep->subprogramps.size() ? likep->subprogramps[i] : nullptr;
+        SubprogramRef ref;
+        for (const SubprogramActual& entry : actuals) {
+            if (entry.formalp == formalp || entry.formalp == otherp) {
+                ref = calledRef(*entry.actualp);
+            }
+        }
+        if (!ref.declp && !ref.standardp) {
+            unsupportedError(flp, "actual of the generic subprogram '" + formalp->name + "'");
+            return false;
+        }
+        // The body keeps the scope of its declaration
+        ref.part = -1;
+        m_genericActuals[formalp] = ref;
     }
-    if (!refp) {
-        unsupportedError(assoc.flp, "generic subprogram parameter actual");
-        return false;
-    }
-    GenericBinding binding;
-    binding.subp = refp->declp;
-    // The child declares it as its generic, and the body keeps the scope of its declaration
-    SubprogramRef& generic = m_genericActuals[folded];
-    generic = *refp;
-    generic.part = -1;
-    generic.imported = false;
-    generic.ownSpec = false;
-    bindings[folded] = binding;
     return true;
 }
 
@@ -1521,7 +1452,6 @@ bool Lowering::bindRealGeneric(const PortAssoc& assoc, const std::string& folded
     VType type;
     type.kind = VType::REAL;
     type.typeName = "real";
-    if (!valueConforms(type, *assoc.actual, "generic actual")) return false;
     if (!evalReal(*assoc.actual, binding.realValue)) {
         unsupportedError(assoc.flp, "real generic actual");
         return false;
@@ -1611,7 +1541,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
         unsupportedError(assoc.flp, "generic of type '" + gen.type.mark + "'");
         return false;
     }
-    if (!valueConforms(declared, *assoc.actual, "generic actual")) return false;
+    if (!lengthConforms(declared, *assoc.actual, "generic actual")) return false;
     GenericBinding binding;
     if (declared.isVector()) {
         binding.valueType = declared;
@@ -1651,6 +1581,19 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
                               const InstanceGeneric& item, const PortAssoc* assocp,
                               GenericBindings& bindings) {
     const GenericDecl& gen = *item.declp;
+    // An instance of a component gives the generics of that their actuals
+    const auto componentIt = m_components.find(conc.instanceName);
+    const GenericDecl* likep = nullptr;
+    if (!conc.entityInstantiation && componentIt) {
+        for (const GenericDecl& like : componentIt->second->generics) {
+            if (like.names.front().first == gen.names.front().first) likep = &like;
+        }
+    }
+    if (!bindGenericSubprograms(conc.flp, gen, likep, conc.subprogramActuals)) return false;
+    if (gen.isSubprogram) {
+        bindings[item.folded].isSubprogram = true;
+        return true;
+    }
     if (!assocp || (gen.init && !assocp->actual)) {
         if (!gen.init) {
             conc.flp->v3error("VHDL: generic '" + item.spelling + "' of entity '" + entity.spelling
@@ -1666,7 +1609,6 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
     const ScopeGuard guard{*this};
     enterActualScope(*assocp);
     if (gen.isType) return bindTypeGeneric(*assocp, item.folded, bindings);
-    if (gen.isSubprogram) return bindSubprogramGeneric(*assocp, item.folded, bindings);
     if (gen.type.mark == "real") return bindRealGeneric(*assocp, item.folded, bindings);
     if (gen.type.mark == "string") return bindStringGeneric(item, *assocp, bindings);
     return bindValueGeneric(conc, entity, item, *assocp, bindings);
@@ -1771,13 +1713,17 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
             char text[40];
             VL_SNPRINTF(text, sizeof(text), "%.17g", entry.second.realValue);
             key.genericPart += text;
-        } else if (entry.second.subp) {
+        } else if (!entry.second.isSubprogram) {
+            key.genericPart += entry.second.valuep->num().ascii(false);
+        }
+    }
+    for (const GenericDecl& gen : entity.generics) {
+        for (const Declaration* const declp : gen.subprogramps) {
             // Unique per actual subprogram declaration within this run. The instances of a
             // package share theirs, and one that no package declares may read other
             // constants in each unit or generate iteration.
-            const SubprogramRef& ref = m_genericActuals.at(entry.first);
-            key.genericPart += "subp:" + std::to_string(reinterpret_cast<uintptr_t>(ref.declp))
-                               + ":" + ref.unit;
+            const SubprogramRef& ref = m_genericActuals.at(declp);
+            key.genericPart += "|subp:" + cvtToHex(ref.declp) + cvtToHex(ref.standardp) + ref.unit;
             if (ref.scopep) {
                 const ScopeSave& scope = *ref.scopep;
                 for (const size_t identity : {scope.consts.identity(), scope.realConsts.identity(),
@@ -1786,8 +1732,6 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
                     key.genericPart += ":" + std::to_string(identity);
                 }
             }
-        } else {
-            key.genericPart += entry.second.valuep->num().ascii(false);
         }
     }
     auto& cache = m_designp->specializations;
@@ -1830,10 +1774,8 @@ bool Lowering::resolveTypeActual(const Expr& actual, VType& out) {
         spec.mark = actual.text;
         return resolveType(spec, out);
     }
-    if ((actual.kind == Expr::SLICE || actual.kind == Expr::INDEX) && actual.a
-        && actual.a->kind == Expr::NAME) {
+    if (actual.kind == Expr::SLICE && actual.a->kind == Expr::NAME) {
         spec.mark = actual.a->text;
-        if (actual.kind != Expr::SLICE || !actual.b || !actual.c) return false;
         spec.hasRange = true;
         spec.ascending = actual.text == "to";
         spec.left = cloneExpr(*actual.b);
@@ -2290,7 +2232,7 @@ AstNodeExpr* Lowering::instanceDeclaredDefault(const Concurrent& conc, const Ent
             const ScopeGuard guard{*this};
             restoreScope(entityScope(*entityp));
             registerGenerics(entityp->generics, &m_instanceBindings, true);
-            conforms = valueConforms(aggType, *port.init, "port default");
+            conforms = lengthConforms(aggType, *port.init, "port default");
             if (conforms) defaultp = lowerExpr(*port.init, &aggType);
         }
         if (!conforms || !defaultp) {
@@ -2334,13 +2276,9 @@ bool Lowering::isObjectName(const Expr& expr) {
 bool Lowering::isConvertedName(const Expr& actual) {
     const Expr* exprp = &actual;
     while (exprp->kind == Expr::PAREN && exprp->a) exprp = exprp->a.get();
-    const Expr* functionp = exprp->a.get();
-    while (functionp && functionp->kind == Expr::SELECTED) functionp = functionp->a.get();
-    const bool call
-        = exprp->kind == Expr::CALL
-          || (exprp->kind == Expr::INDEX && functionp && functionp->kind == Expr::NAME);
-    return call && !isObjectName(*exprp) && exprp->actualCount() == 1 && exprp->actualp(0)
-           && isObjectName(*exprp->actualp(0));
+    return exprp->kind == Expr::CONVERSION ? isObjectName(*exprp->a)
+                                           : exprp->kind == Expr::CALL && exprp->args.size() == 1
+                                                 && isObjectName(*exprp->args[0]);
 }
 
 //! Lower the actual of an input. An expression that is no name of a signal is one with a signal
@@ -2403,7 +2341,7 @@ bool Lowering::bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAss
         // type. A scalar of another base type is a user error, not a resize.
         const ScopeGuard guard{*this};
         enterActualScope(assoc);
-        if (!valueConforms(aggType, *assoc.actual, "port actual")) return false;
+        if (!lengthConforms(aggType, *assoc.actual, "port actual")) return false;
         const bool driven = portp->direction().isOutput() || portp->direction().isInout();
         AstNodeExpr* valuep
             = driven ? lowerDesignator(*assoc.actual, true) : lowerInput(*assoc.actual, aggType);
@@ -2464,17 +2402,11 @@ bool Lowering::bindConvertedPort(InstancePortBind& ctx, AstVar* portp, const Por
     assignp->flp = assoc.flp;
     assignp->association = true;
     assignp->target = cloneExpr(*assoc.actual);
-    assignp->value = std::make_unique<Expr>(Expr::INDEX);
-    assignp->value->flp = assoc.flp;
-    assignp->value->a = std::make_unique<Expr>(Expr::NAME);
-    assignp->value->a->flp = assoc.flp;
-    assignp->value->a->text = assoc.formalConversion;
-    assignp->value->a->spelling = assoc.formalConversionSpelling;
-    ExprP argp = std::make_unique<Expr>(Expr::NAME);
-    argp->flp = assoc.flp;
-    argp->text = name;
-    argp->spelling = name;
-    assignp->value->args.push_back(std::move(argp));
+    assignp->value = cloneExpr(*assoc.conversion);
+    Expr& value = *assignp->value;
+    Expr& operand = value.kind == Expr::CALL ? *value.args[0] : *value.a;
+    operand.text = name;
+    operand.spelling = name;
     const VType& type
         = declaredIt != m_designp->signalTypes.end() ? *declaredIt->second : portType;
     ctx.conversions.emplace_back(std::move(assignp), VarInfo{tempp, type});
@@ -2562,8 +2494,12 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
                                connection.lsb)) {
             return false;
         }
-        if (!assocp->formalConversion.empty()) {
-            VType converted = unconstrainedVectorType(assocp->formalConversion);
+        if (assocp->conversion) {
+            if (!keepsBits(*assocp->conversion)) {
+                unsupportedError(assocp->flp, "conversion of a part of a formal");
+                return false;
+            }
+            VType converted = unconstrainedVectorType(assocp->conversion->text);
             constrainType(assocp->flp, converted, connection.type);
             connection.type = converted;
         }
@@ -2603,7 +2539,6 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
         const VType& type = connection.type;
         AstNodeExpr* valuep = nullptr;
         if (assoc.actual) {
-            if (!valueConforms(type, *assoc.actual, "port actual", false)) return false;
             valuep
                 = drives ? lowerDesignator(*assoc.actual, true) : lowerInput(*assoc.actual, type);
             if (!valuep) return false;
@@ -2700,8 +2635,8 @@ bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t por
     } else {
         if (assocs.front()->formalPart) {
             if (!bindPartialPort(ctx, portp, assocs, declaredType, actualp)) return false;
-        } else if (!assocs.front()->formalConversion.empty()
-                   && (!assocs.front()->conversionKeepsBits
+        } else if (assocs.front()->conversion
+                   && (!keepsBits(*assocs.front()->conversion)
                        || portp->direction() == VDirection::OUTPUT)) {
             if (!bindConvertedPort(ctx, portp, *assocs.front(), portType, actualp)) return false;
         } else if (!bindWholePort(ctx, portp, *assocs.front(), declaredType, portType, actualp)) {
@@ -2751,7 +2686,7 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     }
     for (const auto& conversion : ctx.conversions) {
         const ScopeGuard guard{*this};
-        m_scope[conversion.first->value->args.front()->text] = conversion.second;
+        m_scope[conversion.second.varp->name()] = conversion.second;
         emitConcurrentAssign(*conversion.first);
     }
     // Blocks are flattened into the module, so two of them may repeat a label
@@ -2896,7 +2831,6 @@ bool Lowering::bindBlockGenericActuals(const Concurrent& conc,
                 assocp->flp->v3error("VHDL: 'open' is not allowed on a generic association.");
                 return false;
             }
-            if (!valueConforms(declared, *assocp->actual, "generic actual")) return false;
             int64_t value = 0;
             if (!evalInt(*assocp->actual, value)) {
                 // Lowering reports a name that is not declared, and returns nothing for it
@@ -2920,7 +2854,6 @@ void Lowering::hideOuterName(const std::string& folded) {
     eraseObject(folded);
     m_enumConsts.erase(folded);
     m_ambiguousLiterals.erase(folded);
-    m_subprograms.erase(folded);
     m_imported.erase(folded);
 }
 
@@ -3128,8 +3061,6 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
     } else if (!stmt.hi && stmt.lo && stmt.lo->kind == Expr::NAME) {
         unsupportedError(stmt.flp, "generate over a name that is not a subtype");
         return;
-    } else if (stmt.lo && stmt.hi && !rangeConforms(*stmt.lo, *stmt.hi)) {
-        return;
     } else if (loopBounds(stmt.lo, stmt.hi, first, last)) {
         range.setBounds(first, last, stmt.rangeAscending);
     } else {
@@ -3178,18 +3109,12 @@ static std::string weakLevels(const Expr& value) {
 //! Whether a statement reads the time, which has no events: a combinational block would run
 //! whenever it changes
 bool Lowering::readsTime(const Concurrent& stmt) const {
-    const std::function<bool(const ExprP&)> reads = [&](const ExprP& exprp) {
-        if (!exprp) return false;
-        if (exprp->kind == Expr::ATTR
-            && (exprp->text == "last_event" || exprp->text == "last_active")) {
-            return true;
-        }
-        if (exprp->kind == Expr::NAME && exprp->text == "now" && !m_scope.count("now")
-            && !m_subprograms.count("now")) {
-            return true;
-        }
-        return reads(exprp->a) || reads(exprp->b) || reads(exprp->c)
-               || std::any_of(exprp->args.begin(), exprp->args.end(), reads);
+    const auto reads = [&](const ExprP& exprp) {
+        return exprp && anyPart(*exprp, [](const Expr& part) {
+                   return (part.kind == Expr::ATTR
+                           && (part.text == "last_event" || part.text == "last_active"))
+                          || (callsStandard(part) && part.text == "now");
+               });
     };
     return reads(stmt.target) || reads(stmt.value) || reads(stmt.selector)
            || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(),

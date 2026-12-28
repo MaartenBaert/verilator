@@ -223,7 +223,6 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
 bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNodeExpr* selectorp,
                                  const VType& selType, std::vector<AstConst*>& cops,
                                  WideRanges* wideOut, bool highZ) {
-    if (!choicesConform(selType, choices)) return false;
     AstNodeDType* const dtp = selectorp->dtypep();
     const bool stringSelector = isCharacterArray(selType);
     if (stringSelector && !choices.empty() && isPaddedString(selectorp)) {
@@ -1616,11 +1615,8 @@ bool Lowering::maybeFixed(const Expr& cond, bool value) const {
     bool folded = false;
     if (evalCond(cond, folded)) return folded == value;
     if (cond.kind == Expr::PAREN) return maybeFixed(*cond.a, value);
-    if (cond.kind == Expr::UNARY && cond.text == "not" && isPredefinedOperation(cond)) {
-        return maybeFixed(*cond.a, !value);
-    }
-    if (cond.kind == Expr::BINARY && (cond.text == "and" || cond.text == "or")
-        && isPredefinedOperation(cond)) {
+    if (cond.kind == Expr::UNARY && cond.text == "not") { return maybeFixed(*cond.a, !value); }
+    if (cond.kind == Expr::BINARY && (cond.text == "and" || cond.text == "or")) {
         const bool lhs = maybeFixed(*cond.a, value);
         const bool rhs = maybeFixed(*cond.b, value);
         return (cond.text == "and") == value ? lhs && rhs : lhs || rhs;
@@ -1722,16 +1718,12 @@ AstNodeStmt* Lowering::lowerStmt(const Stmt& stmt) {
     if (stmt.kind == Stmt::CALL) {
         // `finish` and `stop` of std.env both end the simulation, with or without a
         // status, and there is no interactive mode to stop into (IEEE 1076-2008 16.5)
-        const Expr& callee
-            = stmt.value->kind == Expr::INDEX && stmt.value->a ? *stmt.value->a : *stmt.value;
-        if ((callee.text == "finish" || callee.text == "stop")
-            && !m_subprograms.count(callee.text)) {
-            return new AstFinish{stmt.flp};
+        const Expr& call = instantiated(*stmt.value);
+        if (callsStandard(call)) {
+            if (call.text == "finish" || call.text == "stop") return new AstFinish{stmt.flp};
+            if (isTextioProcedure(call.text)) return lowerTextioCall(stmt, call);
         }
-        if (isTextioProcedure(callee.text) && !m_subprograms.count(callee.text)) {
-            return lowerTextioCall(stmt, callee.text);
-        }
-        return lowerProcedureCall(*stmt.value);
+        return lowerProcedureCall(call);
     }
     if (stmt.kind == Stmt::RETURN) return lowerReturn(stmt);
     if (stmt.kind == Stmt::FOR) return lowerFor(stmt);
@@ -1818,7 +1810,6 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
             }
             hasOthers = true;
         }
-        if (!choicesConform(selType, item.first)) bad = true;
         for (const ExprP& choicep : item.first) {
             if (!choicep || (choicep->kind == Expr::NAME && choicep->text == "others")) continue;
             int64_t low = 0;
@@ -2095,29 +2086,9 @@ Lowering::CallCheck::Counts Lowering::CallCheck::countCalls(const AstNode* nodes
 //! Add the calls in `expr` that a run evaluates exactly once, unless an operator skips them
 void Lowering::CallCheck::expect(const Expr& expr) {
     if (expr.shared && m_lowering.m_shared.count(expr.source)) return;
-    // An operator on operands without a known type may also be the predefined one
-    VType type;
-    const bool symbol = expr.kind == Expr::UNARY || expr.kind == Expr::BINARY;
-    const bool known = !symbol
-                       || (m_lowering.actualType(*expr.a, type)
-                           && (!expr.b || m_lowering.actualType(*expr.b, type)));
-    if (expr.kind != Expr::INDEX && known) {
-        const std::vector<const SubprogramRef*> refs = m_lowering.namedSubprograms(expr);
-        const bool certain
-            = !refs.empty() && std::all_of(refs.begin(), refs.end(), [&](const auto* refp) {
-                  return refp->declp->kind == SubprogramDecl::FUNCTION
-                         && m_lowering.behaviourOf(*refp) >= m_lowering.leastToRun();
-              });
-        // The context may choose the predefined operator if that gives another type
-        const auto contextChooses = [&] {
-            VType own;
-            VType predefined;
-            return symbol && m_lowering.formalType(refs[0]->declp->returnType, own)
-                   && (expr.b ? m_lowering.predefinedBinaryType(expr, predefined)
-                              : m_lowering.actualType(*expr.a, predefined))
-                   && !sameBaseType(own, predefined);
-        };
-        if (certain && !contextChooses()) m_calls.emplace(expr.source, &expr);
+    if (expr.kind == Expr::CALL && expr.declp->targetp()->cls == NameClass::FUNCTION
+        && m_lowering.behaviourOf(m_lowering.calledRef(expr)) >= m_lowering.leastToRun()) {
+        m_calls.emplace(expr.source, &expr);
     }
     if (expr.kind == Expr::AGG_OTHERS) return;  // Once for each element
     if (expr.a && expr.kind != Expr::ATTR) expect(*expr.a);  // It may only need the type
@@ -2179,21 +2150,15 @@ void Lowering::CallCheck::finish() const {
     }
 }
 
-//! Where the source has a call
-static uint64_t sourceOfCall(const Expr& call) {
-    const bool prefixed = call.a && (call.kind == Expr::INDEX || call.a->kind == Expr::SELECTED);
-    return prefixed ? call.a->source : call.source;
-}
-
 //! Note that elaboration has the value of a call, which prints nothing
 void Lowering::noteSilent(const Expr& call) {
-    if (m_callCheckp) m_callCheckp->m_skipped.insert(sourceOfCall(call));
+    if (m_callCheckp) m_callCheckp->m_skipped.insert(call.source);
 }
 
 //! Add a call that has to run, once its statements are pending or it is evaluated
 void Lowering::noteCall(const Expr& call, const SubprogramRef& ref) {
     if (!m_callCheckp || behaviourOf(ref) < leastToRun()) return;
-    const uint64_t source = sourceOfCall(call);
+    const uint64_t source = call.source;
     if (!m_materializeLocals && behaviourOf(ref) == SubprogramDecl::REPORTS) {
         if (m_evalReports) noteSilent(call);
         return;
@@ -2621,17 +2586,12 @@ void Lowering::findTimedStmts(const std::vector<StmtP>& stmts, TimedStmts& found
         if (stmtp->kind == Stmt::FOR) found.loopVars.insert(stmtp->loopVar);
         if (isDelayed(stmtp->delays, &found)) found.delays = true;
         if (stmtp->kind == Stmt::CALL) {
-            const Expr& callExpr = *stmtp->value;
-            const std::string name
-                = callExpr.kind == Expr::INDEX && callExpr.a ? callExpr.a->text : callExpr.text;
-            const auto it = m_subprograms.find(name);
-            if (it == m_subprograms.end()) continue;
-            ++found.calls;
-            for (const SubprogramRef& ref : it->second) {
-                if (ref.declp && ref.declp->hasBody && found.seen.insert(ref.declp).second)
-                    findTimedStmts(ref.declp->body, found);
+            const SubprogramDecl* const subp = calledDecl(*stmtp->value);
+            if (subp && subp->hasBody && found.seen.insert(subp).second) {
+                ++found.calls;
+                findTimedStmts(subp->body, found);
+                --found.calls;
             }
-            --found.calls;
         }
         for (const auto& branch : stmtp->branches) findTimedStmts(branch.second, found);
         for (const auto& item : stmtp->caseItems) findTimedStmts(item.second, found);
@@ -3220,28 +3180,31 @@ bool Lowering::needsStatic(const Expr& expr, const std::set<std::string>& names,
     case Expr::SLICE:  // Its length has to be static
         return dependsOn(*expr.b, names) || dependsOn(*expr.c, names) || needs(*expr.a);
     case Expr::INDEX:
+        return needs(*expr.a)
+               || std::any_of(expr.args.begin(), expr.args.end(),
+                              [&](const ExprP& argp) { return needs(*argp); });
+    case Expr::CONVERSION: {
+        static const std::set<std::string> s_runTime{
+            "integer", "natural",          "positive",          "real",
+            "signed",  "std_logic_vector", "std_ulogic_vector", "unsigned"};
+        return !s_runTime.count(expr.text) || needs(*expr.a);
+    }
     case Expr::CALL: break;
     default: return true;
     }
-    for (std::size_t i = 0; i < expr.actualCount(); ++i) {
-        if (expr.actualp(i) && needs(*expr.actualp(i))) return true;
+    if (std::any_of(expr.args.begin(), expr.args.end(),
+                    [&](const ExprP& argp) { return needs(*argp); })) {
+        return true;
     }
-    if (expr.kind == Expr::INDEX && expr.a->kind != Expr::NAME) return needs(*expr.a);
-    const std::string& name = expr.kind == Expr::INDEX ? expr.a->text : expr.text;
-    const auto it = m_subprograms.find(name);
-    if (it != m_subprograms.end()) {
-        return std::any_of(it->second.begin(), it->second.end(), [&](const SubprogramRef& ref) {
-            return !ref.declp || needsStatic(*ref.declp, seen);
-        });
-    }
-    if (expr.kind == Expr::INDEX && typeOfName(*expr.a)) return false;  // An element
+    const Expr& call = instantiated(expr);
+    if (&call != &expr) return needs(call);
+    if (!callsStandard(call)) return needsStatic(*calledDecl(call), seen);
+    const std::string& name = call.text;
     if (name == "to_unsigned" || name == "to_signed" || name == "resize") {
-        return expr.actualCount() != 2 || dependsOn(*expr.actualp(1), names);
+        return call.args.size() != 2 || dependsOn(*call.args[1], names);
     }
     if (name == "to_string") return !inReport;
-    static const std::set<std::string> s_runTime{
-        "integer",           "natural",    "positive",   "real",     "signed", "std_logic_vector",
-        "std_ulogic_vector", "to_hstring", "to_integer", "unsigned", "write",  "writeline"};
+    static const std::set<std::string> s_runTime{"to_hstring", "to_integer", "write", "writeline"};
     return !s_runTime.count(name);
 }
 
@@ -3339,7 +3302,6 @@ bool Lowering::suspendsAtRunTime(const Stmt& stmt) const {
 bool Lowering::loopRange(const Stmt& stmt, VType& range) {
     FileLine* const flp = stmt.flp;
     if (stmt.c) {
-        if (!rangeConforms(*stmt.b, *stmt.c)) return false;
         int64_t left = 0;
         int64_t right = 0;
         if (loopBounds(stmt.b, stmt.c, left, right)
@@ -3623,12 +3585,6 @@ bool Lowering::staticReportNameText(const std::string& name, std::string& text) 
     return text.size() == 1;
 }
 
-//! Whether an expression joins two parts, rather than calling a user-defined `&`
-bool Lowering::isPredefinedConcat(const Expr& expr) const {
-    return expr.kind == Expr::BINARY && expr.text == "&" && expr.a && expr.b
-           && userOperators(expr, nullptr).empty();
-}
-
 //! Append the text of a message part fixed at elaboration; false when the part is not a
 //! string or is not fixed then, so the caller can refuse it
 bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
@@ -3645,7 +3601,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
     case Expr::CHAR_LIT: appendFormatText(fmt, std::string(1, expr.charValue)); return true;
     case Expr::PAREN: return expr.a && appendStaticReportText(*expr.a, fmt);
     case Expr::BINARY:
-        if (isPredefinedConcat(expr)) {
+        if (expr.text == "&") {
             return appendStaticReportText(*expr.a, fmt) && appendStaticReportText(*expr.b, fmt);
         }
         break;
@@ -3716,7 +3672,9 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
     case Expr::AGG_POSITIONAL:
     case Expr::AGG_NAMED:
     case Expr::CALL:
+    case Expr::CONVERSION:
     case Expr::INDEX: {
+        if (&instantiated(expr) != &expr) return appendStaticReportText(instantiated(expr), fmt);
         // A function of constant actuals folds to its characters, as a constant
         // initialized from it does; an aggregate in a message is a string
         const bool aggregate = expr.kind == Expr::AGG_POSITIONAL || expr.kind == Expr::AGG_NAMED;
@@ -3767,15 +3725,8 @@ static bool isRealFormat(const std::string& text) {
 }
 
 //! Whether an expression calls the predefined to_string, maybe through an alias
-bool Lowering::isToStringCall(const Expr& expr) const {
-    if (expr.kind != Expr::INDEX || !expr.a || expr.a->kind != Expr::NAME || expr.args.empty()) {
-        return false;
-    }
-    const auto it = m_subprograms.find(expr.a->text);
-    if (it && it->second.size() == 1 && !it->second.front().declp->predefined.empty()) {
-        return it->second.front().declp->predefined == "to_string";
-    }
-    return expr.a->text == "to_string" && !userDeclarationShadows(expr);
+bool Lowering::isToStringCall(const Expr& expr) {
+    return callsStandard(expr) && expr.text == "to_string";
 }
 
 //! The printf format that gives `real'image(x)`, `to_string(x)`, `to_string(x, digits)`,
@@ -3867,7 +3818,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         if (expr.a) return appendReportText(*expr.a, fmt, argsp, failp);
         break;
     case Expr::BINARY:
-        if (isPredefinedConcat(expr)) {
+        if (expr.text == "&") {
             return appendReportText(*expr.a, fmt, argsp, failp)
                    && appendReportText(*expr.b, fmt, argsp, failp);
         }
@@ -3936,7 +3887,9 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         unsupportedError(expr.flp, "attribute 'image' of this type in a report message");
         return true;
     } break;
-    case Expr::INDEX: {
+    case Expr::CALL: {
+        const Expr& call = instantiated(expr);
+        if (&call != &expr) return appendReportText(call, fmt, argsp, failp);
         if (appendRealText(expr, fmt, argsp)) return true;
         // The decimal digits of an integer, as integer'image gives them
         if (!isToStringCall(expr) || expr.args.size() != 1) break;
@@ -3966,9 +3919,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
     default: break;
     }
     // Any other part prints the text a textio write of it gives
-    const VType message = openStringType(expr.flp);
-    const bool overloaded = !overloadedTypes(expr).empty();
-    if (appendWriteValue(expr, fmt, argsp, 0, false, overloaded ? &message : nullptr)) return true;
+    if (appendWriteValue(expr, fmt, argsp, 0, false)) return true;
     if (!failp) failp = expr.flp;
     return false;
 }
@@ -3983,10 +3934,7 @@ static bool isReportConcat(const Expr& expr) {
 AstDisplay* Lowering::reportDisplay(FileLine* flp, VDisplayType type, const Expr* messagep,
                                     const char* fallback) {
     // A report or assertion with no message prints the default text
-    if (!messagep || !partsConform(*messagep)
-        || !valueConforms(stringType(flp, 0), *messagep, "message", false)) {
-        return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'};
-    }
+    if (!messagep) { return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'}; }
     std::string fmt;
     AstNodeExpr* argsp = nullptr;
     FileLine* failp = nullptr;
@@ -4167,7 +4115,6 @@ AstDelay* Lowering::makeDelay(FileLine* flp, AstNodeExpr* countp) {
 //! Lower a delay; `zeroIsDelta` makes a zero time a delta cycle, as a `wait for` needs
 AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDelta) {
     const VType type = timeType(flp);
-    if (!valueConforms(type, expr, "delay")) return nullptr;
     int64_t fs = 0;
     AstNodeExpr* countp = nullptr;
     if (evalInt(expr, fs)) {

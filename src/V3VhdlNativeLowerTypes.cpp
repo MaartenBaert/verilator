@@ -86,6 +86,28 @@ const VType* Lowering::indexRangeLevel(const Expr& expr, const VType& type) cons
     return levelp;
 }
 
+//! The integer a constant holds. A fold is speculative and reports nothing, so a value that does
+//! not fit an integer is simply not folded (a string, or more than 64 bits).
+static bool constValue(const AstConst& constant, int64_t& value) {
+    const V3Number& num = constant.num();
+    if (num.isFourState() || num.isDouble() || constant.width() > 64) return false;
+    // The data type carries the sign; the number of a loop parameter does not
+    const bool isSigned = constant.dtypep() && constant.dtypep()->isSigned();
+    value = isSigned ? num.toSQuad() : static_cast<int64_t>(num.toUQuad());
+    return true;
+}
+
+//! A real as an integer, rounded to nearest like a conversion (IEEE 1076-2008 9.3.6)
+static bool roundReal(double real, int64_t& value) {
+    if (!(std::fabs(real) < 9.2e18)) return false;
+    value = static_cast<int64_t>(std::llround(real));
+    return true;
+}
+
+static bool isIntegerMark(const std::string& mark) {
+    return mark == "natural" || mark == "positive" || mark == "integer";
+}
+
 //! Value of an expression of an integer, enumeration or physical type. One of a real type has
 //! none here: it is only rounded where the source converts it.
 bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
@@ -98,7 +120,7 @@ bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
     case Expr::QUAL: return evalInt(*expr.a, value);
     case Expr::UNARY: {
         int64_t operand = 0;
-        if (!evalInt(*expr.a, operand) || !isPredefinedOperation(expr)) return false;
+        if (!evalInt(*expr.a, operand)) return false;
         if (expr.text == "+") {
             value = operand;
             return true;
@@ -114,23 +136,24 @@ bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
         return false;
     }
     case Expr::BINARY: return evalIntBinary(expr, value);
-    case Expr::INDEX: return evalIntIndex(expr, value);
+    case Expr::CALL: {
+        const Expr& call = instantiated(expr);
+        if (call.kind != Expr::CALL) return evalInt(call, value);
+        AstConst* const constp = evalCall(call, VType::INT);
+        const bool integer = constp && constValue(*constp, value);
+        if (constp) constp->deleteTree();
+        return integer;
+    }
+    case Expr::CONVERSION: {
+        double real = 0.0;
+        return isIntegerMark(expr.text)
+               && (evalInt(*expr.a, value) || (evalReal(*expr.a, real) && roundReal(real, value)));
+    }
     default: return false;
     }
 }
 
-//! The integer a constant holds. A fold is speculative and reports nothing, so a value that does
-//! not fit an integer is simply not folded (a string, or more than 64 bits).
-static bool constValue(const AstConst& constant, int64_t& value) {
-    const V3Number& num = constant.num();
-    if (num.isFourState() || num.isDouble() || constant.width() > 64) return false;
-    // The data type carries the sign; the number of a loop parameter does not
-    const bool isSigned = constant.dtypep() && constant.dtypep()->isSigned();
-    value = isSigned ? num.toSQuad() : static_cast<int64_t>(num.toUQuad());
-    return true;
-}
-
-//! Integer value of a name: a constant, or a call whose value is known
+//! Integer value of a name
 bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     const InlineEnv& bindings = activeEnv();
     const auto bindIt = bindings.find(expr.text);
@@ -178,12 +201,6 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
             }
         }
     }
-    // A function without a formal may be named without parentheses
-    if (AstConst* const constp = evalCall(expr, VType::INT)) {
-        const bool integer = constValue(*constp, value);
-        constp->deleteTree();
-        return integer;
-    }
     return unitValue(expr, value);
 }
 
@@ -194,20 +211,12 @@ bool Lowering::isObject(const std::string& name) const {
            || m_realConsts.count(name);
 }
 
-//! Only for a name nothing declares, which a unit is visible behind (IEEE 1076-2008 5.2.4.1)
+//! The value of a unit of a physical type
 bool Lowering::unitValue(const Expr& expr, int64_t& value) const {
-    const std::string& name = expr.text;
-    if (activeEnv().count(name) || isObject(name) || m_subprograms.count(name)
-        || m_types.count(name) || m_enumConsts.count(name)) {
-        return false;
-    }
-    int64_t factor = 0;
-    if (!m_designp->unitFactors.count(expr.text) && !predefinedUnit(expr.text, factor)) {
-        return false;
-    }
+    if (!expr.declp || expr.declp->cls != NameClass::UNIT) return false;
     Expr literal{Expr::PHYS_LIT};
     literal.flp = expr.flp;
-    literal.text = expr.text;
+    literal.text = expr.declp->targetp()->name;
     literal.spelling = expr.spelling;
     literal.realValue = 1;
     return physicalValue(*m_designp, literal, value);
@@ -342,13 +351,6 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     return true;
 }
 
-//! A real as an integer, rounded to nearest like a conversion (IEEE 1076-2008 9.3.6)
-static bool roundReal(double real, int64_t& value) {
-    if (!(std::fabs(real) < 9.2e18)) return false;
-    value = static_cast<int64_t>(std::llround(real));
-    return true;
-}
-
 //! Integer value of a binary operation on two constant operands
 bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     const std::string& op = expr.text;
@@ -362,10 +364,10 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
         VType type;
         double real = 0.0;
         return (actualType(scaled, type) ? type.isPhysical() : !isUniversalInteger(scaled))
-               && evalReal(lhsKnown ? *expr.b : *expr.a, real) && isPredefinedOperation(expr)
-               && evalReal(expr, real) && roundReal(real, value);
+               && evalReal(lhsKnown ? *expr.b : *expr.a, real) && evalReal(expr, real)
+               && roundReal(real, value);
     }
-    if (!lhsKnown || !rhsKnown || !isPredefinedOperation(expr)) return false;
+    if (!lhsKnown || !rhsKnown) return false;
     if (op == "+") {
         value = lhs + rhs;
     } else if (op == "-") {
@@ -402,26 +404,6 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     return true;
 }
 
-//! Integer value of an indexed call, either of a pure function or a builtin
-bool Lowering::evalIntIndex(const Expr& expr, int64_t& value) const {
-    // The callee may be qualified (`ieee.math_real.round(...)`), whose selected name
-    // is the function itself
-    if (!expr.a || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::SELECTED)) return false;
-    if (AstConst* const constp = evalCall(expr, VType::INT)) {
-        const bool integer = constValue(*constp, value);
-        constp->deleteTree();
-        return integer;
-    }
-    const std::string& fn = expr.a->text;
-    if (expr.args.size() != 1 || (fn != "natural" && fn != "positive" && fn != "integer")
-        || !callsLibrary(expr)) {
-        return false;
-    }
-    double real = 0.0;
-    return evalInt(*expr.args[0], value)
-           || (evalReal(*expr.args[0], real) && roundReal(real, value));
-}
-
 bool Lowering::staticIntFold(const ExprP& exprp, int64_t& value) {
     if (!exprp) return false;
     if (evalInt(*exprp, value)) return true;
@@ -434,7 +416,7 @@ void Lowering::explainNotStatic(const Expr* exprp) {
     if (Speculation::active() || !exprp) return;
     VL_RESTORER(m_materializeLocals);
     m_materializeLocals = false;
-    if (AstNodeExpr* const valuep = lowerIntExpr(*exprp)) valuep->deleteTree();
+    if (AstNodeExpr* const valuep = lowerExpr(*exprp, nullptr)) valuep->deleteTree();
     std::set<std::string> names;
     collectExprNames(*exprp, names);
     for (const std::string& name : names) {
@@ -459,7 +441,7 @@ bool Lowering::foldLowered(const Expr& expr, int64_t& value) {
 
 bool Lowering::foldEvaluated(const Expr& expr, int64_t& value) {
     const Trying trying{*this};
-    AstNodeExpr* const valuep = lowerIntExpr(expr);
+    AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
     if (!valuep) return false;
     AstConst* const constp = foldStatic(valuep);
     valuep->deleteTree();
@@ -487,14 +469,15 @@ std::string exactText(double value) {
     return "r" + std::to_string(bits);
 }
 
-//! The subprograms or operators that a name may call here. One of an inlined body may read what
-//! that call bound.
-std::string Lowering::subprogramsKey(const Expr& name) const {
-    std::string key;
-    for (const SubprogramRef* const refp : namedSubprograms(name)) {
-        key += cvtToHex(refp->declp);
-        if (refp->frame >= 0) key += "@" + std::to_string(m_inlineFrames[refp->frame].serial);
-    }
+//! What an expression calls here, or which declaration it names otherwise. A subprogram of an
+//! inlined body may read what that call bound.
+std::string Lowering::subprogramKey(const Expr& expr) const {
+    if (!expr.declp) return "";
+    if (expr.kind != Expr::CALL) return cvtToHex(expr.declp->targetp());
+    const SubprogramRef ref = calledRef(expr);
+    if (ref.standardp) return cvtToHex(ref.standardp);
+    std::string key = cvtToHex(ref.declp);
+    if (ref.frame >= 0) key += "@" + std::to_string(m_inlineFrames[ref.frame].serial);
     return key;
 }
 
@@ -624,6 +607,7 @@ KnownValue Lowering::valueOf(const Expr& expr, bool recorded, bool discrete) con
 //! are constants, or else the unknown of its operator and their values.
 KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete) const {
     if (expr.kind == Expr::PAREN) return valueOfPart(*expr.a, recorded, discrete);
+    if (&instantiated(expr) != &expr) return valueOfPart(instantiated(expr), recorded, discrete);
     int64_t constant = 0;
     VType type;
     if (evalInt(expr, constant)) return KnownValue{constant};
@@ -660,8 +644,7 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
     };
     if (discrete && (expr.kind == Expr::UNARY || expr.kind == Expr::BINARY)
         && (expr.text == "+" || expr.text == "-"
-            || (expr.text == "*" && !scales(*expr.a) && !scales(*expr.b)))
-        && namedSubprograms(expr).empty()) {
+            || (expr.text == "*" && !scales(*expr.a) && !scales(*expr.b)))) {
         const KnownValue lhs = valueOfPart(*expr.a, recorded, true);
         if (expr.kind == Expr::UNARY) return lhs.times(expr.text == "-" ? -1 : 1);
         const KnownValue rhs = valueOfPart(*expr.b, recorded, true);
@@ -669,8 +652,8 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
         if (lhs.isConstant(constant)) return rhs.times(constant);
         if (rhs.isConstant(constant)) return lhs.times(constant);
     }
-    // What is visible here and the types of the operands tell which operation this is
-    std::string key = std::to_string(expr.kind) + expr.text + subprogramsKey(expr) + " "
+    if (callsStandard(expr) && expr.text == "now") return KnownValue::unknown(++m_unknownSeq);
+    std::string key = std::to_string(expr.kind) + expr.text + subprogramKey(expr) + " "
                       + std::to_string(expr.intValue) + " " + exactText(expr.realValue)
                       + std::to_string(static_cast<unsigned char>(expr.charValue));
     if (expr.kind == Expr::STRING_LIT || expr.kind == Expr::BITS_LIT) {
@@ -680,14 +663,13 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
         key += ",";
         if (!operandp) return;
         VType operandType;
-        const bool typed = (operandp->kind != Expr::NAME || !m_subprograms.count(operandp->text))
-                           && actualType(*operandp, operandType);
+        const bool typed = actualType(*operandp, operandType);
         key += valueOfPart(*operandp, recorded, typed && operandType.isInt()).text();
         if (typed) key += operandType.typeName + operandType.shapeText();
     };
     for (const ExprP* const partp : {&expr.a, &expr.b, &expr.c}) addOperand(partp->get());
-    for (std::size_t i = 0; i < expr.actualCount(); ++i) {
-        addOperand(expr.actualp(i));
+    for (std::size_t i = 0; i < expr.args.size(); ++i) {
+        addOperand(expr.args[i].get());
         if (i < expr.formalNames.size()) key += "=" + expr.formalNames[i];
         if (i >= expr.choices.size()) continue;
         for (const ExprP& choicep : expr.choices[i]) addOperand(choicep.get());
@@ -739,10 +721,8 @@ KnownValue Lowering::valueOfName(const Expr& name, bool recorded) const {
         key += "=" + exactText(real);
     } else if (typeIt != m_types.end()) {
         key += cvtToHex(typeIt->second.dtp) + typeIt->second.shapeText();
-    } else if (name.text == "now") {
-        return KnownValue::unknown(++m_unknownSeq);
     } else {
-        key += subprogramsKey(name);
+        key += subprogramKey(name);
     }
     return unknownOf(key);
 }
@@ -848,7 +828,7 @@ bool Lowering::relativeRange(const Expr& left, const Expr& right, bool ascending
         return false;
     }
     const VType index = intType(low.flp);
-    AstNodeExpr* const originp = lowerIntExpr(low);
+    AstNodeExpr* const originp = lowerExpr(low, nullptr);
     if (!originp || !lowerUnseen(ascending ? right : left, &index)) return false;
     range.setBounds(ascending ? 0 : span, ascending ? span : 0, ascending,
                     keepOrigin(originp, true));
@@ -924,11 +904,9 @@ const Expr& Lowering::plainOperand(const Expr& expr, bool converted) const {
             && (operandp->kind == Expr::PAREN
                 || (operandp->kind == Expr::QUAL && leavesBoundsOpen(operandp->text)))) {
             operandp = operandp->a.get();
-        } else if (converted && operandp->kind == Expr::INDEX && operandp->args.size() == 1
-                   && operandp->args[0] && operandp->a && operandp->a->kind == Expr::NAME
-                   && leavesBoundsOpen(operandp->a->text)
-                   && !m_subprograms.count(operandp->a->text)) {
-            operandp = operandp->args[0].get();
+        } else if (converted && operandp->kind == Expr::CONVERSION
+                   && leavesBoundsOpen(operandp->text)) {
+            operandp = operandp->a.get();
         } else {
             return *operandp;
         }
@@ -972,7 +950,7 @@ bool Lowering::takeOrigin(const Expr& actual, VType& type) {
         type.takeBounds(loweredIt->second.type);
         return true;
     }
-    AstNodeExpr* const originp = lowerIntExpr(ascending ? *slicep->b : *slicep->c);
+    AstNodeExpr* const originp = lowerExpr(ascending ? *slicep->b : *slicep->c, nullptr);
     if (!originp) return false;
     type.setBounds(ascending ? 0 : span, ascending ? span : 0, ascending,
                    keepOrigin(originp, false));
@@ -1003,25 +981,14 @@ AstConst* Lowering::evalActual(const Expr& actual, const VType& type) const {
 //! known and elaboration can compute it. Reports nothing. The actuals are not lowered, so that
 //! nested calls take no more than one evaluation each.
 AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
-    const Expr& callee = call.kind == Expr::INDEX ? *call.a : call;
-    if (namedSubprograms(callee).empty()) return nullptr;
+    const SubprogramRef ref = calledRef(call);
+    if (ref.standardp || !ref.declp->hasBody) return nullptr;
     // What an evaluation leaves behind is dropped, so this stays const
     Lowering& self = const_cast<Lowering&>(*this);
-    const SubprogramRef* refp = nullptr;
-    {
-        TypeSpec spec;
-        spec.flp = call.flp;
-        spec.mark = kind == VType::INT ? "integer" : kind == VType::REAL ? "real" : "boolean";
-        VType context;
-        const Speculation speculation;
-        if (!formalType(spec, context) || !self.resolveCall(call, true, &refp, &context)) {
-            return nullptr;
-        }
-    }
-    const SubprogramDecl& subp = *refp->declp;
+    const SubprogramDecl& subp = *ref.declp;
     VType result;
-    if (subp.impure || readsFile(subp) || behaviourOf(*refp) == SubprogramDecl::VARIES
-        || !formalType(subp.returnType, result, &declaredScope(*refp))
+    if (subp.impure || readsFile(subp) || behaviourOf(ref) == SubprogramDecl::VARIES
+        || !formalType(subp.returnType, result, &declaredScope(ref))
         || (kind == VType::LOGIC
                 ? result.typeName != "boolean"
                 : result.kind != kind && (kind != VType::INT || result.kind != VType::ENUM))) {
@@ -1035,7 +1002,7 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
     }
     ScopeSave base;
     InlineEnv env;
-    self.captureBaseFor(*refp, base, env);
+    self.captureBaseFor(ref, base, env);
     for (std::size_t i = 0; i < slots.size(); ++i) {
         VType type;
         AstConst* const constp = call.args[i] && formalType(slots[i].first->type, type, &base)
@@ -1047,7 +1014,6 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
         }
         bindName(env, slots[i].second, InlineBinding{constp, false, true, type, nullptr});
     }
-    checkReturns(*refp);
     const KnownScope scope{self};
     // The limits on these are for the code that is made
     const int recursiveCalls = m_recursiveCalls;
@@ -1055,7 +1021,7 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
     AstNodeExpr* valuep = nullptr;
     {
         const Trying trying{self};
-        valuep = self.evaluate(call, *refp, env, base);
+        valuep = self.evaluate(call, ref, env, base);
         if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
     }
     self.m_recursiveCalls = recursiveCalls;
@@ -1186,7 +1152,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
     case Expr::QUAL: return evalReal(*expr.a, value);
     case Expr::UNARY: {
         double operand = 0.0;
-        if (!evalReal(*expr.a, operand) || !isPredefinedOperation(expr)) return false;
+        if (!evalReal(*expr.a, operand)) return false;
         if (expr.text == "+") {
             value = operand;
         } else if (expr.text == "-") {
@@ -1201,9 +1167,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
     case Expr::BINARY: {
         double lhs = 0.0;
         double rhs = 0.0;
-        if (!evalReal(*expr.a, lhs) || !evalReal(*expr.b, rhs) || !isPredefinedOperation(expr)) {
-            return false;
-        }
+        if (!evalReal(*expr.a, lhs) || !evalReal(*expr.b, rhs)) { return false; }
         const std::string& op = expr.text;
         // Two integers divide as integers inside a real expression too, as in `real(7/2)`.
         // A physical literal counts: its value here is the integer number of base units
@@ -1242,18 +1206,24 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         }
         return true;
     }
-    case Expr::INDEX: {
-        // The callee may be qualified (`ieee.math_real.round(...)`), whose selected name
-        // is the function itself
-        if (!expr.a || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::SELECTED))
-            return false;
-        if (AstConst* const constp = evalCall(expr, VType::REAL)) {
+    case Expr::CONVERSION:
+        if (!evalReal(*expr.a, value)) return false;
+        if (isIntegerMark(expr.text)) {
+            value = static_cast<double>(static_cast<int64_t>(std::llround(value)));
+            return true;
+        }
+        return expr.text == "real";
+    case Expr::CALL: {
+        const Expr& call = instantiated(expr);
+        if (call.kind != Expr::CALL) return evalReal(call, value);
+        if (!callsStandard(call)) {
+            AstConst* const constp = evalCall(call, VType::REAL);
+            if (!constp) return false;
             value = constp->num().toDouble();
             constp->deleteTree();
             return true;
         }
-        if (!callsLibrary(expr)) return false;
-        const std::string& fn = expr.a->text;
+        const std::string& fn = expr.text;
         if (expr.args.size() == 2) {
             double lhs = 0.0;
             double rhs = 0.0;
@@ -1275,9 +1245,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         if (expr.args.size() != 1) return false;
         double operand = 0.0;
         if (!evalReal(*expr.args[0], operand)) return false;
-        if (fn == "real") {
-            value = operand;
-        } else if (fn == "ceil") {
+        if (fn == "ceil") {
             value = std::ceil(operand);
         } else if (fn == "floor") {
             value = std::floor(operand);
@@ -1332,8 +1300,6 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         } else if (fn == "log10") {
             if (operand <= 0.0) return false;
             value = std::log10(operand);
-        } else if (fn == "integer" || fn == "natural" || fn == "positive") {
-            value = static_cast<double>(static_cast<int64_t>(std::llround(operand)));
         } else {
             return false;
         }
@@ -1451,13 +1417,6 @@ bool Lowering::stringConstText(const std::string& name, std::string& out) const 
 }
 
 bool Lowering::evalCond(const Expr& expr, bool& value) const {
-    const auto calls = [&] {
-        AstConst* const constp = evalCall(expr, VType::LOGIC);
-        if (!constp) return false;
-        value = constp->num().isTrue();
-        constp->deleteTree();
-        return true;
-    };
     switch (expr.kind) {
     case Expr::PAREN: return evalCond(*expr.a, value);
     case Expr::TRUE_LIT: value = true; return true;
@@ -1467,14 +1426,20 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
             value = expr.text == "true";
             return true;
         }
-        return calls();  // A function without a formal may be written as the bare name
+        return false;
     }
-    case Expr::INDEX: return calls();
+    case Expr::CALL: {
+        const Expr& call = instantiated(expr);
+        if (call.kind != Expr::CALL) return evalCond(call, value);
+        AstConst* const constp = evalCall(call, VType::LOGIC);
+        if (!constp) return false;
+        value = constp->num().isTrue();
+        constp->deleteTree();
+        return true;
+    }
     case Expr::UNARY: {
         bool operand = false;
-        if (expr.text != "not" || !evalCond(*expr.a, operand) || !isPredefinedOperation(expr)) {
-            return false;
-        }
+        if (expr.text != "not" || !evalCond(*expr.a, operand)) { return false; }
         value = !operand;
         return true;
     }
@@ -1483,7 +1448,7 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         if (op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor") {
             bool lhs = false;
             bool rhs = false;
-            if (!evalCond(*expr.a, lhs) || !isPredefinedOperation(expr)) return false;
+            if (!evalCond(*expr.a, lhs)) return false;
             // The right operand may fail where the left one gives the result
             const bool conjunction = op == "and" || op == "nand";
             const bool decides = op != "xor" && lhs != conjunction;
@@ -1495,9 +1460,6 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         if (op != "=" && op != "/=" && op != "<" && op != "<=" && op != ">" && op != ">=") {
             return false;
         }
-        VL_RESTORER(m_universalOperands);
-        m_universalOperands = m_universalOperands || isUniversalRelation(expr);
-        if (!isPredefinedOperation(expr)) return false;
         if (op == "=" || op == "/=") {
             // A string generic's text is fixed at elaboration, so comparing it with a
             // literal folds even when it is empty and therefore has no packed value
@@ -1508,8 +1470,6 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
                 return true;
             }
         }
-        // The lowering picks the overload of an operand, or reports that none can be picked
-        if (!overloadedTypes(*expr.a).empty() || !overloadedTypes(*expr.b).empty()) return false;
         // A real never compares with an integer; the lowered operator reports it. How vectors
         // compare depends on their type and the packages in use, which the lowering knows.
         VType lhsType;
@@ -1558,20 +1518,21 @@ bool Lowering::mentionsReal(const Expr& expr) const {
     case Expr::UNARY: return expr.a && mentionsReal(*expr.a);
     case Expr::BINARY:
         return (expr.a && mentionsReal(*expr.a)) || (expr.b && mentionsReal(*expr.b));
+    case Expr::CONVERSION: return mentionsReal(*expr.a);
     case Expr::INDEX:
-        for (const ExprP& argp : expr.args)
-            if (argp && mentionsReal(*argp)) return true;
-        return false;
+    case Expr::CALL:
+        return std::any_of(expr.args.begin(), expr.args.end(),
+                           [this](const ExprP& argp) { return mentionsReal(*argp); });
     default: return false;
     }
 }
 
 bool Lowering::readsObject(const Expr& expr) const {
-    // `now` changes like an object
-    if (expr.kind == Expr::NAME && (m_scope.count(expr.text) || expr.text == "now")) return true;
-    const auto readsPtr = [&](const ExprP& exprp) { return exprp && readsObject(*exprp); };
-    return readsPtr(expr.a) || readsPtr(expr.b) || readsPtr(expr.c)
-           || std::any_of(expr.args.begin(), expr.args.end(), readsPtr);
+    return anyPart(expr, [&](const Expr& part) {
+        // `now` changes like an object
+        return (part.kind == Expr::NAME && m_scope.count(part.text))
+               || (callsStandard(part) && part.text == "now");
+    });
 }
 
 //! Reject an object the model cannot hold so it reports as unsupported instead of emitting a
@@ -2291,13 +2252,9 @@ bool aggregateHasOthers(const Expr& expr) {
 
 //! Whether `expr` names any of `names` anywhere in it
 bool Lowering::exprNamesAny(const Expr& expr, const std::set<std::string>& names) {
-    if (expr.kind == Expr::NAME && names.count(expr.text)) return true;
-    if (expr.a && exprNamesAny(*expr.a, names)) return true;
-    if (expr.b && exprNamesAny(*expr.b, names)) return true;
-    for (const ExprP& argp : expr.args) {
-        if (argp && exprNamesAny(*argp, names)) return true;
-    }
-    return false;
+    return anyPart(expr, [&](const Expr& part) {
+        return (part.kind == Expr::NAME || part.kind == Expr::CALL) && names.count(part.text);
+    });
 }
 
 //! Whether one of the type's own or members' constraints names any of `names`
@@ -2563,7 +2520,6 @@ bool Lowering::loopBounds(const ExprP& leftp, const ExprP& rightp, int64_t& left
 //! The bounds of an index constraint, in the ones of `range`
 bool Lowering::constraintBounds(const TypeSpec& spec, VType& range, const VType* indexp) {
     if (spec.right) {
-        rangeConforms(*spec.left, *spec.right, false);
         int64_t left = 0;
         int64_t right = 0;
         if (indexBounds(spec.left, spec.right, indexp, left, right)) {
@@ -2715,7 +2671,6 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
     if (type.kind == VType::REAL) {
         // Only for the default value and the attributes; the range is not checked
         if (!spec.left || !spec.right) return true;
-        rangeConforms(*spec.left, *spec.right, false);
         if (!evalReal(*spec.left, type.leftValue)) type.leftValue = 0;
         if (!evalReal(*spec.right, type.rightValue)) type.rightValue = 0;
         return true;

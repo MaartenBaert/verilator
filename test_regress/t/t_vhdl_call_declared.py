@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL subprogram generic actual on a package instance is unsupported
+# DESCRIPTION: Verilator: VHDL calls and operators follow the declaration that they are bound to
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,10 +10,12 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_pkg_generic_subprog_unsup.vhdl'
+test.top_filename = 't/t_vhdl_call_declared.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary'])
+
+test.execute()
+
+test.file_grep(test.run_log_filename, r'All Finished')
 
 test.passes()

@@ -1,10 +1,12 @@
-%Error: t/t_vhdl_time_type_bad.vhdl:20:10: VHDL: assignment value of type 'integer' does not have the target's base type 'time'.
+%Error: t/t_vhdl_time_type_bad.vhdl:20:10: VHDL: this has universal_integer, where time is needed.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_time_type_bad.vhdl:21:10: VHDL: assignment value of type 'integer' does not have the target's base type 'time'.
-%Error: t/t_vhdl_time_type_bad.vhdl:22:10: VHDL: assignment value of type 'time' does not have the target's base type 'integer'.
-%Error: t/t_vhdl_time_type_bad.vhdl:23:10: VHDL: relational operator operands do not have the same base type.
-%Error: t/t_vhdl_time_type_bad.vhdl:24:12: VHDL: operator '*' is not defined for operands of type 'time' and 'time' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_time_type_bad.vhdl:25:12: VHDL: operator '+' is not defined for operands of type 'time' and 'integer' (IEEE 1076-2008 9.2).
-%Error: t/t_vhdl_time_type_bad.vhdl:26:5: VHDL: case selector is not discrete (IEEE 1076-2008 10.9).
-%Error: t/t_vhdl_time_type_bad.vhdl:30:14: VHDL: delay of type 'integer' does not have the target's base type 'time'.
+%Error: t/t_vhdl_time_type_bad.vhdl:21:10: VHDL: this has integer, where time is needed.
+%Error: t/t_vhdl_time_type_bad.vhdl:22:10: VHDL: this has time, where integer is needed.
+%Error: t/t_vhdl_time_type_bad.vhdl:23:12: VHDL: no operator '>' for (time, universal_integer) is visible here.
+%Error: t/t_vhdl_time_type_bad.vhdl:24:12: VHDL: no operator '*' for (time, time) is visible here.
+%Error: t/t_vhdl_time_type_bad.vhdl:25:12: VHDL: no operator '+' for (time, universal_integer) is visible here.
+%Error: t/t_vhdl_time_type_bad.vhdl:26:10: VHDL: a selector of time, which is neither discrete nor an array of characters.
+%Error: t/t_vhdl_time_type_bad.vhdl:30:14: VHDL: this has integer, where time is needed.
+%Error: t/t_vhdl_time_type_bad.vhdl:31:10: VHDL: this has integer, where time is needed.
+%Error: t/t_vhdl_time_type_bad.vhdl:32:10: VHDL: this has time, where boolean is needed.
 %Error: Exiting due to

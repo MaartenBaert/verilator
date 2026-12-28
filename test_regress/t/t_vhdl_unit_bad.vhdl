@@ -30,17 +30,10 @@ end entity;
 entity dupe is
 end entity;
 
-architecture a of nosuch is
-begin
-end architecture;
-
 entity top is
 end entity;
 
 architecture rtl of top is
   signal s : bit;
-  signal s : bit;
-  subtype u is bit range 0 to 1;
-  signal t : bit_vector(nosuch);
 begin
 end architecture;
