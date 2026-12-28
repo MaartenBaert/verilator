@@ -937,7 +937,7 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
         resultp = nullp;
         m_exprTypes[expr.serial] = LoweredType{resultp, type};
     }
-    if (resultp && expr.shared && hasEffects(expr)) return shareValue(expr, resultp);
+    if (resultp && expr.shared && hasToRun(expr)) return shareValue(expr, resultp);
     // Without a value the caller drops its statement, which must not go unnoticed
     if (!resultp && !Speculation::errorCount()) {
         unsupportedError(expr.flp, "expression that the frontend cannot lower");
@@ -2671,7 +2671,7 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
         VType type;
         const Skips skips = skipsOperand(expr, contextp, type);
         if (skips == Skips::DECIDED) return lowerShortCircuit(expr, type);
-        if (skips == Skips::UNKNOWN && hasEffects(*expr.b)) {
+        if (skips == Skips::UNKNOWN && hasToRun(*expr.b)) {
             unsupportedError(flp, "operator '" + op
                                       + "' on operands of an unknown type, of which the right one "
                                         "has an effect");
@@ -2987,7 +2987,14 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr, const VType* contextp) {
     // The model is 2-state, so no value can be a metavalue
     if (fn == "is_x" || fn == "is_x01" || fn == "is_x01z" || fn == "is_ux01") {
         for (const ExprP& argp : argsp) {
-            if (!lowerUnseen(*argp, nullptr)) return nullptr;
+            // Its formal is a std_ulogic or a vector of those
+            std::vector<VType> types = overloadedTypes(*argp);
+            const auto other = [](const VType& type) {
+                return type.typeName == "boolean" || type.kwd != VBasicDTypeKwd::LOGIC
+                       || (type.isVector() ? type.elemWidth != 1 : type.kind != VType::LOGIC);
+            };
+            types.erase(std::remove_if(types.begin(), types.end(), other), types.end());
+            if (!lowerUnseen(*argp, types.size() == 1 ? &types[0] : nullptr)) return nullptr;
         }
         return bitConst(flp, '0');
     }
@@ -3959,10 +3966,17 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
         basep->deleteTree();
         return nullptr;
     }
-    AstNodeExpr* const rightp = lowerIntExpr(*expr.c);
+    const VType index = intType(flp);
+    AstNodeExpr* const rightp = lowerUnseen(*expr.b, &index) ? lowerIntExpr(*expr.c) : nullptr;
     if (!rightp) {
         basep->deleteTree();
         return nullptr;
+    }
+    // An actual keeps these bounds, which it cannot compute again if that prints something
+    if (hasToRun(*expr.b) || hasToRun(*expr.c)) {
+        const int span = sliceType.length() - 1;
+        sliceType.setBounds(ascendingSlice ? -span : span, 0, ascendingSlice,
+                            keepOrigin(rightp->cloneTree(false), false));
     }
     if (sliceType.isNull()) {
         rightp->deleteTree();
@@ -4030,8 +4044,9 @@ const Expr& Lowering::indexedPrefix(const Expr& expr) const {
 //! to `outer`. False after an error.
 bool Lowering::lowerSkippedBounds(const Expr& outer, const Expr& prefix) {
     if (&outer == &prefix) return true;
-    return lowerSkippedBounds(*outer.a, prefix) && lowerUnseen(*outer.b, nullptr)
-           && lowerUnseen(*outer.c, nullptr);
+    VType type;
+    const VType* const indexp = typeOfPrefix(*outer.a, type) ? type.indexp.get() : nullptr;
+    return lowerSkippedBounds(*outer.a, prefix) && lowerUnseenBounds(*outer.b, *outer.c, indexp);
 }
 
 //! Whether the declarations fix the direction of an object, rather than an actual or the
@@ -4106,6 +4121,10 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
     }
     VType type = baseType;
     if (!sliceRange(expr, baseType, type)) return lowerDynamicSlice(expr, basep, baseType);
+    if (!lowerUnseenBounds(*expr.b, *expr.c, baseType.indexp.get())) {
+        basep->deleteTree();
+        return nullptr;
+    }
     AstNodeExpr* const slicep = sliceOf(flp, basep, baseType, type);
     if (slicep) {
         type.width = elemWidth * type.length();
@@ -4168,7 +4187,7 @@ AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
     if (value.kind == Expr::PAREN) return lowerWideValue(*value.a, type);
     FileLine* const flp = value.flp;
     if (!valueConforms(type, value, "assignment value", false)) return nullptr;
-    if (callsImpure(*value.b)) {  // Only what it executes matters
+    if (hasToRun(*value.b)) {  // Only what it executes matters
         AstNodeExpr* const leftp = lowerIntExpr(*value.b);
         if (!leftp) return nullptr;
         leftp->deleteTree();
@@ -4215,8 +4234,11 @@ AstNodeStmt* Lowering::lowerDynamicSliceAssign(const Stmt& stmt, bool variable) 
     }
     const int elemWidth = baseType.elemWidth;
     const int maxCount = baseType.length();
-    if (maxCount <= 0) {
+    if (maxCount <= 0) {  // Only what the expressions execute matters
         basep->deleteTree();
+        if (lowerUnseenBounds(*slice.b, *slice.c, baseType.indexp.get())) {
+            lowerUnseen(*stmt.value, &baseType);
+        }
         return nullptr;
     }
     AstNodeExpr* const leftp = lowerIntExpr(*slice.b);
@@ -4488,7 +4510,7 @@ bool Lowering::prefixHasEffect(const Expr& prefix) const {
            && (namep->kind == Expr::INDEX || namep->kind == Expr::SELECTED)) {
         namep = namep->a.get();
     }
-    return callsImpure(*namep);
+    return hasToRun(*namep);
 }
 
 //! The type of the prefix of an index, slice or record element. The value of a call has a packed

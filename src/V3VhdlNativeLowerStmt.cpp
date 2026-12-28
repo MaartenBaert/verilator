@@ -1476,12 +1476,14 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
 //! An assignment to a null array changes nothing, but its expressions are evaluated
 AstNodeStmt* Lowering::lowerNullAssign(const Stmt& stmt) {
     const Expr& value = *stmt.value;
+    VType type;
+    const bool typed = typeOfDesignator(*stmt.target, type);
     if (!lowerUnseen(*stmt.target, nullptr)) return nullptr;
     if (value.kind == Expr::AGG_POSITIONAL || value.kind == Expr::AGG_NAMED
         || value.kind == Expr::AGG_OTHERS) {
         noteSkipped(value);  // It has no elements
     } else {
-        lowerUnseen(value, nullptr);
+        lowerUnseen(value, typed ? &type : nullptr);
     }
     return nullptr;
 }
@@ -1642,7 +1644,7 @@ std::vector<bool> Lowering::maybeDead(const std::vector<const Expr*>& conditions
 //! Evaluate the selector of a matching case once, if that makes a difference, for the conditions
 //! that compare it. False after an error.
 bool Lowering::shareSelector(const Stmt& stmt) {
-    if (!stmt.selector || !callsImpure(*stmt.selector)) return true;
+    if (!stmt.selector || !hasToRun(*stmt.selector)) return true;
     AstNodeExpr* const valuep = lowerExpr(*stmt.selector, nullptr);
     if (valuep) valuep->deleteTree();  // In m_shared
     return valuep;
@@ -1759,7 +1761,7 @@ AstNodeStmt* Lowering::lowerExit(const Stmt& stmt) {
     // A condition fixed here ends the iteration or does nothing; the rest may then be illegal,
     // such as a division by the loop parameter after `next when j = 0`
     bool taken = true;
-    if (!stmt.value || evalCond(*stmt.value, taken)) {
+    if (!stmt.value || foldCond(*stmt.value, taken)) {
         return taken ? new AstJumpGo{stmt.flp, targetp} : nullptr;
     }
     AstNodeExpr* const condp = lowerCond(*stmt.value);
@@ -2103,7 +2105,8 @@ void Lowering::CallCheck::expect(const Expr& expr) {
         const std::vector<const SubprogramRef*> refs = m_lowering.namedSubprograms(expr);
         const bool certain
             = !refs.empty() && std::all_of(refs.begin(), refs.end(), [&](const auto* refp) {
-                  return refp->declp->kind == SubprogramDecl::FUNCTION && m_lowering.varies(*refp);
+                  return refp->declp->kind == SubprogramDecl::FUNCTION
+                         && m_lowering.behaviourOf(*refp) >= m_lowering.leastToRun();
               });
         if (certain) m_calls.emplace(expr.source, &expr);
     }
@@ -2130,7 +2133,7 @@ Lowering::CallCheck::CallCheck(Lowering& lowering, const std::vector<const Expr*
     lowering.m_callCheckp = nullptr;
     if (!v3Global.opt.debugCheck()) return;
     for (const Expr* const exprp : exprps) {
-        if (lowering.callsImpure(*exprp)) expect(*exprp);
+        if (lowering.hasToRun(*exprp)) expect(*exprp);
     }
     if (!m_calls.empty()) lowering.m_callCheckp = this;
 }
@@ -2167,11 +2170,25 @@ void Lowering::CallCheck::finish() const {
     }
 }
 
-//! Add a call that may have an effect, once its statements are pending or it is evaluated
-void Lowering::noteCall(const Expr& call, const SubprogramRef& ref) {
-    if (!m_callCheckp || !varies(ref)) return;
+//! Where the source has a call
+static uint64_t sourceOfCall(const Expr& call) {
     const bool prefixed = call.a && (call.kind == Expr::INDEX || call.a->kind == Expr::SELECTED);
-    const uint64_t source = prefixed ? call.a->source : call.source;
+    return prefixed ? call.a->source : call.source;
+}
+
+//! Note that elaboration has the value of a call, which prints nothing
+void Lowering::noteSilent(const Expr& call) {
+    if (m_callCheckp) m_callCheckp->m_skipped.insert(sourceOfCall(call));
+}
+
+//! Add a call that has to run, once its statements are pending or it is evaluated
+void Lowering::noteCall(const Expr& call, const SubprogramRef& ref) {
+    if (!m_callCheckp || behaviourOf(ref) < leastToRun()) return;
+    const uint64_t source = sourceOfCall(call);
+    if (!m_materializeLocals && behaviourOf(ref) == SubprogramDecl::REPORTS) {
+        if (m_evalReports) noteSilent(call);
+        return;
+    }
     if (m_evaluating) {
         ++m_callCheckp->m_counts[source];
     } else {
@@ -3319,6 +3336,9 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
         if (loopBounds(stmt.b, stmt.c, left, right)
             || staticIndexesFold(stmt.b, stmt.c, left, right)) {
             range.setBounds(left, right, stmt.rangeAscending);
+            VType enumType;
+            return lowerUnseenBounds(*stmt.b, *stmt.c,
+                                     loopEnumType(stmt, enumType) ? &enumType : nullptr);
         } else if (!relativeRange(*stmt.b, *stmt.c, stmt.rangeAscending, range)) {
             range.setLength(0, stmt.rangeAscending);
         }

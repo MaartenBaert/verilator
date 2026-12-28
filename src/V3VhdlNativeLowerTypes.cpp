@@ -447,10 +447,18 @@ void Lowering::explainNotStatic(const Expr* exprp) {
 //! of a pure function is static too.
 bool Lowering::foldLowered(const Expr& expr, int64_t& value) {
     if (m_inProcess && callsImpure(expr)) return false;
-    const Trying trying{*this};
     VL_RESTORER(m_materializeLocals);
+    m_materializeLocals = false;
+    if (foldEvaluated(expr, value)) return true;
+    // A bound may have to be static, so its value also counts if the call prints something
+    if (!m_evalReports || !hasToRun(expr)) return false;
     VL_RESTORER(m_evalReports);
-    m_materializeLocals = m_evalReports = false;
+    m_evalReports = false;
+    return foldEvaluated(expr, value);
+}
+
+bool Lowering::foldEvaluated(const Expr& expr, int64_t& value) {
+    const Trying trying{*this};
     AstNodeExpr* const valuep = lowerIntExpr(expr);
     if (!valuep) return false;
     AstConst* const constp = foldStatic(valuep);
@@ -839,8 +847,9 @@ bool Lowering::relativeRange(const Expr& left, const Expr& right, bool ascending
              .isConstant(span)) {
         return false;
     }
+    const VType index = intType(low.flp);
     AstNodeExpr* const originp = lowerIntExpr(low);
-    if (!originp) return false;
+    if (!originp || !lowerUnseen(ascending ? right : left, &index)) return false;
     range.setBounds(ascending ? 0 : span, ascending ? span : 0, ascending,
                     keepOrigin(originp, true));
     return true;
@@ -958,6 +967,11 @@ bool Lowering::takeOrigin(const Expr& actual, VType& type) {
         type.setBounds(left, right, ascending);
         return true;
     }
+    const auto loweredIt = m_exprTypes.find(slicep->serial);
+    if (loweredIt != m_exprTypes.end() && loweredIt->second.type.originp()) {
+        type.takeBounds(loweredIt->second.type);
+        return true;
+    }
     AstNodeExpr* const originp = lowerIntExpr(ascending ? *slicep->b : *slicep->c);
     if (!originp) return false;
     type.setBounds(ascending ? 0 : span, ascending ? span : 0, ascending,
@@ -1006,7 +1020,7 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
     }
     const SubprogramDecl& subp = *refp->declp;
     VType result;
-    if (subp.impure || readsFile(subp) || varies(*refp)
+    if (subp.impure || readsFile(subp) || behaviourOf(*refp) == SubprogramDecl::VARIES
         || !formalType(subp.returnType, result, &declaredScope(*refp))
         || (kind == VType::LOGIC
                 ? result.typeName != "boolean"
@@ -1046,6 +1060,7 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
     }
     self.m_recursiveCalls = recursiveCalls;
     self.m_evalIterations = evalIterations;
+    if (valuep && m_evalReports) self.noteSilent(call);
     return VN_CAST(valuep, Const);
 }
 

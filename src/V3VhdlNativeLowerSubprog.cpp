@@ -161,8 +161,8 @@ std::vector<const Lowering::SubprogramRef*> Lowering::namedSubprograms(const Exp
     return out;
 }
 
-//! Whether an expression may call an impure function, by its name or as an operator
-bool Lowering::callsImpure(const Expr& expr) const {
+//! Whether an expression may call a function that does this or more, by its name or as an operator
+bool Lowering::callsAny(const Expr& expr, SubprogramDecl::Behaviour least) const {
     if (expr.shared && m_shared.count(expr.source)) return false;  // They have run
     const TypeMemo memo{*this, expr};
     if (expr.kind == Expr::NAME || expr.kind == Expr::CALL || expr.kind == Expr::SELECTED
@@ -170,21 +170,21 @@ bool Lowering::callsImpure(const Expr& expr) const {
         const std::vector<const SubprogramRef*> refs = namedSubprograms(expr);
         if (refs.empty() && namesPackageFunction(expr)) return true;  // Nobody knows
         for (const SubprogramRef* const refp : refs) {
-            if (varies(*refp)) return true;
+            if (behaviourOf(*refp) >= least) return true;
         }
     }
-    const auto calls = [&](const ExprP& exprp) { return exprp && callsImpure(*exprp); };
+    const auto calls = [&](const ExprP& exprp) { return exprp && callsAny(*exprp, least); };
     return calls(expr.a) || calls(expr.b) || calls(expr.c)
            || std::any_of(expr.args.begin(), expr.args.end(), calls);
 }
 
-//! Whether a call with the same actuals may give another value later, or has an effect. A pure
-//! function only reads what changes in the default of a formal: its own, or that of a function
-//! that it calls. An impure one may do so anywhere.
-bool Lowering::varies(const SubprogramRef& ref) const {
-    if (ref.declp->varies != SubprogramDecl::UNKNOWN) {
-        return ref.declp->varies == SubprogramDecl::VARIES;
-    }
+//! What a call does. A pure function only reads what changes in the default of a formal: its own,
+//! or that of a function that it calls. An impure one may do so anywhere.
+SubprogramDecl::Behaviour Lowering::behaviourOf(const SubprogramRef& ref) const {
+    if (ref.declp->behaviour != SubprogramDecl::UNKNOWN) return ref.declp->behaviour;
+    static const std::set<std::string> reporting{"report", "assert", "writeline",
+                                                 "tee",    "finish", "stop"};
+    bool reports = false;
     std::set<const SubprogramDecl*> seen;
     const std::function<bool(const SubprogramRef&)> reads = [&](const SubprogramRef& used) {
         const SubprogramDecl& subp = *used.declp;
@@ -198,6 +198,7 @@ bool Lowering::varies(const SubprogramRef& ref) const {
         const InlineEnv* const envp = used.frame >= 0 ? m_inlineFrames[used.frame].envp : nullptr;
         for (const std::string& name : subp.mentions) {
             const bool changing = subp.impure || subp.defaultMentions.count(name) != 0;
+            reports = reports || reporting.count(name);
             if (changing
                 && (name == "now" || name == "<<" || name == "input"
                     || (envp && envp->count(name)))) {
@@ -217,9 +218,10 @@ bool Lowering::varies(const SubprogramRef& ref) const {
         }
         return false;
     };
-    const bool found = reads(ref);
-    ref.declp->varies = found ? SubprogramDecl::VARIES : SubprogramDecl::FIXED;
-    return found;
+    ref.declp->behaviour = reads(ref) ? SubprogramDecl::VARIES
+                           : reports  ? SubprogramDecl::REPORTS
+                                      : SubprogramDecl::SILENT;
+    return ref.declp->behaviour;
 }
 
 //! Whether a subprogram opens a file to build its result while the design is elaborated
@@ -2903,7 +2905,8 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
         return std::all_of(formal.names.begin(), formal.names.end(),
                            [&](const auto& name) { return knowsValue(env.at(name.first).exprp); });
     };
-    if (std::all_of(subp.formals.begin(), subp.formals.end(), isKnown) && !varies(*refp)) {
+    if (std::all_of(subp.formals.begin(), subp.formals.end(), isKnown)
+        && behaviourOf(*refp) != SubprogramDecl::VARIES) {
         InlineEnv evalEnv = cloneInlineEnv(env);
         for (const FormalDecl& formal : subp.formals) {
             for (const auto& name : formal.names) {
@@ -2922,6 +2925,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
         if (valuep || endless) {
             deleteInlineEnv(env);
             m_pendingStmtp = AstNode::addNextNull(m_pendingStmtp, prologsp);
+            if (valuep) noteSilent(call);
             return valuep;
         }
         m_exprTypes.erase(call.serial);
@@ -3240,9 +3244,9 @@ bool Lowering::evalReport(const Stmt& stmt) {
     } else {
         parts.push_back(assertion ? stmt.message.get() : stmt.value.get());
     }
-    const auto unseen = [&](const Expr* partp) { return !partp || !callsImpure(*partp); };
+    const auto unseen = [&](const Expr* partp) { return !partp || !hasToRun(*partp); };
     parts.erase(std::remove_if(parts.begin(), parts.end(), unseen), parts.end());
-    if (assertion && (m_evalReports || !parts.empty() || callsImpure(*stmt.value))) {
+    if (assertion && (m_evalReports || !parts.empty() || hasToRun(*stmt.value))) {
         bool holds = false;
         if (!evalTest(*stmt.value, holds)) return false;
         if (holds) return true;
@@ -3268,13 +3272,21 @@ bool Lowering::evalReport(const Stmt& stmt) {
     return true;
 }
 
-//! Run the calls in an expression whose value nobody uses. False after an error.
+//! Run the calls in an expression whose value nobody uses, but whose place gives this type. False
+//! after an error.
 bool Lowering::lowerUnseen(const Expr& expr, const VType* contextp) {
-    if (!callsImpure(expr)) return true;
+    if (!hasToRun(expr)) return true;
     AstNodeExpr* valuep = lowerExpr(expr, contextp);
     if (m_evaluating) valuep = evalConst(expr.flp, valuep);
     if (valuep) valuep->deleteTree();
     return valuep;
+}
+
+//! Run the calls in two bounds whose values are known without that. The index type is an integer
+//! if it is null. False after an error.
+bool Lowering::lowerUnseenBounds(const Expr& left, const Expr& right, const VType* indexp) {
+    const VType index = indexp ? *indexp : intType(left.flp);
+    return lowerUnseen(left, &index) && lowerUnseen(right, &index);
 }
 
 Lowering::EvalEnd Lowering::evalReturn(const Stmt& stmt) {

@@ -1589,7 +1589,7 @@ bool Lowering::reserveName(const std::string& folded, const std::string& spellin
 //! Let the copies of a target evaluate the calls in its indexes once
 void Lowering::shareIndexes(Expr& target) const {
     const auto share = [&](const ExprP& indexp) {
-        if (!indexp || !callsImpure(*indexp)) return;
+        if (!indexp || !hasToRun(*indexp)) return;
         Expr* exprp = indexp.get();
         while (exprp->kind == Expr::PAREN) exprp = exprp->a.get();
         exprp->shared = true;

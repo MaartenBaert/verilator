@@ -1538,6 +1538,7 @@ class Lowering final {
     bool staticIntFold(const ExprP& exprp, int64_t& value);
     void explainNotStatic(const Expr* exprp);
     bool foldLowered(const Expr& expr, int64_t& value);
+    bool foldEvaluated(const Expr& expr, int64_t& value);
     //! Whether a delay expression is a static zero, which a cycle model already has
     bool staticZeroDelay(const ExprP& delayp) {
         int64_t value = 0;
@@ -1850,10 +1851,20 @@ class Lowering final {
     AstNodeExpr* lowerVectorArithmetic(FileLine* flp, const Expr& expr, const std::string& op,
                                        BinaryOperands& ops);
     AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);
-    bool callsImpure(const Expr& expr) const;
+    bool callsAny(const Expr& expr, SubprogramDecl::Behaviour least) const;
+    //! Whether an expression has a call that may give another value later, or have an effect
+    bool callsImpure(const Expr& expr) const { return callsAny(expr, SubprogramDecl::VARIES); }
+    //! What a call has to do at least to run even if nobody uses its value. What an evaluated body
+    //! prints only matters if that keeps the evaluation from working.
+    SubprogramDecl::Behaviour leastToRun() const {
+        return m_evaluating && !m_evalReports ? SubprogramDecl::VARIES : SubprogramDecl::REPORTS;
+    }
+    //! Whether an expression has such a call
+    bool hasToRun(const Expr& expr) const { return callsAny(expr, leastToRun()); }
     static std::vector<const Expr*> expressionsOf(const Stmt& stmt);
     void noteSkipped(const Expr& expr);
     void noteCall(const Expr& call, const SubprogramRef& ref);
+    void noteSilent(const Expr& call);
     //! Value of a condition that is static, whose calls are then not lowered
     bool foldCond(const Expr& expr, bool& value) {
         if (!evalCond(expr, value)) return false;
@@ -2437,7 +2448,7 @@ class Lowering final {
     bool callsLibrary(const Expr& call) const;
     std::vector<const SubprogramRef*> visibleSubprograms(const std::string& name) const;
     std::vector<const SubprogramRef*> namedSubprograms(const Expr& name) const;
-    bool varies(const SubprogramRef& ref) const;
+    SubprogramDecl::Behaviour behaviourOf(const SubprogramRef& ref) const;
     const SubprogramDecl* resolveCall(const Expr& call, bool function,
                                       const SubprogramRef** foundpp = nullptr,
                                       const VType* contextp = nullptr);
@@ -2521,6 +2532,7 @@ class Lowering final {
     bool evalProcedure(const Stmt& stmt, int depth);
     bool evalReport(const Stmt& stmt);
     bool lowerUnseen(const Expr& expr, const VType* contextp);
+    bool lowerUnseenBounds(const Expr& left, const Expr& right, const VType* indexp);
     EvalEnd evalReturn(const Stmt& stmt);
     EvalEnd evalCase(const Stmt& stmt, int depth);
     EvalEnd evalLoop(const Stmt& stmt, int depth);

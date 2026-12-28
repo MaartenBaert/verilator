@@ -539,8 +539,14 @@ struct SubprogramDecl final {
     std::vector<StmtP> body;  // Statements of the body
     std::set<std::string> mentions;  // Every name and symbol in its text
     std::set<std::string> defaultMentions;  // Those in the defaults of its formals
-    // Whether equal calls may differ, once the lowering asked
-    mutable enum : uint8_t { UNKNOWN, FIXED, VARIES } varies = UNKNOWN;
+    //! What a call does, each of these more than the one before
+    enum Behaviour : uint8_t {
+        UNKNOWN,  // The lowering did not ask yet
+        SILENT,  // It only gives a value, the same one for the same actuals
+        REPORTS,  // It may also print something or stop the simulation
+        VARIES  // It may give another value later, or have an effect
+    };
+    mutable Behaviour behaviour = UNKNOWN;
 
     explicit SubprogramDecl(Kind kind_)
         : kind{kind_} {}
