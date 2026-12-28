@@ -2108,7 +2108,16 @@ void Lowering::CallCheck::expect(const Expr& expr) {
                   return refp->declp->kind == SubprogramDecl::FUNCTION
                          && m_lowering.behaviourOf(*refp) >= m_lowering.leastToRun();
               });
-        if (certain) m_calls.emplace(expr.source, &expr);
+        // The context may choose the predefined operator if that gives another type
+        const auto contextChooses = [&] {
+            VType own;
+            VType predefined;
+            return symbol && m_lowering.formalType(refs[0]->declp->returnType, own)
+                   && (expr.b ? m_lowering.predefinedBinaryType(expr, predefined)
+                              : m_lowering.actualType(*expr.a, predefined))
+                   && !sameBaseType(own, predefined);
+        };
+        if (certain && !contextChooses()) m_calls.emplace(expr.source, &expr);
     }
     if (expr.kind == Expr::AGG_OTHERS) return;  // Once for each element
     if (expr.a && expr.kind != Expr::ATTR) expect(*expr.a);  // It may only need the type
