@@ -164,6 +164,7 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     bool& intConstant = info.intConstant;
     bool& realConstant = info.realConstant;
     AstNodeExpr*& valuep = info.valuep;
+    const AheadScope ahead{*this};
     if (isUnconstrainedVectorMark(type)
         || (standardMark(type) == "string" && !type.hasRange && type.constraintMark.empty())) {
         // An unconstrained vector or string takes its bounds from its initial value

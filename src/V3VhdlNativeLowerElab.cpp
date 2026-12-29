@@ -1013,6 +1013,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
                                 GenericBindings& bindings) {
     FileLine* const flp = conc.flp;
     const GenericDecl& gen = *item.declp;
+    const AheadScope ahead{*this};
     VType declared;
     bool haveType = false;
     {
@@ -1324,8 +1325,13 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
     formalType(port.type, base);
     const auto valueType = [&](const Expr& value, const VType& openType, VType& type) {
         type = openType;
-        sizeAggregateType(value, type);
-        return type.isConstrained() || typeOfOperand(value, type);
+        {
+            const TypeProbe probe{*this};
+            const AheadScope ahead{*this};
+            sizeAggregateType(value, type);
+        }
+        if (type.isConstrained() && !type.countsFromOrigin()) return true;
+        return typeOfUnused(value, type);
     };
     const auto fits = [&](const VType& type) {
         return base.kind == VType::RECORD ? type.kind == VType::RECORD : type.isVector();

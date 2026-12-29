@@ -34,6 +34,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -548,6 +549,30 @@ class Lowering final {
     };
     //! Those that the statement being lowered has evaluated
     std::map<uint64_t, SharedValue> m_shared;
+    //! A value that was lowered before the aggregate it is in, see typeAhead
+    struct AheadValue final {
+        uint64_t serial;  // Of the expression
+        AstNodeExpr* nodep;  // Null once lowerExpr has returned it
+        VType type;
+    };
+    std::vector<AheadValue> m_ahead;  // Those of the body being lowered
+    //! Around the sizing and the lowering of an aggregate. Drops the values that nothing used.
+    class AheadScope final {
+        Lowering& m_lowering;
+        const std::size_t m_before;  // Number of the older ones
+
+    public:
+        explicit AheadScope(Lowering& lowering)
+            : m_lowering{lowering}
+            , m_before{lowering.m_ahead.size()} {}
+        ~AheadScope() {
+            for (; m_lowering.m_ahead.size() > m_before; m_lowering.m_ahead.pop_back()) {
+                AstNodeExpr* const nodep = m_lowering.m_ahead.back().nodep;
+                if (nodep) nodep->deleteTree();
+            }
+        }
+        VL_UNCOPYABLE(AheadScope);
+    };
     //! What is lowered while one exists only tells a type. The statements it calls are dropped and
     //! its changes of evaluated variables undone, so that it can be lowered again in its turn.
     class TypeProbe final {
@@ -557,6 +582,7 @@ class Lowering final {
         AstNodeStmt* const m_outerPendingp;
         std::vector<std::pair<std::shared_ptr<EvalVar>, AstConst*>> m_values;  // Before a change
         const std::map<uint64_t, SharedValue> m_shared;  // Those before
+        std::vector<AheadValue> m_outerAhead;
 
     public:
         explicit TypeProbe(Lowering& lowering)
@@ -567,8 +593,10 @@ class Lowering final {
             , m_shared{lowering.m_shared} {
             m_lowering.m_typeProbep = this;
             m_lowering.m_callCheckp = nullptr;
+            m_outerAhead.swap(lowering.m_ahead);
         }
         ~TypeProbe() {
+            m_lowering.m_ahead.swap(m_outerAhead);
             m_lowering.m_typeProbep = m_outerp;
             m_lowering.m_callCheckp = m_callCheckp;
             m_lowering.m_shared = m_shared;
@@ -859,7 +887,8 @@ class Lowering final {
     std::map<std::string, PackageScope> m_packageScopes;  // Built by packageScope
     //! Owns what VType::originp points to, such as the low bound of a formal whose actual is
     //! a slice `v(i to i + 3)`
-    std::vector<AstNodeExpr*> m_origins;
+    std::unordered_map<uint32_t, std::vector<AstNodeExpr*>> m_origins;  // By their hash
+    std::unordered_set<const AstVar*> m_originVars;  // The variables in them
     std::set<const AstVar*> m_heldOrigins;  // The temporaries among them, which do not change
     //! The enumeration type behind a dtype; its literal list is built once per dtype
     mutable std::map<AstNodeDType*, VType> m_enumDtypes;
@@ -1453,7 +1482,8 @@ class Lowering final {
     //! Apply a record subtype's per-member ranges, widening each constrained element
     bool applyMemberConstraints(const TypeSpec& spec, VType& out);
     //! Complete a record type with unconstrained members from a constant's aggregate
-    bool typeOfOperand(const Expr& value, VType& type);
+    bool typeOfUnused(const Expr& value, VType& type);
+    bool typeAhead(const Expr& value, VType& type);
     void sizeAggregateType(const Expr& agg, VType& type);
     //! Deep copy of a subtype indication, for a constraint completed from a value
     static TypeSpec copySpec(const TypeSpec& spec);
@@ -1504,12 +1534,12 @@ class Lowering final {
     KnownValue valueOfBound(const VBound& bound, bool recorded) const;
     bool leavesBoundsOpen(const Declaration* markp) const;
     const Expr& plainOperand(const Expr& expr, bool converted) const;
-    bool takeOrigin(const Expr& actual, VType& type);
+    void takeNotedBounds(const Expr& expr, VType& type) const;
     void holdOrigins(VType& type);
     //! Type of a lowered value, with its bounds also when they are only known at run time
     VType typeOfValue(const Expr& expr, AstNodeExpr* nodep) {
         VType type = typeOfLowered(expr, nodep);
-        takeOrigin(expr, type);
+        takeNotedBounds(expr, type);
         return type;
     }
     //! The value of an integer, or the position of a discrete value, that elaboration fixes
@@ -2432,6 +2462,7 @@ class Lowering final {
         InlineEnv* const m_outerEnvp;
         const ScopeSave m_outer;
         ExprTypes m_outerTypes;  // A recursive body lowers the expressions of this one again
+        std::vector<AheadValue> m_outerAhead;
         bool m_entered = false;
 
     public:
@@ -2464,7 +2495,9 @@ public:
         , m_packagesp{packagesp}
         , m_designp{designp} {}
     ~Lowering() {
-        for (AstNodeExpr* const originp : m_origins) originp->deleteTree();
+        for (const auto& pair : m_origins) {
+            for (AstNodeExpr* const originp : pair.second) originp->deleteTree();
+        }
     }
     VL_UNCOPYABLE(Lowering);
 

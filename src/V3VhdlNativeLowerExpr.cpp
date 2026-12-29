@@ -603,6 +603,13 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
         unsupportedError(expr.flp, "expression whose type depends on something unsupported");
         return nullptr;
     }
+    for (AheadValue& ahead : m_ahead) {
+        if (!ahead.nodep || ahead.serial != expr.serial) continue;
+        AstNodeExpr* const valuep = ahead.nodep;
+        ahead.nodep = nullptr;
+        m_exprTypes[expr.serial] = LoweredType{valuep, ahead.type};
+        return valuep;
+    }
     if (AstNodeExpr* const valuep = sharedValue(expr)) return valuep;
     VL_RESTORER(m_order);
     decideOrder(expr);
@@ -687,6 +694,7 @@ AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
             return valuep;
         }
         VType type = *typep;
+        const AheadScope ahead{*this};
         sizeAggregateType(expr, type);
         return lowerAggregate(expr, type);
     }
@@ -2940,11 +2948,21 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
         basep->deleteTree();
         return nullptr;
     }
-    // An actual keeps these bounds, which it cannot compute again if that prints something
-    if (hasToRun(*expr.b) || hasToRun(*expr.c)) {
-        const int span = sliceType.length() - 1;
-        sliceType.setBounds(ascendingSlice ? -span : span, 0, ascendingSlice,
-                            keepOrigin(rightp->cloneTree(false), false));
+    // The bounds count from the right one. Those of a null slice may differ by more than its
+    // length tells.
+    const int span = sliceType.length() - 1;
+    int64_t left = 0;
+    int64_t right = 0;
+    if (span >= 0 && !isFixedType(baseType) && !baseType.indexp) {
+        if (staticIntFold(expr.c, right)) {
+            sliceType.setBounds(ascendingSlice ? right - span : right + span, right,
+                                ascendingSlice);
+        } else if (staticIntFold(expr.b, left)) {
+            sliceType.setBounds(left, ascendingSlice ? left + span : left - span, ascendingSlice);
+        } else {
+            sliceType.setBounds(ascendingSlice ? -span : span, 0, ascendingSlice,
+                                keepOrigin(rightp->cloneTree(false), false));
+        }
     }
     if (sliceType.isNull()) {
         rightp->deleteTree();
@@ -3430,7 +3448,7 @@ bool Lowering::typeOfPrefix(const Expr& prefix, VType& out) const {
 
 //! The type a function call returns, whose bounds only the call itself fixes
 bool Lowering::typeOfCall(const Expr& call, VType& out) {
-    return call.kind == Expr::CALL && typeOfOperand(call, out);
+    return call.kind == Expr::CALL && typeOfUnused(call, out);
 }
 
 bool Lowering::resolveAttrDesignator(FileLine* flp, const Expr& prefix, AttrTypeInfo& info) {
@@ -4085,7 +4103,8 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     return lowerRangeAttr(flp, attribute, *info.typep);
 }
 
-//! Slice elements hi..lo (inclusive) out of an array-typed value; none if hi < lo
+//! Slice elements hi..lo (inclusive) out of an array-typed value; none if hi < lo. One against the
+//! direction of the array is an error where it runs, so its value does not matter.
 AstNodeExpr* Lowering::sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& baseType,
                                const VType& range) {
     const int elemWidth = baseType.elemWidth;
@@ -4134,24 +4153,6 @@ AstNodeExpr* Lowering::sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& b
         sliceType = vectorType(flp, baseType.kwd, baseType.signing, width);
     }
     slicep->dtypep(sliceType.dtp);
-    if (ascending != baseType.ascending) {
-        // The slice's left bound is its most significant element. When its
-        // direction differs from the base's, the selected elements are reversed.
-        AstNodeDType* const elemDtp = baseType.kind == VType::ARRAY && baseType.elemp
-                                          ? baseType.elemp->dtp
-                                          : findBasic(flp, baseType.kwd);
-        AstNodeExpr* reversedp = nullptr;
-        for (int unit = 0; unit < count; ++unit) {
-            AstNodeExpr* const unitp = new AstSel{flp, slicep->cloneTree(false),
-                                                  (count - 1 - unit) * elemWidth, elemWidth};
-            unitp->dtypep(elemDtp);
-            reversedp = reversedp ? static_cast<AstNodeExpr*>(new AstConcat{flp, unitp, reversedp})
-                                  : unitp;
-        }
-        slicep->deleteTree();
-        reversedp->dtypep(sliceType.dtp);
-        return reversedp;
-    }
     return slicep;
 }
 

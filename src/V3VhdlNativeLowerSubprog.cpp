@@ -461,7 +461,7 @@ BoundsRule Lowering::resultRule(const Expr& call, int64_t length) {
         if (typep->isInteger()) integersps.push_back(operandp);
         if (typep->kind != TypeDef::ARRAY) continue;
         VType operand;
-        if (!noted(*operandp, operand) && !typeOfOperand(*operandp, operand)) {
+        if (!noted(*operandp, operand) && !typeOfDesignator(*operandp, operand)) {
             openType(operandp->flp, operandp->basep, operand);
         }
         arrays.push_back(operand);
@@ -966,6 +966,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         }
         VType formalType;
         bool haveFormalType = false;
+        const AheadScope ahead{*this};
         const auto resolvedIt = formalTypes.find(formalp);
         if (resolvedIt != formalTypes.end()) {
             formalType = resolvedIt->second;
@@ -998,9 +999,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
                 binding.type = formalType;
                 binding.exprp = resizeExpr(actualp, formalType, actual.flp);
             }
-        } else if (!ownBounds && !takeOrigin(actual, binding.type)) {
-            binding.exprp->deleteTree();
-            return false;
+        } else if (!ownBounds) {
+            takeNotedBounds(actual, binding.type);
         }
         if (copiesp) holdOrigins(binding.type);
         if (backsp) {
@@ -2256,10 +2256,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
         bool keep = !copy.back
                     && (firstWrite != INT_MAX
                         || (reads > 1 && copy.actualp->nodeCount() > MAX_LOCAL_VALUE_NODES));
-        for (AstNodeExpr* const originp : m_origins) {
-            keep |= originp->exists(
-                [&](const AstVarRef* refp) { return refp->varp() == copy.varp; });
-        }
+        keep |= m_originVars.count(copy.varp) != 0;
         const bool waiting = std::any_of(waits.begin(), waits.end(),
                                          [&](int wait) { return wait > start && wait <= last; });
         // What the last statement assigns, after it has read the copy
@@ -2370,6 +2367,7 @@ Lowering::BodyScope::BodyScope(Lowering& lowering, FileLine* flp, const Subprogr
     ++depth;
     m_entered = true;
     m_outerTypes.swap(lowering.m_exprTypes);
+    m_outerAhead.swap(lowering.m_ahead);
     lowering.pushInlineFrame(ref, env);
     lowering.restoreScope(base);
     lowering.m_inlineFrames.back().liveScope = lowering.saveScope();
@@ -2382,6 +2380,7 @@ Lowering::BodyScope::~BodyScope() {
     m_lowering.m_inlineFrames.pop_back();
     m_lowering.m_inlinep = m_outerEnvp;
     m_lowering.m_exprTypes.swap(m_outerTypes);
+    m_lowering.m_ahead.swap(m_outerAhead);
     m_lowering.restoreScope(m_outer);
     --m_lowering.m_functionDepth[&m_subp];
 }
@@ -2667,6 +2666,7 @@ AstNodeExpr* Lowering::returnValue(const Stmt& stmt, VType& type) {
         return lowerValue(*stmt.value, type, "return value");
     }
     const TypeSpec& declared = m_inlineFrames.back().declp->returnType;
+    const AheadScope ahead{*this};
     if (formalType(declared, type)) sizeAggregateType(*stmt.value, type);
     if (type.dtp && type.isConstrained()) return lowerValue(*stmt.value, type, "return value");
     AstNodeExpr* const valuep = lowerExpr(*stmt.value, nullptr);

@@ -22,6 +22,7 @@
 
 #include "V3Error.h"
 #include "V3FileLine.h"
+#include "V3Hasher.h"
 #include "V3VhdlNativeLower.h"
 #include "V3VhdlNativeLowerImpl.h"
 
@@ -760,12 +761,14 @@ AstNodeExpr* Lowering::keepOrigin(AstNodeExpr* originp, bool hold) {
         originp = holdInTemp(originp->fileline(), "origin", originp);
         m_heldOrigins.insert(VN_AS(originp, VarRef)->varp());
     }
-    for (AstNodeExpr* const keptp : m_origins) {
+    std::vector<AstNodeExpr*>& samep = m_origins[V3Hasher::uncachedHash(originp).value()];
+    for (AstNodeExpr* const keptp : samep) {
         if (!keptp->sameTree(originp)) continue;
         originp->deleteTree();
         return keptp;
     }
-    m_origins.push_back(originp);
+    samep.push_back(originp);
+    originp->foreach([&](const AstVarRef* refp) { m_originVars.insert(refp->varp()); });
     return originp;
 }
 
@@ -879,38 +882,14 @@ const Expr& Lowering::plainOperand(const Expr& expr, bool converted) const {
     }
 }
 
-//! Give the type of a lowered value that is a slice bounds that are only known at run time, where
-//! only its length is known so far. False after an error.
-bool Lowering::takeOrigin(const Expr& actual, VType& type) {
-    const Expr* const slicep = &plainOperand(actual, true);
-    const int span = type.length() - 1;
-    if (!type.isVector() || isFixedType(type) || type.indexp || span < 0
-        || slicep->kind != Expr::SLICE || !slicep->c) {
-        return true;  // A null slice has a placeholder
-    }
-    const bool ascending = slicep->text != "downto";
-    int64_t left = 0;
-    int64_t right = 0;
-    const bool leftKnown = staticIntFold(slicep->b, left);
-    const bool rightKnown = staticIntFold(slicep->c, right);
-    if (leftKnown && rightKnown && std::llabs(left - right) != span) return true;
-    if (leftKnown || rightKnown) {
-        // The other one follows from the length
-        if (!leftKnown) left = ascending ? right - span : right + span;
-        if (!rightKnown) right = ascending ? left + span : left - span;
-        type.setBounds(left, right, ascending);
-        return true;
-    }
-    const auto loweredIt = m_exprTypes.find(slicep->serial);
-    if (loweredIt != m_exprTypes.end() && loweredIt->second.type.originp()) {
-        type.takeBounds(loweredIt->second.type);
-        return true;
-    }
-    AstNodeExpr* const originp = lowerExpr(ascending ? *slicep->b : *slicep->c, nullptr);
-    if (!originp) return false;
-    type.setBounds(ascending ? 0 : span, ascending ? span : 0, ascending,
-                   keepOrigin(originp, false));
-    return true;
+//! Give the type of the value that was just lowered the bounds that were noted for it, if only its
+//! length is known so far
+void Lowering::takeNotedBounds(const Expr& expr, VType& type) const {
+    if (!type.isVector() || type.hasBounds()) return;
+    const auto it = m_exprTypes.find(plainOperand(expr, true).serial);
+    if (it == m_exprTypes.end()) return;
+    const VType& noted = it->second.type;
+    if (noted.originp() && noted.length() == type.length()) type.takeBounds(noted);
 }
 
 //! The constant that an actual gives a formal of a scalar type, if the folders can tell
@@ -2725,23 +2704,34 @@ std::string stringTextOfConst(AstConst* constp) {
     return text;
 }
 
-//! Type of a value that no context gives one, without what computing it leaves behind
-bool Lowering::typeOfOperand(const Expr& value, VType& type) {
+//! The type of a value that is not needed itself, without what computing it leaves behind
+bool Lowering::typeOfUnused(const Expr& value, VType& type) {
     if (typeOfDesignator(value, type)) return true;
     const TypeProbe probe{*this};
-    AstNodeExpr* valuep = lowerExpr(value, nullptr);
-    if (valuep) {
-        type = typeOfLowered(value, valuep);
-        if (type.countsFromOrigin()) {
-            // Its bounds may count from what is not computed after all
-            unsupportedError(value.flp, "element whose bounds are not static");
-            valuep->deleteTree();
-            valuep = nullptr;
-        } else {
-            valuep->deleteTree();
-        }
+    AstNodeExpr* const valuep = lowerExpr(value, nullptr);
+    if (!valuep) return false;
+    type = typeOfLowered(value, valuep);
+    valuep->deleteTree();
+    // Its bounds may count from what is not computed after all
+    if (!type.countsFromOrigin()) return true;
+    unsupportedError(value.flp, "element whose bounds are not static");
+    return false;
+}
+
+//! The type of a value in an aggregate, which takes its bounds from that. Unless its name tells
+//! them, the value is lowered now, and lowerExpr returns the result when it is asked for.
+bool Lowering::typeAhead(const Expr& value, VType& type) {
+    if (typeOfDesignator(value, type)) return true;
+    for (const AheadValue& ahead : m_ahead) {
+        if (!ahead.nodep || ahead.serial != value.serial) continue;
+        type = ahead.type;
+        return true;
     }
-    return valuep;
+    AstNodeExpr* const valuep = lowerExpr(value, nullptr);
+    if (!valuep) return false;
+    type = typeOfLowered(value, valuep);
+    m_ahead.push_back({value.serial, valuep, type});
+    return true;
 }
 
 //! Take each index range that the type of an aggregate leaves open from the aggregate: its own
@@ -2758,7 +2748,7 @@ void Lowering::sizeAggregateType(const Expr& agg, VType& type) {
         const bool aggregate = value.kind == Expr::AGG_POSITIONAL || value.kind == Expr::AGG_NAMED;
         if (aggregate) {
             sizeAggregateType(value, elem);
-        } else if (typeOfOperand(value, valueType)) {
+        } else if (typeAhead(value, valueType)) {
             constrainType(value.flp, elem, isArrayPart(value) ? *valueType.elemp : valueType);
         }
         elemp = std::make_shared<VType>(elem);

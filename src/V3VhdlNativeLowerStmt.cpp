@@ -162,7 +162,7 @@ bool Lowering::associatedLength(const Expr& value, int64_t& length) {
     VType part;
     length = 1;
     if (!isArrayPart(value)) return true;
-    if (!typeOfOperand(value, part)) return false;
+    if (!typeAhead(value, part)) return false;
     length = part.length();
     return true;
 }
@@ -2546,16 +2546,17 @@ bool Lowering::findTrailingWait(const Process& process, WaitProcessLowering& ctx
 //! Whether an assignment drives its target later than after a delta. `foundp` is set while its
 //! names may mean something else than here: then a time that is not known counts as a delay.
 bool Lowering::isDelayed(const DelayClause& delays, const TimedStmts* foundp) const {
-    return std::any_of(
-        delays.waveforms.begin(), delays.waveforms.end(), [&](const Waveform& waveform) {
-            if (!waveform.more.empty()) return true;
-            if (!waveform.after) return false;
-            if (foundp && waveform.after->kind != Expr::PHYS_LIT) {
-                if (foundp->calls || dependsOn(*waveform.after, foundp->loopVars)) return true;
-            }
-            int64_t fs = 0;
-            return !evalInt(*waveform.after, fs) || fs != 0;
-        });
+    return std::any_of(delays.waveforms.begin(), delays.waveforms.end(),
+                       [&](const Waveform& waveform) {
+                           if (!waveform.more.empty()) return true;
+                           if (!waveform.after) return false;
+                           if (foundp && waveform.after->kind != Expr::PHYS_LIT) {
+                               if (foundp->calls || dependsOn(*waveform.after, foundp->loopVars))
+                                   return true;
+                           }
+                           int64_t fs = 0;
+                           return !evalInt(*waveform.after, fs) || fs != 0;
+                       });
 }
 
 void Lowering::findTimedStmts(const std::vector<StmtP>& stmts, TimedStmts& found) const {
