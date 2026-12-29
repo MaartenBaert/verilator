@@ -21,9 +21,6 @@
 // done transitively, so a chain of copies collapses onto the signal at the end of
 // it in one pass.
 //
-// Inside a procedure that writes 'b' with a blocking assignment, 'a' is not a copy of 'b'
-// but has the value from before the procedure, so its references there are kept.
-//
 // The assignment itself is kept, so 'a' still holds the value, and remains
 // traceable and visible via the VPI.
 //
@@ -35,8 +32,6 @@
 
 #include "V3Stats.h"
 
-#include <set>
-#include <utility>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -48,20 +43,11 @@ class CoalesceVisitor final : public VNVisitorConst {
     // Cleared on netlist
     //  AstVarScope::user1p()  -> AstVarScope*. The signal this one is a copy of
     //  AstVarScope::user2()   -> uint64_t. Number of references that write it
-    //  AstVarScope::user3()   -> int. Where blocking assignments write it, WRITTEN_*
     const VNUser1InUse m_user1InUse;
     const VNUser2InUse m_user2InUse;
-    const VNUser3InUse m_user3InUse;
-    static constexpr int WRITTEN_PROC = 1;  // In a procedure
-    static constexpr int WRITTEN_FTASK = 2;  // In a function or task, called from anywhere
 
     // STATE
-    const AstNode* m_bodyp = nullptr;  // Procedure, function or task being visited
-    bool m_delayed = false;  // In the target of a non-blocking assignment
-    // All references with the body they are in, to redirect at the end
-    std::vector<std::pair<AstNodeVarRef*, const AstNode*>> m_refps;
-    // Variables that blocking assignments write in each procedure
-    std::set<std::pair<const AstNode*, const AstVarScope*>> m_written;
+    std::vector<AstNodeVarRef*> m_refps;  // All references, to redirect at the end
     VDouble0 m_nCoalesced;  // Number of coalesced variables, for statistics
     VDouble0 m_nReplaced;  // Number of redirected references, for statistics
 
@@ -134,42 +120,10 @@ class CoalesceVisitor final : public VNVisitorConst {
         return nullptr;
     }
 
-    // Whether code in the given body may run after a blocking write of the signal in the same
-    // run of a procedure, which a copy of the signal does not show yet
-    bool mayFollowWrite(const AstNode* bodyp, const AstVarScope* vscp) const {
-        if (!bodyp) return false;
-        if (vscp->user3() & WRITTEN_FTASK) return true;
-        if (VN_IS(bodyp, NodeFTask)) return vscp->user3();
-        return m_written.count({bodyp, vscp});
-    }
-
     // VISITORS
     void visit(AstNodeVarRef* nodep) override {
-        m_refps.emplace_back(nodep, m_bodyp);
-        if (!nodep->access().isWriteOrRW()) return;
-        AstVarScope* const vscp = nodep->varScopep();
-        vscp->user2Inc();
-        if (!m_bodyp || m_delayed) return;
-        const bool ftask = VN_IS(m_bodyp, NodeFTask);
-        vscp->user3(vscp->user3() | (ftask ? WRITTEN_FTASK : WRITTEN_PROC));
-        if (!ftask) m_written.emplace(m_bodyp, vscp);
-    }
-    void visit(AstAssignDly* nodep) override {
-        iterateAndNextConstNull(nodep->rhsp());
-        if (nodep->timingControlp()) iterateConst(nodep->timingControlp());
-        VL_RESTORER(m_delayed);
-        m_delayed = true;
-        iterateAndNextConstNull(nodep->lhsp());
-    }
-    void visit(AstNodeProcedure* nodep) override {
-        VL_RESTORER(m_bodyp);
-        m_bodyp = nodep;
-        iterateChildrenConst(nodep);
-    }
-    void visit(AstNodeFTask* nodep) override {
-        VL_RESTORER(m_bodyp);
-        m_bodyp = nodep;
-        iterateChildrenConst(nodep);
+        m_refps.push_back(nodep);
+        if (nodep->access().isWriteOrRW()) nodep->varScopep()->user2Inc();
     }
     void visit(AstAssignW* nodep) override {
         iterateChildrenConst(nodep);
@@ -177,7 +131,7 @@ class CoalesceVisitor final : public VNVisitorConst {
         noteCopy(nodep);
     }
     void visit(AstAlways* nodep) override {
-        visit(static_cast<AstNodeProcedure*>(nodep));
+        iterateChildrenConst(nodep);
         // always_comb with single assignment
         if (nodep->keyword() != VAlwaysKwd::ALWAYS_COMB) return;
         const AstAssign* const assignp = VN_CAST(nodep->stmtsp(), Assign);
@@ -192,8 +146,7 @@ class CoalesceVisitor final : public VNVisitorConst {
         iterateConst(nodep);
 
         // Redirect the references at the signal each chain of copies ends on
-        for (const auto& pair : m_refps) {
-            AstNodeVarRef* const refp = pair.first;
+        for (AstNodeVarRef* const refp : m_refps) {
             AstVarScope* const vscp = refp->varScopep();
             AstVarScope* const rootp = findEquivalent(vscp);
             if (!rootp) continue;
@@ -202,7 +155,6 @@ class CoalesceVisitor final : public VNVisitorConst {
                 ++m_nCoalesced;
                 continue;
             }
-            if (mayFollowWrite(pair.second, rootp)) continue;
             // Redirect reference
             rootp->varp()->propagateAttrFrom(vscp->varp());
             refp->varp(rootp->varp());
