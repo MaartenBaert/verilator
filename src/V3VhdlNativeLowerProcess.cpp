@@ -159,6 +159,7 @@ class BodyVisitor final : public VNVisitorConst {
     bool m_accumulates = false;  // The next run starts from other values than this one did
     bool m_inTarget = false;  // Under the target of an assignment
     bool m_live = true;  // Some run gets here
+    bool m_ended = false;  // The current path ended the simulation
     std::vector<AstVarRef*> m_targetps;  // References the current assignment writes
     std::vector<Path> m_paths;  // The current path, by enclosing branch
     std::unordered_map<const AstNode*, Meeting> m_exits;  // Of the enclosing loops and jump blocks
@@ -207,6 +208,7 @@ class BodyVisitor final : public VNVisitorConst {
     //! The current path is one of these. Only what all of them do is kept, so this takes no
     //! memory for each.
     void addPath(Meeting& meeting) {
+        if (m_ended) return;
         meeting.heldps.insert(m_heldps.begin(), m_heldps.end());
         VarBits& assigned = meeting.path.assigned;
         std::unordered_map<const AstVar*, int>& values = meeting.path.values;
@@ -300,6 +302,7 @@ class BodyVisitor final : public VNVisitorConst {
         const std::unordered_set<AstVar*> before = m_heldps;
         Meeting meeting{m_paths.size()};
         for (AstNode* const stmtp : stmtps) {
+            VL_RESTORER(m_ended);
             m_live = true;
             m_heldps = before;
             m_paths.emplace_back();
@@ -405,6 +408,7 @@ class BodyVisitor final : public VNVisitorConst {
         nodep->foreach([this](const AstNodeStmt* stmtp) { m_liveps.insert(stmtp); });
         // A message, or the end of the simulation, is no logic
         if (m_auditing && (VN_IS(nodep, Display) || VN_IS(nodep, Stop) || VN_IS(nodep, Finish))) {
+            if (!VN_IS(nodep, Display)) m_ended = true;
             return;
         }
         m_pure = false;
@@ -1093,7 +1097,7 @@ struct Lowering::ActivationEmitter final {
         // A process resumes on what its wait names, and on nothing else
         if (m_act.waits) return true;
         std::vector<AstVar*> missingps;
-        std::vector<AstNodeExpr*> externalps;
+        std::vector<AstNodeExpr*> externalps;  // Names in another design unit
         m_offp->foreachLive(m_act.bodyp, [&](AstNode* nodep) {
             AstVarRef* const refp = VN_CAST(nodep, VarRef);
             if (!refp) {
@@ -1106,22 +1110,20 @@ struct Lowering::ActivationEmitter final {
             if (!m_act.all && VString::startsWith(varp->name(), "__Vhist_")) return;
             addMissing(missingps, listed, refp);
         });
-        if (m_act.all) {
-            for (AstVar* const varp : missingps) m_act.signalps.push_back(read(varp));
-            for (AstNodeExpr* const externalp : externalps) {
-                m_act.signalps.push_back(externalp->cloneTree(false));
-            }
-            return true;
+        if (!m_act.all && !drives()) return true;
+        for (AstVar* const varp : missingps) m_act.signalps.push_back(read(varp));
+        for (AstNodeExpr* const externalp : externalps) {
+            m_act.signalps.push_back(externalp->cloneTree(false));
         }
+        if (m_act.all) return true;
         if (!externalps.empty()) {
             m_lower.auditNote(m_flp,
                               "Process reads an object of another design unit that its"
-                              " sensitivity list does not name",
+                              " sensitivity list does not name; simulated as if listed, as"
+                              " synthesis does",
                               true);
         }
-        if (missingps.empty() || !drives()) return true;
-        for (AstVar* const varp : missingps) m_act.signalps.push_back(read(varp));
-        m_lower.noteMissing(m_flp, missingps, m_act.concurrent);
+        if (!missingps.empty()) m_lower.noteMissing(m_flp, missingps, m_act.concurrent);
         return true;
     }
     //! Whether an off run may change what the process drives. One that only reports is a test

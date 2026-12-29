@@ -777,6 +777,34 @@ static void addHighZSignals(AstNetlist* rootp, std::unordered_set<const AstVar*>
     }
 }
 
+//! Let a process that is sensitive to one of the signals also run when a bit of it becomes 'Z' or
+//! gets driven. V3Tristate keeps that in the output enable, apart from the value, and changes a
+//! comparison with 'Z' into one of the enable, but not a sensitivity item.
+static void addEnableItems(AstNetlist* rootp, const std::unordered_set<const AstVar*>& signalps) {
+    std::vector<AstSenItem*> itemps;
+    rootp->foreach([&](AstSenItem* itemp) {
+        const AstVarRef* const refp
+            = itemp->sensp() ? VN_CAST(itemp->sensp()->baseFromp(true), VarRef) : nullptr;
+        const bool anyEvent = itemp->edgeType() == VEdgeType::ET_CHANGED
+                              || itemp->edgeType() == VEdgeType::ET_BOTHEDGE;
+        if (anyEvent && refp && signalps.count(refp->varp())) itemps.push_back(itemp);
+    });
+    for (AstSenItem* const itemp : itemps) {
+        FileLine* const flp = itemp->fileline();
+        AstNodeExpr* const signalp = itemp->sensp();
+        AstNodeExpr* enablesp = nullptr;
+        for (int bit = 0; bit < signalp->width(); ++bit) {
+            AstNodeExpr* bitp = signalp->cloneTree(false);
+            if (signalp->width() > 1) bitp = new AstSel{flp, bitp, bit, 1};
+            AstConst* const highZp = new AstConst{flp, V3Number{itemp, 1}};
+            highZp->num().setBit(0, 'z');
+            AstNodeExpr* const enablep = new AstEqCase{flp, bitp, highZp};
+            enablesp = enablesp ? new AstConcat{flp, enablep, enablesp} : enablep;
+        }
+        itemp->addNextHere(new AstSenItem{flp, VEdgeType::ET_CHANGED, enablesp});
+    }
+}
+
 //! Fold the comparisons with a 'Z' constant whose other operand is never 'Z'. V3Tristate
 //! compares the output enable of a signal, which is only driven for one that has a tristate
 //! driver; any other signal, variable or value would read as 'Z' whenever it is 0.
@@ -796,6 +824,7 @@ void foldHighZCompares(AstNetlist* rootp) {
         }
     }
     addHighZSignals(rootp, signalps);
+    std::unordered_set<const AstVar*> comparedps;
     std::vector<AstNodeBiop*> comparisonps;
     rootp->foreach([&](AstNodeBiop* nodep) {
         // SystemVerilog has no data types yet
@@ -815,9 +844,14 @@ void foldHighZCompares(AstNetlist* rootp) {
             resultp->dtypeFrom(nodep);
             nodep->replaceWith(resultp);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        } else {
+            nodep->foreach([&](const AstVarRef* refp) {
+                if (signalps.count(refp->varp())) comparedps.insert(refp->varp());
+            });
         }
         if (constp) VL_DO_DANGLING(constp->deleteTree(), constp);
     }
+    addEnableItems(rootp, comparedps);
 }
 
 //######################################################################

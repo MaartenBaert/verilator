@@ -432,7 +432,8 @@ known to be absent or present, so that the way the source writes the tests does 
   emitted as an ``always`` on the edge of the clock and of the controls, in the form that V3
   implements as a register. Without controls it runs on the clock edge alone and has no ``if``.
 - *Logic*: the body tests no event. It is emitted on a change of what it reads, for
-  ``makeCombProcesses``. Its sensitivity list is always completed, unless it drives nothing. A
+  ``makeCombProcesses``. ``completeSensitivity`` always completes its list, unless it drives
+  nothing, for ``process (all)``, a written list and a concurrent statement alike. A
   process that feeds itself is then a combinational loop, which settles or stops the model.
 - Anything else runs on a change of what it reads, with each test computed from the value its
   signal had in the run before.
@@ -503,7 +504,9 @@ takes the configuration's name once everything is lowered.
 enable, which it only drives for a signal that has a tristate driver in the module. Once every
 unit is lowered, ``foldHighZCompares`` finds the signals that may be ``'Z'``: the ones a
 ``'Z'`` constant is assigned to, and what is assigned from or connected to them. A
-comparison of anything else with a ``'Z'`` constant folds to false.
+comparison of anything else with a ``'Z'`` constant folds to false. The output enable changes
+apart from the value, so ``addEnableItems`` adds it to each sensitivity to a signal that is
+compared.
 
 **Tristate drivers.** ``V3Tristate`` gives every statement that assigns a ``'Z'`` to a
 signal an output enable. These steps make that fit VHDL, and none touches the signals of a
