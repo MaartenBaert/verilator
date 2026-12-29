@@ -1751,15 +1751,16 @@ class Binder final {
                                   : "ambiguous condition");
             return;
         }
-        settle(*exprp, decls[0]->formals[0].typep);
-        if (decls[0]->targetp()->standard) return;  // The value of a logic type is the condition
-        Expr operand{exprp->kind};
+        if (decls[0]->targetp()->standard) {  // The value of a logic type is the condition
+            return settle(*exprp, decls[0]->formals[0].typep);
+        }
+        Expr operand{Expr::CALL};
         std::swap(operand, *exprp);
         exprp->flp = operand.flp;
         exprp->place = operand.place;
         exprp->args.push_back(std::make_unique<Expr>(std::move(operand)));
         exprp->basep = m_booleanp;
-        rewriteCall(*exprp, *decls[0]);
+        makeCall(*exprp, *decls[0]);
     }
 
     //! `t`, `x'range` where a range is needed; a null type takes that of the range
@@ -2882,15 +2883,12 @@ class Binder final {
     //! Bind an actual, in a map, of a formal or a part of it
     void bindActual(PortAssoc& assoc, const Declaration::Formal& formal,
                     const TypeDef* const typep) {
-        if (const Expr* const valuep = bindValue(assoc.actual, typep)) {
-            associate(formal, *valuep);
-            if (assoc.conversion && formal.mode != PortMode::IN) {
-                m_values.assign(*valuep, *assoc.conversion);
-            }
-        }
-        if (const Expr* const valuep = bindValue(assoc.partDefault, typep)) {
-            if (formal.objectp) m_values.give(*formal.objectp, *valuep);
-        }
+        const Expr* const valuep = bindValue(assoc.actual, typep);
+        if (!valuep) return;
+        if (!assoc.formalPart && !assoc.conversion) return associate(formal, *valuep);
+        const Expr& formalName = assoc.conversion ? *assoc.conversion : *assoc.formalPart;
+        if (formal.mode != PortMode::OUT) m_values.assign(formalName, *valuep);
+        if (formal.mode != PortMode::IN) m_values.assign(*valuep, formalName);
     }
     //! Bind the actuals of the generics of a unit, and take the types and subprograms among them
     void bindGenericMap(std::vector<PortAssoc>& map,
@@ -3392,7 +3390,10 @@ class Binder final {
             RegionScope scope{*this, ""};
             const Declaration* const namep
                 = declare(NameClass::SIGNAL, formal.name, formal.flp, typep);
-            if (formal.objectp) m_values.pass(*formal.objectp, *namep);
+            if (formal.objectp) {
+                m_values.pass(*formal.objectp, *namep);
+                m_values.pass(*namep, *formal.objectp);
+            }
             VL_RESTORER_CLEAR(m_options);
             settle(*assoc.formalPart, nullptr);
         }
@@ -3878,6 +3879,23 @@ uint8_t Metavalues::of(const Declaration& decl) const {
     return heldBy(carrierOf(decl)) | heldBy(anywhere()) | ofType(decl.typep);
 }
 
+//! What an element of a record holds is not in what the record holds, so a value of the one cannot
+//! be given to the other
+static bool sameParts(const TypeDef* ap, const TypeDef* bp) {
+    const auto elementOf = [](const TypeDef* typep) {
+        while (typep && typep->elementp && typep->kind != TypeDef::FILE) typep = typep->elementp;
+        return typep;
+    };
+    ap = elementOf(ap);
+    bp = elementOf(bp);
+    if (!ap || !bp || ap->kind == TypeDef::GENERIC || bp->kind == TypeDef::GENERIC) return true;
+    return (ap->kind == TypeDef::RECORD) == (bp->kind == TypeDef::RECORD);
+}
+void Metavalues::give(const Declaration& to, const Expr& value) {
+    UASSERT_OBJ(sameParts(to.typep, value.basep), value.flp,
+                "Value of a part of '" << to.name << "'");
+    give(carrierOf(to), value);
+}
 void Metavalues::give(const Carrier to, const Expr& value) {
     parts(value, [&](const Carrier from, const uint8_t literal) {
         if (from) {
@@ -3906,6 +3924,8 @@ void Metavalues::assign(const Expr& target, const Expr& value) {
     }
 }
 void Metavalues::assign(const Expr& target, const Declaration& from) {
+    UASSERT_OBJ(sameParts(target.basep, from.typep), target.flp,
+                "Value of a part of '" << from.name << "'");
     parts(target, [&](const Carrier to, uint8_t) {
         m_next[carrierOf(from)].push_back(to ? to : anywhere());
     });

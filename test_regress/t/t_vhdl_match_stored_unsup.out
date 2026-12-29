@@ -1,15 +1,18 @@
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:36:12: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:41:12: Unsupported: VHDL matching with a value that may hold '-' at run time.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:95:15: Unsupported: VHDL matching with a value that may hold '-' at run time.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:96:15: Unsupported: VHDL matching with a value that may hold '-' at run time.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:97:15: Unsupported: VHDL matching with a value that may hold '-' at run time.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:98:15: Unsupported: VHDL matching with a value that may hold '-' at run time.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:99:15: Unsupported: VHDL matching with a value that has 'U', 'X' or 'W'.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:100:35: Unsupported: VHDL matching with a value that has both '-' and 'U', 'X' or 'W'.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:101:28: Unsupported: VHDL matching relational operator with a don't-care operand.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:102:10: Unsupported: VHDL comparison with '-' of a value that may hold it at run time.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:105:25: Unsupported: VHDL matching with a value that may hold '-' at run time.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:107:16: Unsupported: VHDL matching with a value that may hold '-' at run time.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:109:16: Unsupported: VHDL matching with a value that may hold '-' at run time.
-%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:82:12: Unsupported: VHDL choice with '-' for a value that may hold it.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:59:12: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:113:12: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:118:14: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:127:15: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:128:15: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:129:15: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:130:15: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:131:15: Unsupported: VHDL matching with a value that has 'U', 'X' or 'W'.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:132:35: Unsupported: VHDL matching with a value that has both '-' and 'U', 'X' or 'W'.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:133:28: Unsupported: VHDL matching relational operator with a don't-care operand.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:134:10: Unsupported: VHDL comparison with '-' of a value that may hold it at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:137:25: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:139:16: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:141:16: Unsupported: VHDL matching with a value that may hold '-' at run time.
+%Error-UNSUPPORTED: t/t_vhdl_match_stored_unsup.vhdl:106:12: Unsupported: VHDL choice with '-' for a value that may hold it.
 %Error: Exiting due to

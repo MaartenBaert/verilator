@@ -22,6 +22,29 @@ end architecture;
 library ieee;
 use ieee.std_logic_1164.all;
 
+package parts is
+  type part_t is record
+    m, k : std_logic_vector(1 downto 0);
+  end record;
+end package;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use work.parts.all;
+
+entity inner is  -- Its ports are associated in parts
+  port (i : in part_t; o : out std_logic; n : out part_t);
+end entity;
+
+architecture a of inner is
+begin
+  o <= i.m ?= i.k;
+  n <= (m => "-1", k => "00");
+end architecture;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
 entity def is
   generic (p : std_logic_vector(1 downto 0) := "00");
   port (i : in std_logic_vector(1 downto 0); o : out std_logic);
@@ -43,7 +66,7 @@ use ieee.numeric_std.all;
 
 entity t is
   port (i : in std_logic_vector(1 downto 0); n : in integer range 0 to 1;
-        o : out std_logic_vector(14 downto 0); d : out std_logic);
+        o : out std_logic_vector(17 downto 0); d : out std_logic);
 end entity;
 
 architecture a of t is
@@ -55,6 +78,7 @@ architecture a of t is
   constant unknown : std_logic_vector(1 downto 0) := "X1";
   signal s : std_logic_vector(1 downto 0);
   signal r : rec_t;
+  signal m, k : std_logic_vector(1 downto 0);
   component def is
     generic (p : std_logic_vector(1 downto 0) := "1-");
     port (i : in std_logic_vector(1 downto 0); o : out std_logic);
@@ -83,14 +107,22 @@ architecture a of t is
       when others => return w(n);
     end case;
   end function;
+
+  function "??"(p : std_logic_vector) return boolean is  -- Only a condition calls it
+  begin
+    return std_match(p(3 downto 2), p(1 downto 0));
+  end function;
 begin
+  o(15) <= '1' when std_logic_vector'(i & s) else '0';
+  u_inner : entity work.inner port map (i.m => s, i.k => i, o => o(16), n.m => m, n.k => k);
+  o(17) <= i ?= m;
   u_def : def port map (i, d);
   u : entity work.sub port map (i(0), s);
   r <= (f => "1-", g => i) when n = 0 else (others => i);
   process (all)
     variable v, w, x : std_logic_vector(1 downto 0);
   begin
-    o <= (others => '0');
+    o(14 downto 0) <= (others => '0');
     v := pats(n);
     o(0) <= i ?= v;
     o(1) <= i ?= s;

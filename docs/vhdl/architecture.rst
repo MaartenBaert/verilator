@@ -151,7 +151,10 @@ an ``i`` in ``x'range``.
 ``Metavalues`` tells which objects, record fields and function results may hold ``'-'``, or
 ``'U'``, ``'X'`` or ``'W'``. The binder tells it each value that an object, field or result gets
 (``give``, ``assign``, ``pass``) where it binds that value: ``bind`` does not accept a type that can
-hold a metavalue, and ``bindValue`` returns the expression to be reported. ``spread`` then follows
+hold a metavalue, and ``bindValue`` returns the expression to be reported. ``makeCall`` reports the
+actuals of every call, also of one that no name in the source stands for. What a record holds and
+what its fields hold is kept apart, so a value given to a part of a formal goes to the name of that
+part, and ``give`` asserts that a value is no part of what gets it. ``spread`` then follows
 the values from the literals until nothing changes, without looking at conditions or at which call
 or instance a value comes from. A kind of expression or target that the class does not know may hold
 anything, so it may say yes too often, but not no. All these values are x bits in an ``AstConst``,

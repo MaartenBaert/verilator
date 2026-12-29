@@ -348,7 +348,7 @@ public:
     static bool canHold(const TypeDef* typep);
     void rename(const Declaration& alias, const Expr& name) { m_aliases[&alias] = &name; }
     //! An object or the result of a function gets a value
-    void give(const Declaration& to, const Expr& value) { give(carrierOf(to), value); }
+    void give(const Declaration& to, const Expr& value);
     //! An element of a record gets it
     void give(const TypeDef& record, std::size_t field, const Expr& value);
     //! What a target names gets a value
