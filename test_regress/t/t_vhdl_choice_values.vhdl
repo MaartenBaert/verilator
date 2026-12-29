@@ -19,6 +19,9 @@ package choice_pkg is
   constant E_ARR : e_arr_t(b to c) := "00";
   subtype lower_t is character range 'a' to 'z';
   subtype upper_t is character range 'Z' downto 'A';
+  subtype no_char_t is character range 'Z' to 'A';
+  subtype no_bit_t is bit range '0' downto '1';
+  subtype no_bool_t is boolean range true to false;
 end package;
 
 library ieee;
@@ -71,6 +74,7 @@ architecture sim of t is
   function kind(ch : character) return integer is
   begin
     case ch is
+      when no_char_t => return 0;
       when lower_t => return 1;
       when upper_t => return 2;
       when '9' to '0' => return 3;
@@ -79,9 +83,27 @@ architecture sim of t is
     end case;
   end function;
 
+  function bits(b : bit; c : boolean) return integer is
+    variable n : integer := 0;
+  begin
+    case b is
+      when no_bit_t => n := 1;
+      when '1' => n := 2;
+      when '0' => n := 3;
+    end case;
+    case c is
+      when no_bool_t => return n + 10;
+      when true => return n + 20;
+      when false => return n + 30;
+    end case;
+  end function;
+
   function letters return integer is
     variable n : integer := 0;
   begin
+    for ch in no_char_t loop n := n + 1000; end loop;
+    for b in no_bit_t loop n := n + 1000; end loop;
+    for b in no_bool_t loop n := n + 1000; end loop;
     for ch in lower_t loop n := n + kind(ch); end loop;
     return n;
   end function;
@@ -99,6 +121,8 @@ begin
 
   process
     variable ch : upper_t := 'M';
+    variable b : bit := '0';
+    variable count : integer := 0;
   begin
     for n in 0 to 31 loop
       i <= n;
@@ -132,6 +156,17 @@ begin
     assert kind('a') = 1 and kind('z') = 1 and kind('A') = 2 and kind('Z') = 2 severity failure;
     assert kind('5') = 4 and kind('{') = 5 and kind('@') = 5 severity failure;
     assert letters = 26 severity failure;
+    assert bits('0', true) = 23 and bits('1', false) = 32 severity failure;
+    for k in 0 to 1 loop
+      assert bits(b, b = '0') = 23 - k + k * 10 severity failure;
+      for c in no_char_t loop count := count + 1; end loop;
+      for c in no_bit_t loop count := count + 1; end loop;
+      b := not b;
+    end loop;
+    assert count = 0 severity failure;
+    assert no_bit_t'low = '1' and no_bit_t'high = '0' and not no_bit_t'ascending severity failure;
+    assert no_bool_t'left and no_bool_t'low and not no_bool_t'high and no_bool_t'ascending
+      severity failure;
     -- A character subtype has its own bounds
     assert upper_t'left = 'Z' and upper_t'low = 'A' and not upper_t'ascending severity failure;
     assert character'pos(lower_t'high) = 122 and character'right = character'val(255)

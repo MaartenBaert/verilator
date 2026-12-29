@@ -1974,15 +1974,10 @@ static bool isDiscrete(const VType& type) {
 
 //! Set the bounds of a discrete type to the positions of its values
 void Lowering::indexTypeBounds(VType& type) {
+    if (type.scalarRange) return;
     if (type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter()) {
         const bool logic = type.kind == VType::LOGIC && !type.isBoolean();
-        const bool constrained = type.scalarLeft >= 0;
-        const int left = constrained ? type.scalarLeft : 0;
-        const int right = constrained          ? type.scalarRight
-                          : type.isCharacter() ? 255
-                          : logic              ? 8
-                                               : 1;
-        type.setBounds(left, right, left <= right);
+        type.setBounds(0, type.isCharacter() ? 255 : logic ? 8 : 1, true);
     }
 }
 
@@ -2555,9 +2550,9 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
             unsupportedError(flp, "non-static range constraint");
             return false;
         }
-        type.scalarLeft = static_cast<int>(range.staticLeft());
-        type.scalarRight = static_cast<int>(range.staticRight());
-        type.leftValue = scalarValue(type, type.scalarLeft);
+        type.takeBounds(range);
+        type.scalarRange = true;
+        type.leftValue = scalarValue(type, static_cast<int>(range.staticLeft()));
         return true;
     }
     if (type.kind == VType::REAL) {

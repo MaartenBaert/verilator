@@ -164,10 +164,9 @@ public:
     // Array: the standard function whose source gives these bounds, where a netlist has others
     const Declaration* boundsOfp = nullptr;
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
-    // Range constraint of a bit, boolean or std_logic subtype, as positions in the type; -1
-    // when unconstrained
-    int scalarLeft = -1;
-    int scalarRight = -1;
+    // A bit, boolean, character or std_logic subtype has a range constraint: its bounds, as
+    // positions in the type
+    bool scalarRange = false;
     int intLow = 0;  // INTEGER subtype bounds
     int intHigh = 0;  // Upper bound of the INTEGER subtype
     // Scalar T'left as the model encodes it, where an object with no initializer starts
@@ -323,7 +322,7 @@ public:
                                 static_cast<int>(signing), int(resolved)}) {
             add(value);
         }
-        if (isVector() || m_runtimeBounds) {
+        if (kind != RECORD) {
             for (const int value :
                  {m_left, m_right, int(ascending), int(m_runtimeBounds), int(m_eitherDirection),
                   int(indexLeft.offset()), int(indexAscending), int(unconstrainedBase),
@@ -333,7 +332,7 @@ public:
             out += '@' + cvtToHex(m_originp);
         }
         if (!isVector() && kind != RECORD) {
-            for (const int value : {scalarLeft, scalarRight, intLow, intHigh}) add(value);
+            for (const int value : {int(scalarRange), intLow, intHigh}) add(value);
             out += ' ' + exactText(leftValue) + ' ' + exactText(rightValue);
         }
         for (const VTypeP& partp : {elemp, indexp}) {

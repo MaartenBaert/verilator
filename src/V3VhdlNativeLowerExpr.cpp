@@ -3514,20 +3514,16 @@ AstNodeExpr* Lowering::lowerLogicMarkAttr(FileLine* flp, const Expr& expr,
     // are one-bit scalars here, but '0' and '1' have the positions that they have in std_ulogic.
     static const std::string levels{"UX01ZWLH-"};
     const int zero = isLogicType(expr.a->basep) ? 2 : 0;
-    const bool constrained = type.scalarLeft >= 0;
-    const int left = constrained ? type.scalarLeft : 0;
-    const int right = constrained ? type.scalarRight : 1;
-    const auto value = [&](int position) {
-        const bool one = constrained ? scalarValue(type, position) : position;
-        return bitConst(flp, one ? '1' : '0');
+    VType range = type;
+    if (!range.scalarRange) range.setBounds(zero, zero + 1, true);
+    const auto value = [&](int64_t position) {
+        return bitConst(flp, scalarValue(type, static_cast<int>(position)) ? '1' : '0');
     };
-    if (attribute == "left") return value(left);
-    if (attribute == "right") return value(right);
-    if (attribute == "low") return value(std::min(left, right));
-    if (attribute == "high") return value(std::max(left, right));
-    if (attribute == "length")
-        return makeIntConst(flp, constrained ? std::abs(right - left) + 1 : 1);
-    if (attribute == "ascending") return bitConst(flp, left <= right ? '1' : '0');
+    if (attribute == "left") return value(range.staticLeft());
+    if (attribute == "right") return value(range.staticRight());
+    if (attribute == "low") return value(range.staticLow());
+    if (attribute == "high") return value(range.staticHigh());
+    if (attribute == "ascending") return bitConst(flp, range.ascending ? '1' : '0');
     if (expr.args.size() != 1) {
         unsupportedError(flp, "attribute '" + attribute + "' without one argument");
         return nullptr;

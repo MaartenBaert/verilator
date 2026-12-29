@@ -447,7 +447,7 @@ AstNodeExpr* Lowering::choiceCond(FileLine* flp, const AstNodeExpr* selectorp,
 }
 
 bool Lowering::wideContains(const WideRanges& wide, const AstConst* valuep) {
-    if (valuep->width() > 32) return false;
+    if (wide.empty() || valuep->width() > 32) return false;
     // Wide ranges belong to integer selectors, which are 32-bit signed
     const int64_t value = valuep->width() == 32 || valuep->num().isSigned()
                               ? static_cast<int64_t>(valuep->num().toSInt())
@@ -510,8 +510,8 @@ bool hasMetavalues(const VType& type) {
     if (!type.basep) return false;  // Only the packed form is known
     if (type.kind == VType::VECTOR) return type.width > 0 && type.kwd == VBasicDTypeKwd::LOGIC;
     // A range from '0' to '1' leaves no other value
-    const auto binary = [](int position) { return position == 2 || position == 3; };
-    if (binary(type.scalarLeft) && binary(type.scalarRight)) return false;
+    const auto binary = [](int64_t position) { return position == 2 || position == 3; };
+    if (type.scalarRange && binary(type.staticLeft()) && binary(type.staticRight())) return false;
     return type.kind == VType::LOGIC && !type.isBoolean();
 }
 
@@ -546,10 +546,9 @@ bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
         return next > selType.intHigh;
     }
     if (hasMetavalues(selType)) return false;
-    if (selType.scalarLeft >= 0) {
-        const int low = std::min(selType.scalarLeft, selType.scalarRight);
-        const int high = std::max(selType.scalarLeft, selType.scalarRight);
-        for (int position = low; position <= high; ++position) {
+    if (selType.scalarRange) {
+        for (int64_t i = 0; i < selType.rangeLength(); ++i) {
+            const int position = static_cast<int>(selType.indexAt(i).offset());
             if (!covered.count(scalarValue(selType, position))) return false;
         }
         return true;
@@ -1328,7 +1327,7 @@ AstNodeStmt* Lowering::lowerSelectedCase(SelectedLowering& ctx) {
         ctx.selectorp->deleteTree();
         return nullptr;
     }
-    if (!currentp && ctx.selectorType.scalarLeft >= 0) makeDefault(itemsp);
+    if (!currentp && ctx.selectorType.scalarRange) makeDefault(itemsp);
     return makeCase(flp, ctx.selectorp, itemsp);
 }
 
@@ -1881,7 +1880,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     } else {
         // A scalar subrange may cover its choices without covering both bit values; the
         // value it cannot hold takes any arm
-        if (!currentp && selType.scalarLeft >= 0) makeDefault(itemsp);
+        if (!currentp && selType.scalarRange) makeDefault(itemsp);
         casep = makeCase(flp, selectorp, itemsp);
     }
     if (fixedp) fixedp->deleteTree();

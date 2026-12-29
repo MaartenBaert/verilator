@@ -1881,16 +1881,19 @@ int Lowering::chosenArm(FileLine* flp, const Expr& selector,
     }
     const VType selType = typeOfLowered(selector, selectorp);
     AstConst* const constp = evalConst(flp, selectorp->cloneTree(false));
-    bool ok = constp && !constp->num().isFourState();
     ChoiceCover covered;
-    ok = ok && classifyChoices(arms, selector, selectorp, selType, covered);
+    bool ok = constp && classifyChoices(arms, selector, selectorp, selType, covered);
     // Every choice is lowered, so that a bad one is found
+    bool others = false;
     int chosen = -1;
     for (std::size_t i = 0; ok && i < arms.size(); ++i) {
         if (deadArm(*arms[i])) continue;
         std::vector<AstConst*> cops;
         WideRanges wide;
-        ok = lowerChoiceConsts(*arms[i], selectorp, selType, cops, &wide);
+        ok = lowerChoiceConsts(*arms[i], selectorp, selType, cops, &wide, true)
+             && addChoiceValues(cops, covered, "case")
+             && addWideChoices(flp, wide, covered, "case");
+        others = others || arms[i]->empty();
         bool matches = arms[i]->empty() || (ok && wideContains(wide, constp));
         for (AstConst* const cop : cops) {
             matches |= cop->num().isCaseEq(constp->num());
@@ -1898,9 +1901,12 @@ int Lowering::chosenArm(FileLine* flp, const Expr& selector,
         }
         if (ok && matches && chosen < 0) chosen = static_cast<int>(i);
     }
+    if (ok && !others && !choicesComplete(selectorp->dtypep(), selType, covered)) {
+        errorCaseCoverage(flp);
+        ok = false;
+    }
     if (constp) constp->deleteTree();
     selectorp->deleteTree();
-    if (ok && chosen < 0) errorCaseCoverage(flp);
     return ok ? chosen : -1;
 }
 
