@@ -316,6 +316,38 @@ public:
     VL_UNCOPYABLE(Region);
 };
 
+//! Which declarations a '-' or another metavalue may reach. A signal or a variable has two states,
+//! so a '-' in it is lost, and an operator that gives it a meaning has to refuse it.
+class Metavalues final {
+public:
+    // What a value may hold, as bits
+    static constexpr uint8_t DONT_CARE = 1;  // '-'
+    static constexpr uint8_t UNKNOWN = 2;  // 'U', 'X' or 'W'
+    //! A declaration, an element of a record type, or a subprogram for the result
+    using Carrier = const void*;
+
+private:
+    friend class MetavalueFlow;
+    std::unordered_map<Carrier, uint8_t> m_held;
+    std::unordered_map<const Declaration*, const Expr*> m_aliases;  // What each one renames
+    // A port or a generic: the first one of this name in an entity or component of one name
+    std::unordered_map<const Declaration*, const Declaration*> m_interface;
+    // The functions that a generic function stands for in the instances
+    std::unordered_map<const Declaration*, DeclarationList> m_actuals;
+
+    Carrier carrierOf(const Declaration& decl) const;
+    uint8_t ofType(const TypeDef* typep) const;
+    template <typename T_Func>
+    void parts(const Expr& expr, const T_Func& func) const;
+
+public:
+    explicit Metavalues(const DesignLibrary& library);
+    //! What the value of a bound expression may hold
+    uint8_t of(const Expr& expr) const;
+    //! What an object may hold, or an element of it
+    uint8_t of(const Declaration& decl) const;
+};
+
 //! Write a call of `decl` as what it is, now that this is known: a predefined operator as UNARY or
 //! BINARY, any other function or procedure as CALL, under the name of its declaration
 void rewriteCall(Expr& expr, const Declaration& decl) VL_MT_DISABLED;

@@ -849,6 +849,10 @@ void Lowering::noteRange(const std::string& what, FileLine* usep, const VType& t
 
 void Lowering::bindName(InlineEnv& env, const Declaration* declp, InlineBinding&& binding) const {
     noteRange("'" + declp->name + "'", declp->rangeUsep, binding.type);
+    // A copy of the actual has the declaration of the formal
+    if (const AstVarRef* const refp = VN_CAST(binding.exprp, VarRef)) {
+        m_designp->declarationps.emplace(refp->varp(), declp);
+    }
     InlineBinding& slot = env[declp];
     if (slot.exprp) slot.exprp->deleteTree();
     slot = std::move(binding);
@@ -2113,6 +2117,18 @@ void Lowering::copyActual(const std::string& name, InlineBinding& binding, PortM
         copy.composite = composite;
         binding.exprp = new AstVarRef{flp, copy.varp, VAccess::READ};
         copies.push_back(copy);
+        // The copy of a pattern loses the '-', so another one keeps where they are
+        const uint8_t held = sourcep ? m_designp->metavalues->of(*sourcep) : 0;
+        if (sourcep && !(held & Metavalues::DONT_CARE)) {
+            m_designp->declarationps[copy.varp] = nullptr;
+        } else if (held == Metavalues::DONT_CARE && !mayBeDontCare(*sourcep, copy.actualp)) {
+            AstNodeExpr* const maskp = maskOf(copy.actualp, 'x', m_designp->dontCareps);
+            FormalCopy mask = define(name + "__dont_care", maskp, nullptr);
+            mask.actualp = maskp->cloneTree(false);
+            mask.composite = composite;
+            copies.push_back(mask);
+            m_designp->dontCareps.emplace(copy.varp, mask.varp);
+        }
         return;
     }
     // The actual is a place, which does not change when the body changes an index in it

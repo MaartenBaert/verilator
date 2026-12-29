@@ -432,6 +432,7 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
 //! can bind to any of them
 void prepareModules(EmitContext& ctx) {
     ctx.design.declarations = ctx.library.declarations;
+    ctx.design.metavalues = ctx.library.metavalues;
     ctx.design.standard.reset(new vhdlnative::StandardTypes{*ctx.design.declarations});
     ctx.design.externalConstants = ctx.library.externalConstants;
     ctx.design.readAttributes = ctx.library.readAttributes;

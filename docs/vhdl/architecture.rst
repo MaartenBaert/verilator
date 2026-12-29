@@ -148,6 +148,13 @@ The binder also notes where an index range matters, and not only the number of e
 (``Declaration::rangeUsep``): it does not for elements taken by their place, such as ``x(i)`` for
 an ``i`` in ``x'range``.
 
+``Metavalues`` tells which objects, record fields and function results may hold ``'-'``, or
+``'U'``, ``'X'`` or ``'W'``. It follows assignments, initial values, associations and returns from
+the literals until nothing changes, without looking at conditions or at which call or instance a
+value comes from, so it may say yes too often, but not no. All these values are x bits in an
+``AstConst``, and a two-state signal has none of them, so the lowering asks this class before it
+matches (``lowerMatching``). For a constant with ``'-'`` it makes a mask of the bits to compare.
+
 ``RuleChecker`` then walks the bound units, as a subprogram that is never called is not lowered.
 It checks what depends on the class of a declaration: the target of an assignment (10.5.2.1,
 10.6.2.1), the classes of actuals (4.2.2), pure functions and ``return`` (4.3, 10.13),

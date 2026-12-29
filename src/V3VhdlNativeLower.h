@@ -99,6 +99,11 @@ void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
 //! a default get a module per generic binding; the specializations are cached by key.
 struct Design final {
     std::shared_ptr<Declarations> declarations;  // Of the binder
+    std::shared_ptr<const Metavalues> metavalues;  // Of the binder
+    // The declaration of a variable, null for a copy of a value that cannot hold a '-'
+    std::unordered_map<const AstVar*, const Declaration*> declarationps;
+    // For a copy of a pattern, the variable that tells where the '-' are
+    std::unordered_map<const AstVar*, AstVar*> dontCareps;
     std::shared_ptr<const StandardTypes> standard;  // Those that the lowering makes itself
     const std::vector<PackageUnit>* packageUnitsp = nullptr;  // All specifications and bodies
     std::unordered_map<const AstVar*, AstPackage*> packageSignals;  // Where each one is

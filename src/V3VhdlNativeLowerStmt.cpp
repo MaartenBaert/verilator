@@ -748,44 +748,35 @@ void packRealTargets(AstNode* rootp, const Design& design) {
     }
 }
 
-//! Make each 'Z' of a value '0', except one that the value compares with
-void clearHighZ(AstNodeExpr* exprp) {
+//! Make each 'x' or 'z' of a value '0', except one that the value compares with
+void clearBits(AstNodeExpr* exprp, char value) {
     if (VN_IS(exprp, EqCase) || VN_IS(exprp, NeqCase)) return;
     if (AstConst* const constp = VN_CAST(exprp, Const)) {
         for (int bit = 0; bit < constp->width(); ++bit) {
-            if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, '0');
+            if (value == 'z' ? constp->num().bitIsZ(bit) : constp->num().bitIsX(bit)) {
+                constp->num().setBit(bit, '0');
+            }
         }
     }
     for (AstNode* const operandp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
-        if (AstNodeExpr* const nodep = VN_CAST(operandp, NodeExpr)) clearHighZ(nodep);
+        if (AstNodeExpr* const nodep = VN_CAST(operandp, NodeExpr)) clearBits(nodep, value);
     }
 }
 
-//! Whether an expression passes on a 'Z', of a constant or of one of the signals. A logical
-//! operator or a comparison never gives one.
+//! Whether an expression passes on a 'Z', of a constant or of one of the signals
 static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstVar*>& signalps) {
-    if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->num().hasZ();
-    if (VN_IS(nodep, BufIf1)) return true;
-    if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) return signalps.count(refp->varp());
-    if (VN_IS(nodep, ParseRef)) {
+    return passesOn(nodep, [&](const AstNode* partp) {
+        if (const AstConst* const constp = VN_CAST(partp, Const)) return constp->num().hasZ();
+        if (const AstVarRef* const refp = VN_CAST(partp, VarRef)) {
+            return signalps.count(refp->varp()) != 0;
+        }
+        if (VN_IS(partp, BufIf1)) return true;
+        if (VN_IS(partp, NodeUniop) || VN_IS(partp, NodeBiop)) return false;
+        if (!VN_IS(partp, ParseRef)) return true;
         // An external name is not linked yet, so any signal of that name counts
         return std::any_of(signalps.begin(), signalps.end(),
-                           [=](const AstVar* varp) { return varp->name() == nodep->name(); });
-    }
-    if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
-        return mayBeHighZ(condp->thenp(), signalps) || mayBeHighZ(condp->elsep(), signalps);
-    }
-    if (const AstSel* const selp = VN_CAST(nodep, Sel)) return mayBeHighZ(selp->fromp(), signalps);
-    if (VN_IS(nodep, Concat) || VN_IS(nodep, Replicate) || VN_IS(nodep, Extend)
-        || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed) || VN_IS(nodep, Unsigned)
-        || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)
-        || !(VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop))) {
-        for (const AstNode* const operandp :
-             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
-            if (operandp && mayBeHighZ(operandp, signalps)) return true;
-        }
-    }
-    return false;
+                           [=](const AstVar* varp) { return varp->name() == partp->name(); });
+    });
 }
 
 //! Add to the signals that may be 'Z' the ones a 'Z' is assigned to, and what is assigned from
@@ -864,21 +855,23 @@ void foldHighZCompares(AstNetlist* rootp) {
 //######################################################################
 // Tristate drivers of processes
 
-static AstConst* newBits(AstNodeExpr* nodep, bool highZ) {
+//! Which bits of a constant have this value, 'x' or 'z'. None of any other expression.
+static AstConst* newBits(AstNodeExpr* nodep, char value) {
     const AstConst* const constp = VN_CAST(nodep, Const);
     V3Number num{nodep, nodep->width(), 0};
-    for (int bit = 0; highZ && constp && bit < nodep->width(); ++bit) {
-        if (constp->num().bitIsZ(bit)) num.setBit(bit, 1);
+    for (int bit = 0; constp && bit < nodep->width(); ++bit) {
+        const V3Number& bits = constp->num();
+        if (value == 'z' ? bits.bitIsZ(bit) : bits.bitIsX(bit)) num.setBit(bit, 1);
     }
     return new AstConst{nodep->fileline(), num};
 }
 
-//! Which bits of a value are 'Z', given the mask of each variable that has one. Only an
+//! Which bits of a value are 'x' or 'z', given the mask of each variable that has one. Only an
 //! operation that selects, joins or moves bits passes them on.
-AstNodeExpr* highZMask(AstNodeExpr* nodep,
-                       const std::unordered_map<const AstVar*, AstVar*>& maskps) {
+AstNodeExpr* maskOf(AstNodeExpr* nodep, char value,
+                    const std::unordered_map<const AstVar*, AstVar*>& maskps) {
     FileLine* const flp = nodep->fileline();
-    const auto newMask = [&](AstNodeExpr* operandp) { return highZMask(operandp, maskps); };
+    const auto newMask = [&](AstNodeExpr* operandp) { return maskOf(operandp, value, maskps); };
     AstNodeExpr* maskp = nullptr;
     if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
         const auto it = maskps.find(refp->varp());
@@ -905,7 +898,7 @@ AstNodeExpr* highZMask(AstNodeExpr* nodep,
         shiftp->lhsp()->unlinkFrBack()->deleteTree();
         shiftp->lhsp(newMask(VN_AS(nodep, NodeBiop)->lhsp()));
     }
-    if (!maskp) maskp = newBits(nodep, true);
+    if (!maskp) maskp = newBits(nodep, value);
     maskp->dtypeFrom(nodep);
     return maskp;
 }
@@ -942,7 +935,7 @@ class HighZVariables final {
             AstVar* const maskp
                 = new AstVar{flp, VVarType::VAR, "__Vhighz_" + varp->name(), varp->dtypep()};
             AstVarRef* const lhsp = new AstVarRef{flp, maskp, VAccess::WRITE};
-            AstConst* const zerop = newBits(lhsp, false);
+            AstConst* const zerop = newBits(lhsp, 'z');
             zerop->dtypeFrom(lhsp);
             varp->addNextHere(new AstInitialStatic{flp, new AstAssign{flp, lhsp, zerop}});
             varp->addNextHere(maskp);
@@ -1023,8 +1016,8 @@ class HighZVariables final {
         for (auto it = compareps.rbegin(); it != compareps.rend(); ++it) {
             if (!readsMask(*it)) continue;
             for (AstNodeExpr* const sidep : {(*it)->lhsp(), (*it)->rhsp()}) {
-                AstNodeExpr* const maskp = highZMask(sidep, m_maskps);
-                clearHighZ(sidep);
+                AstNodeExpr* const maskp = maskOf(sidep, 'z', m_maskps);
+                clearBits(sidep, 'z');
                 VNRelinker relinker;
                 sidep->unlinkFrBack(&relinker);
                 AstNodeExpr* const bothp = new AstConcat{sidep->fileline(), maskp, sidep};
@@ -1042,15 +1035,15 @@ class HighZVariables final {
             });
             // Before the variable changes, as the mask may depend on its value
             assignp->addHereThisAsNext(
-                new AstAssign{assignp->fileline(), lhsp, highZMask(assignp->rhsp(), m_maskps)});
+                new AstAssign{assignp->fileline(), lhsp, maskOf(assignp->rhsp(), 'z', m_maskps)});
         }
         for (AstNodeAssign* const assignp : driverps) {
             AstNodeExpr* const valuep = assignp->rhsp();
             if (!mayBeHighZ(valuep, m_highZps) || !readsMask(valuep)) continue;
             FileLine* const flp = valuep->fileline();
-            AstNodeExpr* const enablep = new AstNot{flp, highZMask(valuep, m_maskps)};
+            AstNodeExpr* const enablep = new AstNot{flp, maskOf(valuep, 'z', m_maskps)};
             enablep->dtypeFrom(valuep);
-            clearHighZ(valuep);
+            clearBits(valuep, 'z');
             valuep->unlinkFrBack();
             assignp->rhsp(new AstBufIf1{flp, enablep, valuep});
         }
@@ -1063,7 +1056,7 @@ public:
         , m_design{design} {
         collect();
         if (!m_highZps.empty()) lowerVariables();
-        for (const AstAssign* const assignp : m_variableAssigns) clearHighZ(assignp->rhsp());
+        for (const AstAssign* const assignp : m_variableAssigns) clearBits(assignp->rhsp(), 'z');
     }
     ~HighZVariables() = default;
 };
@@ -2816,6 +2809,7 @@ AstVar* Lowering::newProcessVar(FileLine* flp, const std::string& name, AstNodeD
     AstVar* const varp = new AstVar{flp, VVarType::VAR, name, dtp};
     m_modp->addStmtsp(varp);
     m_variables.insert(varp);
+    forgetVar(varp);
     return varp;
 }
 

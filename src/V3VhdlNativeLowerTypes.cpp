@@ -1646,7 +1646,9 @@ AstVar* Lowering::newInternalVar(FileLine* flp, const std::string& name, AstNode
     FileLine* const quietFlp = new FileLine{flp};
     quietFlp->modifyWarnOff(V3ErrorCode::UNDRIVEN, true);
     quietFlp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
-    return new AstVar{quietFlp, VVarType::VAR, name, dtp};
+    AstVar* const varp = new AstVar{quietFlp, VVarType::VAR, name, dtp};
+    forgetVar(varp);
+    return varp;
 }
 
 AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const Expr& init) {

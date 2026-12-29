@@ -3624,9 +3624,467 @@ bool physicalValue(const Expr& expr, int64_t& out) {
     return true;
 }
 
+//######################################################################
+// Metavalues
+
+//! The body of a subprogram of the source, or null
+static const SubprogramDecl* sourceOf(const Declaration& decl) {
+    const Declaration* const targetp = decl.targetp();
+    return (targetp->templatep ? targetp->templatep : targetp)->subprogramp;
+}
+//! Whether a value of this type can have metavalues
+static bool hasMetavalues(const TypeDef* typep) {
+    if (!typep) return true;
+    switch (typep->kind) {
+    case TypeDef::ARRAY: return hasMetavalues(typep->elementp);
+    case TypeDef::RECORD:
+        return std::any_of(typep->fields.begin(), typep->fields.end(),
+                           [](const auto& field) { return hasMetavalues(field.second); });
+    case TypeDef::ENUM: return !typep->flp && typep->name == "std_ulogic";
+    case TypeDef::GENERIC: return true;
+    default: return false;
+    }
+}
+//! An element of a record type. An instance of a generic package has that of the package.
+static Metavalues::Carrier fieldOf(const TypeDef* typep, const std::size_t index) {
+    const Declaration* const templatep = typep->declp ? typep->declp->templatep : nullptr;
+    if (templatep && templatep->typep) typep = templatep->typep;
+    return &typep->fields[index];
+}
+
+Metavalues::Carrier Metavalues::carrierOf(const Declaration& decl) const {
+    const Declaration* declp = &decl;
+    if (declp->templatep) declp = declp->templatep;
+    if (declp->deferredp) declp = declp->deferredp;
+    const auto it = m_interface.find(declp);
+    return it == m_interface.end() ? declp : it->second;
+}
+
+//! Call `func` with each carrier whose value an expression passes on, and what that holds for a
+//! literal, which has none. An operator that computes gives '0', '1' or 'X', never a '-'.
+template <typename T_Func>
+void Metavalues::parts(const Expr& expr, const T_Func& func) const {
+    if (expr.basep && !hasMetavalues(expr.basep)) return;
+    const auto part = [&](const ExprP& partp) {
+        if (partp) parts(*partp, func);
+    };
+    const auto result = [&](const Declaration& decl) {
+        if (const SubprogramDecl* const subp = sourceOf(decl)) func(subp, 0);
+    };
+    switch (expr.kind) {
+    case Expr::CHAR_LIT:
+    case Expr::BITS_LIT:
+    case Expr::STRING_LIT: {
+        const std::string text = expr.kind == Expr::CHAR_LIT   ? std::string(1, expr.charValue)
+                                 : expr.kind == Expr::BITS_LIT ? expr.bits
+                                                               : expr.spelling;
+        const bool dontCare = text.find('-') != std::string::npos;
+        const bool unknown = text.find_first_of("UXWuxw") != std::string::npos;
+        func(nullptr, (dontCare ? DONT_CARE : 0) | (unknown ? UNKNOWN : 0));
+        return;
+    }
+    case Expr::NAME: {
+        if (!expr.declp || !expr.declp->isObject()) return;
+        const auto it = m_aliases.find(expr.declp);
+        if (it != m_aliases.end()) return parts(*it->second, func);
+        return func(carrierOf(*expr.declp), 0);
+    }
+    case Expr::SELECTED: {
+        const TypeDef* const typep = expr.a->basep;
+        if (!typep || typep->kind != TypeDef::RECORD) return part(expr.a);
+        const std::size_t index = typep->fieldIndex(expr.text);
+        if (index < typep->fields.size()) func(fieldOf(typep, index), 0);
+        return;
+    }
+    case Expr::CALL: {
+        if (!expr.declp) return;
+        const auto it = m_actuals.find(expr.declp->targetp());
+        if (it != m_actuals.end()) {
+            for (const Declaration* const declp : it->second) result(*declp);
+        }
+        if (sourceOf(*expr.declp)) return result(*expr.declp);
+        // One of a standard package, which may pass on what it is given, except these
+        if (expr.text.compare(0, 4, "to_x") == 0 || expr.text.compare(0, 5, "to_01") == 0
+            || expr.text.compare(0, 5, "to_ux") == 0) {
+            return;
+        }
+        for (const ExprP& argp : expr.args) part(argp);
+        return;
+    }
+    case Expr::AGG_POSITIONAL:
+    case Expr::AGG_NAMED:
+        for (const ExprP& argp : expr.args) part(argp);
+        return;
+    case Expr::BINARY: {
+        static const std::set<std::string> shifts{"rol", "ror", "sla", "sll", "sra", "srl"};
+        if (expr.text == "&" || shifts.count(expr.text)) part(expr.a);
+        if (expr.text == "&") part(expr.b);
+        return;
+    }
+    case Expr::ATTR:  // Of a signal, or a user-defined one
+        if (expr.declp && expr.declp->isObject()) return func(carrierOf(*expr.declp), 0);
+        return part(expr.a);
+    case Expr::PAREN:
+    case Expr::QUAL:
+    case Expr::CONVERSION:
+    case Expr::INDEX:
+    case Expr::SLICE:
+    case Expr::AGG_OTHERS: return part(expr.a);
+    default: return;
+    }
+}
+
+uint8_t Metavalues::of(const Expr& expr) const {
+    uint8_t held = 0;
+    parts(expr, [&](const Carrier carrier, const uint8_t literal) {
+        const auto it = m_held.find(carrier);
+        held |= it == m_held.end() ? literal : it->second;
+    });
+    return held;
+}
+uint8_t Metavalues::ofType(const TypeDef* typep) const {
+    while (typep && typep->kind == TypeDef::ARRAY) typep = typep->elementp;
+    uint8_t held = 0;
+    if (!typep || typep->kind != TypeDef::RECORD) return held;
+    for (std::size_t i = 0; i < typep->fields.size(); ++i) {
+        const auto it = m_held.find(fieldOf(typep, i));
+        if (it != m_held.end()) held |= it->second;
+        held |= ofType(typep->fields[i].second);
+    }
+    return held;
+}
+uint8_t Metavalues::of(const Declaration& decl) const {
+    const auto it = m_held.find(carrierOf(decl));
+    return (it == m_held.end() ? 0 : it->second) | ofType(decl.typep);
+}
+
+//! Finds what each carrier may hold, from all assignments and associations of the design. The
+//! calls of a subprogram and the instances of an entity are not told apart.
+class MetavalueFlow final {
+    using Carrier = Metavalues::Carrier;
+
+    Metavalues& m_all;  // What is found
+    std::unordered_map<Carrier, std::vector<Carrier>> m_next;  // What each one is assigned to
+    // The declaration that stands for a port or a generic, by the names of the entity or component
+    // and of itself
+    std::map<std::pair<std::string, std::string>, std::pair<const Declaration*, PortMode>> m_ports;
+    const SubprogramDecl* m_subp = nullptr;  // Innermost subprogram
+
+    void flow(const Carrier to, const Expr& value) {
+        m_all.parts(value, [&](const Carrier from, const uint8_t literal) {
+            if (from) m_next[from].push_back(to);
+            if (literal) m_all.m_held[to] |= literal;
+        });
+    }
+    void flow(const Expr& target, const Expr& value) {
+        m_all.parts(target, [&](const Carrier to, uint8_t) {
+            if (to) flow(to, value);
+        });
+    }
+    void flowBack(const Expr& actual, const Carrier from) {
+        m_all.parts(actual, [&](const Carrier to, uint8_t) {
+            if (to) m_next[from].push_back(to);
+        });
+    }
+    void associate(const Declaration* formalp, const PortMode mode, const Expr& actual) {
+        if (!formalp) return;
+        const Carrier formal = m_all.carrierOf(*formalp);
+        if (mode != PortMode::OUT) flow(formal, actual);
+        if (mode != PortMode::IN) flowBack(actual, formal);
+    }
+    void values(const DeclaredNames& names, const ExprP& initp) {
+        if (!initp) return;
+        value(*initp);
+        for (const DeclaredName& name : names) flow(m_all.carrierOf(*name.declp), *initp);
+    }
+
+    void call(const Expr& expr, const Declaration& decl) {
+        const SubprogramDecl* const subp = sourceOf(decl);
+        if (!subp) return;
+        std::vector<std::pair<const Declaration*, PortMode>> formals;
+        for (const FormalDecl& formal : subp->formals) {
+            for (const DeclaredName& name : formal.names) {
+                formals.emplace_back(name.declp, formal.mode);
+            }
+        }
+        for (std::size_t i = 0; i < expr.args.size(); ++i) {
+            const std::size_t place = expr.formalOf(i);
+            if (!expr.args[i] || place >= formals.size()) continue;
+            associate(formals[place].first, formals[place].second, *expr.args[i]);
+        }
+    }
+    void recordAggregate(const Expr& expr) {
+        const TypeDef* const typep = expr.basep;
+        const auto all = [&](const Expr& value) {
+            for (std::size_t i = 0; i < typep->fields.size(); ++i) flow(fieldOf(typep, i), value);
+        };
+        if (expr.kind == Expr::AGG_OTHERS) return all(*expr.a);
+        for (std::size_t i = 0; i < expr.args.size(); ++i) {
+            if (expr.kind == Expr::AGG_POSITIONAL || expr.choices[i].empty()) {
+                flow(fieldOf(typep, i), *expr.args[i]);
+                continue;
+            }
+            for (const ExprP& choicep : expr.choices[i]) {
+                const std::size_t index = typep->fieldIndex(choicep->text);
+                if (choicep->role == Expr::ROLE_FIELD && index < typep->fields.size()) {
+                    flow(fieldOf(typep, index), *expr.args[i]);
+                } else {
+                    all(*expr.args[i]);  // others
+                }
+            }
+        }
+    }
+    //! The calls and the records in an expression
+    void value(const Expr& expr) {
+        (void)anyPart(expr, [&](const Expr& part) {
+            if (part.kind == Expr::CALL && part.declp) {
+                call(part, *part.declp);
+                const auto it = m_all.m_actuals.find(part.declp->targetp());
+                if (it != m_all.m_actuals.end()) {
+                    for (const Declaration* const declp : it->second) call(part, *declp);
+                }
+            } else if ((part.kind == Expr::AGG_POSITIONAL || part.kind == Expr::AGG_NAMED
+                        || part.kind == Expr::AGG_OTHERS)
+                       && part.basep && part.basep->kind == TypeDef::RECORD) {
+                recordAggregate(part);
+            }
+            return false;
+        });
+    }
+    void assign(const Expr& target, const Expr& expr) {
+        value(expr);
+        flow(target, expr);
+    }
+    void delays(const Expr& target, const DelayClause& clause) {
+        for (const Waveform& waveform : clause.waveforms) {
+            for (const auto& element : waveform.more) assign(target, *element.first);
+        }
+    }
+
+    void statements(const std::vector<StmtP>& stmts) {
+        for (const StmtP& stmtp : stmts) {
+            if (!stmtp) continue;
+            const Stmt& stmt = *stmtp;
+            if (stmt.kind == Stmt::ASSIGN || stmt.kind == Stmt::VAR_ASSIGN) {
+                flow(*stmt.target, *stmt.value);
+                delays(*stmt.target, stmt.delays);
+            } else if (stmt.kind == Stmt::RETURN && m_subp && stmt.value) {
+                flow(m_subp, *stmt.value);
+            }
+            for (const Expr* const exprp :
+                 {stmt.target.get(), stmt.value.get(), stmt.selector.get(), stmt.message.get(),
+                  stmt.b.get(), stmt.c.get()}) {
+                if (exprp) value(*exprp);
+            }
+            for (const auto& branch : stmt.branches) {
+                if (branch.first) value(*branch.first);
+                statements(branch.second);
+            }
+            for (const auto& item : stmt.caseItems) statements(item.second);
+            statements(stmt.body);
+        }
+    }
+    template <typename T_Part>
+    void aliases(const T_Part& part) {
+        for (const AliasDecl& alias : part.aliases) {
+            if (alias.declp && alias.declp->isObject()) {
+                m_all.m_aliases.emplace(alias.declp, alias.designator.get());
+            }
+        }
+    }
+    template <typename T_Part>
+    void declarations(const T_Part& part) {
+        aliases(part);
+        for (const Decl& decl : part.decls) values(decl.names, decl.init);
+        for (const SubprogramDecl& subp : part.subprograms) {
+            VL_RESTORER(m_subp);
+            m_subp = &subp;
+            for (const FormalDecl& formal : subp.formals) values(formal.names, formal.init);
+            declarations(subp);
+            statements(subp.body);
+        }
+    }
+
+    //! Ports and generics of one name are one carrier, in each entity and component of one name
+    static PortMode modeOf(const PortDecl& port) {
+        return port.isView ? PortMode::INOUT : port.dir;
+    }
+    static PortMode modeOf(const GenericDecl&) { return PortMode::IN; }
+    template <typename T_Decls>
+    void interface(const std::string& unit, const T_Decls& decls) {
+        for (const auto& decl : decls) {
+            for (const DeclaredName& name : decl.names) {
+                if (!name.declp) continue;
+                const auto it = m_ports.emplace(std::make_pair(unit, name.first),
+                                                std::make_pair(name.declp, modeOf(decl)));
+                m_all.m_interface.emplace(name.declp, it.first->second.first);
+            }
+        }
+    }
+    void associations(const std::string& unit, const std::vector<PortAssoc>& map) {
+        for (const PortAssoc& assoc : map) {
+            if (!assoc.actual) continue;
+            value(*assoc.actual);
+            const auto it = m_ports.find({unit, assoc.formal});
+            if (it == m_ports.end()) continue;
+            associate(it->second.first, it->second.second, *assoc.actual);
+        }
+    }
+    void actuals(const std::vector<SubprogramActual>& pairs) {
+        for (const SubprogramActual& pair : pairs) {
+            if (pair.actualp) m_all.m_actuals[pair.formalp].push_back(pair.actualp);
+        }
+    }
+    void bindings(const std::vector<ConfigBinding>& decls) {
+        for (const ConfigBinding& binding : decls) {
+            associations(binding.entity, binding.genericMap);
+            if (binding.component == binding.entity) continue;
+            const auto end = m_ports.end();
+            for (auto it = m_ports.lower_bound({binding.component, ""});
+                 it != end && it->first.first == binding.component; ++it) {
+                const auto otherIt = m_ports.find({binding.entity, it->first.second});
+                if (otherIt == end) continue;
+                m_next[it->second.first].push_back(otherIt->second.first);
+                m_next[otherIt->second.first].push_back(it->second.first);
+            }
+        }
+    }
+
+    template <typename T_Func>
+    static void eachConcurrent(const std::vector<std::unique_ptr<Concurrent>>& stmts,
+                               const T_Func& func) {
+        for (const std::unique_ptr<Concurrent>& stmtp : stmts) {
+            if (!stmtp) continue;
+            func(*stmtp);
+            eachConcurrent(stmtp->body, func);
+            for (const GenBranch& branch : stmtp->branches) eachConcurrent(branch.stmts, func);
+        }
+    }
+    //! The interface of each unit, before anything that uses it
+    template <typename T_Unit>
+    void components(const T_Unit& unit) {
+        for (const ComponentDecl& comp : unit.components) {
+            interface(comp.name, comp.ports);
+            interface(comp.name, comp.generics);
+        }
+    }
+    void prepare(const std::vector<std::unique_ptr<Concurrent>>& stmts) {
+        eachConcurrent(stmts, [&](const Concurrent& stmt) {
+            components(stmt);
+            for (const GenBranch& branch : stmt.branches) components(branch);
+            actuals(stmt.subprogramActuals);
+        });
+    }
+
+    void concurrents(const std::vector<std::unique_ptr<Concurrent>>& stmts,
+                     const DesignLibrary& library) {
+        eachConcurrent(stmts, [&](const Concurrent& stmt) {
+            declarations(stmt);
+            for (const GenBranch& branch : stmt.branches) declarations(branch);
+            for (const PortDecl& port : stmt.ports) values(port.names, port.init);
+            for (const GenericDecl& generic : stmt.generics) values(generic.names, generic.init);
+            if (stmt.process) {
+                declarations(*stmt.process);
+                statements(stmt.process->body);
+            }
+            if (stmt.kind == Concurrent::CALL) value(*stmt.value);
+            if (stmt.kind == Concurrent::INSTANCE) {
+                std::string unit = stmt.instanceName;
+                for (const ConfigurationUnit& config : library.configurations) {
+                    if (stmt.configurationInstantiation && config.name == unit) {
+                        unit = config.entityName;
+                    }
+                }
+                associations(unit, stmt.genericAssociations);
+                associations(unit, stmt.associations);
+            } else if (stmt.kind == Concurrent::BLOCK) {
+                blockMap(stmt.genericAssociations, stmt.generics);
+                blockMap(stmt.associations, stmt.ports);
+            }
+            if (!stmt.target || stmt.kind == Concurrent::ASSERT) return;
+            if (stmt.value) assign(*stmt.target, *stmt.value);
+            for (const auto& entry : stmt.alternatives) assign(*stmt.target, *entry.first);
+            for (const auto& entry : stmt.choices) assign(*stmt.target, *entry.second);
+            delays(*stmt.target, stmt.delays);
+        });
+    }
+    template <typename T_Decls>
+    void blockMap(const std::vector<PortAssoc>& map, const T_Decls& decls) {
+        for (const PortAssoc& assoc : map) {
+            for (const auto& decl : decls) {
+                for (const DeclaredName& name : decl.names) {
+                    if (!assoc.actual || name.first != assoc.formal) continue;
+                    value(*assoc.actual);
+                    associate(name.declp, modeOf(decl), *assoc.actual);
+                }
+            }
+        }
+    }
+
+public:
+    MetavalueFlow(Metavalues& all, const DesignLibrary& library)
+        : m_all{all} {
+        for (const EntityUnit& unit : library.entities) {
+            interface(unit.name, unit.ports);
+            interface(unit.name, unit.generics);
+            components(unit);
+        }
+        for (const PackageUnit& unit : library.packages) {
+            aliases(unit);
+            components(unit);
+            if (!unit.isBody) interface(unit.name, unit.generics);
+        }
+        for (const PackageInstance& inst : library.packageInstances) {
+            actuals(inst.subprogramActuals);
+        }
+        for (const Architecture& unit : library.archs) {
+            components(unit);
+            prepare(unit.stmts);
+        }
+        for (const PackageInstance& inst : library.packageInstances) {
+            associations(inst.baseName, inst.genericAssociations);
+        }
+        for (const PackageUnit& unit : library.packages) {
+            declarations(unit);
+            for (const GenericDecl& generic : unit.generics) values(generic.names, generic.init);
+        }
+        for (const EntityUnit& unit : library.entities) {
+            declarations(unit);
+            for (const PortDecl& port : unit.ports) values(port.names, port.init);
+            for (const GenericDecl& generic : unit.generics) values(generic.names, generic.init);
+            concurrents(unit.stmts, library);
+        }
+        for (const Architecture& unit : library.archs) {
+            declarations(unit);
+            concurrents(unit.stmts, library);
+        }
+        for (const ConfigurationUnit& unit : library.configurations) bindings(unit.bindings);
+
+        std::vector<Carrier> changed;
+        for (const auto& entry : m_all.m_held) changed.push_back(entry.first);
+        while (!changed.empty()) {
+            const Carrier from = changed.back();
+            changed.pop_back();
+            const uint8_t held = m_all.m_held[from];
+            for (const Carrier to : m_next[from]) {
+                uint8_t& known = m_all.m_held[to];
+                if ((known | held) == known) continue;
+                known |= held;
+                changed.push_back(to);
+            }
+        }
+    }
+};
+
+Metavalues::Metavalues(const DesignLibrary& library) { MetavalueFlow{*this, library}; }
+
 void bindDesign(DesignLibrary& library) {
     library.declarations = std::make_shared<Declarations>();
+    const int errorsBefore = V3Error::errorCount();
     Binder{library, *library.declarations}.bindAll();
+    if (V3Error::errorCount() == errorsBefore) {
+        library.metavalues = std::make_shared<const Metavalues>(library);
+    }
 }
 
 }  // namespace vhdlnative

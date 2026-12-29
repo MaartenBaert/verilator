@@ -1325,6 +1325,7 @@ class Lowering final {
     //! A new entry for a declaration, which replaces what an earlier elaboration of it gave
     Object& declareObject(const Declaration* declp, Object&& object) {
         if (object.typed) noteRange("'" + declp->name + "'", declp->rangeUsep, object.type);
+        if (object.isVariable()) m_designp->declarationps[object.varp] = declp;
         return m_objects[declp] = std::move(object);
     }
     void declareInteger(const Declaration* declp, int64_t value, const VType* typep) {
@@ -1487,7 +1488,12 @@ class Lowering final {
     void addDefaults(AstNodeModule* modp, AstVar* varp, const VType& type, AstVar* basep,
                      int offset, const Drivers* driversp, AstNodeStmt*& stmtsp);
     //! A variable of the frontend's own, which gets no unused or undriven warning
-    static AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
+    //! A new variable may have the address of one that was deleted
+    void forgetVar(const AstVar* varp) {
+        m_designp->declarationps.erase(varp);
+        m_designp->dontCareps.erase(varp);
+    }
+    AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
     AstNodeDType* enumDType(FileLine* flp, const TypeDecl& decl, int width);
     bool scalarPosition(const Expr& bound, const VType& type, int& position);
     bool constrainArray(FileLine* flp, VType& type, const VType& range);
@@ -2123,7 +2129,14 @@ class Lowering final {
     static void nestBranches(const AstJumpBlock* blockp, AstNode* stmtsp, int depth);
     static AstNodeStmt* closeBlock(AstJumpBlock* blockp, AstNodeStmt* stmtsp);
     AstNodeExpr* lowerCond(const Expr& expr);
-    AstNodeExpr* lowerMatching(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, const VType& type);
+    bool mayBeDontCare(const Expr& expr, const AstNodeExpr* nodep) const;
+    bool passesDontCare(const AstNodeExpr* nodep) const;
+    AstNodeExpr* identical(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, bool negated) const;
+    bool orderKnown(const Expr& expr, const AstNodeExpr* nodep) const;
+    bool dontCares(const Expr& expr, AstNodeExpr* nodep, AstNodeExpr*& maskp,
+                   AstNodeExpr*& unknownp);
+    AstNodeExpr* lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeExpr* rp,
+                               const VType& type);
     //! Type information resolved for an attribute prefix
     struct AttrTypeInfo final {
         VType resolved;  // Type of the prefix when it names an object
@@ -2637,9 +2650,34 @@ bool isBooleanType(const TypeDef* typep);
 bool isBitType(const TypeDef* typep);
 bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);
 bool unconstrainedVectorSpec(const TypeSpec& spec);
-void clearHighZ(AstNodeExpr* exprp);
-AstNodeExpr* highZMask(AstNodeExpr* nodep,
-                       const std::unordered_map<const AstVar*, AstVar*>& maskps);
+//! Whether an expression passes on the value of a part for which `func` holds: a constant, a
+//! variable, or anything else without operands. A logical operator or a comparison never does, so
+//! it is a part itself.
+template <typename T_Func>
+bool passesOn(const AstNode* nodep, const T_Func& func) {
+    if (VN_IS(nodep, Const) || VN_IS(nodep, VarRef) || VN_IS(nodep, ParseRef)
+        || VN_IS(nodep, BufIf1)) {
+        return func(nodep);
+    }
+    if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+        return passesOn(condp->thenp(), func) || passesOn(condp->elsep(), func);
+    }
+    if (const AstSel* const selp = VN_CAST(nodep, Sel)) return passesOn(selp->fromp(), func);
+    if (VN_IS(nodep, Concat) || VN_IS(nodep, Replicate) || VN_IS(nodep, Extend)
+        || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed) || VN_IS(nodep, Unsigned)
+        || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)
+        || !(VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop))) {
+        for (const AstNode* const operandp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            if (operandp && passesOn(operandp, func)) return true;
+        }
+        return false;
+    }
+    return func(nodep);
+}
+void clearBits(AstNodeExpr* exprp, char value);
+AstNodeExpr* maskOf(AstNodeExpr* nodep, char value,
+                    const std::unordered_map<const AstVar*, AstVar*>& maskps);
 bool isBuiltinGenericMark(const std::string& mark);
 
 }  // namespace vhdlnative

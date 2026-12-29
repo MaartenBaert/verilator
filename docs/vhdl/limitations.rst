@@ -212,6 +212,17 @@ that are never ``'Z'``, or where a process or a conditional or selected assignme
 counts as ``'1'`` or ``'0'``. A conditional one beside a process that waits is refused as
 ``CONTASSINIT``.
 
+A ``'-'`` in an operand of ``std_match``, ``?=``, ``?/=`` or in a choice of ``case?`` matches
+anything if elaboration knows where it is: in a literal, a constant, a generic, an element, field or
+slice of one of these, also with an index that is only known at run time, a parameter that is given
+such a value, and a part of a concatenation or aggregate. A signal or variable cannot hold ``'-'``,
+so matching with one that is assigned a value with ``'-'`` anywhere is refused, and so is comparing
+it with ``'-'`` by ``=`` or ``/=``. The same holds for the result of a function that depends on
+run-time values. A ``'-'`` that is only assigned, never matched, is an ordinary don't-care.
+``?<``, ``?<=``, ``?>`` and ``?>=`` with a ``'-'`` are refused. A ``'U'``, ``'X'`` or ``'W'`` in
+an operand of ``std_match`` or in a choice of ``case?`` matches nothing but a ``'-'``; one in an
+operand of ``?=`` or ``?/=``, which give ``'X'`` for it, or beside a ``'-'``, is refused.
+
 A ``case`` choice of ``'U'``, ``'X'``, ``'W'`` or ``'-'`` is never selected, and neither is
 ``'L'`` or ``'H'`` where the statement also names the ``'0'`` or ``'1'`` it reads as, so a
 signal driven ``'L'`` takes the ``'0'`` alternative. A selector fixed at elaboration that

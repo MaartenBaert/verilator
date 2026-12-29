@@ -234,6 +234,7 @@ struct TypeSpec;
 struct Declaration;  // V3VhdlNativeBind.h, as the next two
 struct TypeDef;
 class Declarations;
+class Metavalues;
 class Region;
 struct PackageInstance;
 using ExprP = std::unique_ptr<Expr>;
@@ -985,6 +986,7 @@ struct DesignLibrary final {
     // assignment, a timeout, or an attribute like 'delayed(5 ns)
     bool timedUpdates = false;
     std::shared_ptr<Declarations> declarations;  // What the names denote, once they are bound
+    std::shared_ptr<const Metavalues> metavalues;  // Which of them may hold one, after that
 };
 
 //! Parse one design file and append its design units to the library

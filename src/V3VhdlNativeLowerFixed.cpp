@@ -235,6 +235,7 @@ AstNodeExpr* Lowering::lowerFixedBinary(const Expr& expr, const Expr& lhs, const
         if (operandp->typep->isReal() && evalReal(operandp->expr, operandp->real)) continue;
         operandp->nodep = lowerExpr(operandp->expr, nullptr);
         if (!operandp->nodep) return drop();
+        if (expr.text[0] == '?' && !orderKnown(operandp->expr, operandp->nodep)) return drop();
         if (operandp->typep->kind != TypeDef::ARRAY) continue;
         operandp->type = typeOfLowered(operandp->expr, operandp->nodep);
         if (!fixedPointKnown(flp, operandp->type)) return drop();

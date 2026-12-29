@@ -1933,10 +1933,10 @@ AstNodeStmt* Lowering::lowerDriver(AstVar* varp, DelayedDriver& driver) {
         };
         AstNodeExpr* rhsp = assignp->rhsp()->cloneTree(false);
         if (highZp) {
-            AstNodeExpr* const rhsZp = highZMask(rhsp, {});
+            AstNodeExpr* const rhsZp = maskOf(rhsp, 'z', {});
             rhsZp->dtypep(bitsOf(rhsp->width()));
             set(highZp, rhsZp);
-            clearHighZ(rhsp);
+            clearBits(rhsp, 'z');
         }
         set(maskp, fill(rhsp->width(), true));
         if (real) rhsp = bits(new AstRealToBits{flp, rhsp});
