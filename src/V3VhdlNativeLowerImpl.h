@@ -905,6 +905,7 @@ class Lowering final {
     std::unordered_map<uint32_t, std::vector<AstNodeExpr*>> m_origins;  // By their hash
     std::unordered_set<const AstVar*> m_originVars;  // The variables in them
     std::set<const AstVar*> m_heldOrigins;  // The temporaries among them, which do not change
+    std::set<const AstVar*> m_returnedLefts;  // Those with the left bound of a returned value
     //! The enumeration type behind a dtype; its literal list is built once per dtype
     mutable std::map<AstNodeDType*, VType> m_enumDtypes;
     //! The subtype that one lowering of an expression has

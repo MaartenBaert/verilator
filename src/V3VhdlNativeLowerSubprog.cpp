@@ -833,9 +833,17 @@ AstNodeExpr* Lowering::inlineBinding(const Expr& name, const InlineBinding& bind
     return clonep;
 }
 
-//! Report an array whose index range comes from the source of a standard function, if a netlist
-//! has another one and the code depends on more than its length: at `usep`, unless that is null
+//! Report an array whose index range a netlist may not have, if the code depends on more than its
+//! length: at `usep`, unless that is null. The range comes from the source of a standard function,
+//! or it is that of the value of the return statement that ran.
 void Lowering::noteRange(const std::string& what, FileLine* usep, const VType& type) const {
+    const AstVarRef* const originp = type.isVector() ? VN_CAST(type.originp(), VarRef) : nullptr;
+    if (usep && originp && m_returnedLefts.count(originp->varp())
+        && m_designp->notedRanges.insert(usep).second) {
+        auditNote(usep, "The index range of " + what + " is that of the value that a function"
+                            + " returned, which depends on the return statement, but a netlist"
+                              " has one range");
+    }
     if (!usep || !type.boundsOfp || !type.isVector() || !type.hasStaticBounds()
         || !m_designp->notedRanges.insert(usep).second) {
         return;
@@ -2699,6 +2707,7 @@ void Lowering::joinReturns(ReturnFrame& frame, AstNodeStmt*& stmtsp) {
     if (frame.mixed && frame.type.hasBounds() && !frame.padded) {
         FileLine* const flp = frame.leftp->fileline();
         m_heldOrigins.insert(frame.leftp);
+        m_returnedLefts.insert(frame.leftp);
         frame.type.setBounds(
             VBound{0, keepOrigin(new AstVarRef{flp, frame.leftp, VAccess::READ}, false)},
             frame.type.ascending, frame.type.length());
