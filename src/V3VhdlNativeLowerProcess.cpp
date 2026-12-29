@@ -3309,14 +3309,13 @@ class CombProcesses final {
                                                assignp->rhsp()->unlinkFrBack()});
             assignp->deleteTree();
         }
-        alwaysp->keyword(VAlwaysKwd::ALWAYS_STAR);
-        if (block.bodyp->latchp()) {
-            // The source has no word that says whether a latch is meant
-            FileLine* const flp = new FileLine{alwaysp->fileline()};
-            flp->warnOff(V3ErrorCode::NOLATCH, true);
-            alwaysp->fileline(flp);
-            alwaysp->keyword(VAlwaysKwd::ALWAYS_LATCH);
-        }
+        // The source has no word that says whether a latch is meant, and latches are already
+        // reported, without variables that are only read after they were assigned
+        const bool latch = block.bodyp->latchp();
+        FileLine* const flp = new FileLine{alwaysp->fileline()};
+        flp->warnOff(latch ? V3ErrorCode::NOLATCH : V3ErrorCode::LATCH, true);
+        alwaysp->fileline(flp);
+        alwaysp->keyword(latch ? VAlwaysKwd::ALWAYS_LATCH : VAlwaysKwd::ALWAYS_STAR);
         alwaysp->sentreep()->unlinkFrBack()->deleteTree();
     }
 

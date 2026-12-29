@@ -180,12 +180,13 @@ public:
     // Run latchCheckInternal on each variable assigned by the always block to see if all control
     // paths make an assignment. Detected latches are flagged in the variables AstVar
     void latchCheck(AstNode* nodep, bool latch_expected) {
-        bool latch_detected = false;
+        bool any_latch = false;
         for (const AstVarRef* const vrp : m_outputs) {
             LatchDetectGraphVertex* const vertp = castVertexp(vrp->varp()->user1p());
             vertp->user(true);  // Identify the output vertex we are checking paths _to_
-            if (!latchCheckInternal(castVertexp(vertices().frontp()))) latch_detected = true;
-            if (latch_detected && !latch_expected) {
+            const bool is_latch = !latchCheckInternal(castVertexp(vertices().frontp()));
+            any_latch |= is_latch;
+            if (is_latch && !latch_expected) {
                 nodep->v3warn(
                     LATCH,
                     "Latch inferred for signal "
@@ -196,11 +197,11 @@ public:
                 if (dumpGraphLevel() >= 9) dumpDotFilePrefixed("latch_" + vrp->name());
             }
             vertp->user(false);  // Clear again (see above)
-            vrp->varp()->isLatched(latch_detected);
+            vrp->varp()->isLatched(is_latch);
         }
         // Should _all_ variables assigned in always_latch be latches? Probably, but this only
         // warns if none of them are
-        if (latch_expected && !latch_detected)
+        if (latch_expected && !any_latch)
             nodep->v3warn(NOLATCH, "No latches detected in always_latch block");
     }
 };
@@ -600,6 +601,7 @@ class ActiveVisitor final : public VNVisitor {
             moveUnderSpecial<AstSenItem::Combo>(nodep);
             return;
         case VAlwaysKwd::ALWAYS_COMB:
+        case VAlwaysKwd::ALWAYS_STAR:
             moveUnderSpecial<AstSenItem::Combo>(nodep);
             ActiveDlyVisitor{nodep, ActiveDlyVisitor::CT_COMB};
             ActiveLatchCheckVisitor{nodep, false};
@@ -608,10 +610,6 @@ class ActiveVisitor final : public VNVisitor {
             moveUnderSpecial<AstSenItem::Combo>(nodep);
             ActiveDlyVisitor{nodep, ActiveDlyVisitor::CT_LATCH};
             ActiveLatchCheckVisitor{nodep, true};
-            return;
-        case VAlwaysKwd::ALWAYS_STAR:
-            moveUnderSpecial<AstSenItem::Combo>(nodep);
-            ActiveDlyVisitor{nodep, ActiveDlyVisitor::CT_COMB};
             return;
         case VAlwaysKwd::ALWAYS_FF: {
             AstSenTree* const sentreep = nodep->sentreep();

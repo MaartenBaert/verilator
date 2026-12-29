@@ -185,6 +185,28 @@ class UnknownVisitor final : public VNVisitor {
         return exprp->cloneTreePure(false);
     }
 
+    // True if an expression is the value of a case item, itself or as a branch of '?:'
+    static bool isCaseItemValue(const AstNode* nodep) {
+        while (const AstNode* const abovep = nodep->aboveLoopp()) {
+            if (VN_IS(abovep, CaseItem)) return true;
+            const AstCond* const condp = VN_CAST(abovep, Cond);
+            if ((!condp || nodep == condp->condp()) && !VN_IS(abovep, ExprStmt)) return false;
+            nodep = abovep;
+        }
+        return false;
+    }
+
+    // Convert the X's of 'newp', the bounds check of a select that reads 'xexprp' if out of bounds
+    void iterateBoundsCheck(AstNode* newp, AstNode* xexprp) {
+        // In an operand of a case item, this X is not one that the item is compared with
+        VL_RESTORER(m_constXCvt);
+        if (!m_constXCvt && !isCaseItemValue(newp)) {
+            m_constXCvt = true;
+            newp = xexprp;
+        }
+        iterate(newp);
+    }
+
     // VISITORS
     void visit(AstNodeModule* nodep) override {
         UINFO(4, " MOD   " << nodep);
@@ -275,7 +297,11 @@ class UnknownVisitor final : public VNVisitor {
                         E_UNSUPPORTED,
                         "Unsupported: RHS of ==? or !=? is fourstate but not a constant");
                 }
-                newp = new AstEq{nodep->fileline(), lhsp, rhsp};
+                if (VN_IS(nodep, EqWild)) {
+                    newp = new AstEq{nodep->fileline(), lhsp, rhsp};
+                } else {
+                    newp = new AstNeq{nodep->fileline(), lhsp, rhsp};
+                }
             } else {
                 // X or Z's become mask, ala case statements.
                 V3Number nummask{rhsp, rhsp->width()};
@@ -454,8 +480,7 @@ class UnknownVisitor final : public VNVisitor {
                 UINFOTREE(9, newp, "", "_new");
                 // Link in conditional
                 replaceHandle.relink(newp);
-                // Added X's, tristate them too
-                iterate(newp);
+                iterateBoundsCheck(newp, xexprp);
             } else {  // lvalue
                 replaceBoundLvalue(nodep, condp);
             }
@@ -535,13 +560,12 @@ class UnknownVisitor final : public VNVisitor {
                         xnum.setAllBits0();
                     }
                 }
-                AstNode* const newp = new AstCond{nodep->fileline(), condp, nodep,
-                                                  new AstConst{nodep->fileline(), xnum}};
+                AstNodeExpr* const xexprp = new AstConst{nodep->fileline(), xnum};
+                AstNode* const newp = new AstCond{nodep->fileline(), condp, nodep, xexprp};
                 UINFOTREE(9, newp, "", "_new");
                 // Link in conditional, can blow away temp xor
                 replaceHandle.relink(newp);
-                // Added X's, tristate them too
-                iterate(newp);
+                iterateBoundsCheck(newp, xexprp);
             } else if (!lvalue) {  // Mid-multidimension read, just use zero
                 // ARRAYSEL(...) -> ARRAYSEL(COND(LT(bit<maxbit), bit, 0))
                 VNRelinker replaceHandle;
