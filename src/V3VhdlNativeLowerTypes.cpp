@@ -1354,12 +1354,19 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         if (op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor") {
             bool lhs = false;
             bool rhs = false;
-            if (!evalCond(*expr.a, lhs)) return false;
-            // The right operand may fail where the left one gives the result
             const bool conjunction = op == "and" || op == "nand";
-            const bool decides = op != "xor" && lhs != conjunction;
-            if (!decides && !evalCond(*expr.b, rhs)) return false;
-            value = decides ? lhs : op == "xor" ? lhs != rhs : rhs;
+            // One operand may give the result, whether or not the value of the other one is known
+            const bool decisive = op != "xor";
+            const bool lhsKnown = evalCond(*expr.a, lhs);
+            if (lhsKnown && decisive && lhs != conjunction) {
+                value = lhs;
+            } else if (!lhsKnown && (!decisive || callsImpure(*expr.a))) {
+                return false;
+            } else {
+                const bool rhsKnown = evalCond(*expr.b, rhs);
+                if (!rhsKnown || (!lhsKnown && rhs == conjunction)) return false;
+                value = op == "xor" ? lhs != rhs : rhs;
+            }
             if (op[0] == 'n') value = !value;
             return true;
         }
