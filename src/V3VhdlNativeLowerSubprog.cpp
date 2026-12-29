@@ -1427,7 +1427,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
                 break;
             }
             const V3Number& num = constp->num();
-            key += "," + cvtToHex(entry.second.type.basep) + entry.second.type.shapeText() + "="
+            key += "," + entry.second.type.keyText() + "="
                    + (num.isDouble() ? exactText(num.toDouble()) : num.ascii());
         }
     }

@@ -648,7 +648,7 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
         VType operandType;
         const bool typed = actualType(*operandp, operandType);
         key += valueOfPart(*operandp, recorded, typed && operandType.isInt()).text();
-        if (typed) key += cvtToHex(operandType.basep) + operandType.shapeText();
+        if (typed) key += operandType.keyText();
     };
     for (const ExprP* const partp : {&expr.a, &expr.b, &expr.c}) addOperand(partp->get());
     for (std::size_t i = 0; i < expr.args.size(); ++i) {
@@ -691,7 +691,7 @@ KnownValue Lowering::valueOfName(const Expr& name, bool recorded) const {
         }
         if (objectp->valuep) return valueOfNode(objectp->valuep.get(), recorded);
     } else if (const VType* const typep = findType(name.declp)) {
-        key += cvtToHex(typep->dtp) + typep->shapeText();
+        key += typep->keyText();
     }
     if (isRealConst(name, &real)) key += "=" + exactText(real);
     return unknownOf(key);

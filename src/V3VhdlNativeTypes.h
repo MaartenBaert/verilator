@@ -33,6 +33,9 @@ namespace vhdlnative {
 
 class VType;
 struct ViewInfo;
+
+//! A real in a key: a decimal one may stand for several values
+std::string exactText(double value);
 using VTypeP = std::shared_ptr<VType>;
 
 //! One record element: its bit offset from the least significant bit of the record
@@ -297,18 +300,33 @@ public:
     }
     //! An array without bits: its range is null (IEEE 1076-2008 5.3.2.2), or that of its element
     bool isNull() const { return isVector() && !width && isConstrained(); }
-    //! The index ranges of the type and of its parts, to tell two subtypes of one type apart
-    std::string shapeText() const {
-        std::string out;
-        if (isVector()) {
-            out = std::to_string(m_left) + (ascending ? "to" : "downto") + std::to_string(m_right);
-            if (m_runtimeBounds) out += "@" + cvtToHex(m_originp);
-            if (m_eitherDirection) out += "?";
-            if (elemp) out += "," + elemp->shapeText();
-        } else if (m_runtimeBounds) {
-            out = std::to_string(m_left) + "@" + cvtToHex(m_originp);
+    //! Everything that code may take from a subtype, as text: two that differ in anything, at any
+    //! depth, have another one. For the keys of what depends on a type.
+    std::string keyText() const {
+        std::string out = cvtToHex(basep);
+        const auto add = [&out](int64_t value) { out += ':' + std::to_string(value); };
+        for (const int value : {static_cast<int>(kind), width, static_cast<int>(kwd),
+                                static_cast<int>(signing), int(resolved)}) {
+            add(value);
         }
-        for (const VField& field : fields.data()) out += "(" + field.type->shapeText() + ")";
+        if (isVector() || m_runtimeBounds) {
+            for (const int value :
+                 {m_left, m_right, int(ascending), int(m_runtimeBounds), int(m_eitherDirection),
+                  int(indexLeft.offset()), int(indexAscending), int(unconstrainedBase),
+                  int(dtp != nullptr)}) {
+                add(value);
+            }
+            out += '@' + cvtToHex(m_originp);
+        }
+        if (!isVector() && kind != RECORD) {
+            for (const int value : {scalarLeft, scalarRight, intLow, intHigh}) add(value);
+            out += ' ' + exactText(leftValue) + ' ' + exactText(rightValue);
+        }
+        for (const VTypeP& partp : {elemp, indexp}) {
+            out += partp ? '[' + partp->keyText() + ']' : "[]";
+        }
+        for (const VField& field : fields.data()) out += '(' + field.type->keyText() + ')';
+        if (viewp) out += cvtToHex(viewp.get());
         return out;
     }
     //! Only keep the bounds, at any depth, that another type of the same base has too. False if a
@@ -316,7 +334,7 @@ public:
     bool joinBounds(const VType& other) {
         if (width != other.width || fields.size() != other.fields.size()) return false;
         const auto join = [](VTypeP& partp, const VTypeP& otherp) {
-            if (!partp || !otherp || partp->shapeText() == otherp->shapeText()) return true;
+            if (!partp || !otherp || partp->keyText() == otherp->keyText()) return true;
             VType part = *partp;
             if (!part.joinBounds(*otherp)) return false;
             partp = std::make_shared<VType>(part);

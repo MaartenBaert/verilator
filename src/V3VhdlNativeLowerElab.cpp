@@ -55,16 +55,6 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                                 const GenericBindings* bindingsp, bool probe) {
     bool ok = true;
     bool unbound = false;  // A generic here has neither a binding nor a default
-    const auto registerString
-        = [&](FileLine* flp, const DeclaredName& name, const std::string& text) {
-              // A string generic's value is fixed at elaboration, so register it as a typed
-              // constant of packed 8-bit character codes rather than a variable; that lets a
-              // reference fold, e.g. `if val = "one" generate`. An empty string is the
-              // null string `1 to 0`: it has no characters, but its bounds and length are
-              // still values the design can read.
-              const VType type = stringType(flp, static_cast<int>(text.size()));
-              declareConstant(name.declp, makeStringConst(flp, text), &type);
-          };
     for (const GenericDecl& gen : generics) {
         for (const Declaration* const declp : gen.subprogramps) {
             const auto it = m_genericActuals.find(declp);
@@ -109,25 +99,6 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                 }
                 continue;
             }
-            if (standardMark(gen.type) == "string") {
-                if (bindingsp) {
-                    const auto it = bindingsp->find(name.first);
-                    if (it != bindingsp->end() && it->second.isString) {
-                        if (!probe) registerString(gen.flp, name, it->second.stringValue);
-                        continue;
-                    }
-                }
-                // A default may also be an empty or logic-character string, which parses
-                // as a bit-string literal, or a constant that holds one
-                std::string defaultText;
-                if (gen.init && stringOperandText(*gen.init, defaultText)) {
-                    if (!probe) registerString(gen.flp, name, defaultText);
-                } else if (!probe) {
-                    ok = false;  // No default, so only a binding can elaborate the base
-                    unbound = true;
-                }
-                continue;
-            }
             if (bindingsp) {
                 const auto it = bindingsp->find(name.first);
                 if (it != bindingsp->end()) {
@@ -137,19 +108,8 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                         declareInteger(name.declp, it->second.intValue,
                                        known ? &declared : nullptr);
                     } else {
-                        VType type;
-                        bool known = true;
-                        if (it->second.hasValueType) {
-                            // The declared type, with the bounds this instance's actual gave
-                            type = it->second.valueType;
-                        } else if (unconstrainedVectorSpec(gen.type)) {
-                            type = typeOfDType(it->second.valuep->dtypep());
-                            type.basep = gen.type.declp->typep;
-                        } else {
-                            known = resolveType(gen.type, type);
-                        }
                         declareConstant(name.declp, it->second.valuep->cloneTree(false),
-                                        known ? &type : nullptr);
+                                        &it->second.valueType);
                     }
                     continue;
                 }
@@ -1047,32 +1007,6 @@ bool Lowering::bindRealGeneric(const PortAssoc& assoc, const std::string& folded
     return true;
 }
 
-bool Lowering::bindStringGeneric(const InstanceGeneric& item, const PortAssoc& assoc,
-                                 GenericBindings& bindings) {
-    const Expr* const actualp = assoc.actual.get();
-    std::string stringValue;
-    bool found = false;
-    if (actualp->kind == Expr::STRING_LIT || actualp->kind == Expr::BITS_LIT) {
-        // A string of logic characters parses as a bit-string literal, e.g.
-        // `InitString_g => ""` or `Mode_g => "1100"`
-        stringValue = actualp->spelling;
-        found = true;
-    } else if (actualp->kind == Expr::NAME) {
-        // A string generic passed on from the enclosing unit, so its text
-        // comes from that unit's generic
-        found = stringConstText(*actualp, stringValue);
-    }
-    if (!found) {
-        unsupportedError(actualp->flp, "string generic actual");
-        return false;
-    }
-    GenericBinding binding;
-    binding.isString = true;
-    binding.stringValue = stringValue;
-    bindings[item.folded] = binding;
-    return true;
-}
-
 //! Bind a generic whose value is an integer or a typed static expression
 bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity,
                                 const InstanceGeneric& item, const PortAssoc& assoc,
@@ -1081,43 +1015,31 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
     const GenericDecl& gen = *item.declp;
     VType declared;
     bool haveType = false;
-    const bool unconstrained = unconstrainedVectorSpec(gen.type);
-    if (!unconstrained) {
+    {
         // The generics that precede this one have the values of this instance, also in an entity
         // that instantiates itself
         const ScopeGuard guard{*this};
         restoreScope(ScopeSave{});
         registerGenerics(entity.generics, &bindings, true);
-        haveType = (isBuiltinGenericMark(standardMark(gen.type)) || findType(gen.type.declp))
-                   && resolveType(gen.type, declared);
+        const std::string& mark = standardMark(gen.type);
+        if (unconstrainedVectorSpec(gen.type)
+            || (mark == "string" && !gen.type.hasRange && gen.type.constraintMark.empty())) {
+            haveType = formalType(gen.type, declared);
+        } else {
+            haveType = (isBuiltinGenericMark(mark) || mark == "string" || findType(gen.type.declp))
+                       && resolveType(gen.type, declared);
+        }
     }
-    if (unconstrained) {
-        // An unconstrained vector generic takes its bounds from the actual, as a
-        // port of that type does
-        AstNodeExpr* const valuep = lowerExpr(*assoc.actual, nullptr);
+    if (haveType && !declared.isConstrained()) {
+        // What the declared type leaves open comes from the actual, as for a port of that type
+        sizeAggregateType(*assoc.actual, declared);
+        AstNodeExpr* const valuep
+            = declared.isConstrained() ? nullptr : lowerExpr(*assoc.actual, nullptr);
         if (valuep) {
-            declared = typeOfLowered(*assoc.actual, valuep);
+            constrainType(flp, declared, typeOfLowered(*assoc.actual, valuep));
             valuep->deleteTree();
-            haveType = declared.isVector();
         }
-    } else {
-        if (haveType && declared.isVector() && declared.width <= 0) {
-            // A declared unconstrained array generic takes its bounds from the actual,
-            // as a predefined vector one does: poc's `TAPS : natural_vector` is an
-            // aggregate like `(1, 3, 5)` that names its own index range. Only the
-            // bounds come from the actual; the element type stays the declared one.
-            if (assoc.actual->kind == Expr::AGG_POSITIONAL
-                || assoc.actual->kind == Expr::AGG_NAMED) {
-                constrainAggregateType(*assoc.actual, declared);
-            } else {
-                AstNodeExpr* const valuep = lowerExpr(*assoc.actual, nullptr);
-                if (valuep) {
-                    constrainType(flp, declared, typeOfLowered(*assoc.actual, valuep));
-                    valuep->deleteTree();
-                }
-            }
-            haveType = declared.dtp;
-        }
+        haveType = declared.isConstrained();
     }
     if (!haveType && isBuiltinGenericMark(standardMark(gen.type))) {
         unsupportedError(gen.flp, "generic of type '" + gen.type.mark + "'");
@@ -1129,10 +1051,7 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
     }
     if (!lengthConforms(declared, *assoc.actual, "generic actual")) return false;
     GenericBinding binding;
-    if (declared.isVector()) {
-        binding.valueType = declared;
-        binding.hasValueType = true;
-    }
+    binding.valueType = declared;
     bool bound = false;
     if (declared.isInt()) {
         bound = evalInt(*assoc.actual, binding.intValue);
@@ -1194,7 +1113,6 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
     if (gen.isType) return bindTypeGeneric(*assocp, item.folded, bindings);
     const std::string& mark = standardMark(gen.type);
     if (mark == "real") return bindRealGeneric(*assocp, item.folded, bindings);
-    if (mark == "string") return bindStringGeneric(item, *assocp, bindings);
     return bindValueGeneric(conc, entity, item, *assocp, bindings);
 }
 
@@ -1252,32 +1170,14 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
     if (!portBounds.empty()) {
         key.portPart += "|ports";
         for (const auto& entry : portBounds) {
-            key.portPart += "|" + entry.first + "=" + entry.second->shapeText();
+            key.portPart += "|" + entry.first + "=" + entry.second->keyText();
         }
     }
     key.arch = archp->name;
     for (const auto& entry : bindings) {
-        key.genericPart += "|" + entry.first + "=";
-        if (entry.second.isType) {
-            const VType& type = entry.second.typeValue;
-            key.genericPart
-                += std::to_string(static_cast<int>(type.kind)) + ":" + std::to_string(type.width)
-                   + ":" + std::to_string(type.staticLeft()) + ":"
-                   + std::to_string(type.staticRight()) + ":" + (type.ascending ? "to" : "downto")
-                   + ":" + std::to_string(static_cast<int>(type.signing));
-        } else if (entry.second.isInt) {
-            key.genericPart += std::to_string(entry.second.intValue);
-        } else if (entry.second.isString) {
-            key.genericPart += entry.second.stringValue;
-        } else if (entry.second.isReal) {
-            // A real is an elaboration-time value with no constant node; the shortest
-            // representation that round-trips keeps distinct values apart
-            char text[40];
-            VL_SNPRINTF(text, sizeof(text), "%.17g", entry.second.realValue);
-            key.genericPart += text;
-        } else if (!entry.second.isSubprogram) {
-            key.genericPart += entry.second.valuep->num().ascii(false);
-        }
+        // A length before each text, as a value can hold any character
+        const std::string text = entry.second.keyText();
+        key.genericPart += "|" + entry.first + "=" + std::to_string(text.size()) + ":" + text;
     }
     for (const GenericDecl& gen : entity.generics) {
         for (const Declaration* const declp : gen.subprogramps) {

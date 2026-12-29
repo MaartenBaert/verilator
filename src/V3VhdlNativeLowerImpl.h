@@ -128,14 +128,23 @@ struct GenericBinding final {
     int64_t intValue = 0;  // Integer value, when isInt
     bool isReal = false;  // Value is a real, in realValue
     double realValue = 0.0;  // Real value, when isReal
-    bool isString = false;  // Value is a string, in stringValue
-    std::string stringValue;  // String value, when isString
     bool isType = false;  // Actual is a type mark, in typeValue
     VType typeValue;  // The actual type mark of a generic type parameter
-    bool hasValueType = false;  // Whether valueType is set
-    VType valueType;  // The declared type, specialized by the actual's bounds
+    VType valueType;  // Of any other value: the declared type, with the bounds of the actual
     AstConst* valuep = nullptr;  // Typed constant; cloned when registered, else owned here
     bool isSubprogram = false;  // It is in m_genericActuals
+
+    //! Everything about the actual that the unit may depend on, as text. Two actuals with the same
+    //! one can share a module. That of a subprogram is in subprogramKey.
+    std::string keyText() const {
+        if (isType) return typeValue.keyText();
+        if (isInt) return std::to_string(intValue);
+        if (isReal) return exactText(realValue);
+        if (isSubprogram) return "";
+        const V3Number& num = valuep->num();
+        return valueType.keyText() + "="
+               + (num.isDouble() ? exactText(num.toDouble()) : num.ascii());
+    }
 };
 using GenericBindings = std::map<std::string, GenericBinding>;
 
@@ -2510,8 +2519,6 @@ public:
                                 const std::vector<SubprogramActual>& actuals);
     bool bindRealGeneric(const PortAssoc& assoc, const std::string& folded,
                          GenericBindings& bindings);
-    bool bindStringGeneric(const InstanceGeneric& item, const PortAssoc& assoc,
-                           GenericBindings& bindings);
     bool bindValueGeneric(const Concurrent& conc, const EntityUnit& entity,
                           const InstanceGeneric& item, const PortAssoc& assoc,
                           GenericBindings& bindings);
@@ -2571,7 +2578,6 @@ AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool readsFile(const SubprogramDecl& subp);
-std::string exactText(double value);
 bool isUnconstrainedMark(const std::string& mark);
 //! Whether a base type is std_ulogic, boolean or bit
 bool isLogicType(const TypeDef* typep);
