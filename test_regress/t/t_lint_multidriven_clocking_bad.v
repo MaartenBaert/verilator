@@ -27,7 +27,7 @@ module t (
   assign late_assign = 1'b1;
 
   // Plain always block against a clocking block output: a deliberate testbench
-  // idiom, so reported only by the off-by-default MULTIDRIVENPROC.
+  // idiom, so reported only by MULTIDRIVENPROC.
   logic late_always;
   always @(posedge clk) late_always <= 1'b1;
 

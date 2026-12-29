@@ -1,0 +1,59 @@
+%Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:31:25: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.r0'
+                                                    : ... The value read depends on the order of the blocks
+                                                    : ... Suggest using delayed assignment '<='
+   31 |   always @(posedge clk) r0 = a;
+      |                         ^~
+                     t/t_lint_blkseqrace_bad.v:32:31: ... Location of read
+   32 |   always @(posedge clk) q0 <= r0;
+      |                               ^~
+                     ... For warning description see https://verilator.org/warn/BLKSEQRACE?v=latest
+                     ... Use "/* verilator lint_off BLKSEQRACE */" and lint_on around source to disable this message.
+%Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:40:10: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.r1'
+                                                    : ... The value read depends on the order of the blocks
+                                                    : ... Suggest using delayed assignment '<='
+   40 |     else r1 = a;
+      |          ^~
+                     t/t_lint_blkseqrace_bad.v:42:31: ... Location of read
+   42 |   always @(posedge clk) q1 <= w1;
+      |                               ^~
+%Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:46:25: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.x'
+                                                    : ... The value read depends on the order of the blocks
+                                                    : ... Suggest using delayed assignment '<='
+   46 |   always @(posedge clk) x = rst_n ? y : a;
+      |                         ^
+                     t/t_lint_blkseqrace_bad.v:47:37: ... Location of read
+   47 |   always @(posedge clk) y = rst_n ? x : ~a;
+      |                                     ^
+%Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:47:25: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.y'
+                                                    : ... The value read depends on the order of the blocks
+                                                    : ... Suggest using delayed assignment '<='
+   47 |   always @(posedge clk) y = rst_n ? x : ~a;
+      |                         ^
+                     t/t_lint_blkseqrace_bad.v:46:37: ... Location of read
+   46 |   always @(posedge clk) x = rst_n ? y : a;
+      |                                     ^
+%Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:52:25: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.mem'
+                                                    : ... The value read depends on the order of the blocks
+                                                    : ... Suggest using delayed assignment '<='
+   52 |   always @(posedge clk) mem[addr] = a;
+      |                         ^~~
+                     t/t_lint_blkseqrace_bad.v:53:31: ... Location of read
+   53 |   always @(posedge clk) q3 <= mem[addr];
+      |                               ^~~
+%Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:63:5: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.r5'
+                                                   : ... The value read depends on the order of the blocks
+                                                   : ... Suggest using delayed assignment '<='
+   63 |     r5[3:0] = a[3:0];
+      |     ^~
+                     t/t_lint_blkseqrace_bad.v:66:38: ... Location of read
+   66 |   always @(posedge clk) q5 <= {4'd0, r5[3:0]};
+      |                                      ^~
+%Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:14:25: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.stage0.out'
+                                                    : ... The value read depends on the order of the blocks
+                                                    : ... Suggest using delayed assignment '<='
+   14 |   always @(posedge clk) out = in;   
+      |                         ^~~
+                     t/t_lint_blkseqrace_bad.v:14:31: ... Location of read
+   14 |   always @(posedge clk) out = in;   
+      |                               ^~
+%Error: Exiting due to

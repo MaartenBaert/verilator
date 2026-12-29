@@ -1241,6 +1241,9 @@ class VlTest:
                 self.skip("ThreadSanitizer not compatible with AddressSanitizer\n")
 
         verilator_flags = [*param.get('verilator_flags', "")]
+        if not self.name.startswith("t_lint_"):
+            # Many tests write on purpose what these warn about
+            verilator_flags += ["-Wno-BLKSEQRACE", "-Wno-MULTIDRIVENPROC", "-Wno-SENSMISSING"]
         if Args.gdb:
             verilator_flags += ["--gdb"]
         if Args.gdbbt:

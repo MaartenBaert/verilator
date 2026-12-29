@@ -86,6 +86,7 @@ public:
         BLKANDNBLK,     // Blocked and non-blocking assignments to same variable
         BLKLOOPINIT,    // Delayed assignment to array inside for loops. Historical, never issued.
         BLKSEQ,         // Blocking assignments in sequential block
+        BLKSEQRACE,     // Blocking assignment read by another block on the same clock
         BSSPACE,        // Backslash space
         CASEINCOMPLETE, // Case statement has missing values
         CASEOVERLAP,    // Case statements overlap
@@ -166,6 +167,7 @@ public:
         REDEFMACRO,     // Redefining existing define macro
         RISEFALLDLY,    // Unsupported: rise/fall/turn-off delays
         SELRANGE,       // Selection index out of range
+        SENSMISSING,    // Sensitivity list lacks a signal that the block reads
         SHORTREAL,      // Shortreal not supported
         SIDEEFFECT,     // Sideeffect ignored
         SIMILARNAME,    // names differ only by case
@@ -239,7 +241,8 @@ public:
             // Warnings
             " EC_FIRST_WARN", "ALWCOMBORDER", "ALWNEVER", "ALWNOWAIT", "ASCRANGE", "ASSIGNDLY",
             "ASSIGNEQEXPR", "ASSIGNIN", "BADSTDPRAGMA", "BADVLTPRAGMA", "BLKANDNBLK",
-            "BLKLOOPINIT", "BLKSEQ", "BSSPACE", "CASEINCOMPLETE", "CASEOVERLAP", "CASEWITHX",
+            "BLKLOOPINIT", "BLKSEQ", "BLKSEQRACE", "BSSPACE", "CASEINCOMPLETE",
+            "CASEOVERLAP", "CASEWITHX",
             "CASEX", "CASTCONST", "CDCRSTLOGIC", "CLKDATA", "CMPCONST", "COLONPLUS", "COMBDLY",
             "COMBDLYCALL", "CONSTRAINTIGN", "CONTASSREG", "COVERIGN", "DECLFILENAME",
             "DEFOVERRIDE", "DEFPARAM", "DEPRECATED", "ENCAPSULATED", "ENDLABEL", "ENUMITEMWIDTH",
@@ -252,7 +255,8 @@ public:
             "NONSTD", "NORETURN", "NOTREDOP", "NULLPORT", "PARAMNODEFAULT", "PINCONNECTEMPTY",
             "PINMISSING", "PINNOCONNECT", "PINNOTFOUND", "PKGNODECL", "PREPROCZERO", "PROCASSINIT",
             "PROCASSWIRE", "PROFOUTOFDATE", "PROTECTED", "PROTOTYPEMIS", "RANDC", "REALCVT",
-            "REDEFMACRO", "RISEFALLDLY", "SELRANGE", "SHORTREAL", "SIDEEFFECT", "SIMILARNAME",
+            "REDEFMACRO", "RISEFALLDLY", "SELRANGE", "SENSMISSING", "SHORTREAL", "SIDEEFFECT",
+            "SIMILARNAME",
             "SPECIFYIGN", "SPLITVAR", "STATICVAR", "STMTDLY", "SUPERNFIRST", "SYMRSVDWORD",
             "SYNCASYNCNET", "TICKCOUNT", "TIMEPRECTRUNC", "TIMESCALEMOD", "UNDRIVEN", "UNOPT",
             "UNOPTFLAT", "UNOPTPUBLIC", "UNOPTTHREADS", "UNPACKED", "UNSATCONSTR", "UNSIGNED",
@@ -298,7 +302,8 @@ public:
     }
     // Warnings that are lint only; includes all style warnings
     bool lintError() const VL_MT_SAFE {
-        return (styleError() || m_e == ALWCOMBORDER || m_e == ASCRANGE || m_e == ASSIGNEQEXPR
+        return (styleError() || m_e == BLKSEQRACE || m_e == MULTIDRIVENPROC || m_e == SENSMISSING
+                || m_e == ALWCOMBORDER || m_e == ASCRANGE || m_e == ASSIGNEQEXPR
                 || m_e == BSSPACE || m_e == CASEINCOMPLETE || m_e == CASEOVERLAP
                 || m_e == CASEWITHX || m_e == CASEX || m_e == CASTCONST || m_e == CMPCONST
                 || m_e == COLONPLUS || m_e == IMPLICIT || m_e == IMPLICITSTATIC || m_e == LATCH
@@ -312,7 +317,7 @@ public:
         return (m_e == ASSIGNDLY  // More than style, but for backward compatibility
                 || m_e == BLKSEQ || m_e == DECLFILENAME || m_e == DEFPARAM || m_e == EOFNEWLINE
                 || m_e == GENUNNAMED || m_e == IMPORTSTAR || m_e == INCABSPATH
-                || m_e == MULTIDRIVENPROC || m_e == PINCONNECTEMPTY || m_e == PINNOCONNECT
+                || m_e == PINCONNECTEMPTY || m_e == PINNOCONNECT
                 || m_e == PROCASSINIT || m_e == SIMILARNAME || m_e == SYNCASYNCNET
                 || m_e == UNDRIVEN || m_e == UNUSEDGENVAR || m_e == UNUSEDLOOP
                 || m_e == UNUSEDPARAM || m_e == UNUSEDSIGNAL || m_e == VARHIDDEN

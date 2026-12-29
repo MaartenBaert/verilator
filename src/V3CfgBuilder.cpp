@@ -94,6 +94,7 @@ class CfgBuilder final : public VNVisitorConst {
 
     // Simple non control-flow statements
     void visit(AstAssign* nodep) override { addStmt(nodep); }
+    void visit(AstAssignDly* nodep) override { addStmt(nodep); }
     void visit(AstAssignW* nodep) override { addStmt(nodep); }
     void visit(AstCAwait* nodep) override { addStmt(nodep); }
     void visit(AstCStmt* nodep) override { addStmt(nodep); }

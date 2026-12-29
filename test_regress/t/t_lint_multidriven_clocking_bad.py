@@ -12,14 +12,11 @@ import vltest_bootstrap
 test.scenarios('linter')
 
 # A clocking block 'output' drives the signal it names. Against a continuous
-# assignment that is an unambiguous driver conflict (MULTIDRIVEN, on by
-# default); against a plain always block it is a common testbench idiom, so it
-# is only reported under MULTIDRIVENPROC, enabled here explicitly. Signals
+# assignment that is an unambiguous driver conflict (MULTIDRIVEN); against a plain always block it is a common testbench idiom, so it
+# is reported under MULTIDRIVENPROC. Signals
 # driven by one or more clocking blocks, only read by one, named by two
 # clockvars of one clocking block, or carrying just a declaration initializer
 # must not warn at all.
-test.lint(fails=True,
-          verilator_flags2=['-Wwarn-MULTIDRIVENPROC'],
-          expect_filename=test.golden_filename)
+test.lint(fails=True, expect_filename=test.golden_filename)
 
 test.passes()

@@ -2531,11 +2531,11 @@ Summary:
 
    Disable all lint-related warning messages, and all style warnings. This
    is equivalent to ``-Wno-ALWCOMBORDER`` ``-Wno-ASCRANGE``
-   ``-Wno-ASSIGNEQEXPR`` ``-Wno-BSSPACE`` ``-Wno-CASEINCOMPLETE``
+   ``-Wno-ASSIGNEQEXPR`` ``-Wno-BLKSEQRACE`` ``-Wno-BSSPACE`` ``-Wno-CASEINCOMPLETE``
    ``-Wno-CASEOVERLAP`` ``-Wno-CASEX`` ``-Wno-CASTCONST``
    ``-Wno-CASEWITHX`` ``-Wno-CMPCONST`` ``-Wno-COLONPLUS``
-   ``-Wno-IMPLICIT`` ``-Wno-IMPLICITSTATIC`` ``-Wno-PINCONNECTEMPTY``
-   ``-Wno-PINMISSING`` ``-Wno-STATICVAR`` ``-Wno-SYNCASYNCNET``
+   ``-Wno-IMPLICIT`` ``-Wno-IMPLICITSTATIC`` ``-Wno-MULTIDRIVENPROC``
+   ``-Wno-PINCONNECTEMPTY`` ``-Wno-PINMISSING`` ``-Wno-SENSMISSING`` ``-Wno-STATICVAR`` ``-Wno-SYNCASYNCNET``
    ``-Wno-UNDRIVEN`` ``-Wno-UNSIGNED`` ``-Wno-UNUSEDGENVAR``
    ``-Wno-UNUSEDPARAM`` ``-Wno-UNUSEDSIGNAL`` ``-Wno-WIDTH``, plus the list
    shown for :vlopt:`-Wno-style`.
