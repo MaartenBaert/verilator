@@ -422,8 +422,8 @@ static const StdEntry s_std_logic_1164[] = {
     {"??", "F - boolean - l:std_ulogic"},
     {"and", "F - ux01 - l:std_ulogic r:std_ulogic|F - std_ulogic_vector 1<n1 l:std_ulogic_vector "
      "r:std_ulogic_vector|F - std_ulogic_vector 1<n1 l:std_ulogic_vector r:std_ulogic|F - "
-     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic - l:std_ulogi"
-     "c_vector"},
+     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic n1=0~'1' l:st"
+     "d_ulogic_vector"},
     {"binary_read", "P read - - *l:textio.line >value:std_ulogic_vector >good:boolean|P read - - *l:texti"
      "o.line >value:std_ulogic_vector"},
     {"binary_write", "P write - - *l:textio.line value:std_ulogic_vector ?justified:textio.side ?field:tex"
@@ -441,15 +441,15 @@ static const StdEntry s_std_logic_1164[] = {
      " >value:std_ulogic_vector"},
     {"hwrite", "P - - - *l:textio.line value:std_ulogic_vector ?justified:textio.side ?field:textio."
      "width=0"},
-    {"is_x", "F - boolean - s:std_ulogic_vector|F - boolean - s:std_ulogic"},
+    {"is_x", "F - boolean n1=0~false s:std_ulogic_vector|F - boolean - s:std_ulogic"},
     {"nand", "F - ux01 - l:std_ulogic r:std_ulogic|F - std_ulogic_vector 1<n1 l:std_ulogic_vector "
      "r:std_ulogic_vector|F - std_ulogic_vector 1<n1 l:std_ulogic_vector r:std_ulogic|F - "
-     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic - l:std_ulogi"
-     "c_vector"},
+     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic n1=0~'0' l:st"
+     "d_ulogic_vector"},
     {"nor", "F - ux01 - l:std_ulogic r:std_ulogic|F - std_ulogic_vector 1<n1 l:std_ulogic_vector "
      "r:std_ulogic_vector|F - std_ulogic_vector 1<n1 l:std_ulogic_vector r:std_ulogic|F - "
-     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic - l:std_ulogi"
-     "c_vector"},
+     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic n1=0~'1' l:st"
+     "d_ulogic_vector"},
     {"not", "F - ux01 - l:std_ulogic|F - std_ulogic_vector 1<n1 l:std_ulogic_vector"},
     {"octal_read", "P oread - - *l:textio.line >value:std_ulogic_vector >good:boolean|P oread - - *l:tex"
      "tio.line >value:std_ulogic_vector"},
@@ -457,8 +457,8 @@ static const StdEntry s_std_logic_1164[] = {
      "xtio.width=0"},
     {"or", "F - ux01 - l:std_ulogic r:std_ulogic|F - std_ulogic_vector 1<n1 l:std_ulogic_vector "
      "r:std_ulogic_vector|F - std_ulogic_vector 1<n1 l:std_ulogic_vector r:std_ulogic|F - "
-     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic - l:std_ulogi"
-     "c_vector"},
+     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic n1=0~'0' l:st"
+     "d_ulogic_vector"},
     {"oread", "P - - - *l:textio.line >value:std_ulogic_vector >good:boolean|P - - - *l:textio.line"
      " >value:std_ulogic_vector"},
     {"owrite", "P - - - *l:textio.line value:std_ulogic_vector ?justified:textio.side ?field:textio."
@@ -466,7 +466,7 @@ static const StdEntry s_std_logic_1164[] = {
     {"read", "P - - - *l:textio.line >value:std_ulogic >good:boolean|P - - - *l:textio.line >value"
      ":std_ulogic|P - - - *l:textio.line >value:std_ulogic_vector >good:boolean|P - - - *l"
      ":textio.line >value:std_ulogic_vector"},
-    {"resolved", "F - std_ulogic - s:std_ulogic_vector"},
+    {"resolved", "F - std_ulogic n1=0~'z' s:std_ulogic_vector"},
     {"rising_edge", "F - boolean - $s:std_ulogic"},
     {"rol", "F - std_ulogic_vector 1<n1 l:std_ulogic_vector r:integer"},
     {"ror", "F - std_ulogic_vector 1<n1 l:std_ulogic_vector r:integer"},
@@ -517,109 +517,125 @@ static const StdEntry s_std_logic_1164[] = {
     {"x01z", "S std_ulogic"},
     {"xnor", "F - ux01 - l:std_ulogic r:std_ulogic|F - std_ulogic_vector 1<n1 l:std_ulogic_vector "
      "r:std_ulogic_vector|F - std_ulogic_vector 1<n1 l:std_ulogic_vector r:std_ulogic|F - "
-     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic - l:std_ulogi"
-     "c_vector"},
+     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic n1=0~'1' l:st"
+     "d_ulogic_vector"},
     {"xor", "F - ux01 - l:std_ulogic r:std_ulogic|F - std_ulogic_vector 1<n1 l:std_ulogic_vector "
      "r:std_ulogic_vector|F - std_ulogic_vector 1<n1 l:std_ulogic_vector r:std_ulogic|F - "
-     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic - l:std_ulogi"
-     "c_vector"},
+     "std_ulogic_vector 1<n1 l:std_ulogic r:std_ulogic_vector|F - std_ulogic n1=0~'0' l:st"
+     "d_ulogic_vector"},
 };
 static const char s_std_logic_1164_types[] = "std_ulogic std_ulogic_vector";
 static const StdEntry s_std_logic_textio[] = {
 };
 static const char s_std_logic_textio_types[] = "";
 static const StdEntry s_numeric_std[] = {
-    {"*", "F - unresolved_unsigned n1+n2-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - un"
-     "resolved_signed n1+n2-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved_uns"
-     "igned n1+n1-1>0 l:unresolved_unsigned r:natural|F - unresolved_unsigned n1+n1-1>0 l:"
-     "natural r:unresolved_unsigned|F - unresolved_signed n1+n1-1>0 l:unresolved_signed r:"
-     "integer|F - unresolved_signed n1+n1-1>0 l:integer r:unresolved_signed"},
-    {"+", "F - unresolved_unsigned max(n1,n2)-1>0 l:unresolved_unsigned r:unresolved_unsigned|F"
-     " - unresolved_unsigned n1-1>0 l:unresolved_unsigned r:std_logic_1164.std_ulogic|F - "
-     "unresolved_unsigned n1-1>0 l:std_logic_1164.std_ulogic r:unresolved_unsigned|F - unr"
-     "esolved_signed max(n1,n2)-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved"
-     "_signed n1-1>0 l:unresolved_signed r:std_logic_1164.std_ulogic|F - unresolved_signed"
-     " n1-1>0 l:std_logic_1164.std_ulogic r:unresolved_signed|F - unresolved_unsigned n1-1"
-     ">0 l:unresolved_unsigned r:natural|F - unresolved_unsigned n1-1>0 l:natural r:unreso"
-     "lved_unsigned|F - unresolved_signed n1-1>0 l:integer r:unresolved_signed|F - unresol"
-     "ved_signed n1-1>0 l:unresolved_signed r:integer"},
-    {"-", "F - unresolved_signed n1-1>0 arg:unresolved_signed|F - unresolved_unsigned max(n1,n2"
-     ")-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - unresolved_unsigned n1-1>0 l:u"
-     "nresolved_unsigned r:std_logic_1164.std_ulogic|F - unresolved_unsigned n1-1>0 l:std_"
-     "logic_1164.std_ulogic r:unresolved_unsigned|F - unresolved_signed max(n1,n2)-1>0 l:u"
-     "nresolved_signed r:unresolved_signed|F - unresolved_signed n1-1>0 l:unresolved_signe"
-     "d r:std_logic_1164.std_ulogic|F - unresolved_signed n1-1>0 l:std_logic_1164.std_ulog"
-     "ic r:unresolved_signed|F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r:natura"
-     "l|F - unresolved_unsigned n1-1>0 l:natural r:unresolved_unsigned|F - unresolved_sign"
-     "ed n1-1>0 l:unresolved_signed r:integer|F - unresolved_signed n1-1>0 l:integer r:unr"
-     "esolved_signed"},
-    {"/", "F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - unres"
-     "olved_signed n1-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved_unsigned "
-     "n1-1>0 l:unresolved_unsigned r:natural|F - unresolved_unsigned n1-1>0 l:natural r:un"
-     "resolved_unsigned|F - unresolved_signed n1-1>0 l:unresolved_signed r:integer|F - unr"
-     "esolved_signed n1-1>0 l:integer r:unresolved_signed"},
-    {"/=", "F - boolean - l:unresolved_unsigned r:unresolved_unsigned|F - boolean - l:unresolved"
-     "_signed r:unresolved_signed|F - boolean - l:natural r:unresolved_unsigned|F - boolea"
-     "n - l:integer r:unresolved_signed|F - boolean - l:unresolved_unsigned r:natural|F - "
-     "boolean - l:unresolved_signed r:integer"},
-    {"<", "F - boolean - l:unresolved_unsigned r:unresolved_unsigned|F - boolean - l:unresolved"
-     "_signed r:unresolved_signed|F - boolean - l:natural r:unresolved_unsigned|F - boolea"
-     "n - l:integer r:unresolved_signed|F - boolean - l:unresolved_unsigned r:natural|F - "
-     "boolean - l:unresolved_signed r:integer"},
-    {"<=", "F - boolean - l:unresolved_unsigned r:unresolved_unsigned|F - boolean - l:unresolved"
-     "_signed r:unresolved_signed|F - boolean - l:natural r:unresolved_unsigned|F - boolea"
-     "n - l:integer r:unresolved_signed|F - boolean - l:unresolved_unsigned r:natural|F - "
-     "boolean - l:unresolved_signed r:integer"},
-    {"=", "F - boolean - l:unresolved_unsigned r:unresolved_unsigned|F - boolean - l:unresolved"
-     "_signed r:unresolved_signed|F - boolean - l:natural r:unresolved_unsigned|F - boolea"
-     "n - l:integer r:unresolved_signed|F - boolean - l:unresolved_unsigned r:natural|F - "
-     "boolean - l:unresolved_signed r:integer"},
-    {">", "F - boolean - l:unresolved_unsigned r:unresolved_unsigned|F - boolean - l:unresolved"
-     "_signed r:unresolved_signed|F - boolean - l:natural r:unresolved_unsigned|F - boolea"
-     "n - l:integer r:unresolved_signed|F - boolean - l:unresolved_unsigned r:natural|F - "
-     "boolean - l:unresolved_signed r:integer"},
-    {">=", "F - boolean - l:unresolved_unsigned r:unresolved_unsigned|F - boolean - l:unresolved"
-     "_signed r:unresolved_signed|F - boolean - l:natural r:unresolved_unsigned|F - boolea"
-     "n - l:integer r:unresolved_signed|F - boolean - l:unresolved_unsigned r:natural|F - "
-     "boolean - l:unresolved_signed r:integer"},
-    {"?/=", "F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:unresolved_unsigned|F - std_"
-     "logic_1164.std_ulogic - l:unresolved_signed r:unresolved_signed|F - std_logic_1164.s"
-     "td_ulogic - l:natural r:unresolved_unsigned|F - std_logic_1164.std_ulogic - l:intege"
-     "r r:unresolved_signed|F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:natura"
-     "l|F - std_logic_1164.std_ulogic - l:unresolved_signed r:integer"},
-    {"?<", "F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:unresolved_unsigned|F - std_"
-     "logic_1164.std_ulogic - l:unresolved_signed r:unresolved_signed|F - std_logic_1164.s"
-     "td_ulogic - l:natural r:unresolved_unsigned|F - std_logic_1164.std_ulogic - l:intege"
-     "r r:unresolved_signed|F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:natura"
-     "l|F - std_logic_1164.std_ulogic - l:unresolved_signed r:integer"},
-    {"?<=", "F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:unresolved_unsigned|F - std_"
-     "logic_1164.std_ulogic - l:unresolved_signed r:unresolved_signed|F - std_logic_1164.s"
-     "td_ulogic - l:natural r:unresolved_unsigned|F - std_logic_1164.std_ulogic - l:intege"
-     "r r:unresolved_signed|F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:natura"
-     "l|F - std_logic_1164.std_ulogic - l:unresolved_signed r:integer"},
-    {"?=", "F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:unresolved_unsigned|F - std_"
-     "logic_1164.std_ulogic - l:unresolved_signed r:unresolved_signed|F - std_logic_1164.s"
-     "td_ulogic - l:natural r:unresolved_unsigned|F - std_logic_1164.std_ulogic - l:intege"
-     "r r:unresolved_signed|F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:natura"
-     "l|F - std_logic_1164.std_ulogic - l:unresolved_signed r:integer"},
-    {"?>", "F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:unresolved_unsigned|F - std_"
-     "logic_1164.std_ulogic - l:unresolved_signed r:unresolved_signed|F - std_logic_1164.s"
-     "td_ulogic - l:natural r:unresolved_unsigned|F - std_logic_1164.std_ulogic - l:intege"
-     "r r:unresolved_signed|F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:natura"
-     "l|F - std_logic_1164.std_ulogic - l:unresolved_signed r:integer"},
-    {"?>=", "F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:unresolved_unsigned|F - std_"
-     "logic_1164.std_ulogic - l:unresolved_signed r:unresolved_signed|F - std_logic_1164.s"
-     "td_ulogic - l:natural r:unresolved_unsigned|F - std_logic_1164.std_ulogic - l:intege"
-     "r r:unresolved_signed|F - std_logic_1164.std_ulogic - l:unresolved_unsigned r:natura"
-     "l|F - std_logic_1164.std_ulogic - l:unresolved_signed r:integer"},
-    {"abs", "F - unresolved_signed n1-1>0 arg:unresolved_signed"},
+    {"*", "F - unresolved_unsigned n1+n2-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unresolve"
+     "d_unsigned|F - unresolved_signed n1+n2-1>0~min(n1,n2)=0~0>1 l:unresolved_signed r:un"
+     "resolved_signed|F - unresolved_unsigned n1+n1-1>0~n1=0~0>1 l:unresolved_unsigned r:n"
+     "atural|F - unresolved_unsigned n1+n1-1>0~n1=0~0>1 l:natural r:unresolved_unsigned|F "
+     "- unresolved_signed n1+n1-1>0~n1=0~0>1 l:unresolved_signed r:integer|F - unresolved_"
+     "signed n1+n1-1>0~n1=0~0>1 l:integer r:unresolved_signed"},
+    {"+", "F - unresolved_unsigned max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unre"
+     "solved_unsigned|F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r:std_logic_116"
+     "4.std_ulogic|F - unresolved_unsigned n1-1>0 l:std_logic_1164.std_ulogic r:unresolved"
+     "_unsigned|F - unresolved_signed max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unresolved_signed "
+     "r:unresolved_signed|F - unresolved_signed n1-1>0 l:unresolved_signed r:std_logic_116"
+     "4.std_ulogic|F - unresolved_signed n1-1>0 l:std_logic_1164.std_ulogic r:unresolved_s"
+     "igned|F - unresolved_unsigned n1-1>0~n1=0~0>1 l:unresolved_unsigned r:natural|F - un"
+     "resolved_unsigned n1-1>0~n1=0~0>1 l:natural r:unresolved_unsigned|F - unresolved_sig"
+     "ned n1-1>0~n1=0~0>1 l:integer r:unresolved_signed|F - unresolved_signed n1-1>0~n1=0~"
+     "0>1 l:unresolved_signed r:integer"},
+    {"-", "F - unresolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed|F - unresolved_unsigned "
+     "max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unresolved_unsigned|F - unre"
+     "solved_unsigned n1-1>0 l:unresolved_unsigned r:std_logic_1164.std_ulogic|F - unresol"
+     "ved_unsigned n1-1>0 l:std_logic_1164.std_ulogic r:unresolved_unsigned|F - unresolved"
+     "_signed max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unresolved_signed r:unresolved_signed|F - "
+     "unresolved_signed n1-1>0 l:unresolved_signed r:std_logic_1164.std_ulogic|F - unresol"
+     "ved_signed n1-1>0 l:std_logic_1164.std_ulogic r:unresolved_signed|F - unresolved_uns"
+     "igned n1-1>0~n1=0~0>1 l:unresolved_unsigned r:natural|F - unresolved_unsigned n1-1>0"
+     "~n1=0~0>1 l:natural r:unresolved_unsigned|F - unresolved_signed n1-1>0~n1=0~0>1 l:un"
+     "resolved_signed r:integer|F - unresolved_signed n1-1>0~n1=0~0>1 l:integer r:unresolv"
+     "ed_signed"},
+    {"/", "F - unresolved_unsigned n1-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unresolved_u"
+     "nsigned|F - unresolved_signed n1-1>0~min(n1,n2)=0~0>1 l:unresolved_signed r:unresolv"
+     "ed_signed|F - unresolved_unsigned n1-1>0~n1=0~0>1 l:unresolved_unsigned r:natural|F "
+     "- unresolved_unsigned n1-1>0~n1=0~0>1 l:natural r:unresolved_unsigned|F - unresolved"
+     "_signed n1-1>0~n1=0~0>1 l:unresolved_signed r:integer|F - unresolved_signed n1-1>0~n"
+     "1=0~0>1 l:integer r:unresolved_signed"},
+    {"/=", "F - boolean min(n1,n2)=0~true l:unresolved_unsigned r:unresolved_unsigned|F - boolea"
+     "n min(n1,n2)=0~true l:unresolved_signed r:unresolved_signed|F - boolean n1=0~true l:"
+     "natural r:unresolved_unsigned|F - boolean n1=0~true l:integer r:unresolved_signed|F "
+     "- boolean n1=0~true l:unresolved_unsigned r:natural|F - boolean n1=0~true l:unresolv"
+     "ed_signed r:integer"},
+    {"<", "F - boolean min(n1,n2)=0~false l:unresolved_unsigned r:unresolved_unsigned|F - boole"
+     "an min(n1,n2)=0~false l:unresolved_signed r:unresolved_signed|F - boolean n1=0~false"
+     " l:natural r:unresolved_unsigned|F - boolean n1=0~false l:integer r:unresolved_signe"
+     "d|F - boolean n1=0~false l:unresolved_unsigned r:natural|F - boolean n1=0~false l:un"
+     "resolved_signed r:integer"},
+    {"<=", "F - boolean min(n1,n2)=0~false l:unresolved_unsigned r:unresolved_unsigned|F - boole"
+     "an min(n1,n2)=0~false l:unresolved_signed r:unresolved_signed|F - boolean n1=0~false"
+     " l:natural r:unresolved_unsigned|F - boolean n1=0~false l:integer r:unresolved_signe"
+     "d|F - boolean n1=0~false l:unresolved_unsigned r:natural|F - boolean n1=0~false l:un"
+     "resolved_signed r:integer"},
+    {"=", "F - boolean min(n1,n2)=0~false l:unresolved_unsigned r:unresolved_unsigned|F - boole"
+     "an min(n1,n2)=0~false l:unresolved_signed r:unresolved_signed|F - boolean n1=0~false"
+     " l:natural r:unresolved_unsigned|F - boolean n1=0~false l:integer r:unresolved_signe"
+     "d|F - boolean n1=0~false l:unresolved_unsigned r:natural|F - boolean n1=0~false l:un"
+     "resolved_signed r:integer"},
+    {">", "F - boolean min(n1,n2)=0~false l:unresolved_unsigned r:unresolved_unsigned|F - boole"
+     "an min(n1,n2)=0~false l:unresolved_signed r:unresolved_signed|F - boolean n1=0~false"
+     " l:natural r:unresolved_unsigned|F - boolean n1=0~false l:integer r:unresolved_signe"
+     "d|F - boolean n1=0~false l:unresolved_unsigned r:natural|F - boolean n1=0~false l:un"
+     "resolved_signed r:integer"},
+    {">=", "F - boolean min(n1,n2)=0~false l:unresolved_unsigned r:unresolved_unsigned|F - boole"
+     "an min(n1,n2)=0~false l:unresolved_signed r:unresolved_signed|F - boolean n1=0~false"
+     " l:natural r:unresolved_unsigned|F - boolean n1=0~false l:integer r:unresolved_signe"
+     "d|F - boolean n1=0~false l:unresolved_unsigned r:natural|F - boolean n1=0~false l:un"
+     "resolved_signed r:integer"},
+    {"?/=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_unsigned r:unresolved_un"
+     "signed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_signed r:unresolv"
+     "ed_signed|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_unsigned|F -"
+     " std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_signed|F - std_logic_1164"
+     ".std_ulogic n1=0~'x' l:unresolved_unsigned r:natural|F - std_logic_1164.std_ulogic n"
+     "1=0~'x' l:unresolved_signed r:integer"},
+    {"?<", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_unsigned r:unresolved_un"
+     "signed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_signed r:unresolv"
+     "ed_signed|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_unsigned|F -"
+     " std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_signed|F - std_logic_1164"
+     ".std_ulogic n1=0~'x' l:unresolved_unsigned r:natural|F - std_logic_1164.std_ulogic n"
+     "1=0~'x' l:unresolved_signed r:integer"},
+    {"?<=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_unsigned r:unresolved_un"
+     "signed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_signed r:unresolv"
+     "ed_signed|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_unsigned|F -"
+     " std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_signed|F - std_logic_1164"
+     ".std_ulogic n1=0~'x' l:unresolved_unsigned r:natural|F - std_logic_1164.std_ulogic n"
+     "1=0~'x' l:unresolved_signed r:integer"},
+    {"?=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_unsigned r:unresolved_un"
+     "signed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_signed r:unresolv"
+     "ed_signed|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_unsigned|F -"
+     " std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_signed|F - std_logic_1164"
+     ".std_ulogic n1=0~'x' l:unresolved_unsigned r:natural|F - std_logic_1164.std_ulogic n"
+     "1=0~'x' l:unresolved_signed r:integer"},
+    {"?>", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_unsigned r:unresolved_un"
+     "signed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_signed r:unresolv"
+     "ed_signed|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_unsigned|F -"
+     " std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_signed|F - std_logic_1164"
+     ".std_ulogic n1=0~'x' l:unresolved_unsigned r:natural|F - std_logic_1164.std_ulogic n"
+     "1=0~'x' l:unresolved_signed r:integer"},
+    {"?>=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_unsigned r:unresolved_un"
+     "signed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_signed r:unresolv"
+     "ed_signed|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_unsigned|F -"
+     " std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_signed|F - std_logic_1164"
+     ".std_ulogic n1=0~'x' l:unresolved_unsigned r:natural|F - std_logic_1164.std_ulogic n"
+     "1=0~'x' l:unresolved_signed r:integer"},
+    {"abs", "F - unresolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed"},
     {"and", "F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - unres"
      "olved_signed n1-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved_unsigned "
      "1<n1 l:std_logic_1164.std_ulogic r:unresolved_unsigned|F - unresolved_unsigned 1<n1 "
      "l:unresolved_unsigned r:std_logic_1164.std_ulogic|F - unresolved_signed 1<n1 l:std_l"
      "ogic_1164.std_ulogic r:unresolved_signed|F - unresolved_signed 1<n1 l:unresolved_sig"
-     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic - l:unresolved_signed|"
-     "F - std_logic_1164.std_ulogic - l:unresolved_unsigned"},
+     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_"
+     "signed|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_unsigned"},
     {"binary_read", "P read - - *l:textio.line >value:unresolved_unsigned >good:boolean|P read - - *l:tex"
      "tio.line >value:unresolved_signed >good:boolean|P read - - *l:textio.line >value:unr"
      "esolved_unsigned|P read - - *l:textio.line >value:unresolved_signed"},
@@ -633,10 +649,10 @@ static const StdEntry s_numeric_std[] = {
      "extio.width=0|P write - - *l:textio.line value:unresolved_signed ?justified:textio.s"
      "ide ?field:textio.width=0"},
     {"copyrightnotice", "C string"},
-    {"find_leftmost", "F - integer - arg:unresolved_unsigned y:std_logic_1164.std_ulogic|F - integer - arg:"
-     "unresolved_signed y:std_logic_1164.std_ulogic"},
-    {"find_rightmost", "F - integer - arg:unresolved_unsigned y:std_logic_1164.std_ulogic|F - integer - arg:"
-     "unresolved_signed y:std_logic_1164.std_ulogic"},
+    {"find_leftmost", "F - integer n1=0~-1 arg:unresolved_unsigned y:std_logic_1164.std_ulogic|F - integer "
+     "n1=0~-1 arg:unresolved_signed y:std_logic_1164.std_ulogic"},
+    {"find_rightmost", "F - integer n1=0~-1 arg:unresolved_unsigned y:std_logic_1164.std_ulogic|F - integer "
+     "n1=0~-1 arg:unresolved_signed y:std_logic_1164.std_ulogic"},
     {"hex_read", "P hread - - *l:textio.line >value:unresolved_unsigned >good:boolean|P hread - - *l:t"
      "extio.line >value:unresolved_signed >good:boolean|P hread - - *l:textio.line >value:"
      "unresolved_unsigned|P hread - - *l:textio.line >value:unresolved_signed"},
@@ -649,36 +665,40 @@ static const StdEntry s_numeric_std[] = {
     {"hwrite", "P - - - *l:textio.line value:unresolved_unsigned ?justified:textio.side ?field:texti"
      "o.width=0|P - - - *l:textio.line value:unresolved_signed ?justified:textio.side ?fie"
      "ld:textio.width=0"},
-    {"is_x", "F - boolean - s:unresolved_unsigned|F - boolean - s:unresolved_signed"},
-    {"maximum", "F - unresolved_unsigned max(n1,n2)-1>0 l:unresolved_unsigned r:unresolved_unsigned|F"
-     " - unresolved_signed max(n1,n2)-1>0 l:unresolved_signed r:unresolved_signed|F - unre"
-     "solved_unsigned n1-1>0 l:natural r:unresolved_unsigned|F - unresolved_signed n1-1>0 "
-     "l:integer r:unresolved_signed|F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r"
-     ":natural|F - unresolved_signed n1-1>0 l:unresolved_signed r:integer"},
-    {"minimum", "F - unresolved_unsigned max(n1,n2)-1>0 l:unresolved_unsigned r:unresolved_unsigned|F"
-     " - unresolved_signed max(n1,n2)-1>0 l:unresolved_signed r:unresolved_signed|F - unre"
-     "solved_unsigned n1-1>0 l:natural r:unresolved_unsigned|F - unresolved_signed n1-1>0 "
-     "l:integer r:unresolved_signed|F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r"
-     ":natural|F - unresolved_signed n1-1>0 l:unresolved_signed r:integer"},
-    {"mod", "F - unresolved_unsigned n2-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - unres"
-     "olved_signed n2-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved_unsigned "
-     "n1-1>0 l:unresolved_unsigned r:natural|F - unresolved_unsigned n1-1>0 l:natural r:un"
-     "resolved_unsigned|F - unresolved_signed n1-1>0 l:unresolved_signed r:integer|F - unr"
-     "esolved_signed n1-1>0 l:integer r:unresolved_signed"},
+    {"is_x", "F - boolean n1=0~false s:unresolved_unsigned|F - boolean n1=0~false s:unresolved_sig"
+     "ned"},
+    {"maximum", "F - unresolved_unsigned max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unre"
+     "solved_unsigned|F - unresolved_signed max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unresolved_s"
+     "igned r:unresolved_signed|F - unresolved_unsigned n1-1>0~n1=0~0>1 l:natural r:unreso"
+     "lved_unsigned|F - unresolved_signed n1-1>0~n1=0~0>1 l:integer r:unresolved_signed|F "
+     "- unresolved_unsigned n1-1>0~n1=0~0>1 l:unresolved_unsigned r:natural|F - unresolved"
+     "_signed n1-1>0~n1=0~0>1 l:unresolved_signed r:integer"},
+    {"minimum", "F - unresolved_unsigned max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unre"
+     "solved_unsigned|F - unresolved_signed max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unresolved_s"
+     "igned r:unresolved_signed|F - unresolved_unsigned n1-1>0~n1=0~0>1 l:natural r:unreso"
+     "lved_unsigned|F - unresolved_signed n1-1>0~n1=0~0>1 l:integer r:unresolved_signed|F "
+     "- unresolved_unsigned n1-1>0~n1=0~0>1 l:unresolved_unsigned r:natural|F - unresolved"
+     "_signed n1-1>0~n1=0~0>1 l:unresolved_signed r:integer"},
+    {"mod", "F - unresolved_unsigned n2-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unresolved_u"
+     "nsigned|F - unresolved_signed n2-1>0~min(n1,n2)=0~0>1 l:unresolved_signed r:unresolv"
+     "ed_signed|F - unresolved_unsigned n1-1>0~n1=0~0>1 l:unresolved_unsigned r:natural|F "
+     "- unresolved_unsigned n1-1>0~n1=0~0>1 l:natural r:unresolved_unsigned|F - unresolved"
+     "_signed n1-1>0~n1=0~0>1 l:unresolved_signed r:integer|F - unresolved_signed n1-1>0~n"
+     "1=0~0>1 l:integer r:unresolved_signed"},
     {"nand", "F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - unres"
      "olved_signed n1-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved_unsigned "
      "1<n1 l:std_logic_1164.std_ulogic r:unresolved_unsigned|F - unresolved_unsigned 1<n1 "
      "l:unresolved_unsigned r:std_logic_1164.std_ulogic|F - unresolved_signed 1<n1 l:std_l"
      "ogic_1164.std_ulogic r:unresolved_signed|F - unresolved_signed 1<n1 l:unresolved_sig"
-     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic - l:unresolved_signed|"
-     "F - std_logic_1164.std_ulogic - l:unresolved_unsigned"},
+     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_"
+     "signed|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_unsigned"},
     {"nor", "F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - unres"
      "olved_signed n1-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved_unsigned "
      "1<n1 l:std_logic_1164.std_ulogic r:unresolved_unsigned|F - unresolved_unsigned 1<n1 "
      "l:unresolved_unsigned r:std_logic_1164.std_ulogic|F - unresolved_signed 1<n1 l:std_l"
      "ogic_1164.std_ulogic r:unresolved_signed|F - unresolved_signed 1<n1 l:unresolved_sig"
-     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic - l:unresolved_signed|"
-     "F - std_logic_1164.std_ulogic - l:unresolved_unsigned"},
+     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_"
+     "signed|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_unsigned"},
     {"not", "F - unresolved_unsigned n1-1>0 l:unresolved_unsigned|F - unresolved_signed n1-1>0 l:"
      "unresolved_signed"},
     {"octal_read", "P oread - - *l:textio.line >value:unresolved_unsigned >good:boolean|P oread - - *l:t"
@@ -692,8 +712,8 @@ static const StdEntry s_numeric_std[] = {
      "1<n1 l:std_logic_1164.std_ulogic r:unresolved_unsigned|F - unresolved_unsigned 1<n1 "
      "l:unresolved_unsigned r:std_logic_1164.std_ulogic|F - unresolved_signed 1<n1 l:std_l"
      "ogic_1164.std_ulogic r:unresolved_signed|F - unresolved_signed 1<n1 l:unresolved_sig"
-     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic - l:unresolved_signed|"
-     "F - std_logic_1164.std_ulogic - l:unresolved_unsigned"},
+     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_"
+     "signed|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_unsigned"},
     {"oread", "P - - - *l:textio.line >value:unresolved_unsigned >good:boolean|P - - - *l:textio.li"
      "ne >value:unresolved_signed >good:boolean|P - - - *l:textio.line >value:unresolved_u"
      "nsigned|P - - - *l:textio.line >value:unresolved_signed"},
@@ -703,42 +723,45 @@ static const StdEntry s_numeric_std[] = {
     {"read", "P - - - *l:textio.line >value:unresolved_unsigned >good:boolean|P - - - *l:textio.li"
      "ne >value:unresolved_unsigned|P - - - *l:textio.line >value:unresolved_signed >good:"
      "boolean|P - - - *l:textio.line >value:unresolved_signed"},
-    {"rem", "F - unresolved_unsigned n2-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - unres"
-     "olved_signed n2-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved_unsigned "
-     "n1-1>0 l:unresolved_unsigned r:natural|F - unresolved_unsigned n1-1>0 l:natural r:un"
-     "resolved_unsigned|F - unresolved_signed n1-1>0 l:unresolved_signed r:integer|F - unr"
-     "esolved_signed n1-1>0 l:integer r:unresolved_signed"},
-    {"resize", "F - unresolved_signed s1-1>0 arg:unresolved_signed new_size:natural|F - unresolved_u"
-     "nsigned s1-1>0 arg:unresolved_unsigned new_size:natural|F - unresolved_unsigned n2-1"
-     ">0 arg:unresolved_unsigned size_res:unresolved_unsigned|F - unresolved_signed n2-1>0"
-     " arg:unresolved_signed size_res:unresolved_signed"},
-    {"rol", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:integer|F - unresolved_"
-     "signed n1-1>0 arg:unresolved_signed count:integer"},
-    {"ror", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:integer|F - unresolved_"
-     "signed n1-1>0 arg:unresolved_signed count:integer"},
-    {"rotate_left", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:natural|F - unresolved_"
-     "signed n1-1>0 arg:unresolved_signed count:natural"},
-    {"rotate_right", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:natural|F - unresolved_"
-     "signed n1-1>0 arg:unresolved_signed count:natural"},
-    {"shift_left", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:natural|F - unresolved_"
-     "signed n1-1>0 arg:unresolved_signed count:natural"},
-    {"shift_right", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:natural|F - unresolved_"
-     "signed n1-1>0~n1=1~=1 arg:unresolved_signed count:natural"},
+    {"rem", "F - unresolved_unsigned n2-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unresolved_u"
+     "nsigned|F - unresolved_signed n2-1>0~min(n1,n2)=0~0>1 l:unresolved_signed r:unresolv"
+     "ed_signed|F - unresolved_unsigned n1-1>0~n1=0~0>1 l:unresolved_unsigned r:natural|F "
+     "- unresolved_unsigned n1-1>0 l:natural r:unresolved_unsigned|F - unresolved_signed n"
+     "1-1>0~n1=0~0>1 l:unresolved_signed r:integer|F - unresolved_signed n1-1>0~n1=0~0>1 l"
+     ":integer r:unresolved_signed"},
+    {"resize", "F - unresolved_signed s1-1>0~s1=0~0>1 arg:unresolved_signed new_size:natural|F - unr"
+     "esolved_unsigned s1-1>0~s1=0~0>1 arg:unresolved_unsigned new_size:natural|F - unreso"
+     "lved_unsigned n2-1>0~n2=0~0>1 arg:unresolved_unsigned size_res:unresolved_unsigned|F"
+     " - unresolved_signed n2-1>0~n2=0~0>1 arg:unresolved_signed size_res:unresolved_signe"
+     "d"},
+    {"rol", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
+     "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:integer"},
+    {"ror", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
+     "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:integer"},
+    {"rotate_left", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:natural|F - un"
+     "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:natural"},
+    {"rotate_right", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:natural|F - un"
+     "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:natural"},
+    {"shift_left", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:natural|F - un"
+     "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:natural"},
+    {"shift_right", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:natural|F - un"
+     "resolved_signed n1-1>0~n1=1~=1~n1=0~0>1 arg:unresolved_signed count:natural"},
     {"signed", "S unresolved_signed"},
-    {"sla", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:integer|F - unresolved_"
-     "signed n1-1>0 arg:unresolved_signed count:integer"},
-    {"sll", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:integer|F - unresolved_"
-     "signed n1-1>0 arg:unresolved_signed count:integer"},
-    {"sra", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:integer|F - unresolved_"
-     "signed n1-1>0~n1=1~=1 arg:unresolved_signed count:integer"},
-    {"srl", "F - unresolved_unsigned n1-1>0 arg:unresolved_unsigned count:integer|F - unresolved_"
-     "signed n1-1>0 arg:unresolved_signed count:integer"},
-    {"std_match", "F - boolean - l:std_logic_1164.std_ulogic r:std_logic_1164.std_ulogic|F - boolean - "
-     "l:unresolved_unsigned r:unresolved_unsigned|F - boolean - l:unresolved_signed r:unre"
-     "solved_signed|F - boolean - l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_"
-     "ulogic_vector"},
-    {"to_01", "F - unresolved_unsigned n1-1>0 s:unresolved_unsigned ?xmap:std_logic_1164.std_ulogic"
-     "|F - unresolved_signed n1-1>0 s:unresolved_signed ?xmap:std_logic_1164.std_ulogic"},
+    {"sla", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
+     "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:integer"},
+    {"sll", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
+     "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:integer"},
+    {"sra", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
+     "resolved_signed n1-1>0~n1=1~=1~n1=0~0>1 arg:unresolved_signed count:integer"},
+    {"srl", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
+     "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:integer"},
+    {"std_match", "F - boolean - l:std_logic_1164.std_ulogic r:std_logic_1164.std_ulogic|F - boolean mi"
+     "n(n1,n2)=0~false l:unresolved_unsigned r:unresolved_unsigned|F - boolean min(n1,n2)="
+     "0~false l:unresolved_signed r:unresolved_signed|F - boolean min(n1,n2)=0~false l:std"
+     "_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic_vector"},
+    {"to_01", "F - unresolved_unsigned n1-1>0~n1=0~0>1 s:unresolved_unsigned ?xmap:std_logic_1164.s"
+     "td_ulogic|F - unresolved_signed n1-1>0~n1=0~0>1 s:unresolved_signed ?xmap:std_logic_"
+     "1164.std_ulogic"},
     {"to_binary_string", "F to_string string 1<n1 value:unresolved_unsigned|F to_string string 1<n1 value:unre"
      "solved_signed"},
     {"to_bstring", "F to_string string 1<n1 value:unresolved_unsigned|F to_string string 1<n1 value:unre"
@@ -747,15 +770,15 @@ static const StdEntry s_numeric_std[] = {
      "e:unresolved_signed"},
     {"to_hstring", "F - string 1<n1/4 value:unresolved_unsigned|F - string 1<n1/4 value:unresolved_signe"
      "d"},
-    {"to_integer", "F - natural - arg:unresolved_unsigned|F - integer - arg:unresolved_signed"},
+    {"to_integer", "F - natural n1=0~0 arg:unresolved_unsigned|F - integer n1=0~0 arg:unresolved_signed"},
     {"to_octal_string", "F to_ostring string 1<n1/3 value:unresolved_unsigned|F to_ostring string 1<n1/3 valu"
      "e:unresolved_signed"},
     {"to_ostring", "F - string 1<n1/3 value:unresolved_unsigned|F - string 1<n1/3 value:unresolved_signe"
      "d"},
-    {"to_signed", "F - unresolved_signed s2-1>0 arg:integer size:natural|F - unresolved_signed n1-1>0 a"
-     "rg:integer size_res:unresolved_signed"},
+    {"to_signed", "F - unresolved_signed s2-1>0 arg:integer size:natural|F - unresolved_signed n1-1>0~n"
+     "1=0~0>1 arg:integer size_res:unresolved_signed"},
     {"to_unsigned", "F - unresolved_unsigned s2-1>0 arg:natural size:natural|F - unresolved_unsigned n1-1"
-     ">0 arg:natural size_res:unresolved_unsigned"},
+     ">0~n1=0~0>1 arg:natural size_res:unresolved_unsigned"},
     {"to_ux01", "F - unresolved_unsigned 1<n1 s:unresolved_unsigned|F - unresolved_signed 1<n1 s:unre"
      "solved_signed"},
     {"to_x01", "F - unresolved_unsigned 1<n1 s:unresolved_unsigned|F - unresolved_signed 1<n1 s:unre"
@@ -775,192 +798,205 @@ static const StdEntry s_numeric_std[] = {
      "1<n1 l:std_logic_1164.std_ulogic r:unresolved_unsigned|F - unresolved_unsigned 1<n1 "
      "l:unresolved_unsigned r:std_logic_1164.std_ulogic|F - unresolved_signed 1<n1 l:std_l"
      "ogic_1164.std_ulogic r:unresolved_signed|F - unresolved_signed 1<n1 l:unresolved_sig"
-     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic - l:unresolved_signed|"
-     "F - std_logic_1164.std_ulogic - l:unresolved_unsigned"},
+     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_"
+     "signed|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_unsigned"},
     {"xor", "F - unresolved_unsigned n1-1>0 l:unresolved_unsigned r:unresolved_unsigned|F - unres"
      "olved_signed n1-1>0 l:unresolved_signed r:unresolved_signed|F - unresolved_unsigned "
      "1<n1 l:std_logic_1164.std_ulogic r:unresolved_unsigned|F - unresolved_unsigned 1<n1 "
      "l:unresolved_unsigned r:std_logic_1164.std_ulogic|F - unresolved_signed 1<n1 l:std_l"
      "ogic_1164.std_ulogic r:unresolved_signed|F - unresolved_signed 1<n1 l:unresolved_sig"
-     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic - l:unresolved_signed|"
-     "F - std_logic_1164.std_ulogic - l:unresolved_unsigned"},
+     "ned r:std_logic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_"
+     "signed|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_unsigned"},
 };
 static const char s_numeric_std_types[] = "unresolved_unsigned unresolved_signed";
 static const StdEntry s_numeric_std_unsigned[] = {
-    {"*", "F - std_logic_1164.std_ulogic_vector n1+n2-1>0 l:std_logic_1164.std_ulogic_vector r:"
-     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1+n1-1>0 l:st"
-     "d_logic_1164.std_ulogic_vector r:natural|F - std_logic_1164.std_ulogic_vector n1+n1-"
-     "1>0 l:natural r:std_logic_1164.std_ulogic_vector"},
-    {"+", "F - std_logic_1164.std_ulogic_vector max(n1,n2)-1>0 l:std_logic_1164.std_ulogic_vect"
-     "or r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0 l:"
-     "std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic|F - std_logic_1164.std_"
-     "ulogic_vector n1-1>0 l:std_logic_1164.std_ulogic r:std_logic_1164.std_ulogic_vector|"
-     "F - std_logic_1164.std_ulogic_vector n1-1>0 l:std_logic_1164.std_ulogic_vector r:nat"
-     "ural|F - std_logic_1164.std_ulogic_vector n1-1>0 l:natural r:std_logic_1164.std_ulog"
-     "ic_vector"},
-    {"-", "F - std_logic_1164.std_ulogic_vector max(n1,n2)-1>0 l:std_logic_1164.std_ulogic_vect"
-     "or r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0 l:"
-     "std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic|F - std_logic_1164.std_"
-     "ulogic_vector n1-1>0 l:std_logic_1164.std_ulogic r:std_logic_1164.std_ulogic_vector|"
-     "F - std_logic_1164.std_ulogic_vector n1-1>0 l:std_logic_1164.std_ulogic_vector r:nat"
-     "ural|F - std_logic_1164.std_ulogic_vector n1-1>0 l:natural r:std_logic_1164.std_ulog"
-     "ic_vector"},
-    {"/", "F - std_logic_1164.std_ulogic_vector n1-1>0 l:std_logic_1164.std_ulogic_vector r:std"
-     "_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0 l:std_logi"
-     "c_1164.std_ulogic_vector r:natural|F - std_logic_1164.std_ulogic_vector n1-1>0 l:nat"
-     "ural r:std_logic_1164.std_ulogic_vector"},
-    {"/=", "F - boolean - l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|"
-     "F - boolean - l:natural r:std_logic_1164.std_ulogic_vector|F - boolean - l:std_logic"
-     "_1164.std_ulogic_vector r:natural"},
-    {"<", "F - boolean - l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|"
-     "F - boolean - l:natural r:std_logic_1164.std_ulogic_vector|F - boolean - l:std_logic"
-     "_1164.std_ulogic_vector r:natural"},
-    {"<=", "F - boolean - l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|"
-     "F - boolean - l:natural r:std_logic_1164.std_ulogic_vector|F - boolean - l:std_logic"
-     "_1164.std_ulogic_vector r:natural"},
-    {"=", "F - boolean - l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|"
-     "F - boolean - l:natural r:std_logic_1164.std_ulogic_vector|F - boolean - l:std_logic"
-     "_1164.std_ulogic_vector r:natural"},
-    {">", "F - boolean - l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|"
-     "F - boolean - l:natural r:std_logic_1164.std_ulogic_vector|F - boolean - l:std_logic"
-     "_1164.std_ulogic_vector r:natural"},
-    {">=", "F - boolean - l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|"
-     "F - boolean - l:natural r:std_logic_1164.std_ulogic_vector|F - boolean - l:std_logic"
-     "_1164.std_ulogic_vector r:natural"},
-    {"?/=", "F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:std_logic_1164."
-     "std_ulogic_vector|F - std_logic_1164.std_ulogic - l:natural r:std_logic_1164.std_ulo"
-     "gic_vector|F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:natu"
-     "ral"},
-    {"?<", "F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:std_logic_1164."
-     "std_ulogic_vector|F - std_logic_1164.std_ulogic - l:natural r:std_logic_1164.std_ulo"
-     "gic_vector|F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:natu"
-     "ral"},
-    {"?<=", "F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:std_logic_1164."
-     "std_ulogic_vector|F - std_logic_1164.std_ulogic - l:natural r:std_logic_1164.std_ulo"
-     "gic_vector|F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:natu"
-     "ral"},
-    {"?=", "F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:std_logic_1164."
-     "std_ulogic_vector|F - std_logic_1164.std_ulogic - l:natural r:std_logic_1164.std_ulo"
-     "gic_vector|F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:natu"
-     "ral"},
-    {"?>", "F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:std_logic_1164."
-     "std_ulogic_vector|F - std_logic_1164.std_ulogic - l:natural r:std_logic_1164.std_ulo"
-     "gic_vector|F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:natu"
-     "ral"},
-    {"?>=", "F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:std_logic_1164."
-     "std_ulogic_vector|F - std_logic_1164.std_ulogic - l:natural r:std_logic_1164.std_ulo"
-     "gic_vector|F - std_logic_1164.std_ulogic - l:std_logic_1164.std_ulogic_vector r:natu"
-     "ral"},
+    {"*", "F - std_logic_1164.std_ulogic_vector n1+n2-1>0~min(n1,n2)=0~0>1 l:std_logic_1164.std"
+     "_ulogic_vector r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vect"
+     "or n1+n1-1>0~n1=0~0>1 l:std_logic_1164.std_ulogic_vector r:natural|F - std_logic_116"
+     "4.std_ulogic_vector n1+n1-1>0~n1=0~0>1 l:natural r:std_logic_1164.std_ulogic_vector"},
+    {"+", "F - std_logic_1164.std_ulogic_vector max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:std_logic_116"
+     "4.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic"
+     "_vector n1-1>0 l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic|F - st"
+     "d_logic_1164.std_ulogic_vector n1-1>0 l:std_logic_1164.std_ulogic r:std_logic_1164.s"
+     "td_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 l:std_logic_11"
+     "64.std_ulogic_vector r:natural|F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 "
+     "l:natural r:std_logic_1164.std_ulogic_vector"},
+    {"-", "F - std_logic_1164.std_ulogic_vector max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:std_logic_116"
+     "4.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic"
+     "_vector n1-1>0 l:std_logic_1164.std_ulogic_vector r:std_logic_1164.std_ulogic|F - st"
+     "d_logic_1164.std_ulogic_vector n1-1>0 l:std_logic_1164.std_ulogic r:std_logic_1164.s"
+     "td_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 l:std_logic_11"
+     "64.std_ulogic_vector r:natural|F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 "
+     "l:natural r:std_logic_1164.std_ulogic_vector"},
+    {"/", "F - std_logic_1164.std_ulogic_vector n1-1>0~min(n1,n2)=0~0>1 l:std_logic_1164.std_ul"
+     "ogic_vector r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector "
+     "n1-1>0~n1=0~0>1 l:std_logic_1164.std_ulogic_vector r:natural|F - std_logic_1164.std_"
+     "ulogic_vector n1-1>0~n1=0~0>1 l:natural r:std_logic_1164.std_ulogic_vector"},
+    {"/=", "F - boolean min(n1,n2)=0~true l:std_logic_1164.std_ulogic_vector r:std_logic_1164.st"
+     "d_ulogic_vector|F - boolean n1=0~true l:natural r:std_logic_1164.std_ulogic_vector|F"
+     " - boolean n1=0~true l:std_logic_1164.std_ulogic_vector r:natural"},
+    {"<", "F - boolean min(n1,n2)=0~false l:std_logic_1164.std_ulogic_vector r:std_logic_1164.s"
+     "td_ulogic_vector|F - boolean n1=0~false l:natural r:std_logic_1164.std_ulogic_vector"
+     "|F - boolean n1=0~false l:std_logic_1164.std_ulogic_vector r:natural"},
+    {"<=", "F - boolean min(n1,n2)=0~false l:std_logic_1164.std_ulogic_vector r:std_logic_1164.s"
+     "td_ulogic_vector|F - boolean n1=0~false l:natural r:std_logic_1164.std_ulogic_vector"
+     "|F - boolean n1=0~false l:std_logic_1164.std_ulogic_vector r:natural"},
+    {"=", "F - boolean min(n1,n2)=0~false l:std_logic_1164.std_ulogic_vector r:std_logic_1164.s"
+     "td_ulogic_vector|F - boolean n1=0~false l:natural r:std_logic_1164.std_ulogic_vector"
+     "|F - boolean n1=0~false l:std_logic_1164.std_ulogic_vector r:natural"},
+    {">", "F - boolean min(n1,n2)=0~false l:std_logic_1164.std_ulogic_vector r:std_logic_1164.s"
+     "td_ulogic_vector|F - boolean n1=0~false l:natural r:std_logic_1164.std_ulogic_vector"
+     "|F - boolean n1=0~false l:std_logic_1164.std_ulogic_vector r:natural"},
+    {">=", "F - boolean min(n1,n2)=0~false l:std_logic_1164.std_ulogic_vector r:std_logic_1164.s"
+     "td_ulogic_vector|F - boolean n1=0~false l:natural r:std_logic_1164.std_ulogic_vector"
+     "|F - boolean n1=0~false l:std_logic_1164.std_ulogic_vector r:natural"},
+    {"?/=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:std_logic_1164.std_ulogic_vector r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:std_logic_"
+     "1164.std_ulogic_vector r:natural"},
+    {"?<", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:std_logic_1164.std_ulogic_vector r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:std_logic_"
+     "1164.std_ulogic_vector r:natural"},
+    {"?<=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:std_logic_1164.std_ulogic_vector r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:std_logic_"
+     "1164.std_ulogic_vector r:natural"},
+    {"?=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:std_logic_1164.std_ulogic_vector r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:std_logic_"
+     "1164.std_ulogic_vector r:natural"},
+    {"?>", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:std_logic_1164.std_ulogic_vector r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:std_logic_"
+     "1164.std_ulogic_vector r:natural"},
+    {"?>=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:std_logic_1164.std_ulogic_vector r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:natural r:"
+     "std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic n1=0~'x' l:std_logic_"
+     "1164.std_ulogic_vector r:natural"},
     {"copyrightnotice", "C string"},
-    {"find_leftmost", "F - integer - arg:std_logic_1164.std_ulogic_vector y:std_logic_1164.std_ulogic"},
-    {"find_rightmost", "F - integer - arg:std_logic_1164.std_ulogic_vector y:std_logic_1164.std_ulogic"},
-    {"maximum", "F - std_logic_1164.std_ulogic_vector max(n1,n2)-1>0 l:std_logic_1164.std_ulogic_vect"
-     "or r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0 l:"
-     "natural r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1"
-     ">0 l:std_logic_1164.std_ulogic_vector r:natural"},
-    {"minimum", "F - std_logic_1164.std_ulogic_vector max(n1,n2)-1>0 l:std_logic_1164.std_ulogic_vect"
-     "or r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0 l:"
-     "natural r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1"
-     ">0 l:std_logic_1164.std_ulogic_vector r:natural"},
-    {"mod", "F - std_logic_1164.std_ulogic_vector n2-1>0 l:std_logic_1164.std_ulogic_vector r:std"
-     "_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0 l:std_logi"
-     "c_1164.std_ulogic_vector r:natural|F - std_logic_1164.std_ulogic_vector n1-1>0 l:nat"
-     "ural r:std_logic_1164.std_ulogic_vector"},
-    {"rem", "F - std_logic_1164.std_ulogic_vector n2-1>0 l:std_logic_1164.std_ulogic_vector r:std"
-     "_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector n1-1>0 l:std_logi"
-     "c_1164.std_ulogic_vector r:natural|F - std_logic_1164.std_ulogic_vector n1-1>0 l:nat"
-     "ural r:std_logic_1164.std_ulogic_vector"},
-    {"resize", "F - std_logic_1164.std_ulogic_vector s1-1>0 arg:std_logic_1164.std_ulogic_vector new"
-     "_size:natural|F - std_logic_1164.std_ulogic_vector n2-1>0 arg:std_logic_1164.std_ulo"
-     "gic_vector size_res:std_logic_1164.std_ulogic_vector"},
-    {"rotate_left", "F - std_logic_1164.std_ulogic_vector n1-1>0 arg:std_logic_1164.std_ulogic_vector cou"
-     "nt:natural"},
-    {"rotate_right", "F - std_logic_1164.std_ulogic_vector n1-1>0 arg:std_logic_1164.std_ulogic_vector cou"
-     "nt:natural"},
-    {"shift_left", "F - std_logic_1164.std_ulogic_vector n1-1>0 arg:std_logic_1164.std_ulogic_vector cou"
-     "nt:natural"},
-    {"shift_right", "F - std_logic_1164.std_ulogic_vector n1-1>0 arg:std_logic_1164.std_ulogic_vector cou"
-     "nt:natural"},
-    {"sla", "F - std_logic_1164.std_ulogic_vector n1-1>0 arg:std_logic_1164.std_ulogic_vector cou"
-     "nt:integer"},
-    {"sra", "F - std_logic_1164.std_ulogic_vector n1-1>0 arg:std_logic_1164.std_ulogic_vector cou"
-     "nt:integer"},
-    {"to_integer", "F - natural - arg:std_logic_1164.std_ulogic_vector"},
-    {"to_slv", "F to_stdlogicvector std_logic_1164.std_logic_vector s2-1>0 arg:natural size:natural|"
-     "F to_stdlogicvector std_logic_1164.std_logic_vector n1-1>0 arg:natural size_res:std_"
-     "logic_1164.std_ulogic_vector"},
-    {"to_std_logic_vector", "F to_stdlogicvector std_logic_1164.std_logic_vector s2-1>0 arg:natural size:natural|"
-     "F to_stdlogicvector std_logic_1164.std_logic_vector n1-1>0 arg:natural size_res:std_"
-     "logic_1164.std_ulogic_vector"},
-    {"to_std_ulogic_vector", "F to_stdulogicvector std_logic_1164.std_ulogic_vector s2-1>0 arg:natural size:natura"
-     "l|F to_stdulogicvector std_logic_1164.std_ulogic_vector n1-1>0 arg:natural size_res:"
-     "std_logic_1164.std_ulogic_vector"},
-    {"to_stdlogicvector", "F - std_logic_1164.std_logic_vector s2-1>0 arg:natural size:natural|F - std_logic_11"
-     "64.std_logic_vector n1-1>0 arg:natural size_res:std_logic_1164.std_ulogic_vector"},
-    {"to_stdulogicvector", "F - std_logic_1164.std_ulogic_vector s2-1>0 arg:natural size:natural|F - std_logic_1"
-     "164.std_ulogic_vector n1-1>0 arg:natural size_res:std_logic_1164.std_ulogic_vector"},
-    {"to_sulv", "F to_stdulogicvector std_logic_1164.std_ulogic_vector s2-1>0 arg:natural size:natura"
-     "l|F to_stdulogicvector std_logic_1164.std_ulogic_vector n1-1>0 arg:natural size_res:"
-     "std_logic_1164.std_ulogic_vector"},
+    {"find_leftmost", "F - integer n1=0~-1 arg:std_logic_1164.std_ulogic_vector y:std_logic_1164.std_ulogic"},
+    {"find_rightmost", "F - integer n1=0~-1 arg:std_logic_1164.std_ulogic_vector y:std_logic_1164.std_ulogic"},
+    {"maximum", "F - std_logic_1164.std_ulogic_vector max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:std_logic_116"
+     "4.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic"
+     "_vector n1-1>0~n1=0~0>1 l:natural r:std_logic_1164.std_ulogic_vector|F - std_logic_1"
+     "164.std_ulogic_vector n1-1>0~n1=0~0>1 l:std_logic_1164.std_ulogic_vector r:natural"},
+    {"minimum", "F - std_logic_1164.std_ulogic_vector max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:std_logic_116"
+     "4.std_ulogic_vector r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic"
+     "_vector n1-1>0~n1=0~0>1 l:natural r:std_logic_1164.std_ulogic_vector|F - std_logic_1"
+     "164.std_ulogic_vector n1-1>0~n1=0~0>1 l:std_logic_1164.std_ulogic_vector r:natural"},
+    {"mod", "F - std_logic_1164.std_ulogic_vector n2-1>0~min(n1,n2)=0~0>1 l:std_logic_1164.std_ul"
+     "ogic_vector r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector "
+     "n1-1>0~n1=0~0>1 l:std_logic_1164.std_ulogic_vector r:natural|F - std_logic_1164.std_"
+     "ulogic_vector n1-1>0~n1=0~0>1 l:natural r:std_logic_1164.std_ulogic_vector"},
+    {"rem", "F - std_logic_1164.std_ulogic_vector n2-1>0~min(n1,n2)=0~0>1 l:std_logic_1164.std_ul"
+     "ogic_vector r:std_logic_1164.std_ulogic_vector|F - std_logic_1164.std_ulogic_vector "
+     "n1-1>0~n1=0~0>1 l:std_logic_1164.std_ulogic_vector r:natural|F - std_logic_1164.std_"
+     "ulogic_vector n1-1>0 l:natural r:std_logic_1164.std_ulogic_vector"},
+    {"resize", "F - std_logic_1164.std_ulogic_vector s1-1>0~s1=0~0>1 arg:std_logic_1164.std_ulogic_v"
+     "ector new_size:natural|F - std_logic_1164.std_ulogic_vector n2-1>0~n2=0~0>1 arg:std_"
+     "logic_1164.std_ulogic_vector size_res:std_logic_1164.std_ulogic_vector"},
+    {"rotate_left", "F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:std_logic_1164.std_ulogic_v"
+     "ector count:natural"},
+    {"rotate_right", "F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:std_logic_1164.std_ulogic_v"
+     "ector count:natural"},
+    {"shift_left", "F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:std_logic_1164.std_ulogic_v"
+     "ector count:natural"},
+    {"shift_right", "F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:std_logic_1164.std_ulogic_v"
+     "ector count:natural"},
+    {"sla", "F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:std_logic_1164.std_ulogic_v"
+     "ector count:integer"},
+    {"sra", "F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:std_logic_1164.std_ulogic_v"
+     "ector count:integer"},
+    {"to_integer", "F - natural n1=0~0 arg:std_logic_1164.std_ulogic_vector"},
+    {"to_slv", "F to_stdlogicvector std_logic_1164.std_logic_vector s2-1>0~s2=0~0>1 arg:natural size"
+     ":natural|F to_stdlogicvector std_logic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:nat"
+     "ural size_res:std_logic_1164.std_ulogic_vector"},
+    {"to_std_logic_vector", "F to_stdlogicvector std_logic_1164.std_logic_vector s2-1>0~s2=0~0>1 arg:natural size"
+     ":natural|F to_stdlogicvector std_logic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:nat"
+     "ural size_res:std_logic_1164.std_ulogic_vector"},
+    {"to_std_ulogic_vector", "F to_stdulogicvector std_logic_1164.std_ulogic_vector s2-1>0~s2=0~0>1 arg:natural si"
+     "ze:natural|F to_stdulogicvector std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg"
+     ":natural size_res:std_logic_1164.std_ulogic_vector"},
+    {"to_stdlogicvector", "F - std_logic_1164.std_logic_vector s2-1>0~s2=0~0>1 arg:natural size:natural|F - std"
+     "_logic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:natural size_res:std_logic_1164.std"
+     "_ulogic_vector"},
+    {"to_stdulogicvector", "F - std_logic_1164.std_ulogic_vector s2-1>0~s2=0~0>1 arg:natural size:natural|F - st"
+     "d_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:natural size_res:std_logic_1164.s"
+     "td_ulogic_vector"},
+    {"to_sulv", "F to_stdulogicvector std_logic_1164.std_ulogic_vector s2-1>0~s2=0~0>1 arg:natural si"
+     "ze:natural|F to_stdulogicvector std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg"
+     ":natural size_res:std_logic_1164.std_ulogic_vector"},
 };
 static const char s_numeric_std_unsigned_types[] = "";
 static const StdEntry s_numeric_bit[] = {
-    {"*", "F - unsigned n1+n2-1>0 l:unsigned r:unsigned|F - signed n1+n2-1>0 l:signed r:signed|"
-     "F - unsigned n1+n1-1>0 l:unsigned r:natural|F - unsigned n1+n1-1>0 l:natural r:unsig"
-     "ned|F - signed n1+n1-1>0 l:signed r:integer|F - signed n1+n1-1>0 l:integer r:signed"},
-    {"+", "F - unsigned max(n1,n2)-1>0 l:unsigned r:unsigned|F - unsigned n1-1>0 l:unsigned r:b"
-     "it|F - unsigned n1-1>0 l:bit r:unsigned|F - signed max(n1,n2)-1>0 l:signed r:signed|"
-     "F - signed n1-1>0 l:signed r:bit|F - signed n1-1>0 l:bit r:signed|F - unsigned n1-1>"
-     "0 l:unsigned r:natural|F - unsigned n1-1>0 l:natural r:unsigned|F - signed n1-1>0 l:"
-     "integer r:signed|F - signed n1-1>0 l:signed r:integer"},
-    {"-", "F - signed n1-1>0 arg:signed|F - unsigned max(n1,n2)-1>0 l:unsigned r:unsigned|F - u"
-     "nsigned n1-1>0 l:unsigned r:bit|F - unsigned n1-1>0 l:bit r:unsigned|F - signed max("
-     "n1,n2)-1>0 l:signed r:signed|F - signed n1-1>0 l:signed r:bit|F - signed n1-1>0 l:bi"
-     "t r:signed|F - unsigned n1-1>0 l:unsigned r:natural|F - unsigned n1-1>0 l:natural r:"
-     "unsigned|F - signed n1-1>0 l:signed r:integer|F - signed n1-1>0 l:integer r:signed"},
-    {"/", "F - unsigned n1-1>0 l:unsigned r:unsigned|F - signed n1-1>0 l:signed r:signed|F - un"
-     "signed n1-1>0 l:unsigned r:natural|F - unsigned n1-1>0 l:natural r:unsigned|F - sign"
-     "ed n1-1>0 l:signed r:integer|F - signed n1-1>0 l:integer r:signed"},
-    {"/=", "F - boolean - l:unsigned r:unsigned|F - boolean - l:signed r:signed|F - boolean - l:"
-     "natural r:unsigned|F - boolean - l:integer r:signed|F - boolean - l:unsigned r:natur"
-     "al|F - boolean - l:signed r:integer"},
-    {"<", "F - boolean - l:unsigned r:unsigned|F - boolean - l:signed r:signed|F - boolean - l:"
-     "natural r:unsigned|F - boolean - l:integer r:signed|F - boolean - l:unsigned r:natur"
-     "al|F - boolean - l:signed r:integer"},
-    {"<=", "F - boolean - l:unsigned r:unsigned|F - boolean - l:signed r:signed|F - boolean - l:"
-     "natural r:unsigned|F - boolean - l:integer r:signed|F - boolean - l:unsigned r:natur"
-     "al|F - boolean - l:signed r:integer"},
-    {"=", "F - boolean - l:unsigned r:unsigned|F - boolean - l:signed r:signed|F - boolean - l:"
-     "natural r:unsigned|F - boolean - l:integer r:signed|F - boolean - l:unsigned r:natur"
-     "al|F - boolean - l:signed r:integer"},
-    {">", "F - boolean - l:unsigned r:unsigned|F - boolean - l:signed r:signed|F - boolean - l:"
-     "natural r:unsigned|F - boolean - l:integer r:signed|F - boolean - l:unsigned r:natur"
-     "al|F - boolean - l:signed r:integer"},
-    {">=", "F - boolean - l:unsigned r:unsigned|F - boolean - l:signed r:signed|F - boolean - l:"
-     "natural r:unsigned|F - boolean - l:integer r:signed|F - boolean - l:unsigned r:natur"
-     "al|F - boolean - l:signed r:integer"},
-    {"?/=", "F - bit - l:unsigned r:unsigned|F - bit - l:signed r:signed|F - bit - l:natural r:un"
-     "signed|F - bit - l:integer r:signed|F - bit - l:unsigned r:natural|F - bit - l:signe"
-     "d r:integer"},
-    {"?<", "F - bit - l:unsigned r:unsigned|F - bit - l:signed r:signed|F - bit - l:natural r:un"
-     "signed|F - bit - l:integer r:signed|F - bit - l:unsigned r:natural|F - bit - l:signe"
-     "d r:integer"},
-    {"?<=", "F - bit - l:unsigned r:unsigned|F - bit - l:signed r:signed|F - bit - l:natural r:un"
-     "signed|F - bit - l:integer r:signed|F - bit - l:unsigned r:natural|F - bit - l:signe"
-     "d r:integer"},
-    {"?=", "F - bit - l:unsigned r:unsigned|F - bit - l:signed r:signed|F - bit - l:natural r:un"
-     "signed|F - bit - l:integer r:signed|F - bit - l:unsigned r:natural|F - bit - l:signe"
-     "d r:integer"},
-    {"?>", "F - bit - l:unsigned r:unsigned|F - bit - l:signed r:signed|F - bit - l:natural r:un"
-     "signed|F - bit - l:integer r:signed|F - bit - l:unsigned r:natural|F - bit - l:signe"
-     "d r:integer"},
-    {"?>=", "F - bit - l:unsigned r:unsigned|F - bit - l:signed r:signed|F - bit - l:natural r:un"
-     "signed|F - bit - l:integer r:signed|F - bit - l:unsigned r:natural|F - bit - l:signe"
-     "d r:integer"},
-    {"abs", "F - signed n1-1>0 arg:signed"},
+    {"*", "F - unsigned n1+n2-1>0~min(n1,n2)=0~0>1 l:unsigned r:unsigned|F - signed n1+n2-1>0~m"
+     "in(n1,n2)=0~0>1 l:signed r:signed|F - unsigned n1+n1-1>0~n1=0~0>1 l:unsigned r:natur"
+     "al|F - unsigned n1+n1-1>0~n1=0~0>1 l:natural r:unsigned|F - signed n1+n1-1>0~n1=0~0>"
+     "1 l:signed r:integer|F - signed n1+n1-1>0~n1=0~0>1 l:integer r:signed"},
+    {"+", "F - unsigned max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unsigned r:unsigned|F - unsigned n1-1"
+     ">0 l:unsigned r:bit|F - unsigned n1-1>0 l:bit r:unsigned|F - signed max(n1,n2)-1>0~m"
+     "in(n1,n2)=0~0>1 l:signed r:signed|F - signed n1-1>0 l:signed r:bit|F - signed n1-1>0"
+     " l:bit r:signed|F - unsigned n1-1>0~n1=0~0>1 l:unsigned r:natural|F - unsigned n1-1>"
+     "0~n1=0~0>1 l:natural r:unsigned|F - signed n1-1>0~n1=0~0>1 l:integer r:signed|F - si"
+     "gned n1-1>0~n1=0~0>1 l:signed r:integer"},
+    {"-", "F - signed n1-1>0~n1=0~0>1 arg:signed|F - unsigned max(n1,n2)-1>0~min(n1,n2)=0~0>1 l"
+     ":unsigned r:unsigned|F - unsigned n1-1>0 l:unsigned r:bit|F - unsigned n1-1>0 l:bit "
+     "r:unsigned|F - signed max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:signed r:signed|F - signed n"
+     "1-1>0 l:signed r:bit|F - signed n1-1>0 l:bit r:signed|F - unsigned n1-1>0~n1=0~0>1 l"
+     ":unsigned r:natural|F - unsigned n1-1>0~n1=0~0>1 l:natural r:unsigned|F - signed n1-"
+     "1>0~n1=0~0>1 l:signed r:integer|F - signed n1-1>0~n1=0~0>1 l:integer r:signed"},
+    {"/", "F - unsigned n1-1>0~min(n1,n2)=0~0>1 l:unsigned r:unsigned|F - signed n1-1>0~min(n1,"
+     "n2)=0~0>1 l:signed r:signed|F - unsigned n1-1>0~n1=0~0>1 l:unsigned r:natural|F - un"
+     "signed n1-1>0~n1=0~0>1 l:natural r:unsigned|F - signed n1-1>0~n1=0~0>1 l:signed r:in"
+     "teger|F - signed n1-1>0~n1=0~0>1 l:integer r:signed"},
+    {"/=", "F - boolean min(n1,n2)=0~true l:unsigned r:unsigned|F - boolean min(n1,n2)=0~true l:"
+     "signed r:signed|F - boolean n1=0~true l:natural r:unsigned|F - boolean n1=0~true l:i"
+     "nteger r:signed|F - boolean n1=0~true l:unsigned r:natural|F - boolean n1=0~true l:s"
+     "igned r:integer"},
+    {"<", "F - boolean min(n1,n2)=0~false l:unsigned r:unsigned|F - boolean min(n1,n2)=0~false "
+     "l:signed r:signed|F - boolean n1=0~false l:natural r:unsigned|F - boolean n1=0~false"
+     " l:integer r:signed|F - boolean n1=0~false l:unsigned r:natural|F - boolean n1=0~fal"
+     "se l:signed r:integer"},
+    {"<=", "F - boolean min(n1,n2)=0~false l:unsigned r:unsigned|F - boolean min(n1,n2)=0~false "
+     "l:signed r:signed|F - boolean n1=0~false l:natural r:unsigned|F - boolean n1=0~false"
+     " l:integer r:signed|F - boolean n1=0~false l:unsigned r:natural|F - boolean n1=0~fal"
+     "se l:signed r:integer"},
+    {"=", "F - boolean min(n1,n2)=0~false l:unsigned r:unsigned|F - boolean min(n1,n2)=0~false "
+     "l:signed r:signed|F - boolean n1=0~false l:natural r:unsigned|F - boolean n1=0~false"
+     " l:integer r:signed|F - boolean n1=0~false l:unsigned r:natural|F - boolean n1=0~fal"
+     "se l:signed r:integer"},
+    {">", "F - boolean min(n1,n2)=0~false l:unsigned r:unsigned|F - boolean min(n1,n2)=0~false "
+     "l:signed r:signed|F - boolean n1=0~false l:natural r:unsigned|F - boolean n1=0~false"
+     " l:integer r:signed|F - boolean n1=0~false l:unsigned r:natural|F - boolean n1=0~fal"
+     "se l:signed r:integer"},
+    {">=", "F - boolean min(n1,n2)=0~false l:unsigned r:unsigned|F - boolean min(n1,n2)=0~false "
+     "l:signed r:signed|F - boolean n1=0~false l:natural r:unsigned|F - boolean n1=0~false"
+     " l:integer r:signed|F - boolean n1=0~false l:unsigned r:natural|F - boolean n1=0~fal"
+     "se l:signed r:integer"},
+    {"?/=", "F - bit min(n1,n2)=0~'1' l:unsigned r:unsigned|F - bit min(n1,n2)=0~'1' l:signed r:s"
+     "igned|F - bit n1=0~'1' l:natural r:unsigned|F - bit n1=0~'1' l:integer r:signed|F - "
+     "bit n1=0~'1' l:unsigned r:natural|F - bit n1=0~'1' l:signed r:integer"},
+    {"?<", "F - bit min(n1,n2)=0~'0' l:unsigned r:unsigned|F - bit min(n1,n2)=0~'0' l:signed r:s"
+     "igned|F - bit n1=0~'0' l:natural r:unsigned|F - bit n1=0~'0' l:integer r:signed|F - "
+     "bit n1=0~'0' l:unsigned r:natural|F - bit n1=0~'0' l:signed r:integer"},
+    {"?<=", "F - bit min(n1,n2)=0~'0' l:unsigned r:unsigned|F - bit min(n1,n2)=0~'0' l:signed r:s"
+     "igned|F - bit n1=0~'0' l:natural r:unsigned|F - bit n1=0~'0' l:integer r:signed|F - "
+     "bit n1=0~'0' l:unsigned r:natural|F - bit n1=0~'0' l:signed r:integer"},
+    {"?=", "F - bit min(n1,n2)=0~'0' l:unsigned r:unsigned|F - bit min(n1,n2)=0~'0' l:signed r:s"
+     "igned|F - bit n1=0~'0' l:natural r:unsigned|F - bit n1=0~'0' l:integer r:signed|F - "
+     "bit n1=0~'0' l:unsigned r:natural|F - bit n1=0~'0' l:signed r:integer"},
+    {"?>", "F - bit min(n1,n2)=0~'0' l:unsigned r:unsigned|F - bit min(n1,n2)=0~'0' l:signed r:s"
+     "igned|F - bit n1=0~'0' l:natural r:unsigned|F - bit n1=0~'0' l:integer r:signed|F - "
+     "bit n1=0~'0' l:unsigned r:natural|F - bit n1=0~'0' l:signed r:integer"},
+    {"?>=", "F - bit min(n1,n2)=0~'0' l:unsigned r:unsigned|F - bit min(n1,n2)=0~'0' l:signed r:s"
+     "igned|F - bit n1=0~'0' l:natural r:unsigned|F - bit n1=0~'0' l:integer r:signed|F - "
+     "bit n1=0~'0' l:unsigned r:natural|F - bit n1=0~'0' l:signed r:integer"},
+    {"abs", "F - signed n1-1>0~n1=0~0>1 arg:signed"},
     {"and", "F - unsigned n1-1>0 l:unsigned r:unsigned|F - signed n1-1>0 l:signed r:signed|F - un"
      "signed =1 l:bit r:unsigned|F - unsigned =1 l:unsigned r:bit|F - signed =1 l:bit r:si"
-     "gned|F - signed =1 l:signed r:bit|F - bit - l:signed|F - bit - l:unsigned"},
+     "gned|F - signed =1 l:signed r:bit|F - bit n1=0~'1' l:signed|F - bit n1=0~'1' l:unsig"
+     "ned"},
     {"binary_read", "P read - - *l:textio.line >value:unsigned >good:boolean|P read - - *l:textio.line >v"
      "alue:signed >good:boolean|P read - - *l:textio.line >value:unsigned|P read - - *l:te"
      "xtio.line >value:signed"},
@@ -975,8 +1011,8 @@ static const StdEntry s_numeric_bit[] = {
      "h=0"},
     {"copyrightnotice", "C string"},
     {"falling_edge", "F falling_edge boolean - $s:bit"},
-    {"find_leftmost", "F - integer - arg:unsigned y:bit|F - integer - arg:signed y:bit"},
-    {"find_rightmost", "F - integer - arg:unsigned y:bit|F - integer - arg:signed y:bit"},
+    {"find_leftmost", "F - integer n1=0~-1 arg:unsigned y:bit|F - integer n1=0~-1 arg:signed y:bit"},
+    {"find_rightmost", "F - integer n1=0~-1 arg:unsigned y:bit|F - integer n1=0~-1 arg:signed y:bit"},
     {"hex_read", "P hread - - *l:textio.line >value:unsigned >good:boolean|P hread - - *l:textio.line "
      ">value:signed >good:boolean|P hread - - *l:textio.line >value:unsigned|P hread - - *"
      "l:textio.line >value:signed"},
@@ -988,21 +1024,26 @@ static const StdEntry s_numeric_bit[] = {
      "alue:signed"},
     {"hwrite", "P - - - *l:textio.line value:unsigned ?justified:textio.side ?field:textio.width=0|P"
      " - - - *l:textio.line value:signed ?justified:textio.side ?field:textio.width=0"},
-    {"maximum", "F - unsigned max(n1,n2)-1>0 l:unsigned r:unsigned|F - signed max(n1,n2)-1>0 l:signed"
-     " r:signed|F - unsigned n1-1>0 l:natural r:unsigned|F - signed n1-1>0 l:integer r:sig"
-     "ned|F - unsigned n1-1>0 l:unsigned r:natural|F - signed n1-1>0 l:signed r:integer"},
-    {"minimum", "F - unsigned max(n1,n2)-1>0 l:unsigned r:unsigned|F - signed max(n1,n2)-1>0 l:signed"
-     " r:signed|F - unsigned n1-1>0 l:natural r:unsigned|F - signed n1-1>0 l:integer r:sig"
-     "ned|F - unsigned n1-1>0 l:unsigned r:natural|F - signed n1-1>0 l:signed r:integer"},
-    {"mod", "F - unsigned n2-1>0 l:unsigned r:unsigned|F - signed n2-1>0 l:signed r:signed|F - un"
-     "signed n1-1>0 l:unsigned r:natural|F - unsigned n1-1>0 l:natural r:unsigned|F - sign"
-     "ed n1-1>0 l:signed r:integer|F - signed n1-1>0 l:integer r:signed"},
+    {"maximum", "F - unsigned max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unsigned r:unsigned|F - signed max(n1"
+     ",n2)-1>0~min(n1,n2)=0~0>1 l:signed r:signed|F - unsigned n1-1>0~n1=0~0>1 l:natural r"
+     ":unsigned|F - signed n1-1>0~n1=0~0>1 l:integer r:signed|F - unsigned n1-1>0~n1=0~0>1"
+     " l:unsigned r:natural|F - signed n1-1>0~n1=0~0>1 l:signed r:integer"},
+    {"minimum", "F - unsigned max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:unsigned r:unsigned|F - signed max(n1"
+     ",n2)-1>0~min(n1,n2)=0~0>1 l:signed r:signed|F - unsigned n1-1>0~n1=0~0>1 l:natural r"
+     ":unsigned|F - signed n1-1>0~n1=0~0>1 l:integer r:signed|F - unsigned n1-1>0~n1=0~0>1"
+     " l:unsigned r:natural|F - signed n1-1>0~n1=0~0>1 l:signed r:integer"},
+    {"mod", "F - unsigned n2-1>0~min(n1,n2)=0~0>1 l:unsigned r:unsigned|F - signed n2-1>0~min(n1,"
+     "n2)=0~0>1 l:signed r:signed|F - unsigned n1-1>0~n1=0~0>1 l:unsigned r:natural|F - un"
+     "signed n1-1>0~n1=0~0>1 l:natural r:unsigned|F - signed n1-1>0~n1=0~0>1 l:signed r:in"
+     "teger|F - signed n1-1>0~n1=0~0>1 l:integer r:signed"},
     {"nand", "F - unsigned n1-1>0 l:unsigned r:unsigned|F - signed n1-1>0 l:signed r:signed|F - un"
      "signed =1 l:bit r:unsigned|F - unsigned =1 l:unsigned r:bit|F - signed =1 l:bit r:si"
-     "gned|F - signed =1 l:signed r:bit|F - bit - l:signed|F - bit - l:unsigned"},
+     "gned|F - signed =1 l:signed r:bit|F - bit n1=0~'0' l:signed|F - bit n1=0~'0' l:unsig"
+     "ned"},
     {"nor", "F - unsigned n1-1>0 l:unsigned r:unsigned|F - signed n1-1>0 l:signed r:signed|F - un"
      "signed =1 l:bit r:unsigned|F - unsigned =1 l:unsigned r:bit|F - signed =1 l:bit r:si"
-     "gned|F - signed =1 l:signed r:bit|F - bit - l:signed|F - bit - l:unsigned"},
+     "gned|F - signed =1 l:signed r:bit|F - bit n1=0~'1' l:signed|F - bit n1=0~'1' l:unsig"
+     "ned"},
     {"not", "F - unsigned n1-1>0 l:unsigned|F - signed n1-1>0 l:signed"},
     {"octal_read", "P oread - - *l:textio.line >value:unsigned >good:boolean|P oread - - *l:textio.line "
      ">value:signed >good:boolean|P oread - - *l:textio.line >value:unsigned|P oread - - *"
@@ -1012,7 +1053,8 @@ static const StdEntry s_numeric_bit[] = {
      "dth=0"},
     {"or", "F - unsigned n1-1>0 l:unsigned r:unsigned|F - signed n1-1>0 l:signed r:signed|F - un"
      "signed =1 l:bit r:unsigned|F - unsigned =1 l:unsigned r:bit|F - signed =1 l:bit r:si"
-     "gned|F - signed =1 l:signed r:bit|F - bit - l:signed|F - bit - l:unsigned"},
+     "gned|F - signed =1 l:signed r:bit|F - bit n1=0~'0' l:signed|F - bit n1=0~'0' l:unsig"
+     "ned"},
     {"oread", "P - - - *l:textio.line >value:unsigned >good:boolean|P - - - *l:textio.line >value:s"
      "igned >good:boolean|P - - - *l:textio.line >value:unsigned|P - - - *l:textio.line >v"
      "alue:signed"},
@@ -1021,121 +1063,132 @@ static const StdEntry s_numeric_bit[] = {
     {"read", "P - - - *l:textio.line >value:unsigned >good:boolean|P - - - *l:textio.line >value:u"
      "nsigned|P - - - *l:textio.line >value:signed >good:boolean|P - - - *l:textio.line >v"
      "alue:signed"},
-    {"rem", "F - unsigned n2-1>0 l:unsigned r:unsigned|F - signed n2-1>0 l:signed r:signed|F - un"
-     "signed n1-1>0 l:unsigned r:natural|F - unsigned n1-1>0 l:natural r:unsigned|F - sign"
-     "ed n1-1>0 l:signed r:integer|F - signed n1-1>0 l:integer r:signed"},
-    {"resize", "F - signed s1-1>0 arg:signed new_size:natural|F - unsigned s1-1>0 arg:unsigned new_s"
-     "ize:natural|F - unsigned n2-1>0 arg:unsigned size_res:unsigned|F - signed n2-1>0 arg"
-     ":signed size_res:signed"},
+    {"rem", "F - unsigned n2-1>0~min(n1,n2)=0~0>1 l:unsigned r:unsigned|F - signed n2-1>0~min(n1,"
+     "n2)=0~0>1 l:signed r:signed|F - unsigned n1-1>0~n1=0~0>1 l:unsigned r:natural|F - un"
+     "signed n1-1>0~n1=0~0>1 l:natural r:unsigned|F - signed n1-1>0~n1=0~0>1 l:signed r:in"
+     "teger|F - signed n1-1>0~n1=0~0>1 l:integer r:signed"},
+    {"resize", "F - signed s1-1>0~s1=0~0>1 arg:signed new_size:natural|F - unsigned s1-1>0~s1=0~0>1 "
+     "arg:unsigned new_size:natural|F - unsigned n2-1>0~n2=0~0>1 arg:unsigned size_res:uns"
+     "igned|F - signed n2-1>0~n2=0~0>1 arg:signed size_res:signed"},
     {"rising_edge", "F rising_edge boolean - $s:bit"},
-    {"rol", "F - unsigned n1-1>0 arg:unsigned count:integer|F - signed n1-1>0 arg:signed count:in"
-     "teger"},
-    {"ror", "F - unsigned n1-1>0 arg:unsigned count:integer|F - signed n1-1>0 arg:signed count:in"
-     "teger"},
-    {"rotate_left", "F - unsigned n1-1>0 arg:unsigned count:natural|F - signed n1-1>0 arg:signed count:na"
-     "tural"},
-    {"rotate_right", "F - unsigned n1-1>0 arg:unsigned count:natural|F - signed n1-1>0 arg:signed count:na"
-     "tural"},
-    {"shift_left", "F - unsigned n1-1>0 arg:unsigned count:natural|F - signed n1-1>0 arg:signed count:na"
-     "tural"},
-    {"shift_right", "F - unsigned n1-1>0 arg:unsigned count:natural|F - signed n1-1>0~n1=1~=1 arg:signed "
-     "count:natural"},
+    {"rol", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=0~0>1 a"
+     "rg:signed count:integer"},
+    {"ror", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=0~0>1 a"
+     "rg:signed count:integer"},
+    {"rotate_left", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:natural|F - signed n1-1>0~n1=0~0>1 a"
+     "rg:signed count:natural"},
+    {"rotate_right", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:natural|F - signed n1-1>0~n1=0~0>1 a"
+     "rg:signed count:natural"},
+    {"shift_left", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:natural|F - signed n1-1>0~n1=0~0>1 a"
+     "rg:signed count:natural"},
+    {"shift_right", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:natural|F - signed n1-1>0~n1=1~=1~n1"
+     "=0~0>1 arg:signed count:natural"},
     {"signed", "T array natural bit"},
-    {"sla", "F - unsigned n1-1>0 arg:unsigned count:integer|F - signed n1-1>0 arg:signed count:in"
-     "teger"},
-    {"sll", "F - unsigned n1-1>0 arg:unsigned count:integer|F - signed n1-1>0 arg:signed count:in"
-     "teger"},
-    {"sra", "F - unsigned n1-1>0 arg:unsigned count:integer|F - signed n1-1>0~n1=1~=1 arg:signed "
-     "count:integer"},
-    {"srl", "F - unsigned n1-1>0 arg:unsigned count:integer|F - signed n1-1>0 arg:signed count:in"
-     "teger"},
+    {"sla", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=0~0>1 a"
+     "rg:signed count:integer"},
+    {"sll", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=0~0>1 a"
+     "rg:signed count:integer"},
+    {"sra", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=1~=1~n1"
+     "=0~0>1 arg:signed count:integer"},
+    {"srl", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=0~0>1 a"
+     "rg:signed count:integer"},
     {"to_binary_string", "F to_string string 1<n1 value:unsigned|F to_string string 1<n1 value:signed"},
     {"to_bstring", "F to_string string 1<n1 value:unsigned|F to_string string 1<n1 value:signed"},
     {"to_hex_string", "F to_hstring string 1<n1/4 value:unsigned|F to_hstring string 1<n1/4 value:signed"},
     {"to_hstring", "F - string 1<n1/4 value:unsigned|F - string 1<n1/4 value:signed"},
-    {"to_integer", "F - natural - arg:unsigned|F - integer - arg:signed"},
+    {"to_integer", "F - natural n1=0~0 arg:unsigned|F - integer n1=0~0 arg:signed"},
     {"to_octal_string", "F to_ostring string 1<n1/3 value:unsigned|F to_ostring string 1<n1/3 value:signed"},
     {"to_ostring", "F - string 1<n1/3 value:unsigned|F - string 1<n1/3 value:signed"},
-    {"to_signed", "F - signed s2-1>0 arg:integer size:natural|F - signed n1-1>0 arg:integer size_res:si"
-     "gned"},
-    {"to_unsigned", "F - unsigned s2-1>0 arg:natural size:natural|F - unsigned n1-1>0 arg:natural size_re"
-     "s:unsigned"},
+    {"to_signed", "F - signed s2-1>0~s2=0~0>1 arg:integer size:natural|F - signed n1-1>0~n1=0~0>1 arg:i"
+     "nteger size_res:signed"},
+    {"to_unsigned", "F - unsigned s2-1>0~s2=0~0>1 arg:natural size:natural|F - unsigned n1-1>0~n1=0~0>1 a"
+     "rg:natural size_res:unsigned"},
     {"unsigned", "T array natural bit"},
     {"write", "P - - - *l:textio.line value:unsigned ?justified:textio.side ?field:textio.width=0|P"
      " - - - *l:textio.line value:signed ?justified:textio.side ?field:textio.width=0"},
     {"xnor", "F - unsigned n1-1>0 l:unsigned r:unsigned|F - signed n1-1>0 l:signed r:signed|F - un"
      "signed =1 l:bit r:unsigned|F - unsigned =1 l:unsigned r:bit|F - signed =1 l:bit r:si"
-     "gned|F - signed =1 l:signed r:bit|F - bit - l:signed|F - bit - l:unsigned"},
+     "gned|F - signed =1 l:signed r:bit|F - bit n1=0~'1' l:signed|F - bit n1=0~'1' l:unsig"
+     "ned"},
     {"xor", "F - unsigned n1-1>0 l:unsigned r:unsigned|F - signed n1-1>0 l:signed r:signed|F - un"
      "signed =1 l:bit r:unsigned|F - unsigned =1 l:unsigned r:bit|F - signed =1 l:bit r:si"
-     "gned|F - signed =1 l:signed r:bit|F - bit - l:signed|F - bit - l:unsigned"},
+     "gned|F - signed =1 l:signed r:bit|F - bit n1=0~'0' l:signed|F - bit n1=0~'0' l:unsig"
+     "ned"},
 };
 static const char s_numeric_bit_types[] = "unsigned signed";
 static const StdEntry s_numeric_bit_unsigned[] = {
-    {"*", "F - bit_vector n1+n2-1>0 l:bit_vector r:bit_vector|F - bit_vector n1+n1-1>0 l:bit_ve"
-     "ctor r:natural|F - bit_vector n1+n1-1>0 l:natural r:bit_vector"},
-    {"+", "F - bit_vector max(n1,n2)-1>0 l:bit_vector r:bit_vector|F - bit_vector n1-1>0 l:bit_"
-     "vector r:bit|F - bit_vector n1-1>0 l:bit r:bit_vector|F - bit_vector n1-1>0 l:bit_ve"
-     "ctor r:natural|F - bit_vector n1-1>0 l:natural r:bit_vector"},
-    {"-", "F - bit_vector max(n1,n2)-1>0 l:bit_vector r:bit_vector|F - bit_vector n1-1>0 l:bit_"
-     "vector r:bit|F - bit_vector n1-1>0 l:bit r:bit_vector|F - bit_vector n1-1>0 l:bit_ve"
-     "ctor r:natural|F - bit_vector n1-1>0 l:natural r:bit_vector"},
-    {"/", "F - bit_vector n1-1>0 l:bit_vector r:bit_vector|F - bit_vector n1-1>0 l:bit_vector r"
-     ":natural|F - bit_vector n1-1>0 l:natural r:bit_vector"},
-    {"/=", "F - boolean - l:bit_vector r:bit_vector|F - boolean - l:natural r:bit_vector|F - boo"
-     "lean - l:bit_vector r:natural"},
-    {"<", "F - boolean - l:bit_vector r:bit_vector|F - boolean - l:natural r:bit_vector|F - boo"
-     "lean - l:bit_vector r:natural"},
-    {"<=", "F - boolean - l:bit_vector r:bit_vector|F - boolean - l:natural r:bit_vector|F - boo"
-     "lean - l:bit_vector r:natural"},
-    {"=", "F - boolean - l:bit_vector r:bit_vector|F - boolean - l:natural r:bit_vector|F - boo"
-     "lean - l:bit_vector r:natural"},
-    {">", "F - boolean - l:bit_vector r:bit_vector|F - boolean - l:natural r:bit_vector|F - boo"
-     "lean - l:bit_vector r:natural"},
-    {">=", "F - boolean - l:bit_vector r:bit_vector|F - boolean - l:natural r:bit_vector|F - boo"
-     "lean - l:bit_vector r:natural"},
-    {"?/=", "F - bit - l:bit_vector r:bit_vector|F - bit - l:natural r:bit_vector|F - bit - l:bit"
-     "_vector r:natural"},
-    {"?<", "F - bit - l:bit_vector r:bit_vector|F - bit - l:natural r:bit_vector|F - bit - l:bit"
-     "_vector r:natural"},
-    {"?<=", "F - bit - l:bit_vector r:bit_vector|F - bit - l:natural r:bit_vector|F - bit - l:bit"
-     "_vector r:natural"},
-    {"?=", "F - bit - l:bit_vector r:bit_vector|F - bit - l:natural r:bit_vector|F - bit - l:bit"
-     "_vector r:natural"},
-    {"?>", "F - bit - l:bit_vector r:bit_vector|F - bit - l:natural r:bit_vector|F - bit - l:bit"
-     "_vector r:natural"},
-    {"?>=", "F - bit - l:bit_vector r:bit_vector|F - bit - l:natural r:bit_vector|F - bit - l:bit"
-     "_vector r:natural"},
+    {"*", "F - bit_vector n1+n2-1>0~min(n1,n2)=0~0>1 l:bit_vector r:bit_vector|F - bit_vector n"
+     "1+n1-1>0~n1=0~0>1 l:bit_vector r:natural|F - bit_vector n1+n1-1>0~n1=0~0>1 l:natural"
+     " r:bit_vector"},
+    {"+", "F - bit_vector max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:bit_vector r:bit_vector|F - bit_vec"
+     "tor n1-1>0 l:bit_vector r:bit|F - bit_vector n1-1>0 l:bit r:bit_vector|F - bit_vecto"
+     "r n1-1>0~n1=0~0>1 l:bit_vector r:natural|F - bit_vector n1-1>0~n1=0~0>1 l:natural r:"
+     "bit_vector"},
+    {"-", "F - bit_vector max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:bit_vector r:bit_vector|F - bit_vec"
+     "tor n1-1>0 l:bit_vector r:bit|F - bit_vector n1-1>0 l:bit r:bit_vector|F - bit_vecto"
+     "r n1-1>0~n1=0~0>1 l:bit_vector r:natural|F - bit_vector n1-1>0~n1=0~0>1 l:natural r:"
+     "bit_vector"},
+    {"/", "F - bit_vector n1-1>0~min(n1,n2)=0~0>1 l:bit_vector r:bit_vector|F - bit_vector n1-1"
+     ">0~n1=0~0>1 l:bit_vector r:natural|F - bit_vector n1-1>0~n1=0~0>1 l:natural r:bit_ve"
+     "ctor"},
+    {"/=", "F - boolean min(n1,n2)=0~true l:bit_vector r:bit_vector|F - boolean n1=0~true l:natu"
+     "ral r:bit_vector|F - boolean n1=0~true l:bit_vector r:natural"},
+    {"<", "F - boolean min(n1,n2)=0~false l:bit_vector r:bit_vector|F - boolean n1=0~false l:na"
+     "tural r:bit_vector|F - boolean n1=0~false l:bit_vector r:natural"},
+    {"<=", "F - boolean min(n1,n2)=0~false l:bit_vector r:bit_vector|F - boolean n1=0~false l:na"
+     "tural r:bit_vector|F - boolean n1=0~false l:bit_vector r:natural"},
+    {"=", "F - boolean min(n1,n2)=0~false l:bit_vector r:bit_vector|F - boolean n1=0~false l:na"
+     "tural r:bit_vector|F - boolean n1=0~false l:bit_vector r:natural"},
+    {">", "F - boolean min(n1,n2)=0~false l:bit_vector r:bit_vector|F - boolean n1=0~false l:na"
+     "tural r:bit_vector|F - boolean n1=0~false l:bit_vector r:natural"},
+    {">=", "F - boolean min(n1,n2)=0~false l:bit_vector r:bit_vector|F - boolean n1=0~false l:na"
+     "tural r:bit_vector|F - boolean n1=0~false l:bit_vector r:natural"},
+    {"?/=", "F - bit min(n1,n2)=0~'1' l:bit_vector r:bit_vector|F - bit n1=0~'1' l:natural r:bit_"
+     "vector|F - bit n1=0~'1' l:bit_vector r:natural"},
+    {"?<", "F - bit min(n1,n2)=0~'0' l:bit_vector r:bit_vector|F - bit n1=0~'0' l:natural r:bit_"
+     "vector|F - bit n1=0~'0' l:bit_vector r:natural"},
+    {"?<=", "F - bit min(n1,n2)=0~'0' l:bit_vector r:bit_vector|F - bit n1=0~'0' l:natural r:bit_"
+     "vector|F - bit n1=0~'0' l:bit_vector r:natural"},
+    {"?=", "F - bit min(n1,n2)=0~'0' l:bit_vector r:bit_vector|F - bit n1=0~'0' l:natural r:bit_"
+     "vector|F - bit n1=0~'0' l:bit_vector r:natural"},
+    {"?>", "F - bit min(n1,n2)=0~'0' l:bit_vector r:bit_vector|F - bit n1=0~'0' l:natural r:bit_"
+     "vector|F - bit n1=0~'0' l:bit_vector r:natural"},
+    {"?>=", "F - bit min(n1,n2)=0~'0' l:bit_vector r:bit_vector|F - bit n1=0~'0' l:natural r:bit_"
+     "vector|F - bit n1=0~'0' l:bit_vector r:natural"},
     {"copyrightnotice", "C string"},
-    {"find_leftmost", "F - integer - arg:bit_vector y:bit"},
-    {"find_rightmost", "F - integer - arg:bit_vector y:bit"},
-    {"maximum", "F - bit_vector max(n1,n2)-1>0 l:bit_vector r:bit_vector|F - bit_vector n1-1>0 l:natu"
-     "ral r:bit_vector|F - bit_vector n1-1>0 l:bit_vector r:natural"},
-    {"minimum", "F - bit_vector max(n1,n2)-1>0 l:bit_vector r:bit_vector|F - bit_vector n1-1>0 l:natu"
-     "ral r:bit_vector|F - bit_vector n1-1>0 l:bit_vector r:natural"},
-    {"mod", "F - bit_vector n2-1>0 l:bit_vector r:bit_vector|F - bit_vector n1-1>0 l:bit_vector r"
-     ":natural|F - bit_vector n1-1>0 l:natural r:bit_vector"},
-    {"rem", "F - bit_vector n2-1>0 l:bit_vector r:bit_vector|F - bit_vector n1-1>0 l:bit_vector r"
-     ":natural|F - bit_vector n1-1>0 l:natural r:bit_vector"},
-    {"resize", "F - bit_vector s1-1>0 arg:bit_vector new_size:natural|F - bit_vector n2-1>0 arg:bit_"
-     "vector size_res:bit_vector"},
-    {"rol", "F - bit_vector n1-1>0 arg:bit_vector count:integer"},
-    {"ror", "F - bit_vector n1-1>0 arg:bit_vector count:integer"},
-    {"rotate_left", "F - bit_vector n1-1>0 arg:bit_vector count:natural"},
-    {"rotate_right", "F - bit_vector n1-1>0 arg:bit_vector count:natural"},
-    {"shift_left", "F - bit_vector n1-1>0 arg:bit_vector count:natural"},
-    {"shift_right", "F - bit_vector n1-1>0 arg:bit_vector count:natural"},
-    {"sla", "F - bit_vector n1-1>0 arg:bit_vector count:integer"},
-    {"sll", "F - bit_vector n1-1>0 arg:bit_vector count:integer"},
-    {"sra", "F - bit_vector n1-1>0 arg:bit_vector count:integer"},
-    {"srl", "F - bit_vector n1-1>0 arg:bit_vector count:integer"},
-    {"to_bit_vector", "F to_bitvector bit_vector s2-1>0 arg:natural size:natural|F to_bitvector bit_vector "
-     "n1-1>0 arg:natural size_res:bit_vector"},
-    {"to_bitvector", "F - bit_vector s2-1>0 arg:natural size:natural|F - bit_vector n1-1>0 arg:natural siz"
-     "e_res:bit_vector"},
-    {"to_bv", "F to_bitvector bit_vector s2-1>0 arg:natural size:natural|F to_bitvector bit_vector "
-     "n1-1>0 arg:natural size_res:bit_vector"},
-    {"to_integer", "F - natural - arg:bit_vector"},
+    {"find_leftmost", "F - integer n1=0~-1 arg:bit_vector y:bit"},
+    {"find_rightmost", "F - integer n1=0~-1 arg:bit_vector y:bit"},
+    {"maximum", "F - bit_vector max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:bit_vector r:bit_vector|F - bit_vec"
+     "tor n1-1>0~n1=0~0>1 l:natural r:bit_vector|F - bit_vector n1-1>0~n1=0~0>1 l:bit_vect"
+     "or r:natural"},
+    {"minimum", "F - bit_vector max(n1,n2)-1>0~min(n1,n2)=0~0>1 l:bit_vector r:bit_vector|F - bit_vec"
+     "tor n1-1>0~n1=0~0>1 l:natural r:bit_vector|F - bit_vector n1-1>0~n1=0~0>1 l:bit_vect"
+     "or r:natural"},
+    {"mod", "F - bit_vector n2-1>0~min(n1,n2)=0~0>1 l:bit_vector r:bit_vector|F - bit_vector n1-1"
+     ">0~n1=0~0>1 l:bit_vector r:natural|F - bit_vector n1-1>0~n1=0~0>1 l:natural r:bit_ve"
+     "ctor"},
+    {"rem", "F - bit_vector n2-1>0~min(n1,n2)=0~0>1 l:bit_vector r:bit_vector|F - bit_vector n1-1"
+     ">0~n1=0~0>1 l:bit_vector r:natural|F - bit_vector n1-1>0~n1=0~0>1 l:natural r:bit_ve"
+     "ctor"},
+    {"resize", "F - bit_vector s1-1>0~s1=0~0>1 arg:bit_vector new_size:natural|F - bit_vector n2-1>0"
+     "~n2=0~0>1 arg:bit_vector size_res:bit_vector"},
+    {"rol", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:integer"},
+    {"ror", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:integer"},
+    {"rotate_left", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:natural"},
+    {"rotate_right", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:natural"},
+    {"shift_left", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:natural"},
+    {"shift_right", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:natural"},
+    {"sla", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:integer"},
+    {"sll", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:integer"},
+    {"sra", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:integer"},
+    {"srl", "F - bit_vector n1-1>0~n1=0~0>1 arg:bit_vector count:integer"},
+    {"to_bit_vector", "F to_bitvector bit_vector s2-1>0~s2=0~0>1 arg:natural size:natural|F to_bitvector bi"
+     "t_vector n1-1>0~n1=0~0>1 arg:natural size_res:bit_vector"},
+    {"to_bitvector", "F - bit_vector s2-1>0~s2=0~0>1 arg:natural size:natural|F - bit_vector n1-1>0~n1=0~0"
+     ">1 arg:natural size_res:bit_vector"},
+    {"to_bv", "F to_bitvector bit_vector s2-1>0~s2=0~0>1 arg:natural size:natural|F to_bitvector bi"
+     "t_vector n1-1>0~n1=0~0>1 arg:natural size_res:bit_vector"},
+    {"to_integer", "F - natural n1=0~0 arg:bit_vector"},
 };
 static const char s_numeric_bit_unsigned_types[] = "";
 static const StdEntry s_math_real[] = {
@@ -1246,138 +1299,155 @@ static const StdEntry s_fixed_float_types[] = {
 };
 static const char s_fixed_float_types_types[] = "fixed_round_style_type fixed_overflow_style_type round_type";
 static const StdEntry s_fixed_generic_pkg[] = {
-    {"*", "F - unresolved_ufixed h1+h2+1>l1+l2 l:unresolved_ufixed r:unresolved_ufixed|F - unre"
-     "solved_sfixed h1+h2+1>l1+l2 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_u"
-     "fixed h1+h1+1>l1+l1 l:unresolved_ufixed r:real|F - unresolved_ufixed h1+h1+1>l1+l1 l"
-     ":real r:unresolved_ufixed|F - unresolved_ufixed h1+h1+1>l1~h1<0~0>1 l:unresolved_ufi"
-     "xed r:natural|F - unresolved_ufixed h1+h1+1>l1~h1<0~0>1 l:natural r:unresolved_ufixe"
-     "d|F - unresolved_sfixed h1+h1+1>l1+l1 l:unresolved_sfixed r:real|F - unresolved_sfix"
-     "ed h1+h1+1>l1+l1 l:real r:unresolved_sfixed|F - unresolved_sfixed h1+h1+1>l1~h1<0~0>"
-     "1 l:unresolved_sfixed r:integer|F - unresolved_sfixed h1+h1+1>l1~h1<0~0>1 l:integer "
-     "r:unresolved_sfixed"},
-    {"+", "F - unresolved_ufixed max(h1,h2)+1>min(l1,l2) l:unresolved_ufixed r:unresolved_ufixe"
-     "d|F - unresolved_sfixed max(h1,h2)+1>min(l1,l2) l:unresolved_sfixed r:unresolved_sfi"
-     "xed|F - unresolved_ufixed h1+1>l1 l:unresolved_ufixed r:real|F - unresolved_ufixed h"
-     "1+1>l1 l:real r:unresolved_ufixed|F - unresolved_ufixed h1+1>min(l1,0)~h1<0~0>1 l:un"
-     "resolved_ufixed r:natural|F - unresolved_ufixed h1+1>min(l1,0)~h1<0~0>1 l:natural r:"
-     "unresolved_ufixed|F - unresolved_sfixed h1+1>l1 l:unresolved_sfixed r:real|F - unres"
-     "olved_sfixed h1+1>l1 l:real r:unresolved_sfixed|F - unresolved_sfixed h1+1>min(l1,0)"
-     "~h1<0~0>1 l:unresolved_sfixed r:integer|F - unresolved_sfixed h1+1>min(l1,0)~h1<0~0>"
-     "1 l:integer r:unresolved_sfixed"},
-    {"-", "F - unresolved_sfixed h1+1>l1 arg:unresolved_sfixed|F - unresolved_ufixed max(h1,h2)"
-     "+1>min(l1,l2) l:unresolved_ufixed r:unresolved_ufixed|F - unresolved_sfixed max(h1,h"
-     "2)+1>min(l1,l2) l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixed h1+1>l"
-     "1 l:unresolved_ufixed r:real|F - unresolved_ufixed h1+1>l1 l:real r:unresolved_ufixe"
-     "d|F - unresolved_ufixed h1+1>min(l1,0)~h1<0~0>1 l:unresolved_ufixed r:natural|F - un"
-     "resolved_ufixed h1+1>min(l1,0)~h1<0~0>1 l:natural r:unresolved_ufixed|F - unresolved"
-     "_sfixed h1+1>l1 l:unresolved_sfixed r:real|F - unresolved_sfixed h1+1>l1 l:real r:un"
-     "resolved_sfixed|F - unresolved_sfixed h1+1>min(l1,0)~h1<0~0>1 l:unresolved_sfixed r:"
-     "integer|F - unresolved_sfixed h1+1>min(l1,0)~h1<0~0>1 l:integer r:unresolved_sfixed"},
-    {"/", "F - unresolved_ufixed h1-l2>l1-h2-1 l:unresolved_ufixed r:unresolved_ufixed|F - unre"
-     "solved_sfixed h1-l2+1>l1-h2 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_u"
-     "fixed n1-1>l1-h1-1 l:unresolved_ufixed r:real|F - unresolved_ufixed n1-1>l1-h1-1 l:r"
-     "eal r:unresolved_ufixed|F - unresolved_ufixed h1>l1-h1-1~h1<0~0>1 l:unresolved_ufixe"
-     "d r:natural|F - unresolved_ufixed n1-1>0-h1-1~h1<0~0>1 l:natural r:unresolved_ufixed"
-     "|F - unresolved_sfixed n1>l1-h1 l:unresolved_sfixed r:real|F - unresolved_sfixed n1>"
-     "l1-h1 l:real r:unresolved_sfixed|F - unresolved_sfixed h1+1>l1-h1~h1<0~0>1 l:unresol"
-     "ved_sfixed r:integer|F - unresolved_sfixed n1>0-h1~h1<0~0>1 l:integer r:unresolved_s"
-     "fixed"},
-    {"/=", "F - boolean - l:unresolved_ufixed r:unresolved_ufixed|F - boolean - l:unresolved_sfi"
-     "xed r:unresolved_sfixed|F - boolean - l:unresolved_ufixed r:natural|F - boolean - l:"
-     "natural r:unresolved_ufixed|F - boolean - l:unresolved_ufixed r:real|F - boolean - l"
-     ":real r:unresolved_ufixed|F - boolean - l:unresolved_sfixed r:integer|F - boolean - "
-     "l:integer r:unresolved_sfixed|F - boolean - l:unresolved_sfixed r:real|F - boolean -"
-     " l:real r:unresolved_sfixed"},
-    {"<", "F - boolean - l:unresolved_ufixed r:unresolved_ufixed|F - boolean - l:unresolved_sfi"
-     "xed r:unresolved_sfixed|F - boolean - l:unresolved_ufixed r:natural|F - boolean - l:"
-     "natural r:unresolved_ufixed|F - boolean - l:unresolved_ufixed r:real|F - boolean - l"
-     ":real r:unresolved_ufixed|F - boolean - l:unresolved_sfixed r:integer|F - boolean - "
-     "l:integer r:unresolved_sfixed|F - boolean - l:unresolved_sfixed r:real|F - boolean -"
-     " l:real r:unresolved_sfixed"},
-    {"<=", "F - boolean - l:unresolved_ufixed r:unresolved_ufixed|F - boolean - l:unresolved_sfi"
-     "xed r:unresolved_sfixed|F - boolean - l:unresolved_ufixed r:natural|F - boolean - l:"
-     "natural r:unresolved_ufixed|F - boolean - l:unresolved_ufixed r:real|F - boolean - l"
-     ":real r:unresolved_ufixed|F - boolean - l:unresolved_sfixed r:integer|F - boolean - "
-     "l:integer r:unresolved_sfixed|F - boolean - l:unresolved_sfixed r:real|F - boolean -"
-     " l:real r:unresolved_sfixed"},
-    {"=", "F - boolean - l:unresolved_ufixed r:unresolved_ufixed|F - boolean - l:unresolved_sfi"
-     "xed r:unresolved_sfixed|F - boolean - l:unresolved_ufixed r:natural|F - boolean - l:"
-     "natural r:unresolved_ufixed|F - boolean - l:unresolved_ufixed r:real|F - boolean - l"
-     ":real r:unresolved_ufixed|F - boolean - l:unresolved_sfixed r:integer|F - boolean - "
-     "l:integer r:unresolved_sfixed|F - boolean - l:unresolved_sfixed r:real|F - boolean -"
-     " l:real r:unresolved_sfixed"},
-    {">", "F - boolean - l:unresolved_ufixed r:unresolved_ufixed|F - boolean - l:unresolved_sfi"
-     "xed r:unresolved_sfixed|F - boolean - l:unresolved_ufixed r:natural|F - boolean - l:"
-     "natural r:unresolved_ufixed|F - boolean - l:unresolved_ufixed r:real|F - boolean - l"
-     ":real r:unresolved_ufixed|F - boolean - l:unresolved_sfixed r:integer|F - boolean - "
-     "l:integer r:unresolved_sfixed|F - boolean - l:unresolved_sfixed r:real|F - boolean -"
-     " l:real r:unresolved_sfixed"},
-    {">=", "F - boolean - l:unresolved_ufixed r:unresolved_ufixed|F - boolean - l:unresolved_sfi"
-     "xed r:unresolved_sfixed|F - boolean - l:unresolved_ufixed r:natural|F - boolean - l:"
-     "natural r:unresolved_ufixed|F - boolean - l:unresolved_ufixed r:real|F - boolean - l"
-     ":real r:unresolved_ufixed|F - boolean - l:unresolved_sfixed r:integer|F - boolean - "
-     "l:integer r:unresolved_sfixed|F - boolean - l:unresolved_sfixed r:real|F - boolean -"
-     " l:real r:unresolved_sfixed"},
-    {"?/=", "F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:unresolved_ufixed|F - std_logi"
-     "c_1164.std_ulogic - l:unresolved_sfixed r:unresolved_sfixed|F - std_logic_1164.std_u"
-     "logic - l:unresolved_ufixed r:natural|F - std_logic_1164.std_ulogic - l:natural r:un"
-     "resolved_ufixed|F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:real|F - std_l"
-     "ogic_1164.std_ulogic - l:real r:unresolved_ufixed|F - std_logic_1164.std_ulogic - l:"
-     "unresolved_sfixed r:integer|F - std_logic_1164.std_ulogic - l:integer r:unresolved_s"
-     "fixed|F - std_logic_1164.std_ulogic - l:unresolved_sfixed r:real|F - std_logic_1164."
-     "std_ulogic - l:real r:unresolved_sfixed"},
-    {"?<", "F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:unresolved_ufixed|F - std_logi"
-     "c_1164.std_ulogic - l:unresolved_sfixed r:unresolved_sfixed|F - std_logic_1164.std_u"
-     "logic - l:unresolved_ufixed r:natural|F - std_logic_1164.std_ulogic - l:natural r:un"
-     "resolved_ufixed|F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:real|F - std_l"
-     "ogic_1164.std_ulogic - l:real r:unresolved_ufixed|F - std_logic_1164.std_ulogic - l:"
-     "unresolved_sfixed r:integer|F - std_logic_1164.std_ulogic - l:integer r:unresolved_s"
-     "fixed|F - std_logic_1164.std_ulogic - l:unresolved_sfixed r:real|F - std_logic_1164."
-     "std_ulogic - l:real r:unresolved_sfixed"},
-    {"?<=", "F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:unresolved_ufixed|F - std_logi"
-     "c_1164.std_ulogic - l:unresolved_sfixed r:unresolved_sfixed|F - std_logic_1164.std_u"
-     "logic - l:unresolved_ufixed r:natural|F - std_logic_1164.std_ulogic - l:natural r:un"
-     "resolved_ufixed|F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:real|F - std_l"
-     "ogic_1164.std_ulogic - l:real r:unresolved_ufixed|F - std_logic_1164.std_ulogic - l:"
-     "unresolved_sfixed r:integer|F - std_logic_1164.std_ulogic - l:integer r:unresolved_s"
-     "fixed|F - std_logic_1164.std_ulogic - l:unresolved_sfixed r:real|F - std_logic_1164."
-     "std_ulogic - l:real r:unresolved_sfixed"},
-    {"?=", "F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:unresolved_ufixed|F - std_logi"
-     "c_1164.std_ulogic - l:unresolved_sfixed r:unresolved_sfixed|F - std_logic_1164.std_u"
-     "logic - l:unresolved_ufixed r:natural|F - std_logic_1164.std_ulogic - l:natural r:un"
-     "resolved_ufixed|F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:real|F - std_l"
-     "ogic_1164.std_ulogic - l:real r:unresolved_ufixed|F - std_logic_1164.std_ulogic - l:"
-     "unresolved_sfixed r:integer|F - std_logic_1164.std_ulogic - l:integer r:unresolved_s"
-     "fixed|F - std_logic_1164.std_ulogic - l:unresolved_sfixed r:real|F - std_logic_1164."
-     "std_ulogic - l:real r:unresolved_sfixed"},
-    {"?>", "F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:unresolved_ufixed|F - std_logi"
-     "c_1164.std_ulogic - l:unresolved_sfixed r:unresolved_sfixed|F - std_logic_1164.std_u"
-     "logic - l:unresolved_ufixed r:natural|F - std_logic_1164.std_ulogic - l:natural r:un"
-     "resolved_ufixed|F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:real|F - std_l"
-     "ogic_1164.std_ulogic - l:real r:unresolved_ufixed|F - std_logic_1164.std_ulogic - l:"
-     "unresolved_sfixed r:integer|F - std_logic_1164.std_ulogic - l:integer r:unresolved_s"
-     "fixed|F - std_logic_1164.std_ulogic - l:unresolved_sfixed r:real|F - std_logic_1164."
-     "std_ulogic - l:real r:unresolved_sfixed"},
-    {"?>=", "F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:unresolved_ufixed|F - std_logi"
-     "c_1164.std_ulogic - l:unresolved_sfixed r:unresolved_sfixed|F - std_logic_1164.std_u"
-     "logic - l:unresolved_ufixed r:natural|F - std_logic_1164.std_ulogic - l:natural r:un"
-     "resolved_ufixed|F - std_logic_1164.std_ulogic - l:unresolved_ufixed r:real|F - std_l"
-     "ogic_1164.std_ulogic - l:real r:unresolved_ufixed|F - std_logic_1164.std_ulogic - l:"
-     "unresolved_sfixed r:integer|F - std_logic_1164.std_ulogic - l:integer r:unresolved_s"
-     "fixed|F - std_logic_1164.std_ulogic - l:unresolved_sfixed r:real|F - std_logic_1164."
-     "std_ulogic - l:real r:unresolved_sfixed"},
-    {"abs", "F - unresolved_sfixed h1+1>l1 arg:unresolved_sfixed"},
+    {"*", "F - unresolved_ufixed h1+h2+1>l1+l2~min(n1,n2)=0~0>1 l:unresolved_ufixed r:unresolve"
+     "d_ufixed|F - unresolved_sfixed h1+h2+1>l1+l2~min(n1,n2)=0~0>1 l:unresolved_sfixed r:"
+     "unresolved_sfixed|F - unresolved_ufixed h1+h1+1>l1+l1~n1=0~0>1 l:unresolved_ufixed r"
+     ":real|F - unresolved_ufixed h1+h1+1>l1+l1~n1=0~0>1 l:real r:unresolved_ufixed|F - un"
+     "resolved_ufixed h1+h1+1>l1~h1<0~0>1~n1=0~0>1 l:unresolved_ufixed r:natural|F - unres"
+     "olved_ufixed h1+h1+1>l1~h1<0~0>1~n1=0~0>1 l:natural r:unresolved_ufixed|F - unresolv"
+     "ed_sfixed h1+h1+1>l1+l1~n1=0~0>1 l:unresolved_sfixed r:real|F - unresolved_sfixed h1"
+     "+h1+1>l1+l1~n1=0~0>1 l:real r:unresolved_sfixed|F - unresolved_sfixed h1+h1+1>l1~h1<"
+     "0~0>1~n1=0~0>1 l:unresolved_sfixed r:integer|F - unresolved_sfixed h1+h1+1>l1~h1<0~0"
+     ">1~n1=0~0>1 l:integer r:unresolved_sfixed"},
+    {"+", "F - unresolved_ufixed max(h1,h2)+1>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_ufixed r"
+     ":unresolved_ufixed|F - unresolved_sfixed max(h1,h2)+1>min(l1,l2)~min(n1,n2)=0~0>1 l:"
+     "unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixed h1+1>l1~n1=0~0>1 l:unres"
+     "olved_ufixed r:real|F - unresolved_ufixed h1+1>l1~n1=0~0>1 l:real r:unresolved_ufixe"
+     "d|F - unresolved_ufixed h1+1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:unresolved_ufixed r:natur"
+     "al|F - unresolved_ufixed h1+1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:natural r:unresolved_ufi"
+     "xed|F - unresolved_sfixed h1+1>l1~n1=0~0>1 l:unresolved_sfixed r:real|F - unresolved"
+     "_sfixed h1+1>l1~n1=0~0>1 l:real r:unresolved_sfixed|F - unresolved_sfixed h1+1>min(l"
+     "1,0)~h1<0~0>1~n1=0~0>1 l:unresolved_sfixed r:integer|F - unresolved_sfixed h1+1>min("
+     "l1,0)~h1<0~0>1~n1=0~0>1 l:integer r:unresolved_sfixed"},
+    {"-", "F - unresolved_sfixed h1+1>l1~n1=0~0>1 arg:unresolved_sfixed|F - unresolved_ufixed m"
+     "ax(h1,h2)+1>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_ufixed r:unresolved_ufixed|F - "
+     "unresolved_sfixed max(h1,h2)+1>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_sfixed r:unr"
+     "esolved_sfixed|F - unresolved_ufixed h1+1>l1~n1=0~0>1 l:unresolved_ufixed r:real|F -"
+     " unresolved_ufixed h1+1>l1~n1=0~0>1 l:real r:unresolved_ufixed|F - unresolved_ufixed"
+     " h1+1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:unresolved_ufixed r:natural|F - unresolved_ufixe"
+     "d h1+1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:natural r:unresolved_ufixed|F - unresolved_sfix"
+     "ed h1+1>l1~n1=0~0>1 l:unresolved_sfixed r:real|F - unresolved_sfixed h1+1>l1~n1=0~0>"
+     "1 l:real r:unresolved_sfixed|F - unresolved_sfixed h1+1>min(l1,0)~h1<0~0>1~n1=0~0>1 "
+     "l:unresolved_sfixed r:integer|F - unresolved_sfixed h1+1>min(l1,0)~h1<0~0>1~n1=0~0>1"
+     " l:integer r:unresolved_sfixed"},
+    {"/", "F - unresolved_ufixed h1-l2>l1-h2-1~min(n1,n2)=0~0>1 l:unresolved_ufixed r:unresolve"
+     "d_ufixed|F - unresolved_sfixed h1-l2+1>l1-h2~min(n1,n2)=0~0>1 l:unresolved_sfixed r:"
+     "unresolved_sfixed|F - unresolved_ufixed n1-1>l1-h1-1~n1=0~0>1 l:unresolved_ufixed r:"
+     "real|F - unresolved_ufixed n1-1>l1-h1-1~n1=0~0>1 l:real r:unresolved_ufixed|F - unre"
+     "solved_ufixed h1>l1-h1-1~h1<0~0>1~n1=0~0>1 l:unresolved_ufixed r:natural|F - unresol"
+     "ved_ufixed n1-1>0-h1-1~h1<0~0>1~n1=0~0>1 l:natural r:unresolved_ufixed|F - unresolve"
+     "d_sfixed n1>l1-h1 l:unresolved_sfixed r:real|F - unresolved_sfixed n1>l1-h1 l:real r"
+     ":unresolved_sfixed|F - unresolved_sfixed h1+1>l1-h1~h1<0~0>1~n1=0~0>1 l:unresolved_s"
+     "fixed r:integer|F - unresolved_sfixed n1>0-h1~h1<0~0>1~n1=0~0>1 l:integer r:unresolv"
+     "ed_sfixed"},
+    {"/=", "F - boolean min(n1,n2)=0~true l:unresolved_ufixed r:unresolved_ufixed|F - boolean mi"
+     "n(n1,n2)=0~true l:unresolved_sfixed r:unresolved_sfixed|F - boolean n1=0~true l:unre"
+     "solved_ufixed r:natural|F - boolean n1=0~true l:natural r:unresolved_ufixed|F - bool"
+     "ean n1=0~true l:unresolved_ufixed r:real|F - boolean n1=0~true l:real r:unresolved_u"
+     "fixed|F - boolean n1=0~true l:unresolved_sfixed r:integer|F - boolean n1=0~true l:in"
+     "teger r:unresolved_sfixed|F - boolean n1=0~true l:unresolved_sfixed r:real|F - boole"
+     "an n1=0~true l:real r:unresolved_sfixed"},
+    {"<", "F - boolean min(n1,n2)=0~false l:unresolved_ufixed r:unresolved_ufixed|F - boolean m"
+     "in(n1,n2)=0~false l:unresolved_sfixed r:unresolved_sfixed|F - boolean n1=0~false l:u"
+     "nresolved_ufixed r:natural|F - boolean n1=0~false l:natural r:unresolved_ufixed|F - "
+     "boolean n1=0~false l:unresolved_ufixed r:real|F - boolean n1=0~false l:real r:unreso"
+     "lved_ufixed|F - boolean n1=0~false l:unresolved_sfixed r:integer|F - boolean n1=0~fa"
+     "lse l:integer r:unresolved_sfixed|F - boolean n1=0~false l:unresolved_sfixed r:real|"
+     "F - boolean n1=0~false l:real r:unresolved_sfixed"},
+    {"<=", "F - boolean min(n1,n2)=0~false l:unresolved_ufixed r:unresolved_ufixed|F - boolean m"
+     "in(n1,n2)=0~false l:unresolved_sfixed r:unresolved_sfixed|F - boolean n1=0~false l:u"
+     "nresolved_ufixed r:natural|F - boolean n1=0~false l:natural r:unresolved_ufixed|F - "
+     "boolean n1=0~false l:unresolved_ufixed r:real|F - boolean n1=0~false l:real r:unreso"
+     "lved_ufixed|F - boolean n1=0~false l:unresolved_sfixed r:integer|F - boolean n1=0~fa"
+     "lse l:integer r:unresolved_sfixed|F - boolean n1=0~false l:unresolved_sfixed r:real|"
+     "F - boolean n1=0~false l:real r:unresolved_sfixed"},
+    {"=", "F - boolean min(n1,n2)=0~false l:unresolved_ufixed r:unresolved_ufixed|F - boolean m"
+     "in(n1,n2)=0~false l:unresolved_sfixed r:unresolved_sfixed|F - boolean n1=0~false l:u"
+     "nresolved_ufixed r:natural|F - boolean n1=0~false l:natural r:unresolved_ufixed|F - "
+     "boolean n1=0~false l:unresolved_ufixed r:real|F - boolean n1=0~false l:real r:unreso"
+     "lved_ufixed|F - boolean n1=0~false l:unresolved_sfixed r:integer|F - boolean n1=0~fa"
+     "lse l:integer r:unresolved_sfixed|F - boolean n1=0~false l:unresolved_sfixed r:real|"
+     "F - boolean n1=0~false l:real r:unresolved_sfixed"},
+    {">", "F - boolean min(n1,n2)=0~false l:unresolved_ufixed r:unresolved_ufixed|F - boolean m"
+     "in(n1,n2)=0~false l:unresolved_sfixed r:unresolved_sfixed|F - boolean n1=0~false l:u"
+     "nresolved_ufixed r:natural|F - boolean n1=0~false l:natural r:unresolved_ufixed|F - "
+     "boolean n1=0~false l:unresolved_ufixed r:real|F - boolean n1=0~false l:real r:unreso"
+     "lved_ufixed|F - boolean n1=0~false l:unresolved_sfixed r:integer|F - boolean n1=0~fa"
+     "lse l:integer r:unresolved_sfixed|F - boolean n1=0~false l:unresolved_sfixed r:real|"
+     "F - boolean n1=0~false l:real r:unresolved_sfixed"},
+    {">=", "F - boolean min(n1,n2)=0~false l:unresolved_ufixed r:unresolved_ufixed|F - boolean m"
+     "in(n1,n2)=0~false l:unresolved_sfixed r:unresolved_sfixed|F - boolean n1=0~false l:u"
+     "nresolved_ufixed r:natural|F - boolean n1=0~false l:natural r:unresolved_ufixed|F - "
+     "boolean n1=0~false l:unresolved_ufixed r:real|F - boolean n1=0~false l:real r:unreso"
+     "lved_ufixed|F - boolean n1=0~false l:unresolved_sfixed r:integer|F - boolean n1=0~fa"
+     "lse l:integer r:unresolved_sfixed|F - boolean n1=0~false l:unresolved_sfixed r:real|"
+     "F - boolean n1=0~false l:real r:unresolved_sfixed"},
+    {"?/=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_ufixed r:unresolved_ufix"
+     "ed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_sfixed r:unresolved_s"
+     "fixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_ufixed r:natural|F - std_l"
+     "ogic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_ufixed|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:unresolved_ufixed r:real|F - std_logic_1164.std_ulogic n1=0~'x' l:r"
+     "eal r:unresolved_ufixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r"
+     ":integer|F - std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_sfixed|F - st"
+     "d_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r:real|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:real r:unresolved_sfixed"},
+    {"?<", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_ufixed r:unresolved_ufix"
+     "ed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_sfixed r:unresolved_s"
+     "fixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_ufixed r:natural|F - std_l"
+     "ogic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_ufixed|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:unresolved_ufixed r:real|F - std_logic_1164.std_ulogic n1=0~'x' l:r"
+     "eal r:unresolved_ufixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r"
+     ":integer|F - std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_sfixed|F - st"
+     "d_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r:real|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:real r:unresolved_sfixed"},
+    {"?<=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_ufixed r:unresolved_ufix"
+     "ed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_sfixed r:unresolved_s"
+     "fixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_ufixed r:natural|F - std_l"
+     "ogic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_ufixed|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:unresolved_ufixed r:real|F - std_logic_1164.std_ulogic n1=0~'x' l:r"
+     "eal r:unresolved_ufixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r"
+     ":integer|F - std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_sfixed|F - st"
+     "d_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r:real|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:real r:unresolved_sfixed"},
+    {"?=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_ufixed r:unresolved_ufix"
+     "ed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_sfixed r:unresolved_s"
+     "fixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_ufixed r:natural|F - std_l"
+     "ogic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_ufixed|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:unresolved_ufixed r:real|F - std_logic_1164.std_ulogic n1=0~'x' l:r"
+     "eal r:unresolved_ufixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r"
+     ":integer|F - std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_sfixed|F - st"
+     "d_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r:real|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:real r:unresolved_sfixed"},
+    {"?>", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_ufixed r:unresolved_ufix"
+     "ed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_sfixed r:unresolved_s"
+     "fixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_ufixed r:natural|F - std_l"
+     "ogic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_ufixed|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:unresolved_ufixed r:real|F - std_logic_1164.std_ulogic n1=0~'x' l:r"
+     "eal r:unresolved_ufixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r"
+     ":integer|F - std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_sfixed|F - st"
+     "d_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r:real|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:real r:unresolved_sfixed"},
+    {"?>=", "F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_ufixed r:unresolved_ufix"
+     "ed|F - std_logic_1164.std_ulogic min(n1,n2)=0~'x' l:unresolved_sfixed r:unresolved_s"
+     "fixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_ufixed r:natural|F - std_l"
+     "ogic_1164.std_ulogic n1=0~'x' l:natural r:unresolved_ufixed|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:unresolved_ufixed r:real|F - std_logic_1164.std_ulogic n1=0~'x' l:r"
+     "eal r:unresolved_ufixed|F - std_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r"
+     ":integer|F - std_logic_1164.std_ulogic n1=0~'x' l:integer r:unresolved_sfixed|F - st"
+     "d_logic_1164.std_ulogic n1=0~'x' l:unresolved_sfixed r:real|F - std_logic_1164.std_u"
+     "logic n1=0~'x' l:real r:unresolved_sfixed"},
+    {"abs", "F - unresolved_sfixed h1+1>l1~n1=0~0>1 arg:unresolved_sfixed"},
     {"add_carry", "P - - - l:unresolved_ufixed r:unresolved_ufixed c_in:std_logic_1164.std_ulogic >resu"
      "lt:unresolved_ufixed >c_out:std_logic_1164.std_ulogic|P - - - l:unresolved_sfixed r:"
      "unresolved_sfixed c_in:std_logic_1164.std_ulogic >result:unresolved_sfixed >c_out:st"
      "d_logic_1164.std_ulogic"},
-    {"and", "F - unresolved_ufixed =1 l:unresolved_ufixed r:unresolved_ufixed|F - unresolved_sfix"
-     "ed =1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1 l:std_logic_1"
-     "164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unresolved_ufixed r:st"
-     "d_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164.std_ulogic r:unres"
-     "olved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_logic_1164.std_ulogi"
-     "c|F - std_logic_1164.std_ulogic - l:unresolved_ufixed|F - std_logic_1164.std_ulogic "
-     "- l:unresolved_sfixed"},
+    {"and", "F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:unresolved_ufixed|F - unreso"
+     "lved_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixe"
+     "d =1 l:std_logic_1164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unre"
+     "solved_ufixed r:std_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164."
+     "std_ulogic r:unresolved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_lo"
+     "gic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_ufixed|F - s"
+     "td_logic_1164.std_ulogic n1=0~'1' l:unresolved_sfixed"},
     {"binary_read", "P read - - *l:textio.line >value:unresolved_ufixed >good:boolean|P read - - *l:texti"
      "o.line >value:unresolved_ufixed|P read - - *l:textio.line >value:unresolved_sfixed >"
      "good:boolean|P read - - *l:textio.line >value:unresolved_sfixed"},
@@ -1391,10 +1461,11 @@ static const StdEntry s_fixed_generic_pkg[] = {
      "tio.width=0|P write - - *l:textio.line value:unresolved_sfixed ?justified:textio.sid"
      "e ?field:textio.width=0"},
     {"copyrightnotice", "C string"},
-    {"divide", "F - unresolved_ufixed h1-l2>l1-h2-1 l:unresolved_ufixed r:unresolved_ufixed ?round_s"
-     "tyle:fixed_float_types.fixed_round_style_type ?guard_bits:natural=fixed_guard_bits|F"
-     " - unresolved_sfixed h1-l2+1>l1-h2 l:unresolved_sfixed r:unresolved_sfixed ?round_st"
-     "yle:fixed_float_types.fixed_round_style_type ?guard_bits:natural=fixed_guard_bits"},
+    {"divide", "F - unresolved_ufixed h1-l2>l1-h2-1~min(n1,n2)=0~0>1 l:unresolved_ufixed r:unresolve"
+     "d_ufixed ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:natural=f"
+     "ixed_guard_bits|F - unresolved_sfixed h1-l2+1>l1-h2~min(n1,n2)=0~0>1 l:unresolved_sf"
+     "ixed r:unresolved_sfixed ?round_style:fixed_float_types.fixed_round_style_type ?guar"
+     "d_bits:natural=fixed_guard_bits"},
     {"find_leftmost", "F - integer - arg:unresolved_ufixed y:std_logic_1164.std_ulogic|F - integer - arg:un"
      "resolved_sfixed y:std_logic_1164.std_ulogic"},
     {"find_rightmost", "F - integer - arg:unresolved_ufixed y:std_logic_1164.std_ulogic|F - integer - arg:un"
@@ -1454,66 +1525,72 @@ static const StdEntry s_fixed_generic_pkg[] = {
      "width=0|P - - - *l:textio.line value:unresolved_sfixed ?justified:textio.side ?field"
      ":textio.width=0"},
     {"is_negative", "F - boolean - arg:unresolved_sfixed"},
-    {"is_x", "F - boolean - arg:unresolved_ufixed|F - boolean - arg:unresolved_sfixed"},
-    {"maximum", "F - unresolved_ufixed max(h1,h2)>min(l1,l2) l:unresolved_ufixed r:unresolved_ufixed|"
-     "F - unresolved_sfixed max(h1,h2)>min(l1,l2) l:unresolved_sfixed r:unresolved_sfixed|"
-     "F - unresolved_ufixed =1 l:unresolved_ufixed r:natural|F - unresolved_ufixed =1 l:na"
-     "tural r:unresolved_ufixed|F - unresolved_ufixed =1 l:unresolved_ufixed r:real|F - un"
-     "resolved_ufixed =1 l:real r:unresolved_ufixed|F - unresolved_sfixed =1 l:unresolved_"
-     "sfixed r:integer|F - unresolved_sfixed =1 l:integer r:unresolved_sfixed|F - unresolv"
-     "ed_sfixed =1 l:unresolved_sfixed r:real|F - unresolved_sfixed =1 l:real r:unresolved"
-     "_sfixed"},
-    {"minimum", "F - unresolved_ufixed max(h1,h2)>min(l1,l2) l:unresolved_ufixed r:unresolved_ufixed|"
-     "F - unresolved_sfixed max(h1,h2)>min(l1,l2) l:unresolved_sfixed r:unresolved_sfixed|"
-     "F - unresolved_ufixed =1 l:unresolved_ufixed r:natural|F - unresolved_ufixed =1 l:na"
-     "tural r:unresolved_ufixed|F - unresolved_ufixed =1 l:unresolved_ufixed r:real|F - un"
-     "resolved_ufixed =1 l:real r:unresolved_ufixed|F - unresolved_sfixed =1 l:unresolved_"
-     "sfixed r:integer|F - unresolved_sfixed =1 l:integer r:unresolved_sfixed|F - unresolv"
-     "ed_sfixed =1 l:unresolved_sfixed r:real|F - unresolved_sfixed =1 l:real r:unresolved"
-     "_sfixed"},
-    {"mod", "F - unresolved_ufixed min(h1,h2)>min(l1,l2) l:unresolved_ufixed r:unresolved_ufixed|"
-     "F - unresolved_sfixed h2>min(l1,l2) l:unresolved_sfixed r:unresolved_sfixed|F - unre"
-     "solved_ufixed =1 l:unresolved_ufixed r:real|F - unresolved_ufixed =1 l:real r:unreso"
-     "lved_ufixed|F - unresolved_ufixed h1>min(l1,0)~h1<0~0>1 l:unresolved_ufixed r:natura"
-     "l|F - unresolved_ufixed h1>min(l1,0)~h1<0~0>1 l:natural r:unresolved_ufixed|F - unre"
-     "solved_sfixed =1 l:unresolved_sfixed r:real|F - unresolved_sfixed =1 l:real r:unreso"
-     "lved_sfixed|F - unresolved_sfixed h1>min(l1,0)~h1<0~0>1 l:unresolved_sfixed r:intege"
-     "r|F - unresolved_sfixed h1>min(l1,0)~h1<0~0>1 l:integer r:unresolved_sfixed"},
-    {"modulo", "F - unresolved_ufixed min(h1,h2)>min(l1,l2) l:unresolved_ufixed r:unresolved_ufixed "
-     "?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:natural=fixed_guar"
-     "d_bits|F - unresolved_sfixed h2>min(l1,l2) l:unresolved_sfixed r:unresolved_sfixed ?"
-     "overflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_"
-     "types.fixed_round_style_type ?guard_bits:natural=fixed_guard_bits"},
-    {"nand", "F - unresolved_ufixed =1 l:unresolved_ufixed r:unresolved_ufixed|F - unresolved_sfix"
-     "ed =1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1 l:std_logic_1"
-     "164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unresolved_ufixed r:st"
-     "d_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164.std_ulogic r:unres"
-     "olved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_logic_1164.std_ulogi"
-     "c|F - std_logic_1164.std_ulogic - l:unresolved_ufixed|F - std_logic_1164.std_ulogic "
-     "- l:unresolved_sfixed"},
-    {"no_warning", "C boolean"},
-    {"nor", "F - unresolved_ufixed =1 l:unresolved_ufixed r:unresolved_ufixed|F - unresolved_sfix"
-     "ed =1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1 l:std_logic_1"
-     "164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unresolved_ufixed r:st"
-     "d_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164.std_ulogic r:unres"
-     "olved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_logic_1164.std_ulogi"
-     "c|F - std_logic_1164.std_ulogic - l:unresolved_ufixed|F - std_logic_1164.std_ulogic "
-     "- l:unresolved_sfixed"},
-    {"not", "F - unresolved_ufixed =1 l:unresolved_ufixed|F - unresolved_sfixed =1 l:unresolved_s"
+    {"is_x", "F - boolean n1=0~false arg:unresolved_ufixed|F - boolean n1=0~false arg:unresolved_s"
      "fixed"},
+    {"maximum", "F - unresolved_ufixed max(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_ufixed r:u"
+     "nresolved_ufixed|F - unresolved_sfixed max(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unre"
+     "solved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufi"
+     "xed r:natural|F - unresolved_ufixed =1~n1=0~0>1 l:natural r:unresolved_ufixed|F - un"
+     "resolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:real|F - unresolved_ufixed =1~n1=0"
+     "~0>1 l:real r:unresolved_ufixed|F - unresolved_sfixed =1~n1=0~0>1 l:unresolved_sfixe"
+     "d r:integer|F - unresolved_sfixed =1~n1=0~0>1 l:integer r:unresolved_sfixed|F - unre"
+     "solved_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:real|F - unresolved_sfixed =1~n1=0~0"
+     ">1 l:real r:unresolved_sfixed"},
+    {"minimum", "F - unresolved_ufixed max(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_ufixed r:u"
+     "nresolved_ufixed|F - unresolved_sfixed max(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unre"
+     "solved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufi"
+     "xed r:natural|F - unresolved_ufixed =1~n1=0~0>1 l:natural r:unresolved_ufixed|F - un"
+     "resolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:real|F - unresolved_ufixed =1~n1=0"
+     "~0>1 l:real r:unresolved_ufixed|F - unresolved_sfixed =1~n1=0~0>1 l:unresolved_sfixe"
+     "d r:integer|F - unresolved_sfixed =1~n1=0~0>1 l:integer r:unresolved_sfixed|F - unre"
+     "solved_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:real|F - unresolved_sfixed =1~n1=0~0"
+     ">1 l:real r:unresolved_sfixed"},
+    {"mod", "F - unresolved_ufixed min(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_ufixed r:u"
+     "nresolved_ufixed|F - unresolved_sfixed h2>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_s"
+     "fixed r:unresolved_sfixed|F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:re"
+     "al|F - unresolved_ufixed =1~n1=0~0>1 l:real r:unresolved_ufixed|F - unresolved_ufixe"
+     "d h1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:unresolved_ufixed r:natural|F - unresolved_ufixed"
+     " h1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:natural r:unresolved_ufixed|F - unresolved_sfixed "
+     "=1~n1=0~0>1 l:unresolved_sfixed r:real|F - unresolved_sfixed =1~n1=0~0>1 l:real r:un"
+     "resolved_sfixed|F - unresolved_sfixed h1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:unresolved_sf"
+     "ixed r:integer|F - unresolved_sfixed h1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:integer r:unre"
+     "solved_sfixed"},
+    {"modulo", "F - unresolved_ufixed min(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_ufixed r:u"
+     "nresolved_ufixed ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:n"
+     "atural=fixed_guard_bits|F - unresolved_sfixed h2>min(l1,l2)~min(n1,n2)=0~0>1 l:unres"
+     "olved_sfixed r:unresolved_sfixed ?overflow_style:fixed_float_types.fixed_overflow_st"
+     "yle_type ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:natural=f"
+     "ixed_guard_bits"},
+    {"nand", "F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:unresolved_ufixed|F - unreso"
+     "lved_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixe"
+     "d =1 l:std_logic_1164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unre"
+     "solved_ufixed r:std_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164."
+     "std_ulogic r:unresolved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_lo"
+     "gic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_ufixed|F - s"
+     "td_logic_1164.std_ulogic n1=0~'0' l:unresolved_sfixed"},
+    {"no_warning", "C boolean"},
+    {"nor", "F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:unresolved_ufixed|F - unreso"
+     "lved_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixe"
+     "d =1 l:std_logic_1164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unre"
+     "solved_ufixed r:std_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164."
+     "std_ulogic r:unresolved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_lo"
+     "gic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_ufixed|F - s"
+     "td_logic_1164.std_ulogic n1=0~'1' l:unresolved_sfixed"},
+    {"not", "F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed|F - unresolved_sfixed =1~n1=0~"
+     "0>1 l:unresolved_sfixed"},
     {"octal_read", "P oread - - *l:textio.line >value:unresolved_ufixed >good:boolean|P oread - - *l:tex"
      "tio.line >value:unresolved_ufixed|P oread - - *l:textio.line >value:unresolved_sfixe"
      "d >good:boolean|P oread - - *l:textio.line >value:unresolved_sfixed"},
     {"octal_write", "P owrite - - *l:textio.line value:unresolved_ufixed ?justified:textio.side ?field:te"
      "xtio.width=0|P owrite - - *l:textio.line value:unresolved_sfixed ?justified:textio.s"
      "ide ?field:textio.width=0"},
-    {"or", "F - unresolved_ufixed =1 l:unresolved_ufixed r:unresolved_ufixed|F - unresolved_sfix"
-     "ed =1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1 l:std_logic_1"
-     "164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unresolved_ufixed r:st"
-     "d_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164.std_ulogic r:unres"
-     "olved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_logic_1164.std_ulogi"
-     "c|F - std_logic_1164.std_ulogic - l:unresolved_ufixed|F - std_logic_1164.std_ulogic "
-     "- l:unresolved_sfixed"},
+    {"or", "F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:unresolved_ufixed|F - unreso"
+     "lved_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixe"
+     "d =1 l:std_logic_1164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unre"
+     "solved_ufixed r:std_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164."
+     "std_ulogic r:unresolved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_lo"
+     "gic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_ufixed|F - s"
+     "td_logic_1164.std_ulogic n1=0~'0' l:unresolved_sfixed"},
     {"oread", "P - - - *l:textio.line >value:unresolved_ufixed|P - - - *l:textio.line >value:unreso"
      "lved_ufixed >good:boolean|P - - - *l:textio.line >value:unresolved_sfixed|P - - - *l"
      ":textio.line >value:unresolved_sfixed >good:boolean"},
@@ -1523,33 +1600,35 @@ static const StdEntry s_fixed_generic_pkg[] = {
     {"read", "P - - - *l:textio.line >value:unresolved_ufixed|P - - - *l:textio.line >value:unreso"
      "lved_ufixed >good:boolean|P - - - *l:textio.line >value:unresolved_sfixed|P - - - *l"
      ":textio.line >value:unresolved_sfixed >good:boolean"},
-    {"reciprocal", "F - unresolved_ufixed 0-l1>0-h1-1 arg:unresolved_ufixed ?round_style:fixed_float_typ"
-     "es.fixed_round_style_type ?guard_bits:natural=fixed_guard_bits|F - unresolved_sfixed"
-     " 0-l1+1>0-h1 arg:unresolved_sfixed ?round_style:fixed_float_types.fixed_round_style_"
-     "type ?guard_bits:natural=fixed_guard_bits"},
-    {"rem", "F - unresolved_ufixed min(h1,h2)>min(l1,l2) l:unresolved_ufixed r:unresolved_ufixed|"
-     "F - unresolved_sfixed min(h1,h2)>min(l1,l2) l:unresolved_sfixed r:unresolved_sfixed|"
-     "F - unresolved_ufixed =1 l:unresolved_ufixed r:real|F - unresolved_ufixed =1 l:real "
-     "r:unresolved_ufixed|F - unresolved_ufixed h1>min(l1,0)~h1<0~0>1 l:unresolved_ufixed "
-     "r:natural|F - unresolved_ufixed h1>min(l1,0)~h1<0~0>1 l:natural r:unresolved_ufixed|"
-     "F - unresolved_sfixed =1 l:unresolved_sfixed r:real|F - unresolved_sfixed =1 l:real "
-     "r:unresolved_sfixed|F - unresolved_sfixed h1>min(l1,0)~h1<0~0>1 l:unresolved_sfixed "
-     "r:integer|F - unresolved_sfixed h1>min(l1,0)~h1<0~0>1 l:integer r:unresolved_sfixed"},
-    {"remainder", "F - unresolved_ufixed min(h1,h2)>min(l1,l2) l:unresolved_ufixed r:unresolved_ufixed "
-     "?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:natural=fixed_guar"
-     "d_bits|F - unresolved_sfixed min(h1,h2)>min(l1,l2) l:unresolved_sfixed r:unresolved_"
-     "sfixed ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:natural=fix"
-     "ed_guard_bits"},
-    {"resize", "F - unresolved_ufixed s1>s2 arg:unresolved_ufixed left_index:integer right_index:int"
-     "eger ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_"
-     "float_types.fixed_round_style_type|F - unresolved_ufixed =2 arg:unresolved_ufixed si"
-     "ze_res:unresolved_ufixed ?overflow_style:fixed_float_types.fixed_overflow_style_type"
-     " ?round_style:fixed_float_types.fixed_round_style_type|F - unresolved_sfixed s1>s2 a"
-     "rg:unresolved_sfixed left_index:integer right_index:integer ?overflow_style:fixed_fl"
-     "oat_types.fixed_overflow_style_type ?round_style:fixed_float_types.fixed_round_style"
-     "_type|F - unresolved_sfixed =2 arg:unresolved_sfixed size_res:unresolved_sfixed ?ove"
-     "rflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_typ"
-     "es.fixed_round_style_type"},
+    {"reciprocal", "F - unresolved_ufixed 0-l1>0-h1-1~n1=0~0>1 arg:unresolved_ufixed ?round_style:fixed_"
+     "float_types.fixed_round_style_type ?guard_bits:natural=fixed_guard_bits|F - unresolv"
+     "ed_sfixed 0-l1+1>0-h1~n1=0~0>1 arg:unresolved_sfixed ?round_style:fixed_float_types."
+     "fixed_round_style_type ?guard_bits:natural=fixed_guard_bits"},
+    {"rem", "F - unresolved_ufixed min(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_ufixed r:u"
+     "nresolved_ufixed|F - unresolved_sfixed min(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unre"
+     "solved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufi"
+     "xed r:real|F - unresolved_ufixed =1~n1=0~0>1 l:real r:unresolved_ufixed|F - unresolv"
+     "ed_ufixed h1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:unresolved_ufixed r:natural|F - unresolve"
+     "d_ufixed h1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:natural r:unresolved_ufixed|F - unresolved"
+     "_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:real|F - unresolved_sfixed =1~n1=0~0>1 l:r"
+     "eal r:unresolved_sfixed|F - unresolved_sfixed h1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:unres"
+     "olved_sfixed r:integer|F - unresolved_sfixed h1>min(l1,0)~h1<0~0>1~n1=0~0>1 l:intege"
+     "r r:unresolved_sfixed"},
+    {"remainder", "F - unresolved_ufixed min(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1 l:unresolved_ufixed r:u"
+     "nresolved_ufixed ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:n"
+     "atural=fixed_guard_bits|F - unresolved_sfixed min(h1,h2)>min(l1,l2)~min(n1,n2)=0~0>1"
+     " l:unresolved_sfixed r:unresolved_sfixed ?round_style:fixed_float_types.fixed_round_"
+     "style_type ?guard_bits:natural=fixed_guard_bits"},
+    {"resize", "F - unresolved_ufixed s1>s2~n1=0~0>1 arg:unresolved_ufixed left_index:integer right_"
+     "index:integer ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_sty"
+     "le:fixed_float_types.fixed_round_style_type|F - unresolved_ufixed =2~min(n1,n2)=0~0>"
+     "1 arg:unresolved_ufixed size_res:unresolved_ufixed ?overflow_style:fixed_float_types"
+     ".fixed_overflow_style_type ?round_style:fixed_float_types.fixed_round_style_type|F -"
+     " unresolved_sfixed s1>s2~n1=0~0>1 arg:unresolved_sfixed left_index:integer right_ind"
+     "ex:integer ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:"
+     "fixed_float_types.fixed_round_style_type|F - unresolved_sfixed =2~min(n1,n2)=0~0>1 a"
+     "rg:unresolved_sfixed size_res:unresolved_sfixed ?overflow_style:fixed_float_types.fi"
+     "xed_overflow_style_type ?round_style:fixed_float_types.fixed_round_style_type"},
     {"rol", "F - unresolved_ufixed =1 arg:unresolved_ufixed count:integer|F - unresolved_sfixed ="
      "1 arg:unresolved_sfixed count:integer"},
     {"ror", "F - unresolved_ufixed =1 arg:unresolved_ufixed count:integer|F - unresolved_sfixed ="
@@ -1557,10 +1636,10 @@ static const StdEntry s_fixed_generic_pkg[] = {
     {"saturate", "F - unresolved_ufixed s1>s2 left_index:integer right_index:integer|F - unresolved_sf"
      "ixed s1>s2 left_index:integer right_index:integer|F - unresolved_ufixed =1 size_res:"
      "unresolved_ufixed|F - unresolved_sfixed =1 size_res:unresolved_sfixed"},
-    {"scalb", "F - unresolved_ufixed h1+s1>l1+s1 y:unresolved_ufixed n:integer|F - unresolved_ufixe"
-     "d ? y:unresolved_ufixed n:numeric_std.unresolved_signed|F - unresolved_sfixed h1+s1>"
-     "l1+s1 y:unresolved_sfixed n:integer|F - unresolved_sfixed ? y:unresolved_sfixed n:nu"
-     "meric_std.unresolved_signed"},
+    {"scalb", "F - unresolved_ufixed h1+s1>l1+s1~n1=0~0>1 y:unresolved_ufixed n:integer|F - unresol"
+     "ved_ufixed ? y:unresolved_ufixed n:numeric_std.unresolved_signed|F - unresolved_sfix"
+     "ed h1+s1>l1+s1~n1=0~0>1 y:unresolved_sfixed n:integer|F - unresolved_sfixed ? y:unre"
+     "solved_sfixed n:numeric_std.unresolved_signed"},
     {"sfix_high", "F - integer - width:natural fraction:natural ?operation:character ?width2:natural=0 "
      "?fraction2:natural=0"},
     {"sfix_low", "F - integer - width:natural fraction:natural ?operation:character ?width2:natural=0 "
@@ -1572,10 +1651,10 @@ static const StdEntry s_fixed_generic_pkg[] = {
     {"sfixed_low", "F - integer - left_index:integer right_index:integer ?operation:character ?left_inde"
      "x2:integer=0 ?right_index2:integer=0|F - integer - size_res:unresolved_sfixed ?opera"
      "tion:character size_res2:unresolved_sfixed"},
-    {"shift_left", "F - unresolved_ufixed =1 arg:unresolved_ufixed count:natural|F - unresolved_sfixed ="
-     "1 arg:unresolved_sfixed count:natural"},
-    {"shift_right", "F - unresolved_ufixed =1 arg:unresolved_ufixed count:natural|F - unresolved_sfixed ="
-     "1 arg:unresolved_sfixed count:natural"},
+    {"shift_left", "F - unresolved_ufixed =1~n1=0~0>1 arg:unresolved_ufixed count:natural|F - unresolved"
+     "_sfixed =1~n1=0~0>1 arg:unresolved_sfixed count:natural"},
+    {"shift_right", "F - unresolved_ufixed =1~n1=0~0>1 arg:unresolved_ufixed count:natural|F - unresolved"
+     "_sfixed =1~n1=0~0>1 arg:unresolved_sfixed count:natural"},
     {"sla", "F - unresolved_ufixed =1 arg:unresolved_ufixed count:integer|F - unresolved_sfixed ="
      "1 arg:unresolved_sfixed count:integer"},
     {"sll", "F - unresolved_ufixed =1 arg:unresolved_ufixed count:integer|F - unresolved_sfixed ="
@@ -1584,10 +1663,11 @@ static const StdEntry s_fixed_generic_pkg[] = {
      "1 arg:unresolved_sfixed count:integer"},
     {"srl", "F - unresolved_ufixed =1 arg:unresolved_ufixed count:integer|F - unresolved_sfixed ="
      "1 arg:unresolved_sfixed count:integer"},
-    {"std_match", "F - boolean - l:unresolved_ufixed r:unresolved_ufixed|F - boolean - l:unresolved_sfi"
-     "xed r:unresolved_sfixed"},
-    {"to_01", "F - unresolved_ufixed =1 s:unresolved_ufixed ?xmap:std_logic_1164.std_ulogic|F - unr"
-     "esolved_sfixed =1 s:unresolved_sfixed ?xmap:std_logic_1164.std_ulogic"},
+    {"std_match", "F - boolean min(n1,n2)=0~false l:unresolved_ufixed r:unresolved_ufixed|F - boolean m"
+     "in(n1,n2)=0~false l:unresolved_sfixed r:unresolved_sfixed"},
+    {"to_01", "F - unresolved_ufixed =1~n1=0~0>1 s:unresolved_ufixed ?xmap:std_logic_1164.std_ulogi"
+     "c|F - unresolved_sfixed =1~n1=0~0>1 s:unresolved_sfixed ?xmap:std_logic_1164.std_ulo"
+     "gic"},
     {"to_binary_string", "F to_string string ? value:unresolved_ufixed|F to_string string ? value:unresolved_s"
      "fixed"},
     {"to_bstring", "F to_string string ? value:unresolved_ufixed|F to_string string ? value:unresolved_s"
@@ -1595,84 +1675,88 @@ static const StdEntry s_fixed_generic_pkg[] = {
     {"to_hex_string", "F to_hstring string ? value:unresolved_ufixed|F to_hstring string ? value:unresolved"
      "_sfixed"},
     {"to_hstring", "F - string ? value:unresolved_ufixed|F - string ? value:unresolved_sfixed"},
-    {"to_integer", "F - natural - arg:unresolved_ufixed ?overflow_style:fixed_float_types.fixed_overflow"
-     "_style_type ?round_style:fixed_float_types.fixed_round_style_type|F - integer - arg:"
-     "unresolved_sfixed ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round"
-     "_style:fixed_float_types.fixed_round_style_type"},
+    {"to_integer", "F - natural n1=0~0 arg:unresolved_ufixed ?overflow_style:fixed_float_types.fixed_ove"
+     "rflow_style_type ?round_style:fixed_float_types.fixed_round_style_type|F - integer n"
+     "1=0~0 arg:unresolved_sfixed ?overflow_style:fixed_float_types.fixed_overflow_style_t"
+     "ype ?round_style:fixed_float_types.fixed_round_style_type"},
     {"to_octal_string", "F to_ostring string ? value:unresolved_ufixed|F to_ostring string ? value:unresolved"
      "_sfixed"},
     {"to_ostring", "F - string ? value:unresolved_ufixed|F - string ? value:unresolved_sfixed"},
     {"to_real", "F - real - arg:unresolved_ufixed|F - real - arg:unresolved_sfixed"},
-    {"to_sfix", "F - unresolved_sfixed s1-s2-1>0-s2 arg:std_logic_1164.std_ulogic_vector width:natura"
-     "l fraction:natural"},
+    {"to_sfix", "F - unresolved_sfixed s1-s2-1>0-s2~n1=0~0>1 arg:std_logic_1164.std_ulogic_vector wid"
+     "th:natural fraction:natural"},
     {"to_sfixed", "F - unresolved_sfixed s2>s3 arg:integer left_index:integer ?right_index:integer=0 ?o"
      "verflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_t"
-     "ypes.fixed_round_style_type|F - unresolved_sfixed =1 arg:integer size_res:unresolved"
+     "ypes.fixed_round_style_type|F - unresolved_sfixed =1~n1=0~0>1 arg:integer size_res:u"
+     "nresolved_sfixed ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_"
+     "style:fixed_float_types.fixed_round_style_type|F - unresolved_sfixed s1>s2 arg:real "
+     "left_index:integer right_index:integer ?overflow_style:fixed_float_types.fixed_overf"
+     "low_style_type ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:nat"
+     "ural=fixed_guard_bits|F - unresolved_sfixed =1~n1=0~0>1 arg:real size_res:unresolved"
      "_sfixed ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fix"
-     "ed_float_types.fixed_round_style_type|F - unresolved_sfixed s1>s2 arg:real left_inde"
-     "x:integer right_index:integer ?overflow_style:fixed_float_types.fixed_overflow_style"
-     "_type ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:natural=fixe"
-     "d_guard_bits|F - unresolved_sfixed =1 arg:real size_res:unresolved_sfixed ?overflow_"
-     "style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_types.fix"
-     "ed_round_style_type ?guard_bits:natural=fixed_guard_bits|F - unresolved_sfixed s1>s2"
-     " arg:numeric_std.unresolved_signed left_index:integer ?right_index:integer=0 ?overfl"
-     "ow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_types."
-     "fixed_round_style_type|F - unresolved_sfixed =2 arg:numeric_std.unresolved_signed si"
-     "ze_res:unresolved_sfixed ?overflow_style:fixed_float_types.fixed_overflow_style_type"
-     " ?round_style:fixed_float_types.fixed_round_style_type|F - unresolved_sfixed n1-1>0 "
-     "arg:numeric_std.unresolved_signed|F - unresolved_sfixed h1+1>l1 arg:unresolved_ufixe"
-     "d|F - unresolved_sfixed s1>s2 arg:std_logic_1164.std_ulogic_vector left_index:intege"
-     "r right_index:integer|F - unresolved_sfixed =2 arg:std_logic_1164.std_ulogic_vector "
-     "size_res:unresolved_sfixed"},
-    {"to_signed", "F - numeric_std.unresolved_signed s1-1>0 arg:unresolved_sfixed size:natural ?overflo"
-     "w_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_types.f"
-     "ixed_round_style_type|F - numeric_std.unresolved_signed n2-1>0 arg:unresolved_sfixed"
-     " size_res:numeric_std.unresolved_signed ?overflow_style:fixed_float_types.fixed_over"
-     "flow_style_type ?round_style:fixed_float_types.fixed_round_style_type"},
-    {"to_slv", "F - std_logic_1164.std_logic_vector n1-1>0 arg:unresolved_ufixed|F - std_logic_1164."
-     "std_logic_vector n1-1>0 arg:unresolved_sfixed"},
-    {"to_std_logic_vector", "F to_slv std_logic_1164.std_logic_vector n1-1>0 arg:unresolved_ufixed|F to_slv std_l"
-     "ogic_1164.std_logic_vector n1-1>0 arg:unresolved_sfixed"},
-    {"to_std_ulogic_vector", "F to_sulv std_logic_1164.std_ulogic_vector n1-1>0 arg:unresolved_ufixed|F to_sulv st"
-     "d_logic_1164.std_ulogic_vector n1-1>0 arg:unresolved_sfixed"},
-    {"to_stdlogicvector", "F to_slv std_logic_1164.std_logic_vector n1-1>0 arg:unresolved_ufixed|F to_slv std_l"
-     "ogic_1164.std_logic_vector n1-1>0 arg:unresolved_sfixed"},
-    {"to_stdulogicvector", "F to_sulv std_logic_1164.std_ulogic_vector n1-1>0 arg:unresolved_ufixed|F to_sulv st"
-     "d_logic_1164.std_ulogic_vector n1-1>0 arg:unresolved_sfixed"},
+     "ed_float_types.fixed_round_style_type ?guard_bits:natural=fixed_guard_bits|F - unres"
+     "olved_sfixed s1>s2~n1=0~0>1 arg:numeric_std.unresolved_signed left_index:integer ?ri"
+     "ght_index:integer=0 ?overflow_style:fixed_float_types.fixed_overflow_style_type ?rou"
+     "nd_style:fixed_float_types.fixed_round_style_type|F - unresolved_sfixed =2~min(n1,n2"
+     ")=0~0>1 arg:numeric_std.unresolved_signed size_res:unresolved_sfixed ?overflow_style"
+     ":fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_types.fixed_ro"
+     "und_style_type|F - unresolved_sfixed n1-1>0~n1=0~0>1 arg:numeric_std.unresolved_sign"
+     "ed|F - unresolved_sfixed h1+1>l1~n1=0~0>1 arg:unresolved_ufixed|F - unresolved_sfixe"
+     "d s1>s2~n1=0~0>1 arg:std_logic_1164.std_ulogic_vector left_index:integer right_index"
+     ":integer|F - unresolved_sfixed =2~min(n1,n2)=0~0>1 arg:std_logic_1164.std_ulogic_vec"
+     "tor size_res:unresolved_sfixed"},
+    {"to_signed", "F - numeric_std.unresolved_signed s1-1>0~n1=0~n1-1>0 arg:unresolved_sfixed size:natu"
+     "ral ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_f"
+     "loat_types.fixed_round_style_type|F - numeric_std.unresolved_signed n2-1>0~n1=0~n1-1"
+     ">0 arg:unresolved_sfixed size_res:numeric_std.unresolved_signed ?overflow_style:fixe"
+     "d_float_types.fixed_overflow_style_type ?round_style:fixed_float_types.fixed_round_s"
+     "tyle_type"},
+    {"to_slv", "F - std_logic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:unresolved_ufixed|F - std_lo"
+     "gic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:unresolved_sfixed"},
+    {"to_std_logic_vector", "F to_slv std_logic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:unresolved_ufixed|F to_"
+     "slv std_logic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:unresolved_sfixed"},
+    {"to_std_ulogic_vector", "F to_sulv std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:unresolved_ufixed|F t"
+     "o_sulv std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:unresolved_sfixed"},
+    {"to_stdlogicvector", "F to_slv std_logic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:unresolved_ufixed|F to_"
+     "slv std_logic_1164.std_logic_vector n1-1>0~n1=0~0>1 arg:unresolved_sfixed"},
+    {"to_stdulogicvector", "F to_sulv std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:unresolved_ufixed|F t"
+     "o_sulv std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:unresolved_sfixed"},
     {"to_string", "F - string ? value:unresolved_ufixed|F - string ? value:unresolved_sfixed"},
-    {"to_sulv", "F - std_logic_1164.std_ulogic_vector n1-1>0 arg:unresolved_ufixed|F - std_logic_1164"
-     ".std_ulogic_vector n1-1>0 arg:unresolved_sfixed"},
-    {"to_ufix", "F - unresolved_ufixed s1-s2-1>0-s2 arg:std_logic_1164.std_ulogic_vector width:natura"
-     "l fraction:natural"},
+    {"to_sulv", "F - std_logic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:unresolved_ufixed|F - std_l"
+     "ogic_1164.std_ulogic_vector n1-1>0~n1=0~0>1 arg:unresolved_sfixed"},
+    {"to_ufix", "F - unresolved_ufixed s1-s2-1>0-s2~n1=0~0>1 arg:std_logic_1164.std_ulogic_vector wid"
+     "th:natural fraction:natural"},
     {"to_ufixed", "F - unresolved_ufixed s2>s3 arg:natural left_index:integer ?right_index:integer=0 ?o"
      "verflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_t"
-     "ypes.fixed_round_style_type|F - unresolved_ufixed =1 arg:natural size_res:unresolved"
+     "ypes.fixed_round_style_type|F - unresolved_ufixed =1~n1=0~0>1 arg:natural size_res:u"
+     "nresolved_ufixed ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_"
+     "style:fixed_float_types.fixed_round_style_type|F - unresolved_ufixed s1>s2 arg:real "
+     "left_index:integer right_index:integer ?overflow_style:fixed_float_types.fixed_overf"
+     "low_style_type ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:nat"
+     "ural=fixed_guard_bits|F - unresolved_ufixed =1~n1=0~0>1 arg:real size_res:unresolved"
      "_ufixed ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fix"
-     "ed_float_types.fixed_round_style_type|F - unresolved_ufixed s1>s2 arg:real left_inde"
-     "x:integer right_index:integer ?overflow_style:fixed_float_types.fixed_overflow_style"
-     "_type ?round_style:fixed_float_types.fixed_round_style_type ?guard_bits:natural=fixe"
-     "d_guard_bits|F - unresolved_ufixed =1 arg:real size_res:unresolved_ufixed ?overflow_"
-     "style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_types.fix"
-     "ed_round_style_type ?guard_bits:natural=fixed_guard_bits|F - unresolved_ufixed s1>s2"
-     " arg:numeric_std.unresolved_unsigned left_index:integer ?right_index:integer=0 ?over"
-     "flow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_type"
-     "s.fixed_round_style_type|F - unresolved_ufixed =2 arg:numeric_std.unresolved_unsigne"
-     "d size_res:unresolved_ufixed ?overflow_style:fixed_float_types.fixed_overflow_style_"
-     "type ?round_style:fixed_float_types.fixed_round_style_type|F - unresolved_ufixed n1-"
-     "1>0 arg:numeric_std.unresolved_unsigned|F - unresolved_ufixed s1>s2 arg:std_logic_11"
-     "64.std_ulogic_vector left_index:integer right_index:integer|F - unresolved_ufixed =2"
-     " arg:std_logic_1164.std_ulogic_vector size_res:unresolved_ufixed"},
-    {"to_unsigned", "F - numeric_std.unresolved_unsigned s1-1>0 arg:unresolved_ufixed size:natural ?overf"
-     "low_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_types"
-     ".fixed_round_style_type|F - numeric_std.unresolved_unsigned n2-1>0 arg:unresolved_uf"
-     "ixed size_res:numeric_std.unresolved_unsigned ?overflow_style:fixed_float_types.fixe"
-     "d_overflow_style_type ?round_style:fixed_float_types.fixed_round_style_type"},
-    {"to_ux01", "F - unresolved_ufixed =1 arg:unresolved_ufixed|F - unresolved_sfixed =1 arg:unresolv"
-     "ed_sfixed"},
-    {"to_x01", "F - unresolved_ufixed =1 arg:unresolved_ufixed|F - unresolved_sfixed =1 arg:unresolv"
-     "ed_sfixed"},
-    {"to_x01z", "F - unresolved_ufixed =1 arg:unresolved_ufixed|F - unresolved_sfixed =1 arg:unresolv"
-     "ed_sfixed"},
+     "ed_float_types.fixed_round_style_type ?guard_bits:natural=fixed_guard_bits|F - unres"
+     "olved_ufixed s1>s2~n1=0~0>1 arg:numeric_std.unresolved_unsigned left_index:integer ?"
+     "right_index:integer=0 ?overflow_style:fixed_float_types.fixed_overflow_style_type ?r"
+     "ound_style:fixed_float_types.fixed_round_style_type|F - unresolved_ufixed =2~min(n1,"
+     "n2)=0~0>1 arg:numeric_std.unresolved_unsigned size_res:unresolved_ufixed ?overflow_s"
+     "tyle:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_types.fixe"
+     "d_round_style_type|F - unresolved_ufixed n1-1>0~n1=0~0>1 arg:numeric_std.unresolved_"
+     "unsigned|F - unresolved_ufixed s1>s2~n1=0~0>1 arg:std_logic_1164.std_ulogic_vector l"
+     "eft_index:integer right_index:integer|F - unresolved_ufixed =2~min(n1,n2)=0~0>1 arg:"
+     "std_logic_1164.std_ulogic_vector size_res:unresolved_ufixed"},
+    {"to_unsigned", "F - numeric_std.unresolved_unsigned s1-1>0~n1=0~n1-1>0 arg:unresolved_ufixed size:na"
+     "tural ?overflow_style:fixed_float_types.fixed_overflow_style_type ?round_style:fixed"
+     "_float_types.fixed_round_style_type|F - numeric_std.unresolved_unsigned n2-1>0~n1=0~"
+     "n1-1>0 arg:unresolved_ufixed size_res:numeric_std.unresolved_unsigned ?overflow_styl"
+     "e:fixed_float_types.fixed_overflow_style_type ?round_style:fixed_float_types.fixed_r"
+     "ound_style_type"},
+    {"to_ux01", "F - unresolved_ufixed =1~n1=0~0>1 arg:unresolved_ufixed|F - unresolved_sfixed =1~n1="
+     "0~0>1 arg:unresolved_sfixed"},
+    {"to_x01", "F - unresolved_ufixed =1~n1=0~0>1 arg:unresolved_ufixed|F - unresolved_sfixed =1~n1="
+     "0~0>1 arg:unresolved_sfixed"},
+    {"to_x01z", "F - unresolved_ufixed =1~n1=0~0>1 arg:unresolved_ufixed|F - unresolved_sfixed =1~n1="
+     "0~0>1 arg:unresolved_sfixed"},
     {"u_sfixed", "S unresolved_sfixed"},
     {"u_ufixed", "S unresolved_ufixed"},
     {"ufix_high", "F - integer - width:natural fraction:natural ?operation:character ?width2:natural=0 "
@@ -1691,20 +1775,20 @@ static const StdEntry s_fixed_generic_pkg[] = {
     {"write", "P - - - *l:textio.line value:unresolved_ufixed ?justified:textio.side ?field:textio."
      "width=0|P - - - *l:textio.line value:unresolved_sfixed ?justified:textio.side ?field"
      ":textio.width=0"},
-    {"xnor", "F - unresolved_ufixed =1 l:unresolved_ufixed r:unresolved_ufixed|F - unresolved_sfix"
-     "ed =1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1 l:std_logic_1"
-     "164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unresolved_ufixed r:st"
-     "d_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164.std_ulogic r:unres"
-     "olved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_logic_1164.std_ulogi"
-     "c|F - std_logic_1164.std_ulogic - l:unresolved_ufixed|F - std_logic_1164.std_ulogic "
-     "- l:unresolved_sfixed"},
-    {"xor", "F - unresolved_ufixed =1 l:unresolved_ufixed r:unresolved_ufixed|F - unresolved_sfix"
-     "ed =1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixed =1 l:std_logic_1"
-     "164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unresolved_ufixed r:st"
-     "d_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164.std_ulogic r:unres"
-     "olved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_logic_1164.std_ulogi"
-     "c|F - std_logic_1164.std_ulogic - l:unresolved_ufixed|F - std_logic_1164.std_ulogic "
-     "- l:unresolved_sfixed"},
+    {"xnor", "F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:unresolved_ufixed|F - unreso"
+     "lved_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixe"
+     "d =1 l:std_logic_1164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unre"
+     "solved_ufixed r:std_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164."
+     "std_ulogic r:unresolved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_lo"
+     "gic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'1' l:unresolved_ufixed|F - s"
+     "td_logic_1164.std_ulogic n1=0~'1' l:unresolved_sfixed"},
+    {"xor", "F - unresolved_ufixed =1~n1=0~0>1 l:unresolved_ufixed r:unresolved_ufixed|F - unreso"
+     "lved_sfixed =1~n1=0~0>1 l:unresolved_sfixed r:unresolved_sfixed|F - unresolved_ufixe"
+     "d =1 l:std_logic_1164.std_ulogic r:unresolved_ufixed|F - unresolved_ufixed =1 l:unre"
+     "solved_ufixed r:std_logic_1164.std_ulogic|F - unresolved_sfixed =1 l:std_logic_1164."
+     "std_ulogic r:unresolved_sfixed|F - unresolved_sfixed =1 l:unresolved_sfixed r:std_lo"
+     "gic_1164.std_ulogic|F - std_logic_1164.std_ulogic n1=0~'0' l:unresolved_ufixed|F - s"
+     "td_logic_1164.std_ulogic n1=0~'0' l:unresolved_sfixed"},
 };
 static const char s_fixed_generic_pkg_types[] = "unresolved_ufixed unresolved_sfixed";
 static const StdEntry s_float_generic_pkg[] = {
@@ -2137,8 +2221,8 @@ static const StdEntry s_std_logic_arith[] = {
      "er|F - boolean - l:integer r:unsigned|F - boolean - l:signed r:integer|F - boolean -"
      " l:integer r:signed"},
     {"abs", "F - signed ? l:signed|F - std_logic_1164.std_logic_vector ? l:signed"},
-    {"conv_integer", "F - integer - arg:integer|F - integer - arg:unsigned|F - integer - arg:signed|F - sm"
-     "all_int - arg:std_logic_1164.std_ulogic"},
+    {"conv_integer", "F - integer - arg:integer|F - integer n1=0~0 arg:unsigned|F - integer - arg:signed|F"
+     " - small_int - arg:std_logic_1164.std_ulogic"},
     {"conv_signed", "F - signed s2-1>0 arg:integer size:integer|F - signed s1-1>0 arg:unsigned size:integ"
      "er|F - signed s1-1>0 arg:signed size:integer|F - signed s1-1>0 arg:std_logic_1164.st"
      "d_ulogic size:integer"},
@@ -2196,7 +2280,7 @@ static const StdEntry s_std_logic_unsigned[] = {
     {">=", "F - boolean - l:std_logic_1164.std_logic_vector r:std_logic_1164.std_logic_vector|F "
      "- boolean - l:std_logic_1164.std_logic_vector r:integer|F - boolean - l:integer r:st"
      "d_logic_1164.std_logic_vector"},
-    {"conv_integer", "F - integer - arg:std_logic_1164.std_logic_vector"},
+    {"conv_integer", "F - integer n1=0~0 arg:std_logic_1164.std_logic_vector"},
     {"shl", "F - std_logic_1164.std_logic_vector n1-1>0 arg:std_logic_1164.std_logic_vector count"
      ":std_logic_1164.std_logic_vector"},
     {"shr", "F - std_logic_1164.std_logic_vector n1-1>0 arg:std_logic_1164.std_logic_vector count"
@@ -2247,7 +2331,7 @@ static const StdEntry s_std_logic_signed[] = {
 };
 static const char s_std_logic_signed_types[] = "";
 static const StdEntry s_std_logic_misc[] = {
-    {"and_reduce", "F - std_logic_1164.ux01 - arg:std_logic_1164.std_ulogic_vector"},
+    {"and_reduce", "F - std_logic_1164.ux01 n1=0~'1' arg:std_logic_1164.std_ulogic_vector"},
     {"drive", "F - std_logic_1164.std_logic_vector n1-1>0 v:std_logic_1164.std_ulogic_vector"},
     {"fun_buf3s", "F - std_logic_1164.std_logic - input:std_logic_1164.ux01 enable:std_logic_1164.ux01 "
      "strn:strength"},
@@ -2260,9 +2344,9 @@ static const StdEntry s_std_logic_misc[] = {
     {"fun_wiredx", "F - std_logic_1164.std_logic - input0:std_logic_1164.std_ulogic input1:std_logic_116"
      "4.std_ulogic"},
     {"minomax", "T array integer time"},
-    {"nand_reduce", "F - std_logic_1164.ux01 - arg:std_logic_1164.std_ulogic_vector"},
-    {"nor_reduce", "F - std_logic_1164.ux01 - arg:std_logic_1164.std_ulogic_vector"},
-    {"or_reduce", "F - std_logic_1164.ux01 - arg:std_logic_1164.std_ulogic_vector"},
+    {"nand_reduce", "F - std_logic_1164.ux01 n1=0~'0' arg:std_logic_1164.std_ulogic_vector"},
+    {"nor_reduce", "F - std_logic_1164.ux01 n1=0~'1' arg:std_logic_1164.std_ulogic_vector"},
+    {"or_reduce", "F - std_logic_1164.ux01 n1=0~'0' arg:std_logic_1164.std_ulogic_vector"},
     {"sense", "F - std_logic_1164.std_logic - v:std_logic_1164.std_ulogic vz:std_logic_1164.std_ulo"
      "gic vu:std_logic_1164.std_ulogic vdc:std_logic_1164.std_ulogic|F - std_logic_1164.st"
      "d_ulogic_vector n1-1>0 v:std_logic_1164.std_ulogic_vector vz:std_logic_1164.std_ulog"
@@ -2287,8 +2371,8 @@ static const StdEntry s_std_logic_misc[] = {
     {"strn_x0z", "L strength"},
     {"strn_xl1", "L strength"},
     {"strn_xz1", "L strength"},
-    {"xnor_reduce", "F - std_logic_1164.ux01 - arg:std_logic_1164.std_ulogic_vector"},
-    {"xor_reduce", "F - std_logic_1164.ux01 - arg:std_logic_1164.std_ulogic_vector"},
+    {"xnor_reduce", "F - std_logic_1164.ux01 n1=0~'1' arg:std_logic_1164.std_ulogic_vector"},
+    {"xor_reduce", "F - std_logic_1164.ux01 n1=0~'0' arg:std_logic_1164.std_ulogic_vector"},
 };
 static const char s_std_logic_misc_types[] = "strength minomax";
 static const StdPackageTable s_packages[] = {

@@ -39,8 +39,11 @@
 //                                integer, max(a,b), min(a,b), n1/3 rounded up, numbers, and n
 //                                the length of the result
 //   =1                           the range of that operand
-//   RULE~CONDITION~RULE          the second one if n1=1 or h1<0
+//   RULE~CONDITION~RULE...       the last one whose condition holds, such as n1=1 or h1<0. A null
+//                                operand often gives 0>1, the null array of the package.
 //   ?                            depends on the values, or could not be measured
+//
+// For a result that is a scalar it is `-`, or CONDITION~VALUE, the value for a null operand.
 //
 //*************************************************************************
 

@@ -323,8 +323,8 @@ VType Lowering::typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const {
 class BoundsRule final {
     const std::string& m_rule;
     std::size_t m_pos = 0;
-    const std::vector<VType>& m_arrays;  // The operands that are arrays
-    const std::vector<const Expr*>& m_integersps;  // and those that are integers
+    const std::vector<VType> m_arrays;  // The operands that are arrays
+    const std::vector<const Expr*> m_integersps;  // and those that are integers
     const std::function<bool(const Expr&, int64_t&)> m_evalInt;
     const int64_t m_length;  // Of the result
     bool m_known = true;
@@ -405,30 +405,50 @@ class BoundsRule final {
     }
 
 public:
-    BoundsRule(const std::string& rule, const std::vector<VType>& arrays,
-               const std::vector<const Expr*>& integersps,
+    BoundsRule(const std::string& rule, std::vector<VType>&& arrays,
+               std::vector<const Expr*>&& integersps,
                std::function<bool(const Expr&, int64_t&)> evalInt, int64_t length)
         : m_rule{rule}
-        , m_arrays{arrays}
-        , m_integersps{integersps}
+        , m_arrays{std::move(arrays)}
+        , m_integersps{std::move(integersps)}
         , m_evalInt{std::move(evalInt)}
         , m_length{length} {}
     //! False if elaboration does not know the bounds
     bool apply(VType& type) {
         range(type);
-        if (m_known && skip("~")) {
+        while (skip("~")) {  // The last condition that holds decides
+            const bool before = m_known;
+            m_known = true;
             const int64_t value = sum();
             const bool holds = skip("=") ? value == sum() : (skip("<"), value < sum());
+            const bool decided = m_known;
             skip("~");
-            if (holds) range(type);
+            VType other = type;
+            range(other);
+            if (decided && !holds) {
+                m_known = before;
+            } else {
+                type = other;
+                m_known = m_known && decided;
+            }
         }
         return m_known && type.hasBounds();  // Not of an operand without
     }
+    //! The value of a scalar result, whose rule is CONDITION~VALUE; false if the condition does
+    //! not hold
+    bool applyScalar(std::string& value) {
+        const int64_t left = sum();
+        skip("=");
+        const bool holds = left == sum();
+        skip("~");
+        value = m_rule.substr(m_pos);
+        return holds && m_known;
+    }
 };
 
-//! Give an array type the bounds of the result of an operator or a function that is not in the
-//! source. The operands are lowered already.
-void Lowering::resultBounds(const Expr& call, VType& type) {
+//! The rule of the table for the result of an operator or a function that is not in the source.
+//! The operands are lowered already.
+BoundsRule Lowering::resultRule(const Expr& call, int64_t length) {
     const Declaration& declaration = *call.declp->targetp();
     std::vector<VType> arrays;
     std::vector<const Expr*> integersps;
@@ -448,10 +468,36 @@ void Lowering::resultBounds(const Expr& call, VType& type) {
     }
     const auto evaluate
         = [this](const Expr& expr, int64_t& value) { return evalInt(expr, value); };
+    return BoundsRule{declaration.bounds, std::move(arrays), std::move(integersps), evaluate,
+                      length};
+}
+
+//! What the packages give for a null operand replaces the value that was lowered from it
+void Lowering::replaceByNullResult(const Expr& call, AstNodeExpr*& nodep, AstNodeExpr* resultp) {
+    if (hasEffects(call)) {
+        unsupportedError(call.flp,
+                         "operand with an effect of '" + call.text + "', beside a null array");
+    }
+    nodep->deleteTree();
+    nodep = resultp;
+}
+
+//! Give an array type the bounds of the result of such a call. A null operand may give a null
+//! array.
+void Lowering::resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep) {
+    const Declaration& declaration = *call.declp->targetp();
     const int64_t length = type.elemWidth ? type.width / type.elemWidth : 0;
-    BoundsRule rule{declaration.bounds, arrays, integersps, evaluate, length};
-    if (!rule.apply(type)) {
+    if (!resultRule(call, length).apply(type)) {
         type.setLength(length, type.indexAscending, true);
+        return;
+    }
+    if (length && !type.length()) {
+        replaceByNullResult(
+            call, nodep,
+            makeNullArray(call.flp, nullArrayDType(call.flp, type.kwd, type.signing)));
+        type.width = 0;
+        type.dtp = nodep->dtypep();
+        type.boundsOfp = nullptr;
         return;
     }
     // GHDL gives the result of every standard function and operator this range in a netlist
@@ -460,6 +506,30 @@ void Lowering::resultBounds(const Expr& call, VType& type) {
     UASSERT_OBJ(type.length() == length, call.flp,
                 "Rule '" << declaration.bounds << "' for the bounds of '" << declaration.name
                          << "' gives " << type.length() << " elements, not " << length);
+}
+
+//! The same for a scalar result, whose value may be another one with a null operand
+void Lowering::resultOfNull(const Expr& call, AstNodeExpr*& nodep) {
+    if (!call.declp || call.declp->targetp()->bounds.find('~') == std::string::npos) return;
+    const bool function = call.kind == Expr::CALL;
+    if (!function && call.kind != Expr::UNARY && call.kind != Expr::BINARY) return;
+    const auto isNull = [this](const Expr* operandp) {
+        const auto it = operandp ? m_exprTypes.find(operandp->serial) : m_exprTypes.end();
+        return it != m_exprTypes.end() && it->second.type.isVector() && !it->second.type.length();
+    };
+    if (!(function ? std::any_of(call.args.begin(), call.args.end(),
+                                 [&](const ExprP& argp) { return isNull(argp.get()); })
+                   : isNull(call.a.get()) || isNull(call.b.get()))) {
+        return;
+    }
+    std::string value;
+    if (!resultRule(call, 0).applyScalar(value)) return;
+    AstNodeExpr* const resultp
+        = value.front() == '\'' ? bitConst(call.flp, value == "'1'" ? '1' : '0')
+          : std::isalpha(static_cast<unsigned char>(value.front()))
+              ? bitConst(call.flp, value == "true" ? '1' : '0')
+              : static_cast<AstNodeExpr*>(makeIntConst(call.flp, std::stoi(value)));
+    replaceByNullResult(call, nodep, resultp);
 }
 
 //! The type of the latest lowering of an array or a record
@@ -472,9 +542,10 @@ bool Lowering::noted(const Expr& expr, VType& type) const {
 
 //! Note the subtype of an array or a record that was just lowered: its base type, with the bounds
 //! that the standard gives this kind of expression
-void Lowering::noteSubtype(const Expr& expr, AstNodeExpr* nodep) {
-    if (!expr.basep
-        || (expr.basep->kind != TypeDef::ARRAY && expr.basep->kind != TypeDef::RECORD)) {
+void Lowering::noteSubtype(const Expr& expr, AstNodeExpr*& nodep) {
+    if (!expr.basep) return;
+    if (expr.basep->kind != TypeDef::ARRAY && expr.basep->kind != TypeDef::RECORD) {
+        resultOfNull(expr, nodep);
         return;
     }
     const auto it = m_exprTypes.find(expr.serial);
@@ -509,7 +580,7 @@ void Lowering::noteSubtype(const Expr& expr, AstNodeExpr* nodep) {
                 if (operandp && noted(*operandp, operand)) type.elemp = operand.elemp;
                 type.elemWidth = type.elemp->width;
             }
-            resultBounds(expr, type);
+            resultBounds(expr, type, nodep);
         }
     }
     m_exprTypes[expr.serial] = LoweredType{nodep, type};

@@ -407,6 +407,23 @@ FIXED_SHAPES = [((3, -2), (4, -3)), ((5, -1), (2, -4)), ((4, 1), (6, -5)), ((2, 
 FLOAT_SHAPES = [((5, -10), (8, -23)), ((8, -23), (5, -10)), ((6, -9), (4, -12)), ((11, -5), (3, -7)),
                 ((7, -7), (7, -7))]
 
+# The same with null operands, which have a direction as well
+NULL_SHAPES = [((3, 4, False), (1, 0, True)), ((9, 6, False), (4, 3, True)), ((4, 3, True), (9, 6, False)),
+               ((-1, 0, False), (2, 5, True)), ((2, 5, True), (6, 7, False)), ((7, 6, True), (8, 9, False)),
+               ((11, 10, True), (12, 5, False)), ((12, 5, False), (3, 2, True))]
+FIXED_NULL_SHAPES = [((0, 1, False), (0, 1, False)), ((3, -2, False), (0, 1, False)),
+                     ((0, 1, False), (3, -2, False)), ((5, 6, False), (2, -4, False)),
+                     ((5, -1, False), (-3, -2, False)), ((4, 5, False), (-4, -3, False)),
+                     ((-2, -1, False), (6, -5, False)), ((6, -5, False), (7, 8, False))]
+
+
+def null(rng):
+    return rng[0] > rng[1] if rng[2] else rng[0] < rng[1]
+
+
+# Results whose value is measured, for a null operand
+SCALARS = ("standard.boolean", "standard.bit", "standard.integer", "std_logic_1164.std_ulogic")
+
 OPERATORS = "and or xor nand nor xnor not mod rem abs sll srl sla sra rol ror".split()
 
 
@@ -434,12 +451,17 @@ class Bounds:
         fixed = package in INSTANCES.values()  # Its numbers have a descending range
         name = {of: name for name, of in INSTANCES.items()}.get(package, package)
         shapes = {"fixed_generic_pkg": FIXED_SHAPES, "float_generic_pkg": FLOAT_SHAPES}.get(package, SHAPES)
+        shapes = [tuple((*x, not (fixed or x[0] > x[1])) for x in shape) for shape in shapes]
+        shapes += {"fixed_generic_pkg": FIXED_NULL_SHAPES, "float_generic_pkg": []}.get(package, NULL_SHAPES)
         calls = []
         decls = collections.OrderedDict()
         kinds = collections.OrderedDict()
         for index, sub in enumerate(p.subs):
-            if sub[0] != "F" or not self.lib[self.base(p, sub[3]).split(".")[0]].types[self.base(
-                    p, sub[3]).split(".")[1]].startswith("T array"):
+            if sub[0] != "F":
+                continue
+            result = self.base(p, sub[3])
+            scalar = result in SCALARS
+            if not scalar and not self.lib[result.split(".")[0]].types[result.split(".")[1]].startswith("T array"):
                 continue
             for number, shape in enumerate(shapes):
                 actuals = []
@@ -451,8 +473,7 @@ class Bounds:
                     if self.lib[owner].types[simple].startswith("T array"):
                         rng = shape[len(arrays) % 2]
                         if fixed and owner not in INSTANCES.values():  # No negative index
-                            rng = (rng[0] - rng[1] + 1 + number, 1 + number)
-                        rng = (*rng, not (fixed or rng[0] > rng[1]))
+                            rng = (rng[0] - rng[1] + 1 + number, 1 + number, False)
                         arrays.append(rng)
                         actuals.append((owner, simple))
                         kinds[base] = 1
@@ -468,6 +489,8 @@ class Bounds:
                             value = -1 - 2 * number
                         elif re.search("size|length", formal):
                             value = 11 + 3 * number
+                            if any(null(x) for x in shape) and mark.endswith("natural") and number % 2:
+                                value = 0
                         elif "width" in formal:
                             value = 5 + number + (number % 3) * ("fraction" in formal)
                         else:
@@ -478,7 +501,11 @@ class Bounds:
                         actuals.append(self.literal(base))
                 if actuals is None:
                     continue
-                if fixed and arrays and sub[4][0][2] == "std_logic_1164.std_ulogic_vector":
+                if any(null(x) for x in shape) != (any(null(x) for x in arrays) or 0 in sizes):
+                    continue
+                if scalar and not any(null(x) for x in arrays):
+                    continue  # Has no bounds
+                if fixed and arrays and not any(null(x) for x in arrays) and sub[4][0][2] == "std_logic_1164.std_ulogic_vector":
                     # The vector must have as many elements as the number
                     length = arrays[0][0] - arrays[0][1]
                     if len(arrays) > 1:
@@ -494,7 +521,6 @@ class Bounds:
                     actuals[i] = actuals[i].replace("-", "m")
                     decls[actuals[i]] = (owner + "." + simple, rng)
                 called = sub[2] or sub[1]
-                result = self.base(p, sub[3])
                 kinds[result] = 1
                 # As a selected name these would mean the predefined function as well
                 prefix = "" if name == "standard" or called in ("maximum", "minimum",
@@ -502,6 +528,8 @@ class Bounds:
                 if called in OPERATORS or not called[0].isalpha():
                     called = '"%s"' % called
                 text = "%s%s(%s)" % (prefix, called, ", ".join(actuals))
+                if scalar and not sub[1][0].isalpha() and len(actuals) == 2:
+                    text = "%s %s %s" % (actuals[0], sub[1], actuals[1])  # The selected name is that of two
                 calls.append((index, arrays, sizes, result, text))
         if not calls:
             return {}
@@ -539,14 +567,21 @@ class Bounds:
             src += "  signal %s : %s(%d %s %d) := (others => '0');\n" % (
                 sig, full(base), rng[0], "to" if rng[2] else "downto", rng[1])
         for kind in kinds:
+            if kind in SCALARS:
+                src += "  procedure p(k : integer; x : %s) is begin report \"R \" & integer'image(k) & \" \" & %s'image(x); end;\n" % (
+                    full(kind), full(kind))
+                continue
             src += "  procedure p(k : integer; x : %s) is begin report \"R \" & integer'image(k) & \" \" & integer'image(x'left) & \" \" & integer'image(x'right) & \" \" & boolean'image(x'ascending); end;\n" % full(
                 kind)
         src += "begin\n  process begin\n"
         # Two sets of values, because the bounds must not depend on them. The first is not all zero,
         # as a divisor must not be, and the strings of the second contain a point
         number = 0
+        starts = []
         for values in (0, 1):
             for sig, (base, rng) in decls.items():
+                if null(rng):
+                    continue
                 if not values:
                     src += "    %s(%s'right) <= '1';\n" % (sig, sig)
                 else:
@@ -554,6 +589,7 @@ class Bounds:
                     if base == "standard.string" and abs(rng[0] - rng[1]) > 2:
                         src += "    %s(%d) <= '.';\n" % (sig, max(rng[:2]) - 2)
             src += "    wait for 1 ns;\n"
+            starts.append(src.count("\n") + 1)
             for call in calls:
                 src += "    if first <= %d then p(%d, %s'(%s)); end if;\n" % (number, number, full(
                     call[3]), call[4])
@@ -564,9 +600,19 @@ class Bounds:
             with open(tmp + "/t.vhd", "w", encoding="latin-1") as fh:
                 fh.write(src)
             flags = ["--std=08", "-fsynopsys"]
-            for cmd in (["ghdl", "-a", *flags, "t.vhd"], ["ghdl", "-e", *flags, "t"]):
+            for cmd in (["ghdl", "-a", *flags, "t.vhd"], ["ghdl", "-a", *flags, "t.vhd"], ["ghdl", "-e", *flags, "t"]):
                 done = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, check=False)
-                if done.returncode:
+                bad = {int(x) for x in re.findall(r"^t.vhd:(\d+):\d+:error", done.stderr, re.M)}
+                if bad and all(any(0 <= x - start < len(calls) for start in starts) for x in bad):
+                    lines = src.split("\n")  # GHDL does not find these functions
+                    for x in bad:
+                        lines[x - 1] = ""
+                    src = "\n".join(lines)
+                    with open(tmp + "/t.vhd", "w", encoding="latin-1") as fh:
+                        fh.write(src)
+                    if self.args.verbose:
+                        print("not found:", len(bad), "calls of", package, file=sys.stderr)
+                elif done.returncode:
                     sys.exit("%s: %s" % (package, "".join(x for x in done.stderr.splitlines(1) if ":error:" in x or "warning" not in x)[:2000]))
             first = 0
             while first < len(out):  # An error ends the run, so go on after that call
@@ -578,9 +624,9 @@ class Bounds:
                     check=False)
                 text = done.stdout + done.stderr
                 last = first - 1
-                for m in re.finditer(r"R (\d+) (-?\d+) (-?\d+) (\w+)", text):
+                for m in re.finditer(r"R (\d+) (\S+)(?: (-?\d+) (\w+))?", text):
                     last = int(m[1])
-                    out[last] = (int(m[2]), int(m[3]), m[4] == "true")
+                    out[last] = (int(m[2]), int(m[3]), m[4] == "true") if m[3] else m[2].lower()
                 if not done.returncode:
                     break
                 if self.args.verbose:
@@ -594,10 +640,11 @@ class Bounds:
 
         def values(arrays, sizes):
             val = {"0": 0, "1": 1}
-            for i, (left, right, _) in enumerate(arrays[:2]):
-                val["n%d" % (i + 1)] = abs(left - right) + 1
-                val["h%d" % (i + 1)] = max(left, right)
-                val["l%d" % (i + 1)] = min(left, right)
+            for i, (left, right, up) in enumerate(arrays[:2]):
+                high, low = (right, left) if up else (left, right)
+                val["n%d" % (i + 1)] = high - low + 1
+                val["h%d" % (i + 1)] = high
+                val["l%d" % (i + 1)] = low
                 val["left%d" % (i + 1)] = left
                 val["right%d" % (i + 1)] = right
             for i, size in enumerate(sizes[:3]):
@@ -666,16 +713,44 @@ class Bounds:
                 sides.append(min(names, key=lambda k: (len(k), "left" in k or "right" in k, k)))
             return sides[0] + ("<" if got[0][2] else ">") + sides[1]
 
-        if len({str(x[:2]) for x in cases}) < 3 and any(x[0] or x[1] for x in cases):
+        if not isinstance(cases[0][2], str) and len({str(x[:2]) for x in cases if not any(null(a) for a in x[0])}) < 3 and any(x[0] or x[1] for x in cases):
             return None  # Too few shapes that the function accepts
-        rule = fit(cases)
-        if rule is None:  # Some handle such an operand apart
-            for name, test in (("n1=1", lambda a: a[0] == a[1]), ("h1<0", lambda a: max(a[:2]) < 0)):
-                apart = [x for x in cases if x[0] and test(x[0][0])]
-                others = [x for x in cases if x not in apart]
-                if apart and others and fit(others):
-                    return "%s~%s~%s" % (fit(others), name, fit(apart) or "?")
-        return rule
+
+        def length(case, i):
+            return values(*case[:2]).get("n%d" % (i + 1), 1)
+
+        def size(case, i):
+            return case[1][i] if len(case[1]) > i else 1
+
+        # Some handle such an operand apart, and a null one
+        special = {
+            "": lambda x: False,
+            "n1=1": lambda x: x[0] and length(x, 0) == 1,
+            "h1<0": lambda x: x[0] and values(*x[:2])["h1"] < 0
+        }
+        nulls = {
+            "": lambda x: False,
+            "s1=0": lambda x: size(x, 0) == 0,
+            "s2=0": lambda x: size(x, 1) == 0,
+            "n1=0": lambda x: length(x, 0) == 0,
+            "n2=0": lambda x: length(x, 1) == 0,
+            "min(n1,n2)=0": lambda x: 0 in (length(x, 0), length(x, 1)),
+            "max(n1,n2)=0": lambda x: length(x, 0) == length(x, 1) == 0
+        }
+        if isinstance(cases[0][2], str):  # A scalar
+            for other, is_null in nulls.items():
+                found = {x[2] for x in cases if is_null(x)}
+                if len(found) == 1 and all(is_null(x) for x in cases):
+                    return other + "~" + found.pop()
+            return None
+        for (one, is_one), (other, is_null) in itertools.product(special.items(), nulls.items()):
+            groups = [[x for x in cases if not is_one(x) and not is_null(x)],
+                      [x for x in cases if is_one(x) and not is_null(x)], [x for x in cases if is_null(x)]]
+            rules = [fit(x) if x else None for x in groups]
+            if not rules[0] or (one and not groups[1]) or (other and not rules[2]):
+                continue
+            return rules[0] + ("~%s~%s" % (one, rules[1] or "?") if one else "") + ("~%s~%s" % (other, rules[2]) if other else "")
+        return None
 
 
 ######################################################################
@@ -733,9 +808,8 @@ def main():
             count[name] += 1
             base = parsers[name].base(result) if result else ""
             array = result and library[base.split(".")[0]].types[base.split(".")[1]].startswith("T array")
-            rule = "-"
-            if array:
-                rule = measured.get(name, {}).get(index) or "?"
+            rule = measured.get(name, {}).get(index) or ("?" if array else "-")
+            if rule != "-":
                 formulas[rule][name] += 1
             # A name is a name in either case, and an operator as well
             entries[sub].append(" ".join([kind, impl or "-", result or "-", rule] +

@@ -457,6 +457,8 @@ inline const std::string& standardMark(const TypeSpec& spec) { return standardMa
 //! Whether a type or subtype of a standard package has a resolution function
 bool isResolvedMark(const std::string& mark);
 
+class BoundsRule;
+
 class Lowering final {
     AstNetlist* const m_rootp;  // Netlist to emit into
     const StandardTypes& m_std;  // Types of standard packages
@@ -1084,8 +1086,11 @@ class Lowering final {
     //! Type of a lowered operand: the base type of the expression, with the bounds of the value
     VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const;
     AstNodeExpr* typeValue(const Expr& expr, AstNodeExpr* nodep);
-    void noteSubtype(const Expr& expr, AstNodeExpr* nodep);
-    void resultBounds(const Expr& call, VType& type);
+    void noteSubtype(const Expr& expr, AstNodeExpr*& nodep);
+    BoundsRule resultRule(const Expr& call, int64_t length);
+    void replaceByNullResult(const Expr& call, AstNodeExpr*& nodep, AstNodeExpr* resultp);
+    void resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep);
+    void resultOfNull(const Expr& call, AstNodeExpr*& nodep);
     bool noted(const Expr& expr, VType& type) const;
     const VType* typeInContext(const Expr& expr, const VType* contextp, VType& own) const;
 
