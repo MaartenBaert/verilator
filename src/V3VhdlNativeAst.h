@@ -528,17 +528,13 @@ struct PortDecl final {
 //! What a declaration declares
 enum class NameClass : uint8_t {
     NONE,
-    ALIAS,
-    ATTRIBUTE,
     COMPONENT,
     CONSTANT,
-    FIELD,  // Record element
     FILE,
     FUNCTION,
     LABEL,
     LIBRARY,
     LITERAL,  // Enumeration literal
-    OVERLOAD_ALIAS,  // Alias with a signature
     PACKAGE,
     PROCEDURE,
     SIGNAL,
@@ -695,6 +691,7 @@ struct ContextClause VL_NOT_FINAL {
     std::vector<ContextReference> contexts;
     // The instances of packages in the declarative part of an entity or an architecture
     std::vector<const PackageInstance*> packages;
+    std::set<std::string> neededPackages;  // The analyzed packages that it names, from the binder
 };
 
 //! A function or procedure declaration; `hasBody` is false for a package prototype, whose
@@ -935,7 +932,6 @@ struct PackageInstance final : ContextClause {
     DeclPlace place;  // In the unit that declares it, or in one of its own
     std::vector<PortAssoc> genericAssociations;  // Generic map associations
     std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
-    std::string entityName;  // Entity of the architecture that declares it, or empty
     const Region* regionp = nullptr;  // Of its declarations, from the binder
     const Region* templatep = nullptr;  // The one of the generic package
     bool inner = false;  // In an entity or an architecture, see ContextClause
@@ -975,41 +971,6 @@ struct ContextUnit final : ContextClause {
     FileLine* flp = nullptr;  // Source location
 };
 
-//! One declaration, use of a name, or bound of a declarative region, in source order. The syntax
-//! tree keeps neither the order of a declarative part nor all of its names.
-struct ScopeEvent final {
-    enum Kind : uint8_t {
-        OPEN,  // Start of a declarative region; cls=LABEL: a loop, whose labels are outside
-        CLOSE,  // End of the innermost region
-        CONTEXT,  // `context names;`
-        DECLARE,  // names: the name, then the type of a literal
-        DECORATE,  // An attribute specification of a name of class cls; names: name, class
-        ENTITY,  // Instantiated entity
-        REFER,  // Use of the name `names`, prefix first
-        USE  // `use names;`
-    } kind;
-    NameClass cls;
-    FileLine* flp;  // Source location
-    std::vector<std::string> names;  // Folded
-    std::string spelling;  // First name as written, of a REFER or DECORATE
-};
-
-//! The names of one design unit, its context clause included
-struct ScopeUnit final {
-    enum Kind : uint8_t {
-        ARCHITECTURE,
-        CONFIGURATION,
-        CONTEXT,
-        ENTITY,
-        PACKAGE,
-        PACKAGE_BODY,
-        PACKAGE_INSTANCE
-    } kind;
-    std::string name;  // Folded
-    std::string primary;  // Folded primary unit of an architecture or a package body
-    std::vector<ScopeEvent> events;  // In source order
-};
-
 //! Design units parsed from all source files, in source order
 struct DesignLibrary final {
     std::vector<EntityUnit> entities;  // Entity units
@@ -1018,7 +979,6 @@ struct DesignLibrary final {
     std::vector<PackageInstance> packageInstances;  // Generic-package instances
     std::vector<ConfigurationUnit> configurations;  // Configuration units
     std::vector<ContextUnit> contexts;  // Context declarations, in source order
-    std::vector<ScopeUnit> scopes;  // Names of all design units
     std::set<std::string> externalConstants;  // Names of `<< constant >>` external names
     std::set<std::string> readAttributes;  // User-defined attributes that an expression reads
     // Something other than a process that waits changes a signal after a time: a delayed

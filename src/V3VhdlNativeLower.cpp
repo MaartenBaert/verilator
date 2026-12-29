@@ -140,7 +140,7 @@ class PackageOrder final {
     struct Unit final {
         const PackageUnit* pkgp = nullptr;  // Specification or body, or
         const PackageInstance* instp = nullptr;  // Instance of a generic package
-        std::set<std::string> names;  // Folded names it mentions
+        std::set<std::string> names;  // Folded names of the packages it needs
         enum : uint8_t { WAITING, STARTED, DONE } state = WAITING;
     };
     std::map<std::string, Unit*> m_specps;  // Specification or instance of a name
@@ -187,12 +187,8 @@ class PackageOrder final {
 public:
     //! Reports a second unit of a name, which does not elaborate
     explicit PackageOrder(const DesignLibrary& library) {
-        std::map<std::pair<ScopeUnit::Kind, std::string>, const ScopeUnit*> scopeps;
-        for (const ScopeUnit& unit : library.scopes) {
-            scopeps.emplace(std::make_pair(unit.kind, unit.name), &unit);
-        }
         const auto add = [&](std::map<std::string, Unit*>& unitps, const auto& unit,
-                             ScopeUnit::Kind kind, const char* what) -> Unit* {
+                             const char* what) -> Unit* {
             m_units.emplace_back();
             Unit* const newp = &m_units.back();
             if (!unitps.emplace(unit.name, newp).second) {
@@ -201,27 +197,19 @@ public:
                                   + "'.");
                 return nullptr;
             }
-            for (const UseClause& use : unit.uses) newp->names.insert(use.pkg);
-            const auto it = scopeps.find({kind, unit.name});
-            if (it == scopeps.end()) return newp;
-            for (const ScopeEvent& event : it->second->events) {
-                if (event.kind != ScopeEvent::REFER && event.kind != ScopeEvent::USE) continue;
-                newp->names.insert(event.names.begin(), event.names.end());
-            }
+            newp->names = unit.neededPackages;
             return newp;
         };
         for (const PackageUnit& pkg : library.packages) {
-            Unit* const unitp = pkg.isBody
-                                    ? add(m_bodyps, pkg, ScopeUnit::PACKAGE_BODY, "package body")
-                                    : add(m_specps, pkg, ScopeUnit::PACKAGE, "package");
+            Unit* const unitp
+                = pkg.isBody ? add(m_bodyps, pkg, "package body") : add(m_specps, pkg, "package");
             if (unitp) unitp->pkgp = &pkg;
         }
         for (const PackageInstance& inst : library.packageInstances) {
             if (inst.inner) continue;  // Elaborated with the unit that declares it
-            Unit* const unitp = add(m_specps, inst, ScopeUnit::PACKAGE_INSTANCE, "package");
+            Unit* const unitp = add(m_specps, inst, "package");
             if (!unitp) continue;
             unitp->instp = &inst;
-            unitp->names.insert(inst.baseName);
         }
         for (Unit& unit : m_units) visit(unit);
         // A body completes a specification; without one it has no declarative region to extend

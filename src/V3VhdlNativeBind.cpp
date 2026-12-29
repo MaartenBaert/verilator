@@ -94,6 +94,7 @@ class Binder final {
     DesignLibrary& m_library;  // The parsed design
     Declarations& m_all;  // What is made for it
     Region* m_regionp = nullptr;  // The innermost one
+    ContextClause* m_unitp = nullptr;  // The design unit being bound
     const TypeDef* m_returnp = nullptr;  // Result of the function around a statement
     std::vector<const Expr*> m_alternatives;  // Values of the assignment around a statement
     // Of the complete expression at hand. Whatever binds another one has a VL_RESTORER_CLEAR of
@@ -214,18 +215,21 @@ class Binder final {
     class UnitScope final {
         Binder& m_binder;  // Its state is that of the unit
         const RegionScope m_region;
-        const TypeDef* m_returnp = nullptr;  // The rest of the state of the other unit
+        ContextClause* m_unitp;  // The rest of the state of the other unit
+        const TypeDef* m_returnp = nullptr;
         std::vector<const Expr*> m_alternatives;
 
         void swap() {
+            std::swap(m_unitp, m_binder.m_unitp);
             std::swap(m_returnp, m_binder.m_returnp);
             m_alternatives.swap(m_binder.m_alternatives);
         }
 
     public:
-        UnitScope(Binder& binder, Region* const regionp)
+        UnitScope(Binder& binder, Region* const regionp, ContextClause& unit)
             : m_binder{binder}
-            , m_region{binder, regionp} {
+            , m_region{binder, regionp}
+            , m_unitp{&unit} {
             swap();
         }
         ~UnitScope() { swap(); }
@@ -447,13 +451,11 @@ class Binder final {
     //! The declarations within what a name denotes, or null. A package that is not bound yet is
     //! bound now.
     Region* regionOf(const Declaration* const declp) {
-        if (!declp->regionp && declp->cls == NameClass::PACKAGE) {
-            const auto it = m_packages.find(declp->name);
-            if (it != m_packages.end() && it->second.declp == declp) {
-                return declarePackage(it->second);
-            }
-        }
-        return declp->regionp;
+        if (declp->cls != NameClass::PACKAGE) return declp->regionp;
+        const auto it = m_packages.find(declp->name);
+        if (it == m_packages.end() || it->second.declp != declp) return declp->regionp;
+        m_unitp->neededPackages.insert(declp->name);
+        return declarePackage(it->second);
     }
     bool isAround(const Region* const regionp) const {
         for (const Region* scopep = m_regionp; scopep; scopep = scopep->parentp) {
@@ -2458,6 +2460,8 @@ class Binder final {
             return error(reference.flp,
                          "design unit '" + name + "' was not analyzed (IEEE 1076-2008 13.5)");
         const Region* const regionp = regionOf(*it->second);
+        const std::set<std::string>& needed = it->second->neededPackages;
+        m_unitp->neededPackages.insert(needed.begin(), needed.end());
         if (!regionp) return error(reference.flp, "context '" + name + "' refers to itself");
         for (const std::string& libraryName : regionp->libraries) {
             m_regionp->addLibrary(libraryName);
@@ -2465,11 +2469,11 @@ class Binder final {
         for (const Region::Use& use : regionp->uses) m_regionp->use(use);
     }
     //! The clauses of a context declaration, or null within itself
-    const Region* regionOf(const ContextUnit& unit) {
+    const Region* regionOf(ContextUnit& unit) {
         const auto pair = m_contextRegions.emplace(&unit, nullptr);
         if (!pair.second) return pair.first->second;
         Region* const regionp = m_all.newRegion("", nullptr);
-        const UnitScope scope{*this, regionp};
+        const UnitScope scope{*this, regionp, unit};
         bindClause(unit, nullptr);
         return pair.first->second = regionp;
     }
@@ -2493,9 +2497,9 @@ class Binder final {
     }
     //! The region of a primary unit around its own, with what its context clause makes visible
     template <typename T_Unit>
-    Region* contextRegionp(const T_Unit& unit) {
+    Region* contextRegionp(T_Unit& unit) {
         Region* const regionp = m_all.newRegion("", nullptr);
-        const UnitScope scope{*this, regionp};
+        const UnitScope scope{*this, regionp, unit};
         bindContextOf(unit);
         return regionp;
     }
@@ -2639,13 +2643,13 @@ class Binder final {
         if (info.started) return info.declp->regionp;  // Null within a circle of packages
         info.started = true;
         if (info.instancep) {
-            const UnitScope scope{*this, contextRegionp(*info.instancep)};
+            const UnitScope scope{*this, contextRegionp(*info.instancep), *info.instancep};
             info.declp->regionp = instantiate(*info.instancep);
             if (info.declp->regionp) info.declp->regionp->packagep = info.declp;
             return info.declp->regionp;
         }
         PackageUnit& unit = *info.unitp;
-        const UnitScope around{*this, contextRegionp(unit)};
+        const UnitScope around{*this, contextRegionp(unit), unit};
         m_regionp->declare(info.declp);
         info.declp->regionp = m_all.newRegion(unit.name, m_regionp);
         info.declp->regionp->packagep = info.declp;
@@ -2673,7 +2677,7 @@ class Binder final {
         Region* const regionp = m_all.newRegion(unit.name, specp);
         regionp->extendsp = specp;
         unit.regionp = specp;
-        const UnitScope scope{*this, regionp};
+        const UnitScope scope{*this, regionp, unit};
         bindContextOf(unit);
         bindPackagePart(unit);
     }
@@ -2986,7 +2990,7 @@ class Binder final {
         if (info.started) return &info;
         info.started = true;
         EntityUnit& unit = *info.unitp;
-        const UnitScope around{*this, contextRegionp(unit)};
+        const UnitScope around{*this, contextRegionp(unit), unit};
         m_regionp->declare(info.declp);
         info.declp->regionp = m_all.newRegion(unit.name, m_regionp);
         const RegionScope scope{*this, info.declp->regionp};
@@ -3009,7 +3013,7 @@ class Binder final {
                                        + "' was not analyzed (IEEE 1076-2008 13.5)");
         Region* const regionp = m_all.newRegion(arch.name, infop->declp->regionp);
         regionp->extendsp = infop->declp->regionp;
-        const UnitScope scope{*this, regionp};
+        const UnitScope scope{*this, regionp, arch};
         bindContextOf(arch);
         declareLabels(arch.stmts);
         std::vector<Item> items;
@@ -3514,7 +3518,10 @@ public:
     Binder(DesignLibrary& library, Declarations& all)
         : m_library{library}
         , m_all{all} {
-        for (ContextUnit& context : library.contexts) m_contexts.emplace(context.name, &context);
+        for (ContextUnit& context : library.contexts) {
+            if (m_contexts.emplace(context.name, &context).second) continue;
+            context.flp->v3error("Duplicate VHDL context: '" + context.name + "'.");
+        }
         for (EntityUnit& unit : library.entities) {
             EntityInfo& info = m_entities[unit.name];
             if (info.declp) continue;  // Reported as a duplicate
@@ -3536,7 +3543,7 @@ public:
         }
     }
     void bindAll() {
-        for (const ContextUnit& context : m_library.contexts) (void)regionOf(context);
+        for (ContextUnit& context : m_library.contexts) (void)regionOf(context);
         for (auto& entry : m_packages) (void)declarePackage(entry.second);
         for (PackageUnit& unit : m_library.packages) {
             if (unit.isBody) bindPackageBody(unit);
@@ -3544,7 +3551,7 @@ public:
         for (EntityUnit& unit : m_library.entities) {
             const EntityInfo* const infop = entityp(unit.name);
             if (infop->unitp != &unit) continue;
-            const UnitScope scope{*this, m_all.newRegion("", infop->declp->regionp)};
+            const UnitScope scope{*this, m_all.newRegion("", infop->declp->regionp), unit};
             for (const std::unique_ptr<Concurrent>& stmtp : unit.stmts) bindConcurrent(*stmtp);
         }
         for (Architecture& arch : m_library.archs) bindArchitecture(arch);

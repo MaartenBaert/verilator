@@ -150,76 +150,6 @@ void orderVisit(const std::string& name,
     if (entityIt != byName.end()) order.push_back(entityIt->second);
 }
 
-//! The packages that a predefined context of the IEEE library makes visible (IEEE 1076-2008
-//! 16.8), or none for another name
-std::vector<vhdlnative::UseClause> ieeeContextUses(const std::vector<std::string>& names) {
-    std::vector<vhdlnative::UseClause> uses;
-    if (names.front() != "ieee") return uses;
-    const auto add = [&uses](const char* pkg) {
-        vhdlnative::UseClause use;
-        use.lib = "ieee";
-        use.pkg = pkg;
-        uses.push_back(std::move(use));
-    };
-    if (names.back() == "ieee_std_context") {
-        add("std_logic_1164");
-        add("numeric_std");
-    } else if (names.back() == "ieee_bit_context") {
-        add("numeric_bit");
-    }
-    return uses;
-}
-
-using ContextMap = std::map<std::string, const vhdlnative::ContextUnit*>;
-
-//! Append the uses of the contexts that a clause references, following nested references
-void appendContextUses(const vhdlnative::ContextClause& clause, const ContextMap& contexts,
-                       std::set<const vhdlnative::ContextUnit*>& done,
-                       std::vector<vhdlnative::UseClause>& uses) {
-    for (const vhdlnative::ContextReference& reference : clause.contexts) {
-        const std::vector<vhdlnative::UseClause> predefined = ieeeContextUses(reference.names);
-        if (!predefined.empty()) {
-            uses.insert(uses.end(), predefined.begin(), predefined.end());
-            continue;
-        }
-        // The binder reports an unknown context
-        const auto it = contexts.find(reference.names.back());
-        if (it == contexts.end() || !done.insert(it->second).second) continue;
-        uses.insert(uses.end(), it->second->uses.begin(), it->second->uses.end());
-        appendContextUses(*it->second, contexts, done, uses);
-    }
-}
-
-//! Make the packages of every referenced context visible to the referencing design unit
-void expandContexts(vhdlnative::DesignLibrary& library) {
-    ContextMap byName;
-    for (const vhdlnative::ContextUnit& context : library.contexts) {
-        if (byName.emplace(context.name, &context).second) continue;
-        context.flp->v3error("Duplicate VHDL context: '" + context.name + "'.");
-    }
-    const auto expand = [&](auto& units) {
-        for (vhdlnative::ContextClause& unit : units) {
-            std::set<const vhdlnative::ContextUnit*> done;
-            std::vector<vhdlnative::UseClause> uses;
-            appendContextUses(unit, byName, done, uses);
-            unit.uses.insert(unit.uses.end(), uses.begin(), uses.end());
-        }
-    };
-    expand(library.entities);
-    expand(library.archs);
-    expand(library.packages);
-    expand(library.packageInstances);
-    expand(library.configurations);
-    // An instance in an architecture also sees what the entity does
-    for (vhdlnative::PackageInstance& inst : library.packageInstances) {
-        for (const vhdlnative::EntityUnit& entity : library.entities) {
-            if (inst.entityName != entity.name) continue;
-            inst.uses.insert(inst.uses.end(), entity.uses.begin(), entity.uses.end());
-            break;
-        }
-    }
-}
-
 //! Entity name -> the last analyzed architecture implementing it
 using ArchByEntity = std::map<std::string, const vhdlnative::Architecture*>;
 
@@ -1759,7 +1689,6 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     if (V3Error::errorCount() != errorsBefore) return;
     vhdlnative::bindDesign(ctx.library);
     if (V3Error::errorCount() != errorsBefore) return;
-    expandContexts(ctx.library);
 
     ctx.topConfigp = findTopConfiguration(ctx.library);
     ctx.topName = ctx.topConfigp ? ctx.topConfigp->entityName
