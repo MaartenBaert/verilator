@@ -49,10 +49,6 @@
                                                    : ... note: In instance 't'
    25 |     sel2 = mi[44+:nonconst];
       |          ^
-%Warning-WIDTHEXPAND: t/t_select_bad_range4.v:26:15: Operator SUB expects 32 or 6 bits on the LHS, but LHS's VARREF 'nonconst' generates 1 bits.
-                                                   : ... note: In instance 't'
-   26 |     sel2 = mi[nonconst];
-      |               ^~~~~~~~
 %Warning-WIDTHEXPAND: t/t_select_bad_range4.v:26:10: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's SEL generates 1 bits.
                                                    : ... note: In instance 't'
    26 |     sel2 = mi[nonconst];

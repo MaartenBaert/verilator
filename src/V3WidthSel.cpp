@@ -105,6 +105,22 @@ class WidthSelVisitor final : public VNVisitor {
         return FromData(errp, ddtypep, fromRange);
     }
 
+    static AstNodeExpr* newExtendIndex(AstNodeExpr* indexp) {
+        // An index is self-determined, so a wider constant next to it must not widen its operands
+        if (indexp->width() >= 32 || !indexp->dtypep()->skipRefp()->isIntegralOrPacked()) return indexp;
+        if (const AstConst* const constp = VN_CAST(indexp, Const)) {
+            V3Number num{indexp, 32};
+            if (constp->isSigned()) {
+                num.opExtendS(constp->num(), constp->width());
+            } else {
+                num.opAssign(constp->num());
+            }
+            num.isSigned(constp->isSigned());
+            return new AstConst{indexp->fileline(), num};
+        }
+        if (indexp->isSigned()) return new AstExtendS{indexp->fileline(), indexp, 32};
+        return new AstExtend{indexp->fileline(), indexp, 32, indexp->widthMin()};
+    }
     AstNodeExpr* newSubNeg(AstNodeExpr* lhsp, int32_t rhs) {
         // Return lhs-rhs, but if rhs is negative use an add, so we won't
         // have to deal with signed math and related 32bit sign extension problems
@@ -112,20 +128,21 @@ class WidthSelVisitor final : public VNVisitor {
             return lhsp;
         } else if (VN_IS(lhsp, Const)) {
             // Optional vs just making add/sub below, but saves constification some work
+            lhsp = newExtendIndex(lhsp);
             V3Number num(lhsp, lhsp->width());
             num.opSub(VN_AS(lhsp, Const)->num(), V3Number(lhsp, 32, rhs));
             num.isSigned(lhsp->isSigned());
             return new AstConst{lhsp->fileline(), num};
         } else if (rhs > 0) {
             AstNodeExpr* const newp
-                = new AstSub{lhsp->fileline(), lhsp,
+                = new AstSub{lhsp->fileline(), newExtendIndex(lhsp),
                              new AstConst(lhsp->fileline(), AstConst::Unsized32{}, rhs)};
             // We must make sure sub gets sign of original value, not from the constant
             newp->dtypeFrom(lhsp);
             return newp;
         } else {  // rhs < 0;
             AstNodeExpr* const newp
-                = new AstAdd{lhsp->fileline(), lhsp,
+                = new AstAdd{lhsp->fileline(), newExtendIndex(lhsp),
                              new AstConst(lhsp->fileline(), AstConst::Unsized32{}, -rhs)};
             // We must make sure sub gets sign of original value, not from the constant
             newp->dtypeFrom(lhsp);
@@ -136,7 +153,8 @@ class WidthSelVisitor final : public VNVisitor {
         // Return lhs-rhs
         // We must make sure sub gets sign of original value
         AstNodeExpr* const newp = new AstSub{
-            rhsp->fileline(), new AstConst(rhsp->fileline(), AstConst::Unsized32{}, lhs), rhsp};
+            rhsp->fileline(), new AstConst(rhsp->fileline(), AstConst::Unsized32{}, lhs),
+            newExtendIndex(rhsp)};
         newp->dtypeFrom(rhsp);  // Important as AstSub default is lhs's sign
         return newp;
     }
