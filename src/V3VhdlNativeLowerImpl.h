@@ -1593,7 +1593,10 @@ class Lowering final {
         return exprp && evalInt(*exprp, value);
     }
     //! Static integer value, also folding a call to a pure function
-    bool staticIntFold(const ExprP& exprp, int64_t& value);
+    bool staticIntFold(const Expr& expr, int64_t& value);
+    bool staticIntFold(const ExprP& exprp, int64_t& value) {
+        return exprp && staticIntFold(*exprp, value);
+    }
     void explainNotStatic(const Expr* exprp);
     bool foldLowered(const Expr& expr, int64_t& value);
     bool foldEvaluated(const Expr& expr, int64_t& value);

@@ -500,7 +500,7 @@ BoundsRule Lowering::resultRule(const Expr& call, int64_t length) {
         arrays.push_back(operand);
     }
     const auto evaluate
-        = [this](const Expr& expr, int64_t& value) { return evalInt(expr, value); };
+        = [this](const Expr& expr, int64_t& value) { return staticIntFold(expr, value); };
     return BoundsRule{declaration.bounds, std::move(arrays), std::move(integers), evaluate,
                       length};
 }

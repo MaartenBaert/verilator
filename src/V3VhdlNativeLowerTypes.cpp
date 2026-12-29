@@ -392,10 +392,8 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     return true;
 }
 
-bool Lowering::staticIntFold(const ExprP& exprp, int64_t& value) {
-    if (!exprp) return false;
-    if (evalInt(*exprp, value)) return true;
-    return foldLowered(*exprp, value);
+bool Lowering::staticIntFold(const Expr& expr, int64_t& value) {
+    return evalInt(expr, value) || foldLowered(expr, value);
 }
 
 //! Report why the value of an integer expression is not static, which a failed attempt does not
