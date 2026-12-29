@@ -265,6 +265,7 @@ public:
     std::vector<std::string> libraries;  // The names that library clauses declare
     const Declaration* packagep = nullptr;  // The package that this is the region of
     std::map<std::string, bool> pending;  // Names whose declaration has not ended yet
+    std::unordered_set<std::string> later;  // All names of its declarative part, for a message
     // Lookups with their results, until something is declared here
     std::unordered_map<std::string, DeclarationList> visible;
     // What the use clauses of this region and those around it make visible, if it has any

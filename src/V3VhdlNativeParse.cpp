@@ -602,7 +602,6 @@ class Parser final {
     void parseLibraryClause(ContextClause& clause);
     template <typename T_Part>
     void parseAttribute(T_Part& part);
-    std::vector<std::string> decoratedNames(NameClass cls) const;
     void parseRecordBody(TypeDecl& decl);
     void parseIndexConstraint(TypeSpec& type);
     //! A configuration specification of an architecture's declarative part
@@ -4247,21 +4246,6 @@ void Parser::parseLibraryClause(ContextClause& clause) {
     expectSym(";");
 }
 
-//! The names of a class that the innermost declarative region declares so far
-std::vector<std::string> Parser::decoratedNames(NameClass cls) const {
-    std::vector<std::string> names;
-    int nested = 0;  // Regions that ended before this place
-    for (std::size_t i = m_events.size(); i-- > 0;) {
-        const ScopeEvent& event = m_events[i];
-        if (event.kind == ScopeEvent::OPEN && nested-- == 0) break;
-        if (event.kind == ScopeEvent::CLOSE) ++nested;
-        if (event.kind == ScopeEvent::DECLARE && event.cls == cls && !nested) {
-            names.push_back(event.names.front());
-        }
-    }
-    return names;
-}
-
 //! `attribute name : mark;` or `attribute name of names : class is value;`, which declare what
 //! `x'name` reads: a subtype `'name`, and a constant `x'name` for each name (IEEE 1076-2008
 //! 6.7, 7.2)
@@ -4284,71 +4268,41 @@ void Parser::parseAttribute(T_Part& part) {
         expectSym(";");
         return;
     }
-    refer(nameTok);
     if (!expectId("of")) return;
-    const std::size_t mark = m_events.size();
-    std::vector<std::string> names;
-    bool all = false;
-    bool others = false;
+    Decl decl{Decl::CONSTANT};
+    decl.flp = nameTok.flp;
+    decl.type.flp = nameTok.flp;
+    decl.type.mark = typeName;
+    decl.attributep = std::make_unique<AttributeSpec>();
+    AttributeSpec& spec = *decl.attributep;
     do {
-        all = all || isId("all");
-        others = others || isId("others");
-        // An operator or a character literal is not looked up
-        const bool named = m_cur.kind == Token::ID && !isId("all") && !isId("others");
-        if (named) {
-            m_events.push_back(ScopeEvent{
-                ScopeEvent::DECORATE, NameClass::NONE, m_cur.flp, {m_cur.text}, m_cur.spelling});
-            names.push_back(m_cur.text);
-        }
+        const Token entityTok = m_cur;
         advance();
-        if (acceptSym("[")) {  // A signature, which `x'name` does not tell apart
-            if (named) names.pop_back();
-            while (!acceptSym("]")) {
-                if (m_cur.kind == Token::END) return error("expected ']' after a signature");
-                advance();
-            }
+        const bool hasSignature = acceptSym("[");
+        while (hasSignature && !acceptSym("]")) {
+            if (m_cur.kind == Token::END) return error("expected ']' after a signature");
+            advance();
+        }
+        if (entityTok.kind != Token::ID) continue;  // Operators and characters are left out
+        if (entityTok.text == "all") {
+            spec.all = true;
+        } else if (entityTok.text == "others") {
+            spec.others = true;
+        } else {
+            spec.names.push_back(
+                {entityTok.text, entityTok.spelling, entityTok.flp, hasSignature});
         }
     } while (acceptSym(","));
     expectSym(":");
     Token classTok;
     if (m_failed || !takeId(classTok)) return;
-    static const std::map<std::string, NameClass> classes
-        = {{"component", NameClass::COMPONENT}, {"constant", NameClass::CONSTANT},
-           {"file", NameClass::FILE},           {"function", NameClass::FUNCTION},
-           {"label", NameClass::LABEL},         {"literal", NameClass::LITERAL},
-           {"procedure", NameClass::PROCEDURE}, {"signal", NameClass::SIGNAL},
-           {"subtype", NameClass::TYPE},        {"type", NameClass::TYPE},
-           {"units", NameClass::UNIT},          {"variable", NameClass::VARIABLE}};
-    const auto it = classes.find(classTok.text);
-    if (it == classes.end()) {
-        dropNames(mark);  // A design unit, or a class that is not modelled
-    } else {
-        for (std::size_t i = mark; i < m_events.size(); ++i) {
-            m_events[i].cls = it->second;
-            m_events[i].names.push_back(classTok.text);
-        }
-        if (all || others) names = decoratedNames(it->second);
-    }
+    spec.entityClass = classTok.text;
     if (!expectId("is")) return;
-    Decl decl{Decl::CONSTANT};
-    decl.flp = nameTok.flp;
-    decl.type.flp = nameTok.flp;
-    decl.type.mark = typeName;
     decl.init = parseExpr();
     if (!decl.init) return;
     expectSym(";");
-    for (const std::string& name : names) {
-        const std::string folded = name + typeName;
-        const bool given
-            = others && std::any_of(part.decls.begin(), part.decls.end(), [&](const Decl& prev) {
-                  return std::any_of(
-                      prev.names.begin(), prev.names.end(),
-                      [&](const auto& prevName) { return prevName.first == folded; });
-              });
-        if (!given) decl.names.emplace_back(folded, folded);
-    }
     decl.place.close();
-    if (!decl.names.empty()) part.decls.push_back(std::move(decl));
+    part.decls.push_back(std::move(decl));
 }
 
 void Parser::parsePackage(FileLine* flp, bool isBody) {

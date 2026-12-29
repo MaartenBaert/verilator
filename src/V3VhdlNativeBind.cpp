@@ -380,6 +380,9 @@ class Binder final {
             if (scopep->pending.count(name)) {
                 return "'" + name + "' is not visible within its own declaration";
             }
+            if (scopep->later.count(name)) {
+                return "'" + name + "' is used before its declaration (IEEE 1076-2008 12.3)";
+            }
         }
         const std::size_t tick = name.find('\'');
         if (tick != std::string::npos && name.back() != '\'') {  // Of an attribute specification
@@ -1978,7 +1981,55 @@ class Binder final {
         m_regionp->declare(declp);
     }
 
+    //! The constants `x'attribute` that an attribute specification declares (7.2). A port or a
+    //! generic belongs to the entity, but is accepted in the architecture.
+    void nameAttributes(Decl& decl) {
+        static const std::map<std::string, NameClass> classes
+            = {{"component", NameClass::COMPONENT}, {"constant", NameClass::CONSTANT},
+               {"file", NameClass::FILE},           {"function", NameClass::FUNCTION},
+               {"label", NameClass::LABEL},         {"literal", NameClass::LITERAL},
+               {"procedure", NameClass::PROCEDURE}, {"signal", NameClass::SIGNAL},
+               {"subtype", NameClass::TYPE},        {"type", NameClass::TYPE},
+               {"units", NameClass::UNIT},          {"variable", NameClass::VARIABLE}};
+        const AttributeSpec& spec = *decl.attributep;
+        // Otherwise a design unit, or a class that is not modelled
+        const auto classIt = classes.find(spec.entityClass);
+        const auto add = [&](const std::string& name) {
+            decl.names.emplace_back(name + decl.type.mark, name + decl.type.mark);
+        };
+        for (const AttributeSpec::Name& entity : spec.names) {
+            const DeclarationList& decls = lookup(entity.name);
+            if (classIt != classes.end() && decls.empty()) {
+                error(entity.flp, whyInvisible(entity.name));
+            } else if (classIt != classes.end()
+                       && std::none_of(decls.begin(), decls.end(), [&](const auto* const declp) {
+                              return declp->cls == classIt->second;
+                          })) {
+                error(entity.flp, "'" + entity.spelling + "' is not of the class '"
+                                      + spec.entityClass + "' (IEEE 1076-2008 7.2)");
+            }
+            if (!entity.hasSignature) add(entity.name);
+        }
+        if ((!spec.all && !spec.others) || classIt == classes.end()) return;
+        std::set<std::string> names;
+        for (const auto& entry : m_regionp->all()) {
+            const bool found = std::any_of(
+                entry.second.begin(), entry.second.end(), [&](const Declaration* const declp) {
+                    return declp->cls == classIt->second && !declp->implicit;
+                });
+            // The constants of other attributes have a name with a tick
+            if (!found || !std::isalpha(static_cast<unsigned char>(entry.first[0]))
+                || entry.first.find('\'') != std::string::npos) {
+                continue;
+            }
+            const std::string attribute = entry.first + decl.type.mark;
+            if (spec.others && !m_regionp->declared(attribute).empty()) continue;
+            names.insert(entry.first);
+        }
+        for (const std::string& name : names) add(name);
+    }
     void declareObjects(Decl& decl) {
+        if (decl.attributep) nameAttributes(decl);
         const NameClass cls = decl.kind == Decl::SIGNAL     ? NameClass::SIGNAL
                               : decl.kind == Decl::CONSTANT ? NameClass::CONSTANT
                               : decl.kind == Decl::VARIABLE ? NameClass::VARIABLE
@@ -2310,6 +2361,12 @@ class Binder final {
     }
     template <typename T_Part>
     void addPart(std::vector<Item>& items, T_Part& part) {
+        for (const Decl& decl : part.decls) {
+            for (const DeclaredName& name : decl.names) m_regionp->later.insert(name.first);
+        }
+        for (const TypeDecl& decl : part.types) m_regionp->later.insert(decl.name);
+        for (const AliasDecl& decl : part.aliases) m_regionp->later.insert(decl.name);
+        for (const SubprogramDecl& decl : part.subprograms) m_regionp->later.insert(decl.name);
         addItems(items, part.decls, [this](Decl& decl) { declareObjects(decl); });
         addItems(items, part.types, [this](TypeDecl& decl) {
             Declaration* const declp = m_all.newDecl(
@@ -3300,6 +3357,12 @@ class Binder final {
             }
             const EntityInfo* const infop = entityp(name);
             unitp = infop ? infop->declp : nullptr;
+            if (!unitp && !stmt.configurationInstantiation) {
+                error(stmt.flp, "entity '" + name + "' of instance '" + stmt.instanceLabel
+                                    + "' was not analyzed; a SystemVerilog module must be"
+                                      " instantiated from an SV top, with this hierarchy built by"
+                                      " --lib-create (IEEE 1076-2008 13.5)");
+            }
         }
         if (unitp) {
             TypeMap types;

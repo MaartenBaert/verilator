@@ -525,6 +525,43 @@ struct PortDecl final {
     DeclPlace place;
 };
 
+//! What a declaration declares
+enum class NameClass : uint8_t {
+    NONE,
+    ALIAS,
+    ATTRIBUTE,
+    COMPONENT,
+    CONSTANT,
+    FIELD,  // Record element
+    FILE,
+    FUNCTION,
+    LABEL,
+    LIBRARY,
+    LITERAL,  // Enumeration literal
+    OVERLOAD_ALIAS,  // Alias with a signature
+    PACKAGE,
+    PROCEDURE,
+    SIGNAL,
+    TYPE,
+    UNIT,  // Physical unit
+    VARIABLE,
+    VIEW
+};
+
+//! The part `of names : class` of an attribute specification
+struct AttributeSpec final {
+    struct Name final {
+        std::string name;  // Folded
+        std::string spelling;  // As written
+        FileLine* flp;  // Source location
+        bool hasSignature;  // `f[integer return bit]`, which `x'attribute` does not tell apart
+    };
+    std::vector<Name> names;
+    bool all = false;  // `all`: every name of the class that the region declares so far
+    bool others = false;  // `others`: those of them that do not have the attribute yet
+    std::string entityClass;  // Folded
+};
+
 struct Decl final {
     enum Kind : uint8_t { SIGNAL, CONSTANT, VARIABLE, FILE } kind;
     FileLine* flp = nullptr;  // Source location
@@ -533,6 +570,8 @@ struct Decl final {
     TypeSpec type;  // Subtype indication of the declared objects
     ExprP init;  // Initial value, if any
     ExprP fileMode;  // FILE: the open mode, null for reading
+    // CONSTANT: the attribute specification that it is. The binder makes the names, `x'attribute`
+    std::unique_ptr<AttributeSpec> attributep;
     DeclPlace place;
     explicit Decl(Kind kind_)
         : kind{kind_} {}
@@ -936,29 +975,6 @@ struct ContextUnit final : ContextClause {
     FileLine* flp = nullptr;  // Source location
 };
 
-//! What a declaration declares, as far as the name check tells it apart
-enum class NameClass : uint8_t {
-    NONE,
-    ALIAS,
-    ATTRIBUTE,
-    COMPONENT,
-    CONSTANT,
-    FIELD,  // Record element
-    FILE,
-    FUNCTION,
-    LABEL,
-    LIBRARY,
-    LITERAL,  // Enumeration literal
-    OVERLOAD_ALIAS,  // Alias with a signature
-    PACKAGE,
-    PROCEDURE,
-    SIGNAL,
-    TYPE,
-    UNIT,  // Physical unit
-    VARIABLE,
-    VIEW
-};
-
 //! One declaration, use of a name, or bound of a declarative region, in source order. The syntax
 //! tree keeps neither the order of a declarative part nor all of its names.
 struct ScopeEvent final {
@@ -1002,7 +1018,7 @@ struct DesignLibrary final {
     std::vector<PackageInstance> packageInstances;  // Generic-package instances
     std::vector<ConfigurationUnit> configurations;  // Configuration units
     std::vector<ContextUnit> contexts;  // Context declarations, in source order
-    std::vector<ScopeUnit> scopes;  // Names of all design units, for the name check
+    std::vector<ScopeUnit> scopes;  // Names of all design units
     std::set<std::string> externalConstants;  // Names of `<< constant >>` external names
     std::set<std::string> readAttributes;  // User-defined attributes that an expression reads
     // Something other than a process that waits changes a signal after a time: a delayed

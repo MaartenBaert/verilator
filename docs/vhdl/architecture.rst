@@ -124,16 +124,6 @@ assigns only signal formals (10.5.2.2), and in subprograms duplicate case choice
 declared in another package, and a predefined subprogram, is accepted. Elaboration does not
 run if it reports an error.
 
-The parser also records the declarations, the uses of names and the bounds of the declarative
-regions as a list of ``ScopeEvent`` for each design unit, since the syntax tree keeps neither
-their order nor the names of what is skipped. Every
-declaration it parses has to be recorded with ``declare``, or its uses are reported as unknown.
-``NameCheck`` replays the lists after elaboration, if nothing else was reported: a name has to
-be declared in an enclosing region before its use, in the primary unit, or in a package of a use
-clause (12.3, 12.4), and once in its region unless it is overloadable. The names of the
-predefined packages are listed in ``predefinedNames``. Values are not looked at, so an index out
-of range in a generate that is not taken is no error.
-
 -------
 Binding
 -------
@@ -151,6 +141,10 @@ instance uses.
 - The declarations of the standard packages come from a table, which ``nodist/vhdl_std_table``
   makes from the VHDL source. It also has a rule for the index range of each result, see
   ``V3VhdlNativeStd.h``.
+
+An attribute specification declares a constant ``x'name`` for each name it lists. The binder checks
+their classes and expands ``all`` and ``others``. Values are not looked at, so an index out of range
+in a generate that is not taken is no error.
 
 ``options`` finds the types that a part of an expression can have, from the leaves up, and
 ``settle`` chooses one from the context, from the root down. No choice, or more than one, is an

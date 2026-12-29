@@ -583,19 +583,12 @@ Known limitations
   entity with a port or a generic whose index range is that of the actual: the direction may
   be another one there, with the slice in a branch that does not run. Code that is
   not elaborated, such as a generate that is not taken, a subprogram that is never called or
-  a branch of a function that no call reaches, is checked for its syntax, its
-  names and the targets of its signal assignments, but not for types: ``i <= true;`` with an
-  integer ``i`` is accepted there.
-- The name check accepts what it cannot decide: an element name in a record aggregate, the
-  name of a formal, an element selected from an object, and an enumeration literal that is
-  not visible when an alias or a use clause of a single name in the design might import it.
+  a branch of a function that no call reaches, is checked for its syntax, its names and its types,
+  but not for values, such as an index out of range, nor for what is not supported.
 - Which library a design unit is in is not modelled, as library names can come from a
   libmap even for a VHDL ``work`` file in a mixed run. A library clause of any name is
   accepted, and ``use lib.p.all`` finds the package ``p`` whatever library it was read into.
 - Some legal constructs are rejected as ``BLKANDNBLK`` or ``ASSIGNIN``.
-- A package of the design may not have the name of a predefined one, such as a
-  ``work.numeric_std``: the frontend looks up packages by their simple name, and reports the
-  predefined types of that name as not visible.
 - An external name whose path goes through a block label is not found: the frontend flattens
   blocks into their module and does not map such a path, so ``V3LinkDot`` finds no scope.
 - A subprogram generic of a package that is left to its ``is <>`` or named default is refused.
