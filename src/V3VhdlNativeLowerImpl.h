@@ -29,6 +29,7 @@
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -457,6 +458,9 @@ const std::string& standardMark(const Declaration* declp);
 inline const std::string& standardMark(const TypeSpec& spec) { return standardMark(spec.declp); }
 //! Whether a type or subtype of a standard package has a resolution function
 bool isResolvedMark(const std::string& mark);
+bool isVectorMark(const std::string& mark);
+//! Whether a mark is one of fixed_pkg
+bool isFixedMark(const std::string& mark);
 
 class BoundsRule;
 
@@ -1127,6 +1131,7 @@ class Lowering final {
     void noteSubtype(const Expr& expr, AstNodeExpr*& nodep);
     BoundsRule resultRule(const Expr& call, int64_t length);
     void replaceByNullResult(const Expr& call, AstNodeExpr*& nodep, AstNodeExpr* resultp);
+    bool ruleBounds(const Expr& call, int64_t length, VType& type);
     void resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep);
     void resultOfNull(const Expr& call, AstNodeExpr*& nodep);
     bool noted(const Expr& expr, VType& type) const;
@@ -1610,14 +1615,6 @@ class Lowering final {
         return varp;
     }
 
-    //! A vector mark that leaves the bounds open: the object's value fixes them
-    static bool isUnconstrainedVectorMark(const TypeSpec& type) {
-        if (type.hasRange || !type.constraintMark.empty()) return false;
-        const std::string& mark = standardMark(type);
-        return mark == "std_logic_vector" || mark == "std_ulogic_vector" || mark == "bit_vector"
-               || mark == "unsigned" || mark == "signed";
-    }
-
     //! The predefined functions that return the text of a value
     static bool isToStringFunction(const std::string& name) {
         return name == "to_string" || name == "to_binary_string" || name == "to_bstring"
@@ -1652,10 +1649,14 @@ class Lowering final {
         type.dtp = nullptr;
         return type;
     }
-    //! Signing a vector mark denotes: numeric_std unsigned/signed, or a VHDL array
+    //! Signing a vector mark denotes: that of numeric_std and fixed_pkg, or a VHDL array
     static VSigning vectorSigning(const std::string& mark) {
-        if (mark == "signed" || mark == "u_signed") return VSigning::SIGNED;
-        if (mark == "unsigned" || mark == "u_unsigned") return VSigning::UNSIGNED;
+        if (mark == "signed" || mark == "u_signed" || mark == "sfixed" || mark == "u_sfixed") {
+            return VSigning::SIGNED;
+        }
+        if (mark == "unsigned" || mark == "u_unsigned" || isFixedMark(mark)) {
+            return VSigning::UNSIGNED;
+        }
         return VSigning::NOSIGN;
     }
     //! The type a vector mark names, without an index range
@@ -1668,6 +1669,7 @@ class Lowering final {
         type.width = 0;
         type.basep = markp->typep;
         type.resolved = isResolvedMark(mark);
+        if (isFixedMark(mark)) type.indexLeft = VBound{std::numeric_limits<int32_t>::min()};
         return type;
     }
     bool isIntrinsic(const std::string& name) const {
@@ -1720,12 +1722,13 @@ class Lowering final {
     bool resultSize(const Expr& call, std::size_t formal, int64_t& size);
     AstNodeExpr* lowerIntrinsicResize(const Expr& expr);
     //! Fixed-point types of ieee.fixed_pkg (V3VhdlNativeLowerFixed.cpp)
-    static bool isFixedName(const std::string& name);
     bool fixedPointKnown(FileLine* flp, const VType& type);
     static bool isFixedType(const VType& type) {
-        return type.kind == VType::VECTOR && type.basep && !type.basep->flp
-               && (type.basep->name == "unresolved_sfixed"
-                   || type.basep->name == "unresolved_ufixed");
+        return type.kind == VType::VECTOR && isFixedType(type.basep);
+    }
+    static bool isFixedType(const TypeDef* typep) {
+        return typep && !typep->flp
+               && (typep->name == "unresolved_sfixed" || typep->name == "unresolved_ufixed");
     }
     static bool isFixedFunction(const Expr& expr);
     VType fixedType(FileLine* flp, bool isSigned, int left, int right) const;
@@ -1736,13 +1739,11 @@ class Lowering final {
     AstNodeExpr* fixedResize(FileLine* flp, AstNodeExpr* argp, const VType& at, int left,
                              int right, bool saturate, bool round);
     struct BinaryOperands;
-    AstNodeExpr* lowerFixedBinary(FileLine* flp, const Expr& expr, const std::string& op,
-                                  BinaryOperands& ops);
+    bool fixedResult(const Expr& expr, bool mayBeNull, VType& type);
+    AstNodeExpr* lowerFixedBinary(const Expr& expr, const Expr& lhs, const Expr& rhs);
     AstNodeExpr* lowerFixedUnary(FileLine* flp, const Expr& expr, AstNodeExpr* operandp,
                                  const VType& type);
-    //! `handled` is false when the call is not a fixed-point one (numeric_std's resize)
     AstNodeExpr* lowerFixedCall(const Expr& expr);
-    AstNodeExpr* lowerFixedRealBinary(FileLine* flp, const Expr& expr);
     static constexpr int FIXED_GUARD_BITS = 3;  // fixed_pkg's fixed_guard_bits
     AstNodeExpr* fixedConstFromReal(FileLine* flp, double real, const VType& type, bool saturate,
                                     bool round, int guard);
@@ -1808,11 +1809,8 @@ class Lowering final {
     AstNodeExpr* makeRem(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, AstNodeDType* dtp,
                          bool sign);
     bool isConversion(const std::string& name) const {
-        return name == "std_logic_vector" || name == "std_ulogic_vector" || name == "bit_vector"
-               || name == "unsigned" || name == "signed" || name == "u_unsigned"
-               || name == "u_signed" || name == "to_integer" || name == "to_unsigned"
-               || name == "to_signed" || name == "integer" || name == "natural"
-               || name == "positive" || isTimeMark(name);
+        return isVectorMark(name) || name == "integer" || name == "natural" || name == "positive"
+               || isTimeMark(name);
     }
 
     bool isPaddedString(const AstNodeExpr* valuep) const;

@@ -214,10 +214,17 @@ bool readsFile(const SubprogramDecl& subp) {
                        [](const Decl& decl) { return decl.kind == Decl::FILE && decl.init; });
 }
 
+//! A mark of a standard array of bits, which leaves the bounds open
+bool isVectorMark(const std::string& mark) {
+    static const std::unordered_set<std::string> marks{
+        "std_logic_vector", "std_ulogic_vector", "bit_vector", "unsigned",
+        "signed",           "u_unsigned",        "u_signed",   "ufixed",
+        "sfixed",           "u_ufixed",          "u_sfixed"};
+    return marks.count(mark);
+}
 //! A type mark that has no width until a constraint or context gives it one
 bool isUnconstrainedMark(const std::string& mark) {
-    return mark == "std_logic_vector" || mark == "std_ulogic_vector" || mark == "bit_vector"
-           || mark == "unsigned" || mark == "signed" || mark == "string";
+    return isVectorMark(mark) || mark == "string";
 }
 
 //! The formal slots of a declaration, one per formal name, in the order positional actuals
@@ -340,10 +347,17 @@ VType Lowering::typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const {
 //! An index range that follows from those of the operands by a rule of the table (see
 //! V3VhdlNativeStd.h)
 class BoundsRule final {
+public:
+    struct Integer final {
+        const Expr* exprp;  // Null for the default of the formal
+        const std::string& defaultValue;
+    };
+
+private:
     const std::string& m_rule;
     std::size_t m_pos = 0;
     const std::vector<VType> m_arrays;  // The operands that are arrays
-    const std::vector<const Expr*> m_integersps;  // and those that are integers
+    const std::vector<Integer> m_integers;  // and those that are integers
     const std::function<bool(const Expr&, int64_t&)> m_evalInt;
     const int64_t m_length;  // Of the result
     bool m_known = true;
@@ -377,10 +391,10 @@ class BoundsRule final {
         }
         const std::size_t position = static_cast<std::size_t>(number()) - 1;
         if (what == 's') {
+            const Integer& integer = m_integers.at(position);
+            if (!integer.exprp) return std::stoi(integer.defaultValue);
             int64_t value = 0;
-            if (position >= m_integersps.size() || !m_evalInt(*m_integersps[position], value)) {
-                m_known = false;
-            }
+            if (!m_evalInt(*integer.exprp, value)) m_known = false;
             return value;
         }
         UASSERT(position < m_arrays.size(), "Rule for the bounds of another operand");
@@ -425,11 +439,11 @@ class BoundsRule final {
 
 public:
     BoundsRule(const std::string& rule, std::vector<VType>&& arrays,
-               std::vector<const Expr*>&& integersps,
-               std::function<bool(const Expr&, int64_t&)> evalInt, int64_t length)
+               std::vector<Integer>&& integers, std::function<bool(const Expr&, int64_t&)> evalInt,
+               int64_t length)
         : m_rule{rule}
         , m_arrays{std::move(arrays)}
-        , m_integersps{std::move(integersps)}
+        , m_integers{std::move(integers)}
         , m_evalInt{std::move(evalInt)}
         , m_length{length} {}
     //! False if elaboration does not know the bounds
@@ -470,15 +484,15 @@ public:
 BoundsRule Lowering::resultRule(const Expr& call, int64_t length) {
     const Declaration& declaration = *call.declp->targetp();
     std::vector<VType> arrays;
-    std::vector<const Expr*> integersps;
+    std::vector<BoundsRule::Integer> integers;
     for (std::size_t i = 0; i < declaration.formals.size(); ++i) {
         const Expr* const operandp = call.kind == Expr::CALL ? actualOf(call, i)
                                      : i                     ? call.b.get()
                                                              : call.a.get();
-        if (!operandp) break;  // The defaults are last
         const TypeDef* const typep = declaration.formals[i].typep;
-        if (typep->isInteger()) integersps.push_back(operandp);
-        if (typep->kind != TypeDef::ARRAY) continue;
+        if (typep->isInteger())
+            integers.push_back({operandp, declaration.formals[i].defaultValue});
+        if (typep->kind != TypeDef::ARRAY || !operandp) continue;
         VType operand;
         if (!noted(*operandp, operand) && !typeOfDesignator(*operandp, operand)) {
             openType(operandp->flp, operandp->basep, operand);
@@ -487,7 +501,7 @@ BoundsRule Lowering::resultRule(const Expr& call, int64_t length) {
     }
     const auto evaluate
         = [this](const Expr& expr, int64_t& value) { return evalInt(expr, value); };
-    return BoundsRule{declaration.bounds, std::move(arrays), std::move(integersps), evaluate,
+    return BoundsRule{declaration.bounds, std::move(arrays), std::move(integers), evaluate,
                       length};
 }
 
@@ -501,12 +515,17 @@ void Lowering::replaceByNullResult(const Expr& call, AstNodeExpr*& nodep, AstNod
     nodep = resultp;
 }
 
+//! Give the type of a result the bounds of its rule; false if elaboration does not know them
+bool Lowering::ruleBounds(const Expr& call, int64_t length, VType& type) {
+    return resultRule(call, length).apply(type);
+}
+
 //! Give an array type the bounds of the result of such a call. A null operand may give a null
 //! array.
 void Lowering::resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep) {
     const Declaration& declaration = *call.declp->targetp();
     const int64_t length = type.elemWidth ? type.width / type.elemWidth : 0;
-    if (!resultRule(call, length).apply(type)) {
+    if (!ruleBounds(call, length, type)) {
         type.setLength(length, type.indexAscending, true);
         return;
     }
@@ -684,7 +703,7 @@ bool Lowering::openStandardMark(FileLine* flp, const Declaration* markp, const s
         out.kind = mark == "line" ? VType::LINE : VType::FILE;
         return true;
     }
-    if (isUnconstrainedMark(mark) || mark == "u_unsigned" || mark == "u_signed") {
+    if (isUnconstrainedMark(mark)) {
         out = unconstrainedVectorType(markp);
         return true;
     }
@@ -847,15 +866,6 @@ void Lowering::bindName(InlineEnv& env, const Declaration* declp, InlineBinding&
     slot = std::move(binding);
 }
 
-//! Whether a mark is a predefined vector type written without bounds
-static bool isPredefinedUnconstrained(const TypeSpec& spec) {
-    const std::string& mark = standardMark(spec);
-    return !spec.hasRange && spec.constraintMark.empty() && spec.indexConstraints.empty()
-           && (mark == "std_logic_vector" || mark == "std_ulogic_vector" || mark == "bit_vector"
-               || mark == "unsigned" || mark == "signed" || mark == "u_unsigned"
-               || mark == "u_signed");
-}
-
 //! Take the bounds of each level of an array that `formalType` has. One that it leaves open keeps
 //! those of the actual (IEEE 1076-2008 5.3.2.2). Returns whether it has those of the outer level.
 static bool takeArrayBounds(const VType& formalType, VType& type) {
@@ -901,7 +911,7 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
         for (const auto& name : formal.names) {
             if (given.count(name.first)) {
                 VType type;
-                if (!types.count(&formal) && !isPredefinedUnconstrained(formal.type)
+                if (!types.count(&formal) && !unconstrainedVectorSpec(formal.type)
                     && resolveType(formal.type, type)) {
                     types[&formal] = type;
                 }
@@ -911,7 +921,7 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
             UASSERT_OBJ(formal.init, formal.flp, "Formal without an actual or a default");
             VType formalType;
             const bool resolved
-                = !isPredefinedUnconstrained(formal.type) && resolveType(formal.type, formalType);
+                = !unconstrainedVectorSpec(formal.type) && resolveType(formal.type, formalType);
             const bool constrained = resolved && formalType.isConstrained();
             if (constrained && !lengthConforms(formalType, *formal.init, "default value")) {
                 return false;

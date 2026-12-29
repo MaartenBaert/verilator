@@ -231,6 +231,13 @@ AstVar* Lowering::textioObject(const Expr& expr, VType::Kind kind, FileLine* flp
 
 AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const Expr& call) {
     const std::string& name = call.text;
+    const std::vector<Declaration::Formal>& formals = call.declp->targetp()->formals;
+    if (std::any_of(formals.begin(), formals.end(), [](const Declaration::Formal& formal) {
+            return isFixedType(formal.typep);  // Whose text shows the binary point
+        })) {
+        unsupportedError(call.flp, "'" + name + "' of a fixed-point value");
+        return nullptr;
+    }
     // swrite is the alias of write for a string (IEEE 1076-2008 16.4)
     if (name == "write" || name == "swrite") return lowerTextWrite(stmt, call, "");
     if (name == "hwrite") return lowerTextWrite(stmt, call, "to_hstring");

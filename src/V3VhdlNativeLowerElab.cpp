@@ -605,11 +605,7 @@ bool Lowering::findView(const TypeSpec& mark, bool converse, VType& out) const {
 //! Whether a conversion on the formal side is one between vectors of one element type, so that it
 //! can associate the port itself
 static bool keepsBits(const Expr& conversion) {
-    return conversion.kind == Expr::CONVERSION
-           && (isUnconstrainedMark(standardMark(conversion.declp))
-               || standardMark(conversion.declp) == "u_unsigned"
-               || standardMark(conversion.declp) == "u_signed")
-           && standardMark(conversion.declp) != "string";
+    return conversion.kind == Expr::CONVERSION && isVectorMark(standardMark(conversion.declp));
 }
 
 static PortAssoc copyPortAssoc(const PortAssoc& in) {

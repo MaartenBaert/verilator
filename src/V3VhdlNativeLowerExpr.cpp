@@ -183,13 +183,7 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
     AstNodeExpr* operandp = lowerExpr(*expr.a, expr.text == "not" ? contextp : nullptr);
     if (!operandp) return nullptr;
     VType type = typeOfLowered(*expr.a, operandp);
-    if (isFixedType(type)) {
-        if (!fixedPointKnown(flp, type)) {
-            operandp->deleteTree();
-            return nullptr;
-        }
-        return lowerFixedUnary(flp, expr, operandp, type);
-    }
+    if (isFixedType(type)) return lowerFixedUnary(flp, expr, operandp, type);
     const bool reduction = expr.text == "and" || expr.text == "or" || expr.text == "xor"
                            || expr.text == "nand" || expr.text == "nor" || expr.text == "xnor";
     if (reduction) return makeReduction(flp, operandp, expr.text);
@@ -416,7 +410,7 @@ AstNodeExpr* Lowering::lowerCall(FileLine* flp, const Expr& expr, const VType* c
     if (name == "endfile") return lowerEndfile(expr);
     if (name == "now") return makeNow(flp);
     if (isIntrinsic(name)) return lowerIntrinsic(expr);
-    if (isToStringFunction(name)) {
+    if (isToStringFunction(name) && !isFixedType(expr.declp->targetp()->formals[0].typep)) {
         AstNodeExpr* const stringp = lowerToString(flp, expr, name);
         // A comparison with a string literal reads the literal as characters
         if (stringp) {
@@ -1911,11 +1905,7 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr) {
 AstNodeExpr* Lowering::lowerBinary(const Expr& expr) {
     FileLine* const flp = expr.flp;
     const std::string& op = expr.text;
-    if (isFixedFunction(expr)
-        && expr.declp->targetp()->formals[0].typep->isReal()
-               != expr.declp->targetp()->formals[1].typep->isReal()) {
-        return lowerFixedRealBinary(flp, expr);
-    }
+    if (op != "&" && isFixedFunction(expr)) return lowerFixedBinary(expr, *expr.a, *expr.b);
     if (!binaryStaticFits(flp, expr)) return nullptr;
     if (AstNodeExpr* const bitp = foldRealRelation(flp, expr, op)) return bitp;
     const bool logicalOp
@@ -1929,7 +1919,6 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr) {
     VType& lt = ops.lt;
     VType& rt = ops.rt;
     if (lt.kind == VType::REAL || rt.kind == VType::REAL) return lowerRealBinary(flp, op, ops);
-    if (isFixedType(lt) || isFixedType(rt)) return lowerFixedBinary(flp, expr, op, ops);
     if (logicalOp) return lowerLogicalBinary(flp, op, ops);
     readAsNumbers(expr, ops);
     // Those for elements of type bit compare like the plain operators
@@ -2274,10 +2263,13 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
 AstNodeExpr* Lowering::lowerIntrinsicStdMatch(const Expr& expr) {
     BinaryOperands ops;
     if (!lowerBinaryOperands(expr, ops)) return nullptr;
-    if (ops.lt.width != ops.rt.width) {
+    const bool fixed = isFixedType(ops.lt);
+    const bool known
+        = !fixed || (fixedPointKnown(expr.flp, ops.lt) && fixedPointKnown(expr.flp, ops.rt));
+    if (!known || ops.lt.width != ops.rt.width || (fixed && !ops.lt.sameBounds(ops.rt))) {
         ops.lp->deleteTree();
         ops.rp->deleteTree();
-        return bitConst(expr.flp, '0');
+        return known ? bitConst(expr.flp, '0') : nullptr;
     }
     return lowerMatching(expr.flp, ops.lp, ops.rp, ops.lt);
 }
@@ -2471,7 +2463,10 @@ AstNodeExpr* Lowering::lowerIntrinsicFind(FileLine* flp, const std::string& fn,
     // The element at bit offset k has index right + k, or right - k for an ascending range.
     // The chain is built from the lowest-priority element out.
     const bool leftmost = fn == "find_leftmost";
-    AstNodeExpr* resultp = makeIntConst(flp, -1);
+    // Without such an element, fixed_pkg gives the index beyond the end instead
+    AstNodeExpr* resultp = !isFixedType(type) ? makeIntConst(flp, -1)
+                                              : makeIndex(flp, leftmost ? type.right().plus(-1)
+                                                                        : type.left().plus(1));
     for (int step = 0; step < type.width; ++step) {
         const int offset = leftmost ? step : type.width - 1 - step;
         AstSel* const selp = new AstSel{flp, valuep->cloneTree(false), offset, 1};
@@ -2710,14 +2705,8 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
         return nullptr;
     }
     VBasicDTypeKwd kwd = valueType.kwd;
-    VSigning signing = VSigning::NOSIGN;
-    if (name == "signed" || name == "u_signed") {
-        signing = VSigning::SIGNED;
-    } else if (name == "unsigned" || name == "u_unsigned") {
-        signing = VSigning::UNSIGNED;
-    } else if (name == "bit_vector") {
-        kwd = VBasicDTypeKwd::BIT;
-    }
+    const VSigning signing = vectorSigning(name);
+    if (name == "bit_vector") kwd = VBasicDTypeKwd::BIT;
     if (isNullDType(valuep->dtypep())) {
         valuep->dtypep(nullArrayDType(flp, kwd, signing));
         return valuep;

@@ -24,14 +24,16 @@ assignments, generate statements (``for``, ``if`` and ``case``), static loops,
 functions and procedures, ``std_logic_1164``, ``numeric_std``, the ``sfixed``
 and ``ufixed`` types of ``fixed_pkg`` and the standard attributes.
 
-``fixed_pkg`` supports ``sfixed`` and ``ufixed`` with descending ranges: ``+``, ``-``
-and ``*`` with the package's result bounds, the comparisons, unary ``-`` and ``abs``,
-``resize`` with saturate or wrap and round or truncate (the package defaults are
-``fixed_saturate`` and ``fixed_round``), ``to_sfixed``, ``to_ufixed``, ``to_slv``,
-``to_signed``, ``to_unsigned`` and ``to_integer``, and an integer or a real beside a
-fixed-point operand. Division, ``mod``, ``rem``, shifts, ``to_real`` and arrays of
-fixed-point elements are refused. The results of these operations were compared with
-GHDL on every operand pair of small ranges.
+``fixed_pkg`` supports ``sfixed`` and ``ufixed`` with static descending ranges, which need not
+contain the binary point: ``+``, ``-`` and ``*`` with the package's result bounds, the
+comparisons (of the matching ones only those of the order, such as ``?<``), ``maximum`` and
+``minimum``, unary ``-`` and ``abs``, ``resize`` with saturate or wrap and round or truncate (the
+package defaults are ``fixed_saturate`` and ``fixed_round``), ``to_sfixed``, ``to_ufixed``,
+``to_slv``, ``to_signed``, ``to_unsigned`` and ``to_integer``, ``shift_left`` and ``shift_right``,
+``find_leftmost`` and ``find_rightmost``, ``std_match``, and an integer or a real beside a
+fixed-point operand. Division, ``mod``, ``rem``, the logical and shift operators, ``to_real`` and
+the text of a fixed-point value are refused. The results and their index ranges were compared with
+GHDL for every function of the package.
 A real converts as the package body does, with its ``guard_bits`` (static, 3 by default),
 whether it is a constant or a run-time value.
 

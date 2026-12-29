@@ -857,7 +857,7 @@ bool Lowering::rebaseRange(const VType& type, VType& range) const {
 bool Lowering::leavesBoundsOpen(const Declaration* markp) const {
     if (const VType* const typep = findType(markp)) return typep->isVector() && !typep->dtp;
     const std::string& mark = standardMark(markp);
-    return isUnconstrainedMark(mark) || mark == "u_unsigned" || mark == "u_signed";
+    return isUnconstrainedMark(mark);
 }
 
 //! The operand that gives an expression its value and bounds: one in parentheses, or that of a
@@ -2982,16 +2982,6 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
 
 bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark, VType& out) {
     FileLine* const flp = spec.flp;
-    if (mark == "u_unsigned" || mark == "u_signed") {
-        // An unconstrained numeric_std vector type; the use site supplies the index range
-        if (!spec.hasRange && spec.constraintMark.empty()) {
-            unsupportedError(flp, "unconstrained array type mark without an index constraint");
-            return false;
-        }
-        out = vectorType(flp, VBasicDTypeKwd::LOGIC,
-                         mark == "u_signed" ? VSigning::SIGNED : VSigning::UNSIGNED, 1);
-        return applyRange(spec, out);
-    }
     if (mark == "character") {
         out = vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 8);
         out.basep = m_std.characterp;
@@ -3053,29 +3043,7 @@ bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark
         return true;
     }
     if (predefinedArrayType(flp, mark, out)) return applyRange(spec, out);
-    if (isFixedName(mark)) {
-        // sfixed and ufixed are vectors whose index range places the binary point; the
-        // range must descend (IEEE 1076-2008 fixed_pkg)
-        if (!spec.hasRange) {
-            unsupportedError(flp, "unconstrained type '" + mark + "'");
-            return false;
-        }
-        out = VType{};
-        out.kind = VType::VECTOR;
-        out.kwd = VBasicDTypeKwd::LOGIC;
-        out.signing
-            = mark == "sfixed" || mark == "u_sfixed" ? VSigning::SIGNED : VSigning::UNSIGNED;
-        out.elemWidth = 1;
-        if (!applyRange(spec, out)) return false;
-        if (out.ascending) {
-            flp->v3error("VHDL: a fixed-point type needs a descending range.");
-            return false;
-        }
-        return true;
-    }
-    const bool vectorMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
-                            || mark == "bit_vector" || mark == "unsigned" || mark == "signed";
-    if (!vectorMark) {
+    if (!isVectorMark(mark)) {
         unsupportedError(flp, "type '" + mark + "'");
         return false;
     }
@@ -3091,6 +3059,10 @@ bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark
     out.signing = vectorSigning(mark);
     out.elemWidth = 1;
     if (!applyRange(spec, out)) return false;
+    if (isFixedMark(mark) && out.ascending) {  // The index range places the binary point
+        flp->v3error("VHDL: a fixed-point type needs a descending range.");
+        return false;
+    }
     return true;
 }
 
