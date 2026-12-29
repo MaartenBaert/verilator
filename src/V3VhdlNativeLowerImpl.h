@@ -697,9 +697,7 @@ class Lowering final {
         ~KnownScope() { m_lowering.setKnown(m_entry); }
         VL_UNCOPYABLE(KnownScope);
     };
-    void setKnown(const KnownObjects& known) {
-        m_known = known;
-    }
+    void setKnown(const KnownObjects& known) { m_known = known; }
     //! Forget everything: other statements run before the next one, a loop repeats or a wait
     void forgetValues() {
         setKnown(KnownObjects{});
@@ -1201,18 +1199,6 @@ class Lowering final {
     AstNodeExpr* bitConst(FileLine* flp, char bit) const {
         return makeBitsConst(flp, findBasic(flp, VBasicDTypeKwd::LOGIC), std::string(1, bit));
     }
-    //! An operand of an operator of std_logic_signed, which makes a std_logic_vector a two's
-    //! complement number
-    static bool isSignedLogicVector(const Expr& expr, const VType& type) {
-        return standardPackage(expr) == "std_logic_signed" && type.isPredefinedVector()
-               && type.kwd == VBasicDTypeKwd::LOGIC;
-    }
-    //! The same for the packages that make it an unsigned number
-    static bool isUnsignedLogicVector(const Expr& expr, const VType& type) {
-        return (standardPackage(expr) == "std_logic_unsigned"
-                || standardPackage(expr) == "numeric_std_unsigned")
-               && type.isPredefinedVector() && type.kwd == VBasicDTypeKwd::LOGIC;
-    }
     //! Like resizeExpr, but widening copies the sign bit whatever the operand's type
     AstNodeExpr* signExtendExpr(AstNodeExpr* exprp, const VType& to, FileLine* flp) const {
         if (exprp->width() >= to.width) return resizeExpr(exprp, to, flp);
@@ -1686,9 +1672,9 @@ class Lowering final {
         return false;
     }
     AstNodeExpr* lowerIntrinsic(const Expr& expr);
-    AstNodeExpr* lowerIntrinsicStdMatch(FileLine* flp, const std::vector<ExprP>& argsp);
-    AstNodeExpr* lowerIntrinsicResize(FileLine* flp, const std::string& fn,
-                                      const std::vector<ExprP>& argsp);
+    AstNodeExpr* lowerIntrinsicStdMatch(const Expr& expr);
+    bool resultSize(const Expr& call, std::size_t formal, int64_t& size);
+    AstNodeExpr* lowerIntrinsicResize(const Expr& expr);
     //! Fixed-point types of ieee.fixed_pkg (V3VhdlNativeLowerFixed.cpp)
     static bool isFixedName(const std::string& name);
     bool fixedPointKnown(FileLine* flp, const VType& type);
@@ -1817,7 +1803,14 @@ class Lowering final {
     bool lowerBinaryOperands(const Expr& expr, BinaryOperands& ops);
     AstNodeExpr* lowerMatchingRelation(FileLine* flp, const Expr& expr, const std::string& op,
                                        BinaryOperands& ops);
-    void reconcileRelationOperands(FileLine* flp, const Expr& expr, BinaryOperands& ops);
+    static VSigning numberSigning(const Declaration& declaration, std::size_t formal);
+    void readAsNumber(const Expr& call, std::size_t formal, AstNodeExpr*& nodep,
+                      VType& type) const;
+    void readAsNumbers(const Expr& call, BinaryOperands& ops) const;
+    AstNodeExpr* makeComparison(FileLine* flp, const std::string& op, AstNodeExpr* lp,
+                                AstNodeExpr* rp, bool sign) const;
+    AstNodeExpr* compareNumbers(FileLine* flp, const Expr& expr, const std::string& cmpOp,
+                                BinaryOperands& ops);
     AstNodeExpr* lowerRelation(FileLine* flp, const Expr& expr, const std::string& cmpOp,
                                BinaryOperands& ops, AstNodeDType* bitDtp);
     AstNodeExpr* lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops);
@@ -2089,7 +2082,7 @@ class Lowering final {
     static void nestBranches(const AstJumpBlock* blockp, AstNode* stmtsp, int depth);
     static AstNodeStmt* closeBlock(AstJumpBlock* blockp, AstNodeStmt* stmtsp);
     AstNodeExpr* lowerCond(const Expr& expr);
-    AstNodeExpr* lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeExpr* rp);
+    AstNodeExpr* lowerMatching(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, const VType& type);
     //! Type information resolved for an attribute prefix
     struct AttrTypeInfo final {
         VType resolved;  // Type of the prefix when it names an object

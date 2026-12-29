@@ -182,7 +182,7 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
     // (IEEE 1076-2008 9.2.2, 9.3.3.1)
     AstNodeExpr* operandp = lowerExpr(*expr.a, expr.text == "not" ? contextp : nullptr);
     if (!operandp) return nullptr;
-    const VType type = typeOfLowered(*expr.a, operandp);
+    VType type = typeOfLowered(*expr.a, operandp);
     if (isFixedType(type)) {
         if (!fixedPointKnown(flp, type)) {
             operandp->deleteTree();
@@ -193,13 +193,13 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
     const bool reduction = expr.text == "and" || expr.text == "or" || expr.text == "xor"
                            || expr.text == "nand" || expr.text == "nor" || expr.text == "xnor";
     if (reduction) return makeReduction(flp, operandp, expr.text);
+    if (expr.text == "abs" || expr.text == "-") readAsNumber(expr, 0, operandp, type);
     if (expr.text == "abs") {
         // numeric_std defines "abs" for a signed operand (IEEE 1076-2008
         // 16.8.5), which compares and negates in place
-        const bool signedLogic = isSignedLogicVector(expr, type);
         const bool signedVec = type.isVector() && type.isSigned();
         const bool realOperand = type.kind == VType::REAL;
-        if (!type.isInt() && !signedVec && !signedLogic && !realOperand) {
+        if (!type.isInt() && !signedVec && !realOperand) {
             unsupportedError(flp, "abs of a non-integer value");
             operandp->deleteTree();
             return nullptr;
@@ -213,18 +213,10 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
             ltZerop = new AstLtD{flp, operandp->cloneTree(false), zerop};
             negp = new AstNegateD{flp, operandp->cloneTree(false)};
         } else {
-            AstNodeExpr* zerop = type.isPhysical() ? makeTimeConst(flp, 0)
-                                 : type.isInt()    ? makeIntConst(flp, 0)
-                                                   : makeVectorConst(flp, type, 0);
-            AstNodeExpr* valuep = operandp->cloneTree(false);
-            if (signedLogic) {
-                // The width pass only keeps a signed comparison when its operands are signed
-                valuep = new AstSigned{flp, valuep};
-                valuep->dtypep(operandp->dtypep());
-                zerop = new AstSigned{flp, zerop};
-                zerop->dtypep(operandp->dtypep());
-            }
-            ltZerop = new AstLtS{flp, valuep, zerop};
+            AstNodeExpr* const zerop = type.isPhysical() ? makeTimeConst(flp, 0)
+                                       : type.isInt()    ? makeIntConst(flp, 0)
+                                                         : makeVectorConst(flp, type, 0);
+            ltZerop = new AstLtS{flp, operandp->cloneTree(false), zerop};
             negp = new AstNegate{flp, operandp->cloneTree(false)};
         }
         ltZerop->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
@@ -256,8 +248,7 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
             return negp;
         }
         // numeric_std defines unary minus for signed vectors and integers
-        if (!type.isInt() && !(type.isVector() && type.isSigned())
-            && !isSignedLogicVector(expr, type)) {
+        if (!type.isInt() && !(type.isVector() && type.isSigned())) {
             unsupportedError(flp, "unary '-' on a non-signed value");
             operandp->deleteTree();
             return nullptr;
@@ -896,17 +887,68 @@ AstNodeExpr* Lowering::foldRealRelation(FileLine* flp, const Expr& expr, const s
     return nullptr;
 }
 
+//! How a function or an operator reads an operand that is an array: as an unsigned or a signed
+//! number. The predefined ones do not: they compare and shift elements, also those of an unsigned.
+VSigning Lowering::numberSigning(const Declaration& declaration, std::size_t formal) {
+    if (declaration.implicit) return VSigning::NOSIGN;
+    const std::string& type = declaration.formals[formal].typep->name;
+    if (type == "unsigned" || type == "unresolved_unsigned" || type == "unresolved_ufixed") {
+        return VSigning::UNSIGNED;
+    }
+    if (type == "signed" || type == "unresolved_signed" || type == "unresolved_sfixed") {
+        return VSigning::SIGNED;
+    }
+    const std::string& package = declaration.package;
+    if (package == "numeric_std_unsigned" || package == "numeric_bit_unsigned"
+        || package == "std_logic_unsigned" || declaration.name == "ext") {
+        return VSigning::UNSIGNED;
+    }
+    if (package == "std_logic_signed") {
+        return declaration.formals[formal].name == "count" ? VSigning::UNSIGNED : VSigning::SIGNED;
+    }
+    return declaration.name == "sxt" ? VSigning::SIGNED : VSigning::NOSIGN;
+}
+
+//! Whether an operand is one that numberSigning made a number, or a character
+static bool isNumber(const VType& type) {
+    return type.kind == VType::VECTOR && type.signing != VSigning::NOSIGN;
+}
+
+//! Give a lowered operand of a call the signedness that its declaration gives it
+void Lowering::readAsNumber(const Expr& call, std::size_t formal, AstNodeExpr*& nodep,
+                            VType& type) const {
+    const Declaration& declaration = *call.declp->targetp();
+    if (type.kind != VType::VECTOR || declaration.formals[formal].typep->kind != TypeDef::ARRAY) {
+        return;
+    }
+    const VSigning signing = numberSigning(declaration, formal);
+    if (type.signing == signing) return;
+    type.signing = signing;
+    type.dtp
+        = type.isNull() ? nullArrayDType(call.flp, type.kwd, signing) : rangeDType(call.flp, type);
+    nodep = resizeExpr(nodep, type, call.flp);
+}
+
+//! Lower the two operands of an operator or of a function
 bool Lowering::lowerBinaryOperands(const Expr& expr, BinaryOperands& ops) {
-    ops.lp = lowerExpr(*expr.a, nullptr);
+    const bool function = expr.kind == Expr::CALL;
+    const Expr& left = function ? *expr.args[0] : *expr.a;
+    const Expr& right = function ? *expr.args[1] : *expr.b;
+    ops.lp = lowerExpr(left, nullptr);
     if (!ops.lp) return false;
-    ops.lt = typeOfLowered(*expr.a, ops.lp);
-    ops.rp = lowerExpr(*expr.b, nullptr);
+    ops.lt = typeOfLowered(left, ops.lp);
+    ops.rp = lowerExpr(right, nullptr);
     if (!ops.rp) {
         VL_DO_CLEAR(ops.lp->deleteTree(), ops.lp = nullptr);
         return false;
     }
-    ops.rt = typeOfLowered(*expr.b, ops.rp);
+    ops.rt = typeOfLowered(right, ops.rp);
     return true;
+}
+
+void Lowering::readAsNumbers(const Expr& call, BinaryOperands& ops) const {
+    readAsNumber(call, 0, ops.lp, ops.lt);
+    readAsNumber(call, 1, ops.rp, ops.rt);
 }
 
 //! Matching equality of two std_logic characters, as the bit it gives: '1', '0' or 'x'
@@ -955,9 +997,14 @@ AstNodeExpr* Lowering::lowerMatchingRelation(FileLine* flp, const Expr& expr,
         }
         (lhsInt ? lt : rt) = vectorT;
     }
-    if (lt.width != rt.width) rp = resizeExpr(rp, lt, flp);
-    AstNodeExpr* matchp = lowerMatching(expr, lp, rp);
-    if (!matchp) return nullptr;
+    if (lt.width != rt.width && !isNumber(lt)) {
+        unsupportedError(flp, "operator '" + op + "' on arrays of different lengths");
+        lp->deleteTree();
+        rp->deleteTree();
+        return nullptr;
+    }
+    AstNodeExpr* const matchp = lowerMatching(
+        flp, lp, rp, vectorType(flp, lt.kwd, lt.signing, std::max(lt.width, rt.width)));
     if (op == "?/=") {
         AstNot* const notp = new AstNot{flp, matchp};
         notp->dtypep(matchp->dtypep());
@@ -966,78 +1013,78 @@ AstNodeExpr* Lowering::lowerMatchingRelation(FileLine* flp, const Expr& expr,
     return matchp;
 }
 
-void Lowering::reconcileRelationOperands(FileLine* flp, const Expr& expr, BinaryOperands& ops) {
-    AstNodeExpr*& lp = ops.lp;
-    AstNodeExpr*& rp = ops.rp;
-    VType& lt = ops.lt;
-    VType& rt = ops.rt;
-    if (lt.isInt() != rt.isInt()) {
-        const bool lhsInt = lt.isInt();
-        const VType& vectorT = lhsInt ? rt : lt;
-        // std_logic_arith and std_logic_unsigned compare an unsigned operand with an
-        // integer as signed values one bit wider, truncating the integer to that
-        if ((standardPackage(expr) == "std_logic_arith" && vectorT.isVector()
-             && vectorT.signing == VSigning::UNSIGNED)
-            || (standardPackage(expr) == "std_logic_unsigned"
-                && isUnsignedLogicVector(expr, vectorT))) {
-            const VType arithType
-                = vectorType(flp, vectorT.kwd, VSigning::SIGNED, vectorT.width + 1);
-            lp = resizeExpr(lp, arithType, flp);
-            rp = resizeExpr(rp, arithType, flp);
-            lt = arithType;
-            rt = arithType;
-        } else {
-            AstNodeExpr*& intOperand = lhsInt ? lp : rp;
-            AstNodeExpr*& vectorp = lhsInt ? rp : lp;
-            int64_t value = 0;
-            const bool isStatic = evalInt(lhsInt ? *expr.a : *expr.b, value);
-            // std_logic_arith, std_logic_signed and the matching operators truncate the
-            // integer to the vector
-            const bool truncates = !vectorT.isVector() || expr.text[0] == '?'
-                                   || isSignedLogicVector(expr, vectorT)
-                                   || (standardPackage(expr) == "std_logic_arith"
-                                       && vectorT.signing != VSigning::NOSIGN);
-            if (!truncates && !(isStatic && fitsVector(value, vectorT))) {
-                // numeric_std compares by value, so both sides must hold either operand
-                const bool sign = vectorT.signing == VSigning::SIGNED;
-                const VType wide
-                    = vectorType(flp, vectorT.kwd, VSigning::SIGNED,
-                                 std::max(vectorT.width + (sign ? 0 : 1), intOperand->width()));
-                vectorp
-                    = sign ? signExtendExpr(vectorp, wide, flp) : resizeExpr(vectorp, wide, flp);
-                intOperand = signExtendExpr(intOperand, wide, flp);
-                // The width pass only keeps a signed comparison when its operands are signed
-                lp = new AstSigned{flp, lp};
-                lp->dtypep(wide.dtp);
-                rp = new AstSigned{flp, rp};
-                rp->dtypep(wide.dtp);
-                lt = wide;
-                rt = wide;
-            } else {
-                if (isStatic) {
-                    intOperand->deleteTree();
-                    intOperand = makeVectorConst(flp, vectorT, value);
-                } else {
-                    intOperand = resizeExpr(intOperand, vectorT, flp);
-                }
-                (lhsInt ? lt : rt) = vectorT;
-            }
-        }
-    } else if (standardPackage(expr) == "std_logic_arith" && lt.isVector() && rt.isVector()
-               && lt.signing != VSigning::NOSIGN && rt.signing != VSigning::NOSIGN
-               && lt.isSigned() != rt.isSigned()) {
-        // std_logic_arith's mixed comparison widens the unsigned operand by one bit
-        // before comparing as signed, so the unsigned value never aliases a negative
-        // signed value
-        const int unsignedWidth = lt.isSigned() ? rt.width : lt.width;
-        const int signedWidth = lt.isSigned() ? lt.width : rt.width;
-        const VType arithType
-            = vectorType(flp, lt.kwd, VSigning::SIGNED, std::max(unsignedWidth + 1, signedWidth));
-        lp = resizeExpr(lp, arithType, flp);
-        rp = resizeExpr(rp, arithType, flp);
-        lt = arithType;
-        rt = arithType;
+//! A comparison of two values of one width
+AstNodeExpr* Lowering::makeComparison(FileLine* flp, const std::string& op, AstNodeExpr* lp,
+                                      AstNodeExpr* rp, bool sign) const {
+    AstNodeExpr* resultp = nullptr;
+    if (op == "=") {
+        resultp = new AstEq{flp, lp, rp};
+    } else if (op == "/=") {
+        resultp = new AstNeq{flp, lp, rp};
+    } else if (op == "<") {
+        resultp = sign ? static_cast<AstNodeExpr*>(new AstLtS{flp, lp, rp})
+                       : static_cast<AstNodeExpr*>(new AstLt{flp, lp, rp});
+    } else if (op == "<=") {
+        resultp = sign ? static_cast<AstNodeExpr*>(new AstLteS{flp, lp, rp})
+                       : static_cast<AstNodeExpr*>(new AstLte{flp, lp, rp});
+    } else if (op == ">") {
+        resultp = sign ? static_cast<AstNodeExpr*>(new AstGtS{flp, lp, rp})
+                       : static_cast<AstNodeExpr*>(new AstGt{flp, lp, rp});
+    } else {
+        resultp = sign ? static_cast<AstNodeExpr*>(new AstGteS{flp, lp, rp})
+                       : static_cast<AstNodeExpr*>(new AstGte{flp, lp, rp});
     }
+    resultp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    return resultp;
+}
+
+//! A comparison by value of two vectors that are numbers, or of one and an integer
+AstNodeExpr* Lowering::compareNumbers(FileLine* flp, const Expr& expr, const std::string& cmpOp,
+                                      BinaryOperands& ops) {
+    if (ops.lt.isInt() != ops.rt.isInt()) {
+        const bool lhsInt = ops.lt.isInt();
+        AstNodeExpr*& intp = lhsInt ? ops.lp : ops.rp;
+        const VType& vectorT = lhsInt ? ops.rt : ops.lt;
+        // The older packages truncate the integer to the length of the vector, where an unsigned
+        // has a sign bit more, and so do the matching operators for std_logic
+        const std::string& package = standardPackage(expr);
+        const bool older = package.compare(0, 10, "std_logic_") == 0;
+        const bool truncates
+            = older || (expr.text[0] == '?' && package.compare(0, 11, "numeric_std") == 0);
+        int64_t value = 0;
+        const bool isStatic = evalInt(lhsInt ? *expr.a : *expr.b, value);
+        if (truncates || (isStatic && fitsVector(value, vectorT))) {
+            const VType to
+                = older && !vectorT.isSigned()
+                      ? vectorType(flp, vectorT.kwd, VSigning::SIGNED, vectorT.width + 1)
+                      : vectorT;
+            if (isStatic) {
+                intp->deleteTree();
+                intp = makeVectorConst(flp, to, value);
+            } else {
+                intp = resizeExpr(intp, to, flp);
+            }
+            (lhsInt ? ops.lt : ops.rt) = to;
+        }
+    }
+    // Both as signed numbers if one is, where an unsigned one needs a bit more
+    const auto isSigned = [](const AstNodeExpr* nodep) { return nodep->dtypep()->isSigned(); };
+    const bool sign = isSigned(ops.lp) || isSigned(ops.rp);
+    const auto widthOf
+        = [&](const AstNodeExpr* nodep) { return nodep->width() + (sign && !isSigned(nodep)); };
+    const VType type = vectorType(flp, ops.lt.isVector() ? ops.lt.kwd : ops.rt.kwd,
+                                  sign ? VSigning::SIGNED : VSigning::UNSIGNED,
+                                  std::max(widthOf(ops.lp), widthOf(ops.rp)));
+    for (AstNodeExpr** const nodepp : {&ops.lp, &ops.rp}) {
+        const bool extended = (*nodepp)->width() != type.width;
+        *nodepp = resizeExpr(*nodepp, type, flp);
+        if (sign && extended) {
+            // The width pass only keeps a signed comparison when its operands are signed
+            *nodepp = new AstSigned{flp, *nodepp};
+            (*nodepp)->dtypep(type.dtp);
+        }
+    }
+    return makeComparison(flp, cmpOp, ops.lp, ops.rp, sign);
 }
 
 //! Whether two values of one record type have every array element at the same length, so
@@ -1133,58 +1180,7 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
         ip->dtypep(bitDtp);
         return ip;
     }
-    // numeric_std's relational operators return false for a null operand, and "/=" true,
-    // as its body warns, rather than comparing bit patterns (IEEE 1076.3)
-    const auto nullNumeric
-        = [](const VType& t) { return t.isVector() && !t.isVhdlArray() && t.width == 0; };
-    if (nullNumeric(lt) || nullNumeric(rt)) {
-        lp->deleteTree();
-        rp->deleteTree();
-        AstConst* const resultp
-            = new AstConst{flp, V3Number{flp, 1, static_cast<uint32_t>(cmpOp == "/=")}};
-        resultp->dtypep(bitDtp);
-        return resultp;
-    }
-    reconcileRelationOperands(flp, expr, ops);
-    // std_logic_signed and std_logic_unsigned compare two std_logic_vectors as numbers, so
-    // vectors of different lengths are compared by value, not element by element
-    if (isSignedLogicVector(expr, lt)
-        || (isUnsignedLogicVector(expr, lt) && rt.isPredefinedVector()
-            && rt.kwd == VBasicDTypeKwd::LOGIC && lt.width != rt.width)) {
-        const bool sign = isSignedLogicVector(expr, lt);
-        const VType widenType
-            = vectorType(flp, lt.kwd, sign ? VSigning{VSigning::SIGNED} : lt.signing,
-                         std::max(lt.width, rt.width));
-        lp = sign ? signExtendExpr(lp, widenType, flp) : resizeExpr(lp, widenType, flp);
-        rp = sign ? signExtendExpr(rp, widenType, flp) : resizeExpr(rp, widenType, flp);
-        if (sign) {
-            // The width pass only keeps a signed comparison when its operands are signed
-            lp = new AstSigned{flp, lp};
-            lp->dtypep(widenType.dtp);
-            rp = new AstSigned{flp, rp};
-            rp->dtypep(widenType.dtp);
-        }
-        AstNodeExpr* cmpp = nullptr;
-        if (cmpOp == "=") {
-            cmpp = new AstEq{flp, lp, rp};
-        } else if (cmpOp == "/=") {
-            cmpp = new AstNeq{flp, lp, rp};
-        } else if (cmpOp == "<") {
-            cmpp = sign ? static_cast<AstNodeExpr*>(new AstLtS{flp, lp, rp})
-                        : static_cast<AstNodeExpr*>(new AstLt{flp, lp, rp});
-        } else if (cmpOp == "<=") {
-            cmpp = sign ? static_cast<AstNodeExpr*>(new AstLteS{flp, lp, rp})
-                        : static_cast<AstNodeExpr*>(new AstLte{flp, lp, rp});
-        } else if (cmpOp == ">") {
-            cmpp = sign ? static_cast<AstNodeExpr*>(new AstGtS{flp, lp, rp})
-                        : static_cast<AstNodeExpr*>(new AstGt{flp, lp, rp});
-        } else {
-            cmpp = sign ? static_cast<AstNodeExpr*>(new AstGteS{flp, lp, rp})
-                        : static_cast<AstNodeExpr*>(new AstGte{flp, lp, rp});
-        }
-        cmpp->dtypep(bitDtp);
-        return cmpp;
-    }
+    if (isNumber(lt) || isNumber(rt)) return compareNumbers(flp, expr, cmpOp, ops);
     // Equality is elementwise, so two records or arrays with elements of different lengths
     // are unequal whatever their packed values (IEEE 1076-2008 9.2.3)
     const bool differ = (lt.kind == VType::RECORD && rt.kind == VType::RECORD)
@@ -1258,39 +1254,7 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
         && rt.isVhdlArray()) {
         return lowerArrayRelation(flp, cmpOp, lt, rt, lp, rp, bitDtp);
     }
-    if (lt.isVector() && lt.isSigned() != rt.isSigned()) {
-        unsupportedError(flp, "comparison between signed and unsigned operands");
-        lp->deleteTree();
-        rp->deleteTree();
-        return nullptr;
-    }
-    if (lt.isVector()) {
-        const int width = std::max(lt.width, rt.width);
-        const VType widenType = vectorType(flp, lt.kwd, lt.signing, width);
-        lp = resizeExpr(lp, widenType, flp);
-        rp = resizeExpr(rp, widenType, flp);
-    }
-    AstNodeExpr* cmpp = nullptr;
-    const bool sign = lt.isSigned();
-    if (cmpOp == "=") {
-        cmpp = new AstEq{flp, lp, rp};
-    } else if (cmpOp == "/=") {
-        cmpp = new AstNeq{flp, lp, rp};
-    } else if (cmpOp == "<") {
-        cmpp = sign ? static_cast<AstNodeExpr*>(new AstLtS{flp, lp, rp})
-                    : static_cast<AstNodeExpr*>(new AstLt{flp, lp, rp});
-    } else if (cmpOp == "<=") {
-        cmpp = sign ? static_cast<AstNodeExpr*>(new AstLteS{flp, lp, rp})
-                    : static_cast<AstNodeExpr*>(new AstLte{flp, lp, rp});
-    } else if (cmpOp == ">") {
-        cmpp = sign ? static_cast<AstNodeExpr*>(new AstGtS{flp, lp, rp})
-                    : static_cast<AstNodeExpr*>(new AstGt{flp, lp, rp});
-    } else {
-        cmpp = sign ? static_cast<AstNodeExpr*>(new AstGteS{flp, lp, rp})
-                    : static_cast<AstNodeExpr*>(new AstGte{flp, lp, rp});
-    }
-    cmpp->dtypep(bitDtp);
-    return cmpp;
+    return makeComparison(flp, cmpOp, lp, rp, lt.isSigned());
 }
 
 AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops) {
@@ -1677,6 +1641,7 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
             (lhsInt ? lt : rt) = wide;
         } else {
             if (isStatic) {
+                intOperand->deleteTree();
                 intOperand = makeVectorConst(flp, vectorT, value);
             } else {
                 intOperand = resizeExpr(intOperand, vectorT, flp);
@@ -1684,35 +1649,14 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
             (lhsInt ? lt : rt) = vectorT;
         }
     }
-    // std_logic_unsigned declares "+" and "-" between a std_logic_vector and a std_logic,
-    // which counts as the unsigned value 0 or 1
-    if (standardPackage(expr) == "std_logic_unsigned" && (op == "+" || op == "-")
-        && ((lt.kind == VType::LOGIC && rt.isPredefinedVector() && rt.kwd == lt.kwd)
-            || (rt.kind == VType::LOGIC && lt.isPredefinedVector() && lt.kwd == rt.kwd))) {
-        if (lt.kind == VType::LOGIC) {
-            lp = resizeExpr(lp, rt, flp);
-            lt = rt;
-        } else {
-            rp = resizeExpr(rp, lt, flp);
-            rt = lt;
-        }
-    }
-    // An unsigned or signed vector plus or minus a single std_logic: the bit is the number
-    // 0 or 1, as wide as the vector, and the result keeps the vector's type
-    if (op == "+" || op == "-") {
-        const auto isBit
-            = [](const VType& type) { return type.kind == VType::LOGIC && !type.isBoolean(); };
-        const auto isNumericVector = [](const VType& type) {
-            return type.isVector() && type.kwd == VBasicDTypeKwd::LOGIC
-                   && type.signing != VSigning::NOSIGN;
-        };
-        const bool leftBit = isBit(lt) && isNumericVector(rt);
-        if (leftBit || (isBit(rt) && isNumericVector(lt))) {
-            VType& bitType = leftBit ? lt : rt;
-            AstNodeExpr*& bitp = leftBit ? lp : rp;
-            const VType& vectorT = leftBit ? rt : lt;
-            const VType wide = vectorType(flp, vectorT.kwd, VSigning::UNSIGNED, vectorT.width);
-            bitp = resizeExpr(bitp, wide, flp);
+    // A vector plus or minus a single element: the number 0 or 1, as wide as the vector
+    if (lt.isVector() != rt.isVector()) {
+        VType& bitType = lt.isVector() ? rt : lt;
+        AstNodeExpr*& bitp = lt.isVector() ? rp : lp;
+        const VType vectorT = lt.isVector() ? lt : rt;
+        if (bitType.kind == VType::LOGIC || bitType.kind == VType::BIT) {
+            bitp = resizeExpr(
+                bitp, vectorType(flp, vectorT.kwd, VSigning::UNSIGNED, vectorT.width), flp);
             bitp->dtypep(vectorT.dtp);
             bitType = vectorT;
         }
@@ -1725,10 +1669,7 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     }
     // std_logic_arith adds, subtracts and multiplies an unsigned and a signed operand as
     // signed, the unsigned one widened by a zero bit so it keeps its value
-    if (standardPackage(expr) == "std_logic_arith" && (op == "+" || op == "-" || op == "*")
-        && lt.kwd == VBasicDTypeKwd::LOGIC
-        && ((lt.signing == VSigning::UNSIGNED && rt.signing == VSigning::SIGNED)
-            || (lt.signing == VSigning::SIGNED && rt.signing == VSigning::UNSIGNED))) {
+    if (lt.isSigned() != rt.isSigned() && (op == "+" || op == "-" || op == "*")) {
         const bool leftUnsigned = lt.signing == VSigning::UNSIGNED;
         VType& unsignedType = leftUnsigned ? lt : rt;
         AstNodeExpr*& unsignedp = leftUnsigned ? lp : rp;
@@ -1739,9 +1680,6 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
         unsignedp->dtypep(unsignedType.dtp);
         unsignedType.basep = leftUnsigned ? rt.basep : lt.basep;
     }
-    // std_logic_signed reads a std_logic_vector as two's complement, which only changes
-    // how a narrower operand is extended
-    const bool signedLogic = isSignedLogicVector(expr, lt);
     if (lt.isSigned() != rt.isSigned()) {
         unsupportedError(flp, "arithmetic between signed and unsigned operands");
         lp->deleteTree();
@@ -1768,8 +1706,8 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     const int opWidth = std::max(resultWidth, std::max(lt.width, rt.width));
     if (intResultWidth) resultWidth = intResultWidth;
     const VType opType = vectorType(flp, lt.kwd, signing, opWidth);
-    lp = signedLogic ? signExtendExpr(lp, opType, flp) : resizeExpr(lp, opType, flp);
-    rp = signedLogic ? signExtendExpr(rp, opType, flp) : resizeExpr(rp, opType, flp);
+    lp = resizeExpr(lp, opType, flp);
+    rp = resizeExpr(rp, opType, flp);
     AstNodeExpr* resultp = nullptr;
     if (op == "+") {
         resultp = new AstAdd{flp, lp, rp};
@@ -1984,8 +1922,12 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr) {
     VType& rt = ops.rt;
     if (lt.kind == VType::REAL || rt.kind == VType::REAL) return lowerRealBinary(flp, op, ops);
     if (isFixedType(lt) || isFixedType(rt)) return lowerFixedBinary(flp, expr, op, ops);
-    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
-    if (op == "?=" || op == "?/=") return lowerMatchingRelation(flp, expr, op, ops);
+    if (logicalOp) return lowerLogicalBinary(flp, op, ops);
+    readAsNumbers(expr, ops);
+    // Those for elements of type bit compare like the plain operators
+    if ((op == "?=" || op == "?/=") && standardPackage(expr).compare(0, 11, "numeric_bit") != 0) {
+        return lowerMatchingRelation(flp, expr, op, ops);
+    }
     // A matching relational operator compares like the plain operator, but a '-' in an
     // operand would need don't-care semantics that the 2-state model cannot express
     if (op == "?<" || op == "?<=" || op == "?>" || op == "?>=") {
@@ -2011,9 +1953,8 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr) {
             lt = common;
             rt = common;
         }
-        return lowerRelation(flp, expr, cmpOp, ops, bitDtp);
+        return lowerRelation(flp, expr, cmpOp, ops, findBasic(flp, VBasicDTypeKwd::LOGIC));
     }
-    if (logicalOp) return lowerLogicalBinary(flp, op, ops);
     if (op == "sll" || op == "srl" || op == "sla" || op == "sra" || op == "rol" || op == "ror") {
         return lowerShiftBinary(flp, expr, op, ops);
     }
@@ -2128,12 +2069,12 @@ AstNodeExpr* Lowering::makeRotate(FileLine* flp, AstNodeExpr* valuep, AstNodeExp
 //! The shifted value for one direction, consuming its operands. A predefined
 //! `bit_vector` or logic-vector shift fills the vacated positions with the
 //! array's edge element: sra with the leftmost, sla with the rightmost (IEEE
-//! 1076-2008 9.2.4). The numeric_std vector types keep their own shift semantics.
+//! 1076-2008 9.2.4). A number is only filled with its sign.
 AstNodeExpr* Lowering::makeShift(FileLine* flp, AstNodeExpr* valuep, AstNodeExpr* amountp,
                                  const std::string& op, const VType& vt) {
     AstNodeDType* const dtp = valuep->dtypep();
     const int width = dtp->width();
-    const bool edgeFill = vt.kwd == VBasicDTypeKwd::BIT || vt.isPredefinedVector();
+    const bool edgeFill = !isNumber(vt);
     AstNodeExpr* resultp = nullptr;
     if (op == "sll") {
         resultp = new AstShiftL{flp, valuep, amountp, width};
@@ -2241,7 +2182,7 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
         AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
         return valuep && fn != "to_x01z" ? withoutHighZ(valuep) : valuep;
     }
-    if (fn == "std_match") return lowerIntrinsicStdMatch(flp, argsp);
+    if (fn == "std_match") return lowerIntrinsicStdMatch(expr);
     if (argsp.empty()) {
         unsupportedError(flp, "function '" + fn + "' without an argument");
         return nullptr;
@@ -2256,53 +2197,19 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
         if (!operandp) return nullptr;
         return makeReduction(flp, operandp, fn.substr(0, fn.find("_reduce")));
     }
-    if ((fn == "resize" || fn == "conv_std_logic_vector" || fn == "conv_unsigned"
-         || fn == "conv_signed" || fn == "ext" || fn == "sxt")
-        && argsp.size() == 2) {
-        return lowerIntrinsicResize(flp, fn, argsp);
+    if (fn == "resize" || fn == "conv_std_logic_vector" || fn == "conv_unsigned"
+        || fn == "conv_signed" || fn == "ext" || fn == "sxt") {
+        return lowerIntrinsicResize(expr);
     }
-    if (fn == "shift_left" || fn == "shift_right" || fn == "shl" || fn == "shr") {
-        if (argsp.size() != 2) {
-            unsupportedError(flp, "function '" + fn + "' without two arguments");
-            return nullptr;
+    const bool left = fn == "shift_left" || fn == "shl" || fn == "rotate_left";
+    if (left || fn == "shift_right" || fn == "shr" || fn == "rotate_right") {
+        BinaryOperands ops;
+        if (!lowerBinaryOperands(expr, ops)) return nullptr;
+        readAsNumbers(expr, ops);
+        if (fn == "rotate_left" || fn == "rotate_right") {
+            return makeRotate(flp, ops.lp, ops.rp, left);
         }
-        AstNodeExpr* valuep = lowerExpr(*argsp[0], nullptr);
-        AstNodeExpr* amountp = valuep ? lowerExpr(*argsp[1], nullptr) : nullptr;
-        if (!valuep || !amountp) {
-            if (valuep) valuep->deleteTree();
-            if (amountp) amountp->deleteTree();
-            return nullptr;
-        }
-        AstNodeDType* const dtp = valuep->dtypep();
-        const VType valueType = typeOfLowered(*argsp[0], valuep);
-        AstNodeExpr* resultp = nullptr;
-        // shift_right sign-extends a signed operand; shift_left does not.
-        // std_logic_arith's shl/shr are logical for both signednesses.
-        if (fn == "shift_left" || fn == "shl") {
-            resultp = new AstShiftL{flp, valuep, amountp, dtp->width()};
-        } else if (fn == "shift_right" && dtp->isSigned()) {
-            resultp = new AstShiftRS{flp, valuep, amountp, dtp->width()};
-        } else {
-            resultp = new AstShiftR{flp, valuep, amountp, dtp->width()};
-        }
-        resultp->dtypep(dtp);
-        // A fixed-point value keeps its bounds
-        if (isFixedType(valueType)) noteFixed(expr, resultp, valueType);
-        return resultp;
-    }
-    if (fn == "rotate_left" || fn == "rotate_right") {
-        if (argsp.size() != 2) {
-            unsupportedError(flp, "function '" + fn + "' without two arguments");
-            return nullptr;
-        }
-        AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
-        AstNodeExpr* const amountp = valuep ? lowerExpr(*argsp[1], nullptr) : nullptr;
-        if (!valuep || !amountp) {
-            if (valuep) valuep->deleteTree();
-            if (amountp) amountp->deleteTree();
-            return nullptr;
-        }
-        return makeRotate(flp, valuep, amountp, fn == "rotate_left");
+        return makeShift(flp, ops.lp, ops.rp, left ? "sll" : "sra", ops.lt);
     }
     if (fn == "minimum" || fn == "maximum") return lowerIntrinsicMinMax(expr, fn, argsp);
     if (fn == "find_leftmost" || fn == "find_rightmost") {
@@ -2312,7 +2219,11 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
         AstNodeExpr* valuep = lowerExpr(*argsp[0], nullptr);
         if (!valuep) return nullptr;
         if (fn == "to_bit") valuep = withoutHighZ(valuep);
-        if (fn == "conv_integer") return resizeExpr(valuep, intType(flp), flp);
+        if (fn == "conv_integer") {
+            VType type = typeOfLowered(*argsp[0], valuep);
+            readAsNumber(expr, 0, valuep, type);
+            return resizeExpr(valuep, intType(flp), flp);
+        }
         // A scalar cast keeps the value and only changes the element type
         const VType valueType = typeOfDType(valuep->dtypep());
         const VType target
@@ -2327,14 +2238,13 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
         const bool toLogic = fn != "to_bitvector";
         if (argsp.size() == 2) {
             // `to_stdlogicvector(arg, size)`: an integer to a vector of that length
-            int64_t size = 0;
-            if (!staticIntFold(argsp[1], size) || size <= 0 || size > MAX_TYPE_WIDTH) {
-                explainNotStatic(argsp[1].get());
-                unsupportedError(flp, "non-static or invalid width of '" + fn + "'");
-                return nullptr;
-            }
             AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
             if (!valuep) return nullptr;
+            int64_t size = 0;
+            if (!resultSize(expr, 1, size)) {
+                valuep->deleteTree();
+                return nullptr;
+            }
             const VType target
                 = vectorType(flp, toLogic ? VBasicDTypeKwd::LOGIC : VBasicDTypeKwd::BIT,
                              VSigning::NOSIGN, static_cast<int>(size));
@@ -2352,98 +2262,51 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
     return nullptr;
 }
 
-AstNodeExpr* Lowering::lowerIntrinsicStdMatch(FileLine* flp, const std::vector<ExprP>& argsp) {
-    // `std_match(a, b)`: a '-' bit of either operand matches anything, so the operands
-    // are compared under a mask of the bits that are not wildcards. The model is
-    // 2-state, so a metavalue is a 0 on both sides and compares equal
-    if (argsp.size() != 2) {
-        unsupportedError(flp, "std_match without two arguments");
-        return nullptr;
+//! std_match: '-' in either operand matches anything
+AstNodeExpr* Lowering::lowerIntrinsicStdMatch(const Expr& expr) {
+    BinaryOperands ops;
+    if (!lowerBinaryOperands(expr, ops)) return nullptr;
+    if (ops.lt.width != ops.rt.width) {
+        ops.lp->deleteTree();
+        ops.rp->deleteTree();
+        return bitConst(expr.flp, '0');
     }
-    AstNodeExpr* lp = lowerExpr(*argsp[0], nullptr);
-    if (!lp) return nullptr;
-    AstNodeExpr* rp = lowerExpr(*argsp[1], nullptr);
-    if (!rp) {
-        lp->deleteTree();
-        return nullptr;
-    }
-    const int width = std::max(lp->width(), rp->width());
-    std::string mask(static_cast<size_t>(width), '1');
-    for (const ExprP& argp : argsp) {
-        if (!argp || argp->kind != Expr::BITS_LIT) continue;
-        const size_t argWidth = argp->bits.size();
-        for (size_t i = 0; i < argWidth && i < static_cast<size_t>(width); ++i) {
-            if (argp->bits[i] == '-') mask[i + static_cast<size_t>(width) - argWidth] = '0';
-        }
-    }
-    // A don't-care can also arrive through a constant: its '-' bits are x bits in
-    // the lowered value, whatever name or expression carried them here
-    for (AstNodeExpr* const sidep : {lp, rp}) {
-        const AstConst* const constp = VN_CAST(sidep, Const);
-        if (!constp) continue;
-        for (int b = 0; b < constp->width() && b < width; ++b) {
-            if (!constp->num().bitIsX(b)) continue;
-            mask[static_cast<size_t>(width - 1 - b)] = '0';
-        }
-    }
-    const VType vec = vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, width);
-    AstNodeExpr* const maskp = makeBitsConst(flp, vec.dtp, mask);
-    lp = resizeExpr(lp, vec, flp);
-    rp = resizeExpr(rp, vec, flp);
-    AstNodeExpr* const leftp = new AstAnd{flp, lp, maskp->cloneTree(false)};
-    leftp->dtypep(vec.dtp);
-    AstNodeExpr* const rightp = new AstAnd{flp, rp, maskp};
-    rightp->dtypep(vec.dtp);
-    AstNodeExpr* const eqp = new AstEq{flp, leftp, rightp};
-    eqp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    return eqp;
+    return lowerMatching(expr.flp, ops.lp, ops.rp, ops.lt);
 }
 
-AstNodeExpr* Lowering::lowerIntrinsicResize(FileLine* flp, const std::string& fn,
-                                            const std::vector<ExprP>& argsp) {
-    AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
+//! The length of the result of a function that a formal gives it, either as a number or as that of
+//! an array, which counts for nothing else. Reports one that is not static.
+bool Lowering::resultSize(const Expr& call, std::size_t formal, int64_t& size) {
+    const ExprP& actual = call.args[formal];
+    if (call.declp->targetp()->formals[formal].typep->kind == TypeDef::ARRAY) {
+        AstNodeExpr* const valuep = lowerExpr(*actual, nullptr);
+        if (!valuep) return false;
+        size = typeOfLowered(*actual, valuep).width;
+        valuep->deleteTree();
+        return true;
+    }
+    if (staticIntFold(actual, size) && size >= 0 && size <= MAX_TYPE_WIDTH) return true;
+    explainNotStatic(actual.get());
+    unsupportedError(call.flp, "non-static or invalid width in '" + call.text + "'");
+    return false;
+}
+
+AstNodeExpr* Lowering::lowerIntrinsicResize(const Expr& expr) {
+    FileLine* const flp = expr.flp;
+    AstNodeExpr* valuep = lowerExpr(*expr.args[0], nullptr);
     if (!valuep) return nullptr;
     int64_t width = 0;
-    if (!staticIntFold(argsp[1], width)) {
-        // numeric_std also declares resize with a second operand of the result's own
-        // vector type, `resize(x, size_res)`, which takes that operand's length
-        // (IEEE 1076-2008 16.8.5)
-        VType sizeRes;
-        if (fn != "resize" || !typeOfDesignator(*argsp[1], sizeRes) || !sizeRes.isVector()) {
-            explainNotStatic(argsp[1].get());
-            unsupportedError(flp, "non-static width in '" + fn + "'");
-            valuep->deleteTree();
-            return nullptr;
-        }
-        width = sizeRes.width;
-    }
-    // A static result width is static whatever its size; MAX_TYPE_WIDTH is the largest
-    // vector the model holds
-    if (width < 0 || width > MAX_TYPE_WIDTH) {
-        unsupportedError(flp, "non-static width in '" + fn + "'");
+    if (!resultSize(expr, 1, width)) {
         valuep->deleteTree();
         return nullptr;
     }
-    const VType valueType = typeOfDType(valuep->dtypep());
-    VBasicDTypeKwd kwd = valueType.kwd;
-    VSigning signing = valueType.signing;
-    if (fn != "resize") {
-        kwd = VBasicDTypeKwd::LOGIC;
-        if (fn == "conv_std_logic_vector" || fn == "ext" || fn == "sxt") {
-            signing = VSigning::NOSIGN;
-        } else {
-            signing = fn == "conv_signed" ? VSigning::SIGNED : VSigning::UNSIGNED;
-        }
-    }
-    const VType target = vectorType(flp, kwd, signing, static_cast<int>(width));
-    if (fn == "sxt" && width > valueType.width) {
-        // std_logic_arith's sxt replicates the sign bit of a std_logic_vector, which has no
-        // signedness of its own for resizeExpr to go by
-        AstExtendS* const extendedp = new AstExtendS{flp, valuep, static_cast<int>(width)};
-        extendedp->dtypep(target.dtp);
-        return extendedp;
-    }
-    if (fn == "resize" && signing == VSigning::SIGNED && width && width < valueType.width) {
+    VType type = typeOfLowered(*expr.args[0], valuep);
+    readAsNumber(expr, 0, valuep, type);
+    const VSigning signing = valuep->dtypep()->isSigned() ? VSigning::SIGNED : VSigning::UNSIGNED;
+    const VType target
+        = vectorType(flp, type.isVector() ? type.kwd : VBasicDTypeKwd{VBasicDTypeKwd::LOGIC},
+                     signing, static_cast<int>(width));
+    if (expr.text == "resize" && signing == VSigning::SIGNED && width && width < type.width) {
         return signedNarrow(flp, valuep, target);
     }
     return resizeExpr(valuep, target, flp);
@@ -2529,35 +2392,26 @@ AstNodeExpr* Lowering::lowerIntrinsicMinMax(const Expr& expr, const std::string&
                                             const std::vector<ExprP>& argsp) {
     FileLine* const flp = expr.flp;
     if (argsp.size() == 1) return lowerArrayMinMax(*argsp[0], fn == "maximum");
-    if (argsp.size() != 2) {
-        unsupportedError(flp, "function '" + fn + "' without two arguments");
-        return nullptr;
-    }
-    AstNodeExpr* lp = lowerExpr(*argsp[0], nullptr);
-    if (!lp) return nullptr;
-    AstNodeExpr* rp = lowerExpr(*argsp[1], nullptr);
-    if (!rp) {
-        lp->deleteTree();
-        return nullptr;
-    }
-    const VType lt = typeOfLowered(*argsp[0], lp);
-    const VType rt = typeOfLowered(*argsp[1], rp);
+    BinaryOperands ops;
+    if (!lowerBinaryOperands(expr, ops)) return nullptr;
+    readAsNumbers(expr, ops);
+    AstNodeExpr*& lp = ops.lp;
+    AstNodeExpr*& rp = ops.rp;
+    const VType& lt = ops.lt;
+    const VType& rt = ops.rt;
     // An integer takes the type of the vector beside it, and a function of numeric_std gives a
     // result as long as the longer of two vectors
-    const bool numeric = lt.isVector() && rt.isVector() && !expr.declp->targetp()->implicit;
-    if (lt.isInt() != rt.isInt() || (numeric && lt.width != rt.width)) {
-        const VType& to = lt.isInt() || (numeric && lt.width < rt.width) ? rt : lt;
+    if (isNumber(lt) || isNumber(rt)) {
+        const VType& to = lt.isInt() || (rt.isVector() && lt.width < rt.width) ? rt : lt;
         lp = resizeExpr(lp, to, flp);
         rp = resizeExpr(rp, to, flp);
-    } else if (!numeric && lt.isVhdlArray()) {
+    } else if (lt.isVhdlArray()) {
         // The one that "<" says, of the length that it has (IEEE 1076-2008 5.3.2.4)
         AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
-        AstNodeExpr* smallp = lp->cloneTree(false);
-        AstNodeExpr* largep = rp->cloneTree(false);
-        if (fn == "maximum") std::swap(smallp, largep);
-        AstNodeExpr* const testp
-            = lowerArrayRelation(flp, "<", fn == "maximum" ? rt : lt, fn == "maximum" ? lt : rt,
-                                 smallp, largep, bitDtp);
+        AstNodeExpr* testLp = lp->cloneTree(false);
+        AstNodeExpr* testRp = rp->cloneTree(false);
+        AstNodeExpr* const testp = lowerArrayRelation(flp, fn == "maximum" ? ">=" : "<", lt, rt,
+                                                      testLp, testRp, bitDtp);
         AstConst* const constp = testp ? foldStatic(testp) : nullptr;
         if (constp || !testp || lt.width != rt.width) {
             const bool left = constp && !constp->num().isEqZero();
@@ -2777,23 +2631,23 @@ AstNodeExpr* Lowering::lowerIntegerFunction(const Expr& expr, const VType* conte
     FileLine* const flp = expr.flp;
     const std::string& name = expr.text;
     if (name == "to_integer") {
-        AstNodeExpr* const valuep = lowerExpr(*expr.args[0], nullptr);
-        return valuep ? resizeExpr(valuep, intType(flp), flp) : nullptr;
+        AstNodeExpr* valuep = lowerExpr(*expr.args[0], nullptr);
+        if (!valuep) return nullptr;
+        VType type = typeOfLowered(*expr.args[0], valuep);
+        readAsNumber(expr, 0, valuep, type);
+        return resizeExpr(valuep, intType(flp), flp);
     }
-    int64_t width = 0;
-    const bool staticWidth
-        = staticIntFold(expr.args[1], width) && width >= 0 && width <= MAX_TYPE_WIDTH;
     AstNodeExpr* const valuep = lowerExpr(*expr.args[0], nullptr);
     if (!valuep) return nullptr;
+    const bool ofArray = expr.declp->targetp()->formals[1].typep->kind == TypeDef::ARRAY;
+    int64_t width = 0;
     // A width only the consumer knows takes that width: to_unsigned pads with
     // zeros, and the elements beyond the run-time width are never selected
-    if (!staticWidth && name == "to_unsigned" && contextp && contextp->isVector()
-        && contextp->width > 0) {
+    if (!ofArray && !staticIntFold(expr.args[1], width) && name == "to_unsigned" && contextp
+        && contextp->isVector() && contextp->width > 0) {
         return resizeExpr(valuep, *contextp, flp);
     }
-    if (!staticWidth) {
-        explainNotStatic(expr.args[1].get());
-        unsupportedError(flp, "non-static or invalid conversion width");
+    if (!resultSize(expr, 1, width)) {
         valuep->deleteTree();
         return nullptr;
     }
@@ -4796,43 +4650,38 @@ AstNodeExpr* Lowering::lowerAggregateValue(const Expr& expr, const VType& type) 
     return assembleAggregate(flp, type, segments);
 }
 
-AstNodeExpr* Lowering::lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeExpr* rp) {
-    FileLine* const flp = expr.flp;
-    const int width = lp->dtypep()->width();
-    // A '-' character in a literal is a don't-care position for matching
-    std::vector<bool> wildcard(static_cast<size_t>(width), false);
+AstNodeExpr* Lowering::lowerMatching(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp,
+                                     const VType& type) {
+    // Only a constant has don't-care positions, which are its x bits (IEEE 1076-2008 16.8.3)
+    std::vector<bool> wildcard(static_cast<size_t>(type.width), false);
     bool anyWildcard = false;
-    for (const Expr* const sidep : {expr.a.get(), expr.b.get()}) {
-        if (!sidep || sidep->kind != Expr::BITS_LIT) continue;
-        const std::string& bits = sidep->bits;
-        for (size_t i = 0; i < bits.size() && static_cast<int>(i) < width; ++i) {
-            if (bits[i] != '-') continue;
-            const int bit = width - 1 - static_cast<int>(i);
-            if (bit < 0 || bit >= width) continue;
-            wildcard[static_cast<size_t>(bit)] = true;
-            anyWildcard = true;
-        }
-    }
-    // A don't-care can also arrive through a constant: the pattern operand is a
-    // lowered constant whose '-' bits are x bits (IEEE 1076-2008 16.8.3)
     bool highZ = false;
-    for (const AstNodeExpr* const sidep : {lp, rp}) {
-        const AstConst* const constp = VN_CAST(sidep, Const);
-        if (!constp) continue;
-        highZ |= constp->num().hasZ();
-        for (int bit = 0; bit < width; ++bit) {
-            if (!constp->num().bitIsX(bit)) continue;
-            wildcard[static_cast<size_t>(bit)] = true;
-            anyWildcard = true;
+    for (AstNodeExpr** const nodepp : {&lp, &rp}) {
+        const AstNodeExpr* innerp = *nodepp;
+        while (VN_IS(innerp, Signed) || VN_IS(innerp, Unsigned)) {
+            innerp = VN_AS(innerp->op1p(), NodeExpr);
         }
+        if (const AstConst* const constp = VN_CAST(innerp, Const)) {
+            highZ |= constp->num().hasZ();
+            const bool sign = (*nodepp)->dtypep()->isSigned();
+            for (int bit = 0; bit < type.width; ++bit) {
+                // The bits that extend a signed value are copies of its sign
+                if (bit >= constp->width() && !sign) break;
+                if (!constp->num().bitIsX(std::min(bit, constp->width() - 1))) continue;
+                wildcard[static_cast<size_t>(bit)] = true;
+                anyWildcard = true;
+            }
+        }
+        *nodepp = resizeExpr(*nodepp, type, flp);
     }
-    if (highZ && width == 1 && !anyWildcard) {
+    if (highZ && type.width == 1 && !anyWildcard) {
         // 'Z' matches nothing but '-' for certain (IEEE 1076-2008 9.2.3)
         lp->deleteTree();
         rp->deleteTree();
         return bitConst(flp, 'x');
     }
-    AstNodeDType* const dtp = lp->dtypep();
+    const int width = type.width;
+    AstNodeDType* const dtp = type.dtp;
     AstNodeExpr* matchp = nullptr;
     if (anyWildcard) {
         // Keep the compared positions and clear the don't-care ones

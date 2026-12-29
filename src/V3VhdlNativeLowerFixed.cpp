@@ -209,32 +209,12 @@ AstNodeExpr* Lowering::lowerFixedBinary(FileLine* flp, const Expr& expr, const s
     const bool isSigned = lt.isSigned();
     const bool relational
         = op == "=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=";
-    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
     if (relational) {
         const int high = std::max(lt.staticLeft(), rt.staticLeft());
         const int low = std::min(lt.staticRight(), rt.staticRight());
         lp = fixedAlign(flp, lp, lt, high, low);
         rp = fixedAlign(flp, rp, rt, high, low);
-        AstNodeExpr* cmpp = nullptr;
-        if (op == "=") {
-            cmpp = new AstEq{flp, lp, rp};
-        } else if (op == "/=") {
-            cmpp = new AstNeq{flp, lp, rp};
-        } else if (op == "<") {
-            cmpp = isSigned ? static_cast<AstNodeExpr*>(new AstLtS{flp, lp, rp})
-                            : static_cast<AstNodeExpr*>(new AstLt{flp, lp, rp});
-        } else if (op == "<=") {
-            cmpp = isSigned ? static_cast<AstNodeExpr*>(new AstLteS{flp, lp, rp})
-                            : static_cast<AstNodeExpr*>(new AstLte{flp, lp, rp});
-        } else if (op == ">") {
-            cmpp = isSigned ? static_cast<AstNodeExpr*>(new AstGtS{flp, lp, rp})
-                            : static_cast<AstNodeExpr*>(new AstGt{flp, lp, rp});
-        } else {
-            cmpp = isSigned ? static_cast<AstNodeExpr*>(new AstGteS{flp, lp, rp})
-                            : static_cast<AstNodeExpr*>(new AstGte{flp, lp, rp});
-        }
-        cmpp->dtypep(bitDtp);
-        return cmpp;
+        return makeComparison(flp, op, lp, rp, isSigned);
     }
     int left = 0;
     int right = 0;

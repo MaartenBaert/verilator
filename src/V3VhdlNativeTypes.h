@@ -138,7 +138,17 @@ class VType final {
 
 public:
     enum Kind : uint8_t {
-        LOGIC, BIT, BOOLEAN, INT, VECTOR, ARRAY, RECORD, ENUM, REAL, FILE, LINE
+        LOGIC,
+        BIT,
+        BOOLEAN,
+        INT,
+        VECTOR,
+        ARRAY,
+        RECORD,
+        ENUM,
+        REAL,
+        FILE,
+        LINE
     } kind = LOGIC;
     AstNodeDType* dtp = nullptr;  // AST data type of the committed type
     int width = 1;  // Bit width of the type
@@ -202,6 +212,10 @@ public:
         m_runtimeBounds = other.m_runtimeBounds;
         m_eitherDirection = other.m_eitherDirection;
         boundsOfp = other.boundsOfp;
+    }
+    bool sameBounds(const VType& other) const {
+        return m_left == other.m_left && m_right == other.m_right && m_originp == other.m_originp
+               && ascending == other.ascending && m_runtimeBounds == other.m_runtimeBounds;
     }
     //! The same bounds, which are `shift` more if they count from `originp`
     void rebase(AstNodeExpr* originp, int64_t shift) {
@@ -344,9 +358,7 @@ public:
         for (std::size_t i = 0; i < fields.size(); ++i) {
             if (!join(fields.mutate()[i].type, other.fields[i].type)) return false;
         }
-        if (isVector()
-            && (m_left != other.m_left || m_right != other.m_right || m_originp != other.m_originp
-                || ascending != other.ascending || m_runtimeBounds != other.m_runtimeBounds)) {
+        if (isVector() && !sameBounds(other)) {
             setLength(length(), ascending,
                       ascending != other.ascending || m_eitherDirection
                           || other.m_eitherDirection);

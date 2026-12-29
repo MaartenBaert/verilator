@@ -425,8 +425,8 @@ public:
             skip("~");
             VType other = type;
             range(other);
-            if (decided && !holds) {
-                m_known = before;
+            if ((decided && !holds) || (before && m_known && type.sameBounds(other))) {
+                m_known = before;  // Not this one, or it makes no difference
             } else {
                 type = other;
                 m_known = m_known && decided;

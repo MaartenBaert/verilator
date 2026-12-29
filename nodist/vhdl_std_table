@@ -493,6 +493,8 @@ class Bounds:
                                 value = 0
                         elif "width" in formal:
                             value = 5 + number + (number % 3) * ("fraction" in formal)
+                        elif formal == "count" and number in (1, 5):
+                            value = 0
                         else:
                             value = 3 + (number % 4 if fixed else 0)
                         sizes.append(value)
@@ -501,7 +503,7 @@ class Bounds:
                         actuals.append(self.literal(base))
                 if actuals is None:
                     continue
-                if any(null(x) for x in shape) != (any(null(x) for x in arrays) or 0 in sizes):
+                if any(null(x) for x in shape) and not (any(null(x) for x in arrays) or 0 in sizes):
                     continue
                 if scalar and not any(null(x) for x in arrays):
                     continue  # Has no bounds
@@ -725,6 +727,7 @@ class Bounds:
         # Some handle such an operand apart, and a null one
         special = {
             "": lambda x: False,
+            "s1=0": lambda x: size(x, 0) == 0,
             "n1=1": lambda x: x[0] and length(x, 0) == 1,
             "h1<0": lambda x: x[0] and values(*x[:2])["h1"] < 0
         }
@@ -743,13 +746,17 @@ class Bounds:
                 if len(found) == 1 and all(is_null(x) for x in cases):
                     return other + "~" + found.pop()
             return None
-        for (one, is_one), (other, is_null) in itertools.product(special.items(), nulls.items()):
-            groups = [[x for x in cases if not is_one(x) and not is_null(x)],
-                      [x for x in cases if is_one(x) and not is_null(x)], [x for x in cases if is_null(x)]]
+        pairs = [(one, is_one, "", special[""]) for one, is_one in special.items()]
+        pairs.append(("s1=0", special["s1=0"], "n1=1", special["n1=1"]))
+        for (one, is_one, two, is_two), (other, is_null) in itertools.product(pairs, nulls.items()):
+            groups = [[x for x in cases if not is_one(x) and not is_two(x) and not is_null(x)],
+                      [x for x in cases if is_one(x) and not is_two(x) and not is_null(x)],
+                      [x for x in cases if is_two(x) and not is_null(x)], [x for x in cases if is_null(x)]]
             rules = [fit(x) if x else None for x in groups]
-            if not rules[0] or (one and not groups[1]) or (other and not rules[2]):
+            if not rules[0] or (one and not groups[1]) or (two and not groups[2]) or (other and not rules[3]):
                 continue
-            return rules[0] + ("~%s~%s" % (one, rules[1] or "?") if one else "") + ("~%s~%s" % (other, rules[2]) if other else "")
+            return rules[0] + "".join("~%s~%s" % (name, rule or "?")
+                                      for name, rule in ((one, rules[1]), (two, rules[2]), (other, rules[3])) if name)
         return None
 
 

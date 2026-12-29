@@ -745,14 +745,14 @@ static const StdEntry s_numeric_std[] = {
     {"shift_left", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:natural|F - un"
      "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:natural"},
     {"shift_right", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:natural|F - un"
-     "resolved_signed n1-1>0~n1=1~=1~n1=0~0>1 arg:unresolved_signed count:natural"},
+     "resolved_signed n1-1>0~s1=0~=1~n1=1~=1~n1=0~0>1 arg:unresolved_signed count:natural"},
     {"signed", "S unresolved_signed"},
     {"sla", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
      "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:integer"},
     {"sll", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
      "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:integer"},
     {"sra", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
-     "resolved_signed n1-1>0~n1=1~=1~n1=0~0>1 arg:unresolved_signed count:integer"},
+     "resolved_signed n1-1>0~s1=0~=1~n1=1~=1~n1=0~0>1 arg:unresolved_signed count:integer"},
     {"srl", "F - unresolved_unsigned n1-1>0~n1=0~0>1 arg:unresolved_unsigned count:integer|F - un"
      "resolved_signed n1-1>0~n1=0~0>1 arg:unresolved_signed count:integer"},
     {"std_match", "F - boolean - l:std_logic_1164.std_ulogic r:std_logic_1164.std_ulogic|F - boolean mi"
@@ -1081,15 +1081,15 @@ static const StdEntry s_numeric_bit[] = {
      "rg:signed count:natural"},
     {"shift_left", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:natural|F - signed n1-1>0~n1=0~0>1 a"
      "rg:signed count:natural"},
-    {"shift_right", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:natural|F - signed n1-1>0~n1=1~=1~n1"
-     "=0~0>1 arg:signed count:natural"},
+    {"shift_right", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:natural|F - signed n1-1>0~s1=0~=1~n1"
+     "=1~=1~n1=0~0>1 arg:signed count:natural"},
     {"signed", "T array natural bit"},
     {"sla", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=0~0>1 a"
      "rg:signed count:integer"},
     {"sll", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=0~0>1 a"
      "rg:signed count:integer"},
-    {"sra", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=1~=1~n1"
-     "=0~0>1 arg:signed count:integer"},
+    {"sra", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~s1=0~=1~n1"
+     "=1~=1~n1=0~0>1 arg:signed count:integer"},
     {"srl", "F - unsigned n1-1>0~n1=0~0>1 arg:unsigned count:integer|F - signed n1-1>0~n1=0~0>1 a"
      "rg:signed count:integer"},
     {"to_binary_string", "F to_string string 1<n1 value:unsigned|F to_string string 1<n1 value:signed"},
