@@ -403,7 +403,8 @@ with the comparison that ``s = 'Z'`` lowers to.
 instantiation either drives the entity's base module or, when it binds generics or fixes
 unconstrained ports, a specialization cloned per binding. Every other statement is lowered by
 ``emitAsProcess`` as the process it stands for (IEEE 1076-2008 11.3 to 11.6). Only an assignment
-that is a function of what it reads is emitted as a continuous assignment at once. An expression
+that is a function of what it reads is emitted as a continuous assignment at once, and one with
+alternatives only if no statement before it could stop the simulation or print something. An expression
 as the actual of an input port drives an implicit signal in the same way (IEEE 1076-2008 6.5.6.3).
 A conversion on the formal side of a port map drives a temporary
 that a concurrent assignment converts onto the actual. ``resolveFormalPart`` finds the bits that a

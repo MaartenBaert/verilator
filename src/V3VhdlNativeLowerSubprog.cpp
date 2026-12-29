@@ -1423,12 +1423,9 @@ AstNodeExpr* Lowering::holdInTemp(FileLine* flp, const std::string& name, AstNod
 
 //! An operand that the code for an operation reads several times. A large one is evaluated once,
 //! before the statement, or nested operations would multiply their size. A check in it, such as
-//! for a division by zero, has to stay where the operation is.
+//! for a division by zero, then runs there, as a call does: only where the operand is evaluated.
 AstNodeExpr* Lowering::forManyReads(AstNodeExpr* valuep) {
-    if (!m_materializeLocals || valuep->nodeCount() <= MAX_LOCAL_VALUE_NODES
-        || valuep->exists([](const AstExprStmt*) { return true; })) {
-        return valuep;
-    }
+    if (!m_materializeLocals || valuep->nodeCount() <= MAX_LOCAL_VALUE_NODES) return valuep;
     return holdInTemp(valuep->fileline(), "operand", valuep);
 }
 

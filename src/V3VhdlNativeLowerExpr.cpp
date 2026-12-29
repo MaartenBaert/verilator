@@ -1847,7 +1847,7 @@ static bool selectsFromCall(const Expr& expr) {
 }
 
 //! Whether running this can stop the simulation or print something
-static bool canReport(const AstNode* nodesp) {
+bool canReport(const AstNode* nodesp) {
     for (const AstNode* nodep = nodesp; nodep; nodep = nodep->nextp()) {
         if (nodep->exists([](const AstNode* partp) {
                 return VN_IS(partp, Display) || VN_IS(partp, Finish) || VN_IS(partp, Stop);

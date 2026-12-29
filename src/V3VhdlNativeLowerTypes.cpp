@@ -1360,7 +1360,7 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
             const bool lhsKnown = evalCond(*expr.a, lhs);
             if (lhsKnown && decisive && lhs != conjunction) {
                 value = lhs;
-            } else if (!lhsKnown && (!decisive || callsImpure(*expr.a))) {
+            } else if (!lhsKnown && (!decisive || hasToRun(*expr.a))) {
                 return false;
             } else {
                 const bool rhsKnown = evalCond(*expr.b, rhs);

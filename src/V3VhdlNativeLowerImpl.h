@@ -2652,6 +2652,7 @@ bool astHasZ(AstNode* nodep);
 bool hasMetavalues(const VType& type);
 AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp);
+bool canReport(const AstNode* nodesp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool readsFile(const SubprogramDecl& subp);
 bool isUnconstrainedMark(const std::string& mark);

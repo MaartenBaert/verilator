@@ -2556,16 +2556,20 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     }
     EventTests tests;
     AstNodeStmt* stmtsp = nullptr;
+    bool ordered = false;
     {
         // A failure leaves statements behind, so they are dropped
         const StatementSink sink{*this};
         VL_RESTORER(m_eventTestsp);
         m_eventTestsp = &tests;
         stmtsp = lowerWire(stmt);
+        // What stops the simulation or prints something must only run for the value that is taken
+        ordered
+            = !(stmt.alternatives.empty() && stmt.choices.empty()) && canReport(m_pendingStmtp);
         if (stmtsp) stmtsp = takePendingFor(stmtsp);
         discardPendingStmts();
     }
-    if (!tests.empty()) {
+    if (!tests.empty() || ordered) {
         for (const EventTest& test : tests) test.deleteTree();
         if (!stmtsp) return;
         stmtsp->deleteTree();
