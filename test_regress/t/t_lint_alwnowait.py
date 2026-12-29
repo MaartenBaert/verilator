@@ -11,7 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('linter')
 
-test.lint(fails=True, expect_filename=test.golden_filename)
+test.lint(fails=True,
+          expect_filename=test.golden_filename,
+          verilator_flags2=["-Wno-MULTIDRIVENPROC"])
 
 test.extract(in_filename=test.top_filename,
              out_filename=test.root + "/docs/gen/ex_ALWNOWAIT_faulty.rst",
