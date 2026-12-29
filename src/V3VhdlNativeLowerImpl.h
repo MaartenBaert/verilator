@@ -1130,7 +1130,6 @@ class Lowering final {
     AstNodeExpr* typeValue(const Expr& expr, AstNodeExpr* nodep);
     void noteSubtype(const Expr& expr, AstNodeExpr*& nodep);
     BoundsRule resultRule(const Expr& call, int64_t length);
-    void replaceByNullResult(const Expr& call, AstNodeExpr*& nodep, AstNodeExpr* resultp);
     bool ruleBounds(const Expr& call, int64_t length, VType& type);
     void resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep);
     void resultOfNull(const Expr& call, AstNodeExpr*& nodep);

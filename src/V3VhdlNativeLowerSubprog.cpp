@@ -505,16 +505,6 @@ BoundsRule Lowering::resultRule(const Expr& call, int64_t length) {
                       length};
 }
 
-//! What the packages give for a null operand replaces the value that was lowered from it
-void Lowering::replaceByNullResult(const Expr& call, AstNodeExpr*& nodep, AstNodeExpr* resultp) {
-    if (hasEffects(call)) {
-        unsupportedError(call.flp,
-                         "operand with an effect of '" + call.text + "', beside a null array");
-    }
-    nodep->deleteTree();
-    nodep = resultp;
-}
-
 //! Give the type of a result the bounds of its rule; false if elaboration does not know them
 bool Lowering::ruleBounds(const Expr& call, int64_t length, VType& type) {
     return resultRule(call, length).apply(type);
@@ -530,9 +520,8 @@ void Lowering::resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep) 
         return;
     }
     if (length && !type.length()) {
-        replaceByNullResult(
-            call, nodep,
-            makeNullArray(call.flp, nullArrayDType(call.flp, type.kwd, type.signing)));
+        nodep->deleteTree();  // The calls in the operands run before, as statements
+        nodep = makeNullArray(call.flp, nullArrayDType(call.flp, type.kwd, type.signing));
         type.width = 0;
         type.dtp = nodep->dtypep();
         type.boundsOfp = nullptr;
@@ -562,12 +551,11 @@ void Lowering::resultOfNull(const Expr& call, AstNodeExpr*& nodep) {
     }
     std::string value;
     if (!resultRule(call, 0).applyScalar(value)) return;
-    AstNodeExpr* const resultp
-        = value.front() == '\'' ? bitConst(call.flp, value == "'1'" ? '1' : '0')
-          : std::isalpha(static_cast<unsigned char>(value.front()))
-              ? bitConst(call.flp, value == "true" ? '1' : '0')
-              : static_cast<AstNodeExpr*>(makeIntConst(call.flp, std::stoi(value)));
-    replaceByNullResult(call, nodep, resultp);
+    nodep->deleteTree();
+    nodep = value.front() == '\'' ? bitConst(call.flp, value == "'1'" ? '1' : '0')
+            : std::isalpha(static_cast<unsigned char>(value.front()))
+                ? bitConst(call.flp, value == "true" ? '1' : '0')
+                : static_cast<AstNodeExpr*>(makeIntConst(call.flp, std::stoi(value)));
 }
 
 //! The type of the latest lowering of an array or a record

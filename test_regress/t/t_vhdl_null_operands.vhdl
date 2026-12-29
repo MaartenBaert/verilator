@@ -9,6 +9,7 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use ieee.fixed_pkg.all;
 
 entity t is
 end entity;
@@ -18,6 +19,8 @@ architecture test of t is
   signal m : signed(3 to 2);
   signal u : unsigned(9 downto 6) := "0101";
   signal s : signed(2 to 5) := "1011";
+  signal f : sfixed(-3 downto -5) := "101";
+  signal nf : sfixed(0 downto 1);
 
   -- The length, left and right bound of a value
   procedure check(name : string; x : unsigned; length, left, right : integer) is
@@ -28,8 +31,23 @@ architecture test of t is
   begin
     assert x'length = length and x'left = left and x'right = right report "Wrong: " & name severity failure;
   end procedure;
+  function length(x : sfixed) return integer is
+  begin
+    return x'length;
+  end function;
 begin
   process
+    variable count : integer := 0;
+    impure function counted(x : unsigned) return unsigned is
+    begin
+      count := count + 1;
+      return x;
+    end function;
+    impure function counted(x : sfixed) return sfixed is
+    begin
+      count := count + 1;
+      return x;
+    end function;
   begin
     wait for 1 ns;
     -- By the source of numeric_std these are the constant NAU or NAS (0 downto 1)
@@ -64,6 +82,16 @@ begin
     assert std_ulogic_vector(n) = std_ulogic_vector(m) and std_ulogic_vector(n) < std_ulogic_vector(u)
       report "Wrong predefined comparison" severity failure;
     assert and std_ulogic_vector(n) = '1' and (or n) = '0' report "Wrong reduction" severity failure;
+    -- An operand is evaluated although the result does not depend on it
+    check("counted(u) + n", counted(u) + n, 0, 0, 1);
+    assert count = 1 report "Wrong count of a sum" severity failure;
+    assert not (counted(n) = counted(u)) report "Wrong comparison of a call" severity failure;
+    assert count = 3 report "Wrong count of a comparison" severity failure;
+    assert to_integer(counted(n)) = 0 report "Wrong conversion of a call" severity failure;
+    assert count = 4 report "Wrong count of a conversion" severity failure;
+    assert to_integer(counted(f)) = 0 and count = 5 report "Wrong fixed conversion" severity failure;
+    assert length(counted(f) + nf) = 0 and count = 6 report "Wrong fixed sum" severity failure;
+    assert not (counted(f) < nf) and count = 7 report "Wrong fixed comparison" severity failure;
     std.textio.write(std.textio.output, "*-* All Finished *-*" & LF);
     std.env.finish;
   end process;

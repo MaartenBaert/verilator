@@ -251,10 +251,6 @@ AstNodeExpr* Lowering::lowerFixedBinary(const Expr& expr, const Expr& lhs, const
     } else {
         if (!fixedResult(expr, true, resultType)) return drop();
         if (!resultType.width) {  // Also of a number beside bits that all weigh less than 1
-            if (hasEffects(expr)) {
-                unsupportedError(flp,
-                                 "operand with an effect of '" + op + "', beside a null array");
-            }
             drop();
             return noteFixed(expr, makeNullArray(flp, resultType.dtp), resultType);
         }
@@ -319,8 +315,8 @@ AstNodeExpr* Lowering::lowerFixedUnary(FileLine* flp, const Expr& expr, AstNodeE
         return nullptr;
     }
     if (!resultType.width) {
-        replaceByNullResult(expr, operandp, makeNullArray(flp, resultType.dtp));
-        return noteFixed(expr, operandp, resultType);
+        operandp->deleteTree();
+        return noteFixed(expr, makeNullArray(flp, resultType.dtp), resultType);
     }
     // The negation of the most negative value needs one more integer bit
     AstNodeExpr* const valuep
@@ -499,9 +495,6 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
         // The integer part, rounded and saturated like a resize. The package gives 0 for bits that
         // all weigh less than a half, also for a negative value.
         if (nullOperand || type.staticLeft() < -1) {
-            if (!nullOperand && hasEffects(expr)) {
-                unsupportedError(flp, "operand with an effect of 'to_integer', whose result is 0");
-            }
             valuep->deleteTree();
             return makeIntConst(flp, 0);
         }
@@ -511,13 +504,8 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
         return resizeExpr(resizeExpr(resizedp, numeric, flp), intType(flp), flp);
     }
     if (!resultType.width) {
-        AstNodeExpr* const nullp = makeNullArray(flp, resultType.dtp);
-        if (valuep) {
-            replaceByNullResult(expr, valuep, nullp);
-        } else {
-            valuep = nullp;
-        }
-        return noteFixed(expr, valuep, resultType);
+        if (valuep) valuep->deleteTree();
+        return noteFixed(expr, makeNullArray(flp, resultType.dtp), resultType);
     }
     const int left = resultType.staticLeft();
     const int right = resultType.staticRight();
