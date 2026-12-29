@@ -3888,6 +3888,10 @@ class WidthVisitor final : public VNVisitor {
             underDtp = VN_AS(nodep->findBitDType(), BasicDType);
         }
         UASSERT_OBJ(underp == nodep->op1p(), nodep, "Assuming op1 is cast value");
+        // 'underDtp' may be the type of the elements of a packed array, which can have another
+        // width and sign than the array
+        const int underWidth = underp->width();
+        const VSigning numeric = underp->dtypep()->numeric();
         // A cast propagates its size to the lower expression and is included in the maximum
         // width, so 23'(1'b1 + 1'b1) uses 23-bit math, but 1'(2'h2 * 2'h1) uses two-bit math.
         // However the output width is exactly that requested.
@@ -3895,9 +3899,9 @@ class WidthVisitor final : public VNVisitor {
         {
             VL_RESTORER(m_underCast);
             m_underCast = true;
-            const int calcWidth = std::max(width, underDtp->width());
-            AstNodeDType* const calcDtp = nodep->findBitOrLogicDType(
-                calcWidth, calcWidth, underDtp->numeric(), underDtp->isFourstate());
+            const int calcWidth = std::max(width, underWidth);
+            AstNodeDType* const calcDtp = nodep->findBitOrLogicDType(calcWidth, calcWidth, numeric,
+                                                                     underDtp->isFourstate());
             nodep->dtypep(calcDtp);
             // We ignore warnings as that is sort of the point of a cast
             iterateCheck(nodep, "Cast expr", underp, CONTEXT_DET, FINAL, calcDtp, EXTEND_EXP,
@@ -3908,8 +3912,8 @@ class WidthVisitor final : public VNVisitor {
         // UINFOTREE(1, nodep, "", "CastSizeClc");
         // Next step, make the proper output width
         {
-            AstNodeDType* const outDtp = nodep->findBitOrLogicDType(
-                width, width, underDtp->numeric(), underDtp->isFourstate());
+            AstNodeDType* const outDtp
+                = nodep->findBitOrLogicDType(width, width, numeric, underDtp->isFourstate());
             nodep->dtypep(outDtp);
             // We ignore warnings as that is sort of the point of a cast
             widthCheckSized(nodep, "Cast expr", VN_AS(underp, NodeExpr), outDtp, EXTEND_EXP,
