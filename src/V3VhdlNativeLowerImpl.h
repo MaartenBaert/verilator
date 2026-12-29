@@ -2453,6 +2453,7 @@ class Lowering final {
         m_exprTypes[call.serial] = LoweredType{resultp, type};
     }
     AstNodeExpr* holdInTemp(FileLine* flp, const std::string& name, AstNodeExpr* valuep);
+    AstNodeExpr* forManyReads(AstNodeExpr* valuep);
     AstNodeExpr* lowerExternalName(const Expr& expr);
     const Object* localAlias(const Expr& name) const;
     AstNodeExpr* evaluate(const Expr& call, const SubprogramRef& ref, InlineEnv& env,

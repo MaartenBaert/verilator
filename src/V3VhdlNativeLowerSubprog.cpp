@@ -1413,6 +1413,17 @@ AstNodeExpr* Lowering::holdInTemp(FileLine* flp, const std::string& name, AstNod
     return new AstVarRef{flp, varp, VAccess::READ};
 }
 
+//! An operand that the code for an operation reads several times. A large one is evaluated once,
+//! before the statement, or nested operations would multiply their size. A check in it, such as
+//! for a division by zero, has to stay where the operation is.
+AstNodeExpr* Lowering::forManyReads(AstNodeExpr* valuep) {
+    if (!m_materializeLocals || valuep->nodeCount() <= MAX_LOCAL_VALUE_NODES
+        || valuep->exists([](const AstExprStmt*) { return true; })) {
+        return valuep;
+    }
+    return holdInTemp(valuep->fileline(), "operand", valuep);
+}
+
 static std::string tooManyIterations() {
     return "function that runs more than " + std::to_string(MAX_EVAL_ITERATIONS)
            + " iterations of loops for constant actuals";

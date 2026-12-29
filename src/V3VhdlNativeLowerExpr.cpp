@@ -199,6 +199,7 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
             return nullptr;
         }
         // |x| is x when x is not negative, and -x otherwise
+        operandp = forManyReads(operandp);
         AstNodeExpr* ltZerop = nullptr;
         AstNodeExpr* negp = nullptr;
         if (realOperand) {
@@ -1475,6 +1476,7 @@ AstNodeExpr* Lowering::lowerPowerBinary(FileLine* flp, const Expr& expr, BinaryO
         lp->deleteTree();
         return makeIntConst(flp, 1);
     }
+    lp = forManyReads(lp);
     AstNodeExpr* resultp = lp->cloneTree(false);
     for (int64_t i = 1; i < exponent; ++i) {
         AstNodeExpr* const mulp = new AstMul{flp, resultp, lp->cloneTree(false)};
@@ -2021,11 +2023,9 @@ AstNodeExpr* Lowering::makeRem(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, 
 //! fits the operand width, which `((a % b) + b) % b` would overflow.
 AstNodeExpr* Lowering::makeMod(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, AstNodeDType* dtp,
                                bool sign) {
-    AstNodeExpr* const remp = makeRem(flp, lp, rp->cloneTree(false), dtp, sign);
-    if (!sign) {
-        rp->deleteTree();
-        return remp;
-    }
+    if (!sign) return makeRem(flp, lp, rp, dtp, sign);
+    rp = forManyReads(rp);
+    AstNodeExpr* const remp = forManyReads(makeRem(flp, lp, rp->cloneTree(false), dtp, sign));
     AstNodeDType* const bitp = findBasic(flp, VBasicDTypeKwd::LOGIC);
     const int msb = dtp->width() - 1;
     AstNodeExpr* const zerop = new AstConst{flp, V3Number{flp, dtp->width(), 0u}};
@@ -2055,8 +2055,9 @@ AstNodeExpr* Lowering::makeRotate(FileLine* flp, AstNodeExpr* valuep, AstNodeExp
     AstNodeDType* const dtp = valuep->dtypep();
     const int width = dtp->width();
     const VType intT = intType(flp);
-    AstNodeExpr* const remp = new AstModDivS{flp, amountp, makeIntConst(flp, width)};
+    AstNodeExpr* remp = new AstModDivS{flp, amountp, makeIntConst(flp, width)};
     remp->dtypep(intT.dtp);
+    remp = forManyReads(remp);
     // A signed remainder takes the dividend's sign, so a negative one adds the width to
     // become the count of the same direction; -width is a zero rotation either way
     AstNodeExpr* const negativep = new AstLtS{flp, remp->cloneTree(false), makeIntConst(flp, 0)};
@@ -2064,8 +2065,10 @@ AstNodeExpr* Lowering::makeRotate(FileLine* flp, AstNodeExpr* valuep, AstNodeExp
     AstNodeExpr* const wrappedp
         = new AstAdd{flp, remp->cloneTree(false), makeIntConst(flp, width)};
     wrappedp->dtypep(intT.dtp);
-    AstNodeExpr* const nmodp = new AstCond{flp, negativep, wrappedp, remp};
+    AstNodeExpr* nmodp = new AstCond{flp, negativep, wrappedp, remp};
     nmodp->dtypep(intT.dtp);
+    nmodp = forManyReads(nmodp);
+    valuep = forManyReads(valuep);
     AstNodeExpr* const restp = new AstSub{flp, makeIntConst(flp, width), nmodp->cloneTree(false)};
     restp->dtypep(intT.dtp);
     AstNodeExpr* const innerp
@@ -2338,6 +2341,8 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(const Expr& expr) {
 AstNodeExpr* Lowering::makeMinMax(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                                   bool maximum) {
     AstNodeDType* const dtp = lhsp->dtypep();
+    lhsp = forManyReads(lhsp);
+    rhsp = forManyReads(rhsp);
     AstNodeExpr* const smallp = maximum ? rhsp : lhsp;
     AstNodeExpr* const largep = maximum ? lhsp : rhsp;
     AstNodeExpr* const cmpp
@@ -2399,8 +2404,6 @@ AstNodeExpr* Lowering::lowerArrayMinMax(const Expr& array, bool maximum) {
             if (AstConst* const constp = foldStatic(winnerp)) {
                 winnerp->deleteTree();
                 winnerp = constp;
-            } else if (m_materializeLocals && winnerp->nodeCount() > MAX_LOCAL_VALUE_NODES) {
-                winnerp = holdInTemp(flp, "winner", winnerp);
             }
             winners.push_back(winnerp);
         }

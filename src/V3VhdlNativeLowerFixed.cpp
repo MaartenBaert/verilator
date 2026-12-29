@@ -126,6 +126,7 @@ AstNodeExpr* Lowering::fixedResize(FileLine* flp, AstNodeExpr* argp, const VType
     AstNodeExpr* halfp = nullptr;
     AstNodeExpr* stickyp = nullptr;
     if (rounds) {
+        argp = forManyReads(argp);
         halfp = fixedSel(flp, argp->cloneTree(false), shift - 1, 1);
         if (shift >= 2) {
             stickyp
@@ -161,6 +162,7 @@ AstNodeExpr* Lowering::fixedResize(FileLine* flp, AstNodeExpr* argp, const VType
         qp = new AstAdd{flp, qp, widep};
         qp->dtypep(workType.dtp);
     }
+    if (saturate) qp = forManyReads(qp);
     const VType resultType = fixedType(flp, isSigned, left, right);
     AstNodeExpr* const lowp = fixedSel(flp, qp->cloneTree(false), 0, width);
     lowp->dtypep(resultType.dtp);
@@ -320,8 +322,8 @@ AstNodeExpr* Lowering::lowerFixedUnary(FileLine* flp, const Expr& expr, AstNodeE
         return noteFixed(expr, makeNullArray(flp, resultType.dtp), resultType);
     }
     // The negation of the most negative value needs one more integer bit
-    AstNodeExpr* const valuep
-        = fixedAlign(flp, operandp, type, resultType.staticLeft(), resultType.staticRight());
+    AstNodeExpr* const valuep = forManyReads(
+        fixedAlign(flp, operandp, type, resultType.staticLeft(), resultType.staticRight()));
     AstNodeExpr* resultp = new AstNegate{flp, valuep->cloneTree(false)};
     resultp->dtypep(resultType.dtp);
     if (expr.text == "abs") {
