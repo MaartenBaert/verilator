@@ -85,6 +85,7 @@
 #include "V3LinkParse.h"
 #include "V3LinkResolve.h"
 #include "V3LinkWith.h"
+#include "V3LintRace.h"
 #include "V3Localize.h"
 #include "V3MergeCond.h"
 #include "V3Name.h"
@@ -408,6 +409,9 @@ static void process() {
 
             // Push constants across variables and remove redundant assignments
             if (v3Global.opt.fConstBeforeDfg()) V3Const::constifyAll(v3Global.rootp());
+
+            // Lint checks for code that tools simulate differently, no change to structures
+            V3LintRace::lintAll(v3Global.rootp());
 
             // Move assignments/sensitives into a SBLOCK for each unique sensitivity list
             // (May convert some ALWAYS to combo blocks, so should be before V3Gate step.)

@@ -359,6 +359,34 @@ List Of Warnings
    blocks."
 
 
+.. option:: BLKSEQRACE
+
+   Warns that a sequential block writes a variable with a blocking assignment (=), and another
+   block reads it on the same edge of the same clock, also through ports, continuous assignments
+   and combinational blocks. The value that is read may depend on the order in which the simulator
+   runs the blocks, so it may be the old or the new one, and it may differ between tools.
+
+   Faulty example:
+
+   .. include:: ../../docs/gen/ex_BLKSEQRACE_faulty.rst
+
+   Results in:
+
+   .. include:: ../../docs/gen/ex_BLKSEQRACE_msg.rst
+
+   To fix, use a delayed assignment (<=). Variables that only the same block reads, or that every
+   block assigns before it reads them, such as loop variables, are not reported; see
+   :option:`BLKSEQ` to report every blocking assignment in a sequential block.
+
+   Conditions are not considered, so a read is also reported if it never happens in the same cycle
+   as the write, for example because the two blocks have opposite enables. Reads through a
+   combinational block are only reported if it is the only writer of a single variable that is read
+   as a whole, as another result may not depend on the written variable.
+
+   Ignoring this warning will only suppress the lint check. The simulation is not changed, but its
+   results may differ from those of other simulators and of the synthesized hardware.
+
+
 .. option:: BSSPACE
 
    .. TODO better example
@@ -1577,9 +1605,6 @@ List Of Warnings
    driven by two separate sequential blocks, so the design usually will not
    behave as the RTL simulation suggests.
 
-   Disabled by default as this is a code-style warning; it will simulate
-   correctly.
-
    Faulty example:
 
    .. include:: ../../docs/gen/ex_MULTIDRIVENPROC_faulty.rst
@@ -1591,7 +1616,7 @@ List Of Warnings
    Also warns when a signal named as a clocking block ``output`` is driven
    by a plain ``always`` block. Driving a signal from both a clocking block
    and a plain ``always`` block is a deliberate idiom in some testbenches,
-   so it is reported as MULTIDRIVENPROC rather than under the on-by-default
+   so it is reported as MULTIDRIVENPROC rather than under
    :option:`MULTIDRIVEN`.
 
    To fix, drive the signal from a single ``always`` block, or use
@@ -2192,6 +2217,31 @@ List Of Warnings
    Other tools with similar warnings: Icarus Verilog's select-range,
    "warning: ... [...] is selecting before vector" or "is selecting before
    vector".
+
+
+.. option:: SENSMISSING
+
+   Warns that a combinational :code:`always @(list)` block reads a signal that its sensitivity list
+   does not name. Synthesis makes combinational logic of the block, which follows every signal that
+   it reads, but a simulation only runs the block when a signal in the list changes.
+
+   Faulty example:
+
+   .. include:: ../../docs/gen/ex_SENSMISSING_faulty.rst
+
+   Results in:
+
+   .. include:: ../../docs/gen/ex_SENSMISSING_msg.rst
+
+   To fix, add the signal to the list, or better use :code:`always_comb` or :code:`always @*`.
+   Only :code:`always_comb` also waits for the signals that a function reads without having them as
+   arguments.
+
+   Signals that never change after the start, and blocks with delays, events or
+   :code:`$finish` are not reported.
+
+   Ignoring this warning will only suppress the lint check. The simulation is not changed, but its
+   results may differ from those of the synthesized hardware.
 
 
 .. option:: SHORTREAL

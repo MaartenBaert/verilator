@@ -160,6 +160,7 @@ class CfgLiveVariables final : VNVisitorConst {
         references(nodep);
         assigned(nodep->lhsp());
     }
+    void visit(AstAssignDly* nodep) override { references(nodep); }  // Assigns later
     void visit(AstSFormat* nodep) override {
         references(nodep);
         assigned(nodep->lhsp());

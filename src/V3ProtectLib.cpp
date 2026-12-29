@@ -185,6 +185,7 @@ class ProtectVisitor final : public VNVisitor {
         // Wrapper ranges preserve the original RTL, including intentional ascending ranges.
         txtp->add("/*verilator lint_save*/\n");
         txtp->add("/*verilator lint_off ASCRANGE*/\n");
+        txtp->add("/*verilator lint_off SENSMISSING*/\n");  // Clock updates ignore data inputs
         // A hierarchical child's library is its encoded module name, a user's is kept as given
         const string libIdent
             = v3Global.opt.hierChild() ? AstNode::verilogIdent(m_libName) : m_libName;

@@ -11,10 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('linter')
 
-# MULTIDRIVENPROC is off by default; enable it explicitly.
-test.lint(fails=True,
-          verilator_flags2=['-Wwarn-MULTIDRIVENPROC'],
-          expect_filename=test.golden_filename)
+test.lint(fails=True, expect_filename=test.golden_filename)
 
 test.extract(in_filename=test.top_filename,
              out_filename=test.root + "/docs/gen/ex_MULTIDRIVENPROC_faulty.rst",

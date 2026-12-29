@@ -1901,6 +1901,8 @@ class AssertVisitor final : public VNVisitor {
         // it, or it goes with the assertion.
         VL_RESTORER(m_assertCoverp);
         m_assertCoverp = nodep;
+        nodep->fileline()->modifyWarnOff(V3ErrorCode::BLKSEQRACE, true);
+        nodep->fileline()->modifyWarnOff(V3ErrorCode::SENSMISSING, true);
         iterateChildren(nodep);
         if (nodep->keyword() == VAlwaysKwd::ASSERT_COVER) {
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
