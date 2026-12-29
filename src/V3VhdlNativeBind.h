@@ -139,6 +139,7 @@ struct Declaration final {
     bool generic = false;  // A subprogram that an instance gives
     const TypeDef* ofTypep = nullptr;  // The type whose declaration declares it implicitly
     const Declaration* aliasOfp = nullptr;  // The same thing under its own name
+    const Declaration* partOfp = nullptr;  // An alias of an object or a part of it: that object
     bool converse = false;  // VIEW, an alias: it is the converse of that
     const Declaration* deferredp = nullptr;  // The deferred constant that it completes
     const Expr* initp = nullptr;  // CONSTANT: its value, once that is bound
@@ -146,6 +147,7 @@ struct Declaration final {
     // An array: the first place where another index range with as many elements would matter
     FileLine* rangeUsep = nullptr;
     const ComponentDecl* componentp = nullptr;  // COMPONENT
+    const SubprogramDecl* subprogramp = nullptr;  // In the source: its body, once that is bound
     std::string package;  // Table: the package, without its library
     // Table: the function that this one is another name of, and how the bounds of its result
     // follow from the operands (see V3VhdlNativeStd.h)

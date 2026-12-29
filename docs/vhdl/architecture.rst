@@ -115,15 +115,6 @@ lowered value:
   name); the element designator is its own sensitivity item, so the process
   runs on that element's events and not on another element's (11.3).
 
-``RuleChecker`` then walks the parsed units, as a subprogram that is never called is not
-lowered. It keeps the declarative regions, so that a name is known to be a signal, a
-variable, a constant or a subprogram, and checks what depends on that: the assignment
-operator (10.5.2.1, 10.6.2.1), the classes of actuals (4.2.2), pure functions and ``return``
-(4.3, 10.13), declarations against bodies (4.3, 4.10), that a procedure outside a process
-assigns only signal formals (10.5.2.2), and in subprograms duplicate case choices. A name
-declared in another package, and a predefined subprogram, is accepted. Elaboration does not
-run if it reports an error.
-
 -------
 Binding
 -------
@@ -156,6 +147,13 @@ which have to have a declaration and a type too.
 The binder also notes where an index range matters, and not only the number of elements
 (``Declaration::rangeUsep``): it does not for elements taken by their place, such as ``x(i)`` for
 an ``i`` in ``x'range``.
+
+``RuleChecker`` then walks the bound units, as a subprogram that is never called is not lowered.
+It checks what depends on the class of a declaration: the target of an assignment (10.5.2.1,
+10.6.2.1), the classes of actuals (4.2.2), pure functions and ``return`` (4.3, 10.13),
+declarations against bodies (4.3, 4.10), that a procedure outside a process assigns only signal
+formals (10.5.2.2), and in subprograms duplicate case choices. Elaboration does not run if the
+binder or this class reports an error.
 
 -----------
 Elaboration

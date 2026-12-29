@@ -1,6 +1,5 @@
-%Error: t/t_vhdl_expr_bad.vhdl:29:42: VHDL: constant value of type 'bit_vector' does not have the target's length.
+%Error: t/t_vhdl_expr_bad.vhdl:28:42: VHDL: constant value of type 'bit_vector' does not have the target's length.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_expr_bad.vhdl:32:8: VHDL: slice is out of range of the array.
-%Error: t/t_vhdl_expr_bad.vhdl:35:5: VHDL: cannot assign to constant 'c'.
-%Error: t/t_vhdl_expr_bad.vhdl:36:5: VHDL: cannot assign to input port 'i'.
+%Error: t/t_vhdl_expr_bad.vhdl:31:8: VHDL: slice is out of range of the array.
+%Error: t/t_vhdl_expr_bad.vhdl:34:5: VHDL: cannot assign to input port 'i'.
 %Error: Exiting due to

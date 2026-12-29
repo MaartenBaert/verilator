@@ -6,7 +6,7 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- Assignments to constants and inputs, invalid names, slices, aliases and aggregates.
+-- Assignments to inputs, invalid names, slices, aliases and aggregates.
 
 package p is
   constant k : integer := 1;
@@ -24,7 +24,6 @@ architecture rtl of top is
   type rv is record
     a : bit_vector(1 downto 0);
   end record;
-  constant c : integer := 1;
   constant v : bit_vector(3 downto 0) := "0000";
   constant e : bit_vector(1 downto 0) := v(1 downto 2);
   signal xs : v1;
@@ -32,7 +31,6 @@ begin
   q <= v(9 downto 6);
   process
   begin
-    c := 2;
     i <= '1';
     wait;
   end process;

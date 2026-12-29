@@ -1,4 +1,4 @@
-%Error: t/t_vhdl_static_choice_bad.vhdl:19:3: VHDL: target 'c' of a signal assignment is not a signal (IEEE 1076-2008 10.5.2.1).
+%Error: t/t_vhdl_static_choice_bad.vhdl:19:3: VHDL: cannot assign to constant 'c' (IEEE 1076-2008 10.5.2.1).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_static_choice_bad.vhdl:35:12: VHDL: choice 'g' is not locally static (IEEE 1076-2008 10.9).
 %Error: Exiting due to

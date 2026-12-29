@@ -124,7 +124,6 @@ class Binder final {
         bool started = false;
     };
     std::map<std::string, PackageInfo> m_packages;
-    std::set<const Declaration*> m_withBody;  // Subprograms with a body
     struct OpenSubprogram final {
         SubprogramDecl& subp;
         const Region* regionp;
@@ -2215,11 +2214,19 @@ class Binder final {
                 }
                 // The class of the object that the name starts with
                 const Expr* rootp = &designator;
-                while (rootp->a && !rootp->declp) rootp = rootp->a.get();
+                while (rootp->kind != Expr::EXTERNAL && rootp->a && !rootp->declp) {
+                    rootp = rootp->a.get();
+                }
                 const Declaration* const objectp = rootp->declp;
-                declp = m_all.newDecl(
-                    objectp && objectp->isObject() ? objectp->cls : NameClass::CONSTANT, name);
+                const bool external = rootp->kind == Expr::EXTERNAL;
+                const NameClass cls = objectp && objectp->isObject()        ? objectp->cls
+                                      : external && rootp->text == "signal" ? NameClass::SIGNAL
+                                      : external && rootp->text == "variable"
+                                          ? NameClass::VARIABLE
+                                          : NameClass::CONSTANT;
+                declp = m_all.newDecl(cls, name);
                 if (rootp == &designator) declp->aliasOfp = objectp;
+                if (objectp && objectp->isObject()) declp->partOfp = objectp;
                 if (alias.mark.hasRange) m_rangeOf[declp] = nullptr;
                 declp->typep = typep;
             } else {
@@ -2317,25 +2324,25 @@ class Binder final {
         declareSpecification(subp, *declp, regionp);
         m_subprograms.back().inDefault = false;
         // A body completes its declaration, which may be in the package declaration
-        const Declaration* earlierp = nullptr;
+        Declaration* earlierp = nullptr;
         for (Region* scopep = m_regionp; scopep && !earlierp; scopep = scopep->extendsp) {
             for (const Declaration* const p : scopep->declared(name)) {
                 if (p->cls == cls && !p->implicit && !p->aliasOfp && p->sameProfile(*declp)) {
-                    earlierp = p;
+                    earlierp = const_cast<Declaration*>(p);
                 }
             }
         }
         if (earlierp) {
-            const bool twice = !subp.hasBody || !m_withBody.insert(earlierp).second;
-            if (twice) {
+            if (!subp.hasBody || !earlierp->subprogramp || earlierp->subprogramp->hasBody) {
                 error(subp.flp, earlierp->describe()
                                     + " is already declared in this region (IEEE 1076-2008 12.3)");
             }
         } else {
             add(declp);
-            if (subp.hasBody) m_withBody.insert(declp);
+            earlierp = declp;
         }
-        subp.declp = earlierp ? earlierp : declp;
+        earlierp->subprogramp = &subp;
+        subp.declp = earlierp;
         if (!subp.hasBody) return;
         regionp->visible.clear();  // The body sees the subprogram itself
         RegionScope scope{*this, regionp};
