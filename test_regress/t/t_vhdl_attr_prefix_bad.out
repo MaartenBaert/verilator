@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_attr_prefix_bad.vhdl:19:28: VHDL: unknown attribute 'undeclared' (IEEE 1076-2008 16.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_attr_prefix_bad.vhdl:20:28: VHDL: unknown attribute 'undeclared' (IEEE 1076-2008 16.2).
+%Error: t/t_vhdl_attr_prefix_bad.vhdl:21:28: VHDL: 'run' has no such attribute, as it is no object, type or function (IEEE 1076-2008 16.2).
+%Error: t/t_vhdl_attr_prefix_bad.vhdl:22:28: VHDL: 'run' has no such attribute, as it is no object, type or function (IEEE 1076-2008 16.2).
+%Error: t/t_vhdl_attr_prefix_bad.vhdl:24:10: VHDL: unknown attribute 'undeclared' (IEEE 1076-2008 16.2).
+%Error: t/t_vhdl_attr_prefix_bad.vhdl:25:10: VHDL: unknown attribute 'undeclared' (IEEE 1076-2008 16.2).
+%Error: Exiting due to

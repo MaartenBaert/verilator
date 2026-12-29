@@ -942,7 +942,12 @@ class Binder final {
                 out.isType = true;
                 return out;
             }
-            if (!declp->isObject() && declp->cls != NameClass::FUNCTION) return out;
+            if (!declp->isObject() && declp->cls != NameClass::FUNCTION) {
+                error(expr.flp, "'" + expr.text
+                                    + "' has no such attribute, as it is no object, type or "
+                                      "function (IEEE 1076-2008 16.2)");
+                return out;
+            }
         }
         settle(expr, nullptr);
         out.typep = expr.basep;
@@ -1099,7 +1104,8 @@ class Binder final {
             error(expr.flp, "'" + name + " is a range, not a value");
             return Options::unknown();
         }
-        return Options::unknown();  // The lowering reports it as unsupported
+        error(expr.flp, "unknown attribute '" + name + "' (IEEE 1076-2008 16.2)");
+        return Options::unknown();
     }
 
     Options selectedOptions(Expr& expr) {
