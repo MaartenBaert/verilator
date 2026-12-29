@@ -369,7 +369,6 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
             instp->architectureName = configIt->archName;
         }
     }
-    resolveUsedConfigurations(library);
     std::set<const vhdlnative::Concurrent*> configured;  // Instances a configuration selected
     // A configuration selects the architecture of the instances it binds. A binding that
     // names no architecture leaves the instance as written.
@@ -846,7 +845,7 @@ class RuleChecker final {
             return part.kind == Expr::NAME && part.declp && part.declp->isObject()
                    && (isVariable(part.declp->cls) || m_formals.count(objectOf(part)));
         };
-        if (!expr.args.empty() && anyPart(*expr.args[0], isDynamic)) {
+        if (!expr.args.empty() && anyValue(*expr.args[0], isDynamic)) {
             expr.flp->v3error("VHDL: parameter of attribute '" + expr.text
                               + "' is not static (IEEE 1076-2008 16.2.4).");
         }
@@ -920,10 +919,10 @@ class RuleChecker final {
         };
         if (expr.kind == Expr::INDEX) {
             for (const auto& argp : expr.args) {
-                if (anyPart(*argp, isDynamic)) return false;
+                if (anyValue(*argp, isDynamic)) return false;
             }
         } else if (expr.kind == Expr::SLICE) {
-            if (anyPart(*expr.b, isDynamic) || anyPart(*expr.c, isDynamic)) return false;
+            if (anyValue(*expr.b, isDynamic) || anyValue(*expr.c, isDynamic)) return false;
         } else if (expr.kind != Expr::SELECTED) {
             return true;
         }
@@ -1256,6 +1255,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     // A parse error may have dropped design units, so elaboration would report spurious
     // missing-architecture and unknown-entity errors on top of the real diagnostic
     if (V3Error::errorCount() != errorsBefore) return;
+    resolveUsedConfigurations(ctx.library);
     vhdlnative::bindDesign(ctx.library);
     RuleChecker{V3Error::errorCount() == errorsBefore}.check(ctx.library);
     if (V3Error::errorCount() != errorsBefore) return;

@@ -8,7 +8,8 @@
 
 -- The '-' of a pattern counts wherever the constant that holds it is selected: an element, a
 -- field, a slice, a part of a concatenation, an index known at run time, and a parameter of a
--- helper function.
+-- helper function, wherever that is called. The other operand is data, which may have the
+-- record type of the table or a '-' as a don't-care.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -73,11 +74,25 @@ architecture a of t is
   signal v, dont_care : v4 := "0000";
   signal decoded : insn_t;
   signal gen, sel : hits_t;
+  signal when_else, with_select, if_generate, case_generate, same_type : boolean := false;
+  signal insn : insn_t;
 begin
   g : for i in pats'range generate
     u : entity work.sub generic map (pats(i)) port map (v, gen(i));
     sel(i) <= std_match(pats(i), v);
   end generate;
+
+  when_else <= true when helper(v, "1--0") else false;
+  with helper(v, "1--0") select with_select <= true when true, false when others;
+  g_if : if helper("1010", "1--0") generate
+    if_generate <= true;
+  end generate;
+  g_case : case helper("1010", pats(0)) generate
+    when true => case_generate <= true;
+    when others =>
+  end generate;
+  insn <= (v, 1) when v(0) = '1' else insns(1) when v = "0010" else (pat => v, op => 0);
+  same_type <= std_match(insn.pat, insns(0).pat) when v /= "0010" else false;
 
   -- These are not matched, so what the '-' becomes does not matter
   dont_care <= "1--1" when v = "0101" else v;
@@ -110,6 +125,10 @@ begin
       assert std_match(v, "1-" & v(3 downto 2)) = reference(v, "1-" & v(3 downto 2))
         severity failure;
       assert std_match(v, insns(1).pat) = reference(v, "1--1") severity failure;
+      assert when_else = reference(v, "1--0") severity failure;
+      assert with_select = reference(v, "1--0") severity failure;
+      assert if_generate and case_generate severity failure;
+      assert same_type = (reference(v, "0-1-") and v /= "0010") severity failure;
       case? v is
         when pats(0) => assert reference(v, "1--0") severity failure;
         when others => assert not reference(v, "1--0") severity failure;

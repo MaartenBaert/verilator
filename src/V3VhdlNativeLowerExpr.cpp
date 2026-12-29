@@ -4698,11 +4698,18 @@ bool Lowering::mayBeDontCare(const Expr& expr, const AstNodeExpr* nodep) const {
     });
 }
 
-//! False after a message if an operand of `?<` or a similar operator may hold a '-'
+//! False after a message if an operand of `?<` or a similar operator has a '-', where it has no
+//! result. One that a signal may hold is a don't-care.
 bool Lowering::orderKnown(const Expr& expr, const AstNodeExpr* nodep) const {
-    if (!mayBeDontCare(expr, nodep) && !passesDontCare(nodep)) return true;
+    if (!passesDontCare(nodep)) return true;
     unsupportedError(expr.flp, "matching relational operator with a don't-care operand");
     return false;
+}
+
+//! Whether elaboration knows where an operand of a matching operator has a '-', so that it can be
+//! the pattern
+bool Lowering::isPattern(const Expr& expr, const AstNodeExpr* nodep) const {
+    return VN_IS(nodep, Const) || (passesDontCare(nodep) && !mayBeDontCare(expr, nodep));
 }
 
 //! Which positions of an operand of a matching operator are '-' (IEEE 1076-2008 9.2.3), null if
@@ -4711,14 +4718,13 @@ bool Lowering::dontCares(const Expr& expr, AstNodeExpr* nodep, AstNodeExpr*& mas
                          AstNodeExpr*& unknownp) {
     maskp = nullptr;
     unknownp = nullptr;
-    if (mayBeDontCare(expr, nodep)) {
-        unsupportedError(expr.flp, "matching with a value that may hold '-' at run time");
-        return false;
-    }
     if (!passesDontCare(nodep)) return true;
     const uint8_t held = m_designp->metavalues->of(expr);
-    if (held == (Metavalues::DONT_CARE | Metavalues::UNKNOWN)) {
-        unsupportedError(expr.flp, "matching with a value that has both '-' and 'U', 'X' or 'W'");
+    if (held != Metavalues::DONT_CARE && held != Metavalues::UNKNOWN) {
+        unsupportedError(expr.flp,
+                         held ? "matching with a value that has both '-' and 'U', 'X' or 'W'"
+                              : "matching with a metavalue that comes from an operator or"
+                                " an object without a value");
         return false;
     }
     (held == Metavalues::DONT_CARE ? maskp : unknownp) = maskOf(nodep, 'x', m_designp->dontCareps);
@@ -4745,6 +4751,7 @@ AstNodeExpr* Lowering::lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeE
         allp = allp ? new AstOr{flp, allp, morep} : morep;
         allp->dtypep(dtp);
     };
+    const Expr* operandps[2] = {};
     for (AstNodeExpr** const nodepp : {&lp, &rp}) {
         const std::size_t place = nodepp == &rp;
         const Expr& operand = function ? *expr.args[place] : place ? *expr.b : *expr.a;
@@ -4754,9 +4761,19 @@ AstNodeExpr* Lowering::lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeE
             highZ |= constp->num().hasZ();
         }
         *nodepp = resizeExpr(*nodepp, type, flp);
+        operandps[place] = &operand;
+    }
+    // If one operand is the pattern, a '-' in the other one is a don't-care of the data
+    if (!isPattern(*operandps[0], lp) && !isPattern(*operandps[1], rp)
+        && (mayBeDontCare(*operandps[0], lp) || mayBeDontCare(*operandps[1], rp))) {
+        unsupportedError(flp, "matching with a value that may hold '-' at run time");
+        drop();
+        return nullptr;
+    }
+    for (AstNodeExpr* const nodep : {lp, rp}) {
         AstNodeExpr* ownp = nullptr;
         AstNodeExpr* ownUnknownp = nullptr;
-        if (!dontCares(operand, *nodepp, ownp, ownUnknownp)) {
+        if (!dontCares(*operandps[nodep == rp], nodep, ownp, ownUnknownp)) {
             drop();
             return nullptr;
         }

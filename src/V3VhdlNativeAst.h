@@ -344,6 +344,30 @@ bool anyPart(const Expr& expr, const T_Func& func) {
            || std::any_of(expr.args.begin(), expr.args.end(), any);
 }
 
+//! Whether an attribute names one index range of an array, which a bracketed index selects:
+//! A'LEFT(N), A'RIGHT(N), A'HIGH(N), A'LOW(N), A'RANGE(N), A'REVERSE_RANGE(N), A'LENGTH(N)
+//! and A'ASCENDING(N) of IEEE 1076-2008 16.2.3. The attributes that take a *value*, like
+//! `T'pos(red)`, are not among them.
+bool isIndexRangeAttribute(const std::string& attribute);
+
+//! Like anyPart, for the parts whose value the value of the expression depends on. The bounds
+//! of an object do not depend on its value, only on the bounds of the slices of it.
+template <typename T_Func>
+bool anyValue(const Expr& expr, const T_Func& func) {
+    const auto any = [&](const ExprP& partp) { return partp && anyValue(*partp, func); };
+    if (expr.kind == Expr::ATTR && isIndexRangeAttribute(expr.text)) {
+        const Expr* prefixp = expr.a.get();
+        while (prefixp->kind == Expr::INDEX || prefixp->kind == Expr::SELECTED
+               || prefixp->kind == Expr::SLICE) {
+            if (any(prefixp->b) || any(prefixp->c)) return true;
+            prefixp = prefixp->a.get();
+        }
+        return prefixp->kind != Expr::NAME && anyValue(*prefixp, func);
+    }
+    return func(expr) || any(expr.a) || any(expr.b) || any(expr.c)
+           || std::any_of(expr.args.begin(), expr.args.end(), any);
+}
+
 //! Deep copy of an expression
 inline ExprP cloneExpr(const Expr& expr) {
     ExprP out = std::make_unique<Expr>(expr.kind);

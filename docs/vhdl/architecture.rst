@@ -149,11 +149,15 @@ The binder also notes where an index range matters, and not only the number of e
 an ``i`` in ``x'range``.
 
 ``Metavalues`` tells which objects, record fields and function results may hold ``'-'``, or
-``'U'``, ``'X'`` or ``'W'``. It follows assignments, initial values, associations and returns from
-the literals until nothing changes, without looking at conditions or at which call or instance a
-value comes from, so it may say yes too often, but not no. All these values are x bits in an
-``AstConst``, and a two-state signal has none of them, so the lowering asks this class before it
-matches (``lowerMatching``). For a constant with ``'-'`` it makes a mask of the bits to compare.
+``'U'``, ``'X'`` or ``'W'``. The binder tells it each value that an object, field or result gets
+(``give``, ``assign``, ``pass``) where it binds that value: ``bind`` does not accept a type that can
+hold a metavalue, and ``bindValue`` returns the expression to be reported. ``spread`` then follows
+the values from the literals until nothing changes, without looking at conditions or at which call
+or instance a value comes from. A kind of expression or target that the class does not know may hold
+anything, so it may say yes too often, but not no. All these values are x bits in an ``AstConst``,
+and a two-state signal has none of them, so the lowering asks this class before it matches
+(``lowerMatching``). For a constant with ``'-'`` it makes a mask of the bits to compare. An x bit
+that this class does not know of is refused.
 
 ``RuleChecker`` then walks the bound units, as a subprogram that is never called is not lowered.
 It checks what depends on the class of a declaration: the target of an assignment (10.5.2.1,

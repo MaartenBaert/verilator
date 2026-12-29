@@ -46,10 +46,6 @@
 
 namespace vhdlnative {
 
-//! Whether an attribute names one index range of an array, which a bracketed index selects:
-//! A'LEFT(N), A'RIGHT(N), A'HIGH(N), A'LOW(N), A'RANGE(N), A'REVERSE_RANGE(N), A'LENGTH(N)
-//! and A'ASCENDING(N) of IEEE 1076-2008 16.2.3. The attributes that take a *value*, like
-//! `T'pos(red)`, are not among them.
 bool isIndexRangeAttribute(const std::string& attribute) {
     return attribute == "range" || attribute == "reverse_range" || attribute == "left"
            || attribute == "right" || attribute == "high" || attribute == "low"
@@ -1437,7 +1433,7 @@ bool Lowering::mentionsReal(const Expr& expr) const {
 }
 
 bool Lowering::readsObject(const Expr& expr) const {
-    return anyPart(expr, [&](const Expr& part) {
+    return anyValue(expr, [&](const Expr& part) {
         // `now` changes like an object
         const Object* const objectp = findObject(part);
         return (objectp && objectp->isVariable()) || (callsStandard(part) && part.text == "now");

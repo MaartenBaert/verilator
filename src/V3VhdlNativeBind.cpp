@@ -93,9 +93,10 @@ std::string foldedName(const std::string& name) {
 class Binder final {
     DesignLibrary& m_library;  // The parsed design
     Declarations& m_all;  // What is made for it
+    Metavalues& m_values;  // Gets each value that an object or a result gets
     Region* m_regionp = nullptr;  // The innermost one
     ContextClause* m_unitp = nullptr;  // The design unit being bound
-    const TypeDef* m_returnp = nullptr;  // Result of the function around a statement
+    const Declaration* m_functionp = nullptr;  // The one around a statement
     std::vector<const Expr*> m_alternatives;  // Values of the assignment around a statement
     // Of the complete expression at hand. Whatever binds another one has a VL_RESTORER_CLEAR of
     // this, also when that happens in the middle of an expression, so a reference to an element
@@ -215,12 +216,12 @@ class Binder final {
         Binder& m_binder;  // Its state is that of the unit
         const RegionScope m_region;
         ContextClause* m_unitp;  // The rest of the state of the other unit
-        const TypeDef* m_returnp = nullptr;
+        const Declaration* m_functionp = nullptr;
         std::vector<const Expr*> m_alternatives;
 
         void swap() {
             std::swap(m_unitp, m_binder.m_unitp);
-            std::swap(m_returnp, m_binder.m_returnp);
+            std::swap(m_functionp, m_binder.m_functionp);
             m_alternatives.swap(m_binder.m_alternatives);
         }
 
@@ -1396,9 +1397,26 @@ class Binder final {
             call.formalPlaces.clear();
         }
     }
+    //! The value of an actual goes to its formal, or the other way round
+    void associate(const Declaration::Formal& formal, const Expr& actual) {
+        const bool out = formal.mode != PortMode::IN;
+        if (formal.objectp) {
+            if (formal.mode != PortMode::OUT) m_values.give(*formal.objectp, actual);
+            if (out) m_values.assign(actual, *formal.objectp);
+        } else if (out) {
+            m_values.assignUnknown(actual);
+        }
+    }
+    //! Write a call as one, once its operands are bound
+    void finishCall(Expr& expr, const Declaration& decl) {
+        rewriteCall(expr, decl);
+        for (std::size_t i = 0; i < expr.args.size(); ++i) {
+            associate(decl.formals[expr.formalOf(i)], *expr.args[i]);
+        }
+    }
     void makeCall(Expr& expr, const Declaration& decl) {
         settleActuals(decl, expr);
-        rewriteCall(expr, decl);
+        finishCall(expr, decl);
     }
     void settleIndexes(const TypeDef& prefix, std::vector<ExprP>& args) {
         for (std::size_t i = 0; i < args.size(); ++i) {
@@ -1480,7 +1498,7 @@ class Binder final {
         case Expr::BINARY:
             settle(*expr.a, chosen.declp->formals[0].typep);
             if (expr.b) settle(*expr.b, chosen.declp->formals[1].typep);
-            rewriteCall(expr, *chosen.declp);
+            finishCall(expr, *chosen.declp);
             break;
         case Expr::CALL: makeCall(expr, *chosen.declp); break;
         case Expr::NAME:
@@ -1620,6 +1638,7 @@ class Binder final {
                 }
             }
             settle(value, typep);
+            for (const std::size_t field : fields) m_values.give(type, field, value);
         };
         const auto others = [&](Expr& value) {
             std::vector<std::size_t> fields;
@@ -1672,11 +1691,18 @@ class Binder final {
     //==================================================================
     // Complete expressions
 
-    //! Bind an expression whose context gives a type, or null if it gives none
-    void bind(const ExprP& exprp, const TypeDef* const wantp) {
+    //! Bind an expression that gives no value to an object: a target, or the bound of a range. The
+    //! context gives the type, or null if it gives none.
+    void bindRead(const ExprP& exprp, const TypeDef* const wantp) {
         if (!exprp) return;
         VL_RESTORER_CLEAR(m_options);
         settle(*exprp, wantp);
+    }
+    //! The same for a type without metavalues, so that it does not matter where the value goes.
+    //! See bindValue for the others.
+    void bind(const ExprP& exprp, const TypeDef* const wantp) {
+        UASSERT(!wantp || !Metavalues::canHold(wantp), "It is not known where this value goes");
+        bindRead(exprp, wantp);
     }
     //! An expression whose type is known from the context, but which could not be found
     void bindIgnored(const ExprP& exprp) {
@@ -1684,11 +1710,24 @@ class Binder final {
         VL_RESTORER_CLEAR(m_options);
         (void)options(*exprp);
     }
-    void bindOr(const ExprP& exprp, const TypeDef* const wantp) {
-        if (wantp) {
-            bind(exprp, wantp);
-        } else {
-            bindIgnored(exprp);
+    //! Bind the value that something of a known type gets, and which the caller has to report to
+    //! m_values. Null if there is none.
+    const Expr* bindValue(const ExprP& exprp,
+                          const TypeDef* const wantp) VL_ATTR_WARN_UNUSED_RESULT {
+        if (!wantp) bindIgnored(exprp);
+        if (!wantp || !exprp) return nullptr;
+        VL_RESTORER_CLEAR(m_options);
+        settle(*exprp, wantp);
+        return exprp.get();
+    }
+    //! The value of an assignment
+    void bindAssigned(const ExprP& exprp, const TypeDef* const wantp, const Expr& target) {
+        if (const Expr* const valuep = bindValue(exprp, wantp)) m_values.assign(target, *valuep);
+    }
+    //! The default of these objects
+    void giveDefault(const Expr* const valuep, const DeclaredNames& names) {
+        for (const DeclaredName& name : names) {
+            if (valuep) m_values.give(*name.declp, *valuep);
         }
     }
     //! A condition: boolean, or another type through `??` (9.2.9)
@@ -1914,8 +1953,8 @@ class Binder final {
             const TypeDef* const wantp
                 = outer && levelp && levelp->isScalar() ? levelp : nextIndex();
             if (wantp && !wantp->isDiscrete()) {  // A range of a real or physical type
-                bind(part.left, wantp);
-                bind(part.right, wantp);
+                bindRead(part.left, wantp);
+                bindRead(part.right, wantp);
             } else if (wantp || !typep) {
                 (void)bindRange(part.left, part.right, wantp);
             } else {
@@ -2043,6 +2082,7 @@ class Binder final {
                                                             : NameClass::FILE;
         const TypeDef* typep = nullptr;
         const Declaration* rangeOfp = nullptr;
+        const Expr* valuep = nullptr;
         {
             Pending pending{m_regionp};
             for (const auto& name : decl.names) pending.add(name.first);
@@ -2053,7 +2093,7 @@ class Binder final {
             } else if (!decl.type.elementMark && decl.type.objectPrefix) {
                 rangeOfp = rangedObject(*decl.type.objectPrefix);
             }
-            if (decl.init) bindOr(decl.init, decl.kind == Decl::FILE ? m_stringp : typep);
+            valuep = bindValue(decl.init, decl.kind == Decl::FILE ? m_stringp : typep);
             bind(decl.fileMode, m_fileModep);
         }
         for (DeclaredName& name : decl.names) {
@@ -2077,6 +2117,7 @@ class Binder final {
             }
             add(declp);
         }
+        giveDefault(valuep, decl.names);
     }
 
     const TypeDef* declareType(TypeDecl& decl, const Declaration& self) {
@@ -2235,6 +2276,7 @@ class Binder final {
                 if (objectp && objectp->isObject()) declp->partOfp = objectp;
                 if (alias.mark.hasRange) m_rangeOf[declp] = nullptr;
                 declp->typep = typep;
+                m_values.rename(*declp, designator);
             } else {
                 const Declaration* const targetp = denoted.decls[0];
                 designator.declp = targetp;
@@ -2282,7 +2324,7 @@ class Binder final {
                 FormalDecl& formal = const_cast<FormalDecl&>(constFormal);
                 for (const auto& name : formal.names) pending.add(name.first);
                 const TypeDef* const typep = bindType(formal.type);
-                if (formal.init) bindOr(formal.init, typep);
+                const Expr* const valuep = bindValue(formal.init, typep);
                 for (DeclaredName& name : formal.names) {
                     Declaration::Formal out;
                     out.name = name.first;
@@ -2296,7 +2338,6 @@ class Binder final {
                     out.isFile = formal.isFile;
                     out.hasDefault = formal.init != nullptr;
                     out.initp = formal.init.get();
-                    decl.formals.push_back(out);
                     const NameClass cls = formal.isFile                     ? NameClass::FILE
                                           : out.cls == FormalDecl::SIGNAL   ? NameClass::SIGNAL
                                           : out.cls == FormalDecl::VARIABLE ? NameClass::VARIABLE
@@ -2306,7 +2347,10 @@ class Binder final {
                     objectp->typep = typep;
                     name.declp = objectp;
                     formals.push_back(objectp);
+                    out.objectp = objectp;
+                    decl.formals.push_back(out);
                 }
+                giveDefault(valuep, formal.names);
             }
             if (spec.kind == SubprogramDecl::FUNCTION) {
                 decl.typep = bindType(const_cast<TypeSpec&>(spec.returnType));
@@ -2347,13 +2391,18 @@ class Binder final {
             add(declp);
             earlierp = declp;
         }
+        for (std::size_t i = 0; i < declp->formals.size() && earlierp != declp; ++i) {
+            // The formals of the body are those of the declaration
+            m_values.pass(*earlierp->formals[i].objectp, *declp->formals[i].objectp);
+            m_values.pass(*declp->formals[i].objectp, *earlierp->formals[i].objectp);
+        }
         earlierp->subprogramp = &subp;
         subp.declp = earlierp;
         if (!subp.hasBody) return;
         regionp->visible.clear();  // The body sees the subprogram itself
         RegionScope scope{*this, regionp};
-        VL_RESTORER(m_returnp);
-        m_returnp = declp->typep;
+        VL_RESTORER(m_functionp);
+        m_functionp = earlierp;
         declarePart(subp);
         bindBody(subp.body);
     }
@@ -2593,19 +2642,22 @@ class Binder final {
             generic.subprogramps.push_back(declp);
             return;
         }
+        const Expr* valuep = nullptr;
         {
             Pending pending{m_regionp};
             for (const auto& name : generic.names) pending.add(name.first);
             out.typep = bindType(generic.type);
-            if (generic.init) bindOr(generic.init, out.typep);
+            valuep = bindValue(generic.init, out.typep);
         }
         out.hasDefault = generic.init != nullptr;
         for (DeclaredName& name : generic.names) {
             out.name = name.first;
             out.flp = generic.flp;
-            decl.generics.push_back(out);
             name.declp = declare(NameClass::CONSTANT, name.first, generic.flp, out.typep);
+            out.objectp = name.declp;
+            decl.generics.push_back(out);
         }
+        giveDefault(valuep, generic.names);
     }
     void declarePorts(std::vector<PortDecl>& ports, Declaration& decl) {
         std::vector<Declaration*> signals;
@@ -2621,20 +2673,22 @@ class Binder final {
                 } else {
                     out.typep = bindType(port.type);
                 }
-                if (port.init) bindOr(port.init, out.typep);
+                const Expr* const valuep = bindValue(port.init, out.typep);
                 out.cls = FormalDecl::SIGNAL;
-                out.mode = port.dir;
+                out.mode = port.isView ? PortMode::INOUT : port.dir;
                 out.hasDefault = port.init != nullptr;
                 for (DeclaredName& name : port.names) {
                     out.name = name.first;
                     out.flp = port.flp;
-                    decl.formals.push_back(out);
                     Declaration* const signalp = m_all.newDecl(NameClass::SIGNAL, name.first);
                     signalp->flp = port.flp;
                     signalp->typep = out.typep;
                     name.declp = signalp;
                     signals.push_back(signalp);
+                    out.objectp = signalp;
+                    decl.formals.push_back(out);
                 }
+                giveDefault(valuep, port.names);
             }
         }
         for (Declaration* const signalp : signals) add(signalp);
@@ -2818,6 +2872,19 @@ class Binder final {
         }
         return out;
     }
+    //! Bind an actual, in a map, of a formal or a part of it
+    void bindActual(PortAssoc& assoc, const Declaration::Formal& formal,
+                    const TypeDef* const typep) {
+        if (const Expr* const valuep = bindValue(assoc.actual, typep)) {
+            associate(formal, *valuep);
+            if (assoc.conversion && formal.mode != PortMode::IN) {
+                m_values.assign(*valuep, *assoc.conversion);
+            }
+        }
+        if (const Expr* const valuep = bindValue(assoc.partDefault, typep)) {
+            if (formal.objectp) m_values.give(*formal.objectp, *valuep);
+        }
+    }
     //! Bind the actuals of the generics of a unit, and take the types and subprograms among them
     void bindGenericMap(std::vector<PortAssoc>& map,
                         const std::vector<Declaration::Formal>& generics, TypeMap& types,
@@ -2882,7 +2949,7 @@ class Binder final {
                 }
             } else if (formal.kind == Formal::OBJECT) {
                 if (assocp) {
-                    bindOr(assocp->actual, substitute(formal.typep, types));
+                    bindActual(*assocp, formal, substitute(formal.typep, types));
                 } else if (it == given.end() && !formal.hasDefault) {
                     error(flp, "no actual for the generic '" + formal.name + "'");
                 }
@@ -2893,8 +2960,17 @@ class Binder final {
             bindFormalPart(map[i], *formalps[i], substitute(formalps[i]->typep, types));
         }
     }
-    static void addSubprogramActual(const Declaration& formal, const Declaration* const actualp,
-                                    TypeMap& types, std::vector<SubprogramActual>& subprograms) {
+    void addSubprogramActual(const Declaration& formal, const Declaration* const actualp,
+                             TypeMap& types, std::vector<SubprogramActual>& subprograms) {
+        // A call of the generic subprogram is one of its actual
+        if (formal.cls == NameClass::FUNCTION) m_values.pass(*actualp, formal);
+        for (std::size_t i = 0; i < formal.formals.size(); ++i) {
+            const Declaration* const objectp = formal.formals[i].objectp;
+            if (!objectp) continue;  // `=` of a generic type
+            const Declaration* const innerp = actualp->formals[i].objectp;
+            m_values.pass(*objectp, innerp ? *innerp : formal);
+            if (innerp) m_values.pass(*innerp, *objectp);
+        }
         types.decls[&formal] = actualp;
         subprograms.push_back({&formal, actualp});
     }
@@ -3090,12 +3166,12 @@ class Binder final {
         for (StmtP& stmtp : body) bindStatement(*stmtp);
     }
 
-    void bindDelays(DelayClause& delays, const TypeDef* const typep) {
+    void bindDelays(DelayClause& delays, const TypeDef* const typep, const Expr& target) {
         bind(delays.reject, m_timep);
         for (Waveform& waveform : delays.waveforms) {
             bind(waveform.after, m_timep);
             for (auto& element : waveform.more) {
-                bindOr(element.first, typep);
+                bindAssigned(element.first, typep, target);
                 bind(element.second, m_timep);
             }
         }
@@ -3133,7 +3209,7 @@ class Binder final {
             error(targetp->flp, "the type of the target does not follow from the values");
             return nullptr;
         }
-        bind(targetp, *types.begin());
+        bindRead(targetp, *types.begin());
         checkTarget(*targetp);
         return *types.begin();
     }
@@ -3230,8 +3306,8 @@ class Binder final {
             const TypeDef* const typep = bindTarget(
                 stmt.target, m_alternatives.empty() ? std::vector<const Expr*>{stmt.value.get()}
                                                     : m_alternatives);
-            bindOr(stmt.value, typep);
-            bindDelays(stmt.delays, typep);
+            bindAssigned(stmt.value, typep, *stmt.target);
+            bindDelays(stmt.delays, typep, *stmt.target);
             break;
         }
         case Stmt::IF:
@@ -3288,7 +3364,12 @@ class Binder final {
             bind(stmt.message, m_stringp);
             bindSeverity(stmt.severityExpr, stmt.severityName);
             break;
-        case Stmt::RETURN: bindOr(stmt.value, m_returnp); break;
+        case Stmt::RETURN:
+            if (const Expr* const valuep
+                = bindValue(stmt.value, m_functionp ? m_functionp->typep : nullptr)) {
+                if (m_functionp) m_values.give(*m_functionp, *valuep);
+            }
+            break;
         case Stmt::CALL: bindProcedureCall(*stmt.value); break;
         }
     }
@@ -3296,16 +3377,21 @@ class Binder final {
     //! `p(1).f => actual` and `f(p) => actual` in a map (6.5.7.1)
     void bindFormalPart(PortAssoc& assoc, const Declaration::Formal& formal,
                         const TypeDef* const typep) {
+        // The prefix of a part is the port itself, that of a conversion a function or type
+        const bool conversion
+            = isConversionForm(assoc) && rootOf(*assoc.formalPart).text != assoc.formal;
         {
             // Its names other than the formal are those of this place
             RegionScope scope{*this, ""};
-            declare(NameClass::SIGNAL, formal.name, formal.flp, typep);
+            const Declaration* const namep
+                = declare(NameClass::SIGNAL, formal.name, formal.flp, typep);
+            if (formal.objectp) m_values.pass(*formal.objectp, *namep);
             VL_RESTORER_CLEAR(m_options);
             settle(*assoc.formalPart, nullptr);
         }
         const TypeDef* const partp = assoc.formalPart->basep;
-        bindOr(assoc.actual, partp);
-        bindOr(assoc.partDefault, partp);
+        if (conversion) splitConversion(assoc);
+        bindActual(assoc, formal, partp);
     }
     void bindPortMap(std::vector<PortAssoc>& map, const std::vector<Declaration::Formal>& ports,
                      TypeMap& types) {
@@ -3313,17 +3399,11 @@ class Binder final {
             = formalsOf(map, ports, "port", nullptr);
         for (std::size_t i = 0; i < map.size(); ++i) {
             if (!formalps[i]) continue;
-            PortAssoc& assoc = map[i];
             const TypeDef* const typep = substitute(formalps[i]->typep, types);
-            if (assoc.formalPart) {
-                // The prefix of a part is the port itself, that of a conversion a function or type
-                const bool conversion
-                    = isConversionForm(assoc) && rootOf(*assoc.formalPart).text != assoc.formal;
-                bindFormalPart(assoc, *formalps[i], typep);
-                if (conversion) splitConversion(assoc);
+            if (map[i].formalPart) {
+                bindFormalPart(map[i], *formalps[i], typep);
             } else {
-                bindOr(assoc.actual, typep);
-                bindOr(assoc.partDefault, typep);
+                bindActual(map[i], *formalps[i], typep);
             }
         }
     }
@@ -3412,8 +3492,8 @@ class Binder final {
         switch (stmt.kind) {
         case Concurrent::ASSIGN: {
             const TypeDef* const typep = bindTarget(stmt.target, {stmt.value.get()});
-            bindOr(stmt.value, typep);
-            bindDelays(stmt.delays, typep);
+            bindAssigned(stmt.value, typep, *stmt.target);
+            bindDelays(stmt.delays, typep, *stmt.target);
             break;
         }
         case Concurrent::COND_ASSIGN: {
@@ -3421,10 +3501,10 @@ class Binder final {
             for (auto& alternative : stmt.alternatives) valueps.push_back(alternative.first.get());
             const TypeDef* const typep = bindTarget(stmt.target, valueps);
             for (auto& alternative : stmt.alternatives) {
-                bindOr(alternative.first, typep);
+                bindAssigned(alternative.first, typep, *stmt.target);
                 bindCondition(alternative.second);
             }
-            bindDelays(stmt.delays, typep);
+            bindDelays(stmt.delays, typep, *stmt.target);
             break;
         }
         case Concurrent::SEL_ASSIGN: {
@@ -3437,9 +3517,9 @@ class Binder final {
                     VL_RESTORER_CLEAR(m_options);
                     if (stmt.selector->basep) (void)bindChoice(*choicep, stmt.selector->basep);
                 }
-                bindOr(choice.second, typep);
+                bindAssigned(choice.second, typep, *stmt.target);
             }
-            bindDelays(stmt.delays, typep);
+            bindDelays(stmt.delays, typep, *stmt.target);
             break;
         }
         case Concurrent::PROCESS: {
@@ -3531,10 +3611,37 @@ class Binder final {
         return info;
     }
 
+    //! The ports and generics of a component are those of the entities that it can stand for
+    void passComponent(const Declaration& component) {
+        std::set<std::string> names{component.name};
+        for (const ConfigurationUnit& unit : m_library.configurations) {
+            for (const ConfigBinding& binding : unit.bindings) {
+                if (binding.component == component.name) names.insert(binding.entity);
+            }
+        }
+        const auto pass = [&](const std::vector<Declaration::Formal>& inner,
+                              const std::vector<Declaration::Formal>& outer) {
+            for (const Declaration::Formal& a : inner) {
+                for (const Declaration::Formal& b : outer) {
+                    if (a.name != b.name || !a.objectp || !b.objectp) continue;
+                    m_values.pass(*a.objectp, *b.objectp);
+                    m_values.pass(*b.objectp, *a.objectp);
+                }
+            }
+        };
+        for (const std::string& name : names) {
+            const auto it = m_entities.find(name);
+            if (it == m_entities.end()) continue;
+            pass(component.formals, it->second.declp->formals);
+            pass(component.generics, it->second.declp->generics);
+        }
+    }
+
 public:
-    Binder(DesignLibrary& library, Declarations& all)
+    Binder(DesignLibrary& library, Declarations& all, Metavalues& values)
         : m_library{library}
-        , m_all{all} {
+        , m_all{all}
+        , m_values{values} {
         for (ContextUnit& context : library.contexts) {
             if (!m_contexts.emplace(context.name, &context).second)
                 duplicate("context", context.name, context.flp);
@@ -3586,6 +3693,7 @@ public:
             for (const std::unique_ptr<Concurrent>& stmtp : unit.stmts) bindConcurrent(*stmtp);
         }
         for (Architecture& arch : m_library.archs) bindArchitecture(arch);
+        for (const auto& entry : m_componentRegionps) passComponent(*entry.first);
         for (const auto& entry : m_places) rangeMatters(entry.second.first, entry.second.second);
         UINFO(1, "BIND count " << m_bound << " expressions bound, " << m_unknown << " unknown, "
                                << m_reported.size() << " messages");
@@ -3633,19 +3741,15 @@ bool physicalValue(const Expr& expr, int64_t& out) {
 //######################################################################
 // Metavalues
 
-//! The body of a subprogram of the source, or null
-static const SubprogramDecl* sourceOf(const Declaration& decl) {
-    const Declaration* const targetp = decl.targetp();
-    return (targetp->templatep ? targetp->templatep : targetp)->subprogramp;
-}
 //! Whether a value of this type can have metavalues
-static bool hasMetavalues(const TypeDef* typep) {
+bool Metavalues::canHold(const TypeDef* typep) {
     if (!typep) return true;
     switch (typep->kind) {
-    case TypeDef::ARRAY: return hasMetavalues(typep->elementp);
+    case TypeDef::ACCESS:
+    case TypeDef::ARRAY: return canHold(typep->elementp);
     case TypeDef::RECORD:
         return std::any_of(typep->fields.begin(), typep->fields.end(),
-                           [](const auto& field) { return hasMetavalues(field.second); });
+                           [](const auto& field) { return canHold(field.second); });
     case TypeDef::ENUM: return !typep->flp && typep->name == "std_ulogic";
     case TypeDef::GENERIC: return true;
     default: return false;
@@ -3658,24 +3762,20 @@ static Metavalues::Carrier fieldOf(const TypeDef* typep, const std::size_t index
     return &typep->fields[index];
 }
 
-Metavalues::Carrier Metavalues::carrierOf(const Declaration& decl) const {
-    const Declaration* declp = &decl;
+Metavalues::Carrier Metavalues::carrierOf(const Declaration& decl) {
+    const Declaration* declp = decl.isSubprogram() ? decl.targetp() : &decl;
     if (declp->templatep) declp = declp->templatep;
     if (declp->deferredp) declp = declp->deferredp;
-    const auto it = m_interface.find(declp);
-    return it == m_interface.end() ? declp : it->second;
+    return declp;
 }
 
-//! Call `func` with each carrier whose value an expression passes on, and what that holds for a
-//! literal, which has none. An operator that computes gives '0', '1' or 'X', never a '-'.
+//! Call `func` with each carrier whose value an expression passes on, or none and what the value
+//! holds. An operator that computes gives '0', '1' or 'X', never a '-'.
 template <typename T_Func>
 void Metavalues::parts(const Expr& expr, const T_Func& func) const {
-    if (expr.basep && !hasMetavalues(expr.basep)) return;
+    if (expr.basep && !canHold(expr.basep)) return;
     const auto part = [&](const ExprP& partp) {
         if (partp) parts(*partp, func);
-    };
-    const auto result = [&](const Declaration& decl) {
-        if (const SubprogramDecl* const subp = sourceOf(decl)) func(subp, 0);
     };
     switch (expr.kind) {
     case Expr::CHAR_LIT:
@@ -3690,7 +3790,7 @@ void Metavalues::parts(const Expr& expr, const T_Func& func) const {
         return;
     }
     case Expr::NAME: {
-        if (!expr.declp || !expr.declp->isObject()) return;
+        if (!expr.declp || !expr.declp->isObject()) return func(nullptr, ANY);
         const auto it = m_aliases.find(expr.declp);
         if (it != m_aliases.end()) return parts(*it->second, func);
         return func(carrierOf(*expr.declp), 0);
@@ -3703,12 +3803,8 @@ void Metavalues::parts(const Expr& expr, const T_Func& func) const {
         return;
     }
     case Expr::CALL: {
-        if (!expr.declp) return;
-        const auto it = m_actuals.find(expr.declp->targetp());
-        if (it != m_actuals.end()) {
-            for (const Declaration* const declp : it->second) result(*declp);
-        }
-        if (sourceOf(*expr.declp)) return result(*expr.declp);
+        if (!expr.declp) return func(nullptr, ANY);
+        if (!expr.declp->targetp()->standard) return func(carrierOf(*expr.declp), 0);
         // One of a standard package, which may pass on what it is given, except these
         if (expr.text.compare(0, 4, "to_x") == 0 || expr.text.compare(0, 5, "to_01") == 0
             || expr.text.compare(0, 5, "to_ux") == 0) {
@@ -3727,8 +3823,12 @@ void Metavalues::parts(const Expr& expr, const T_Func& func) const {
         if (expr.text == "&") part(expr.b);
         return;
     }
-    case Expr::ATTR:  // Of a signal, or a user-defined one
+    case Expr::ATTR:
+        // A user-defined one, or of a signal. The others give a value of the type.
         if (expr.declp && expr.declp->isObject()) return func(carrierOf(*expr.declp), 0);
+        if (!expr.args.empty() || !expr.a || expr.a->role == Expr::ROLE_TYPE) {
+            return func(nullptr, ANY);
+        }
         return part(expr.a);
     case Expr::PAREN:
     case Expr::QUAL:
@@ -3736,15 +3836,20 @@ void Metavalues::parts(const Expr& expr, const T_Func& func) const {
     case Expr::INDEX:
     case Expr::SLICE:
     case Expr::AGG_OTHERS: return part(expr.a);
-    default: return;
+    case Expr::UNARY:
+    case Expr::UNAFFECTED: return;
+    default: return func(nullptr, ANY);
     }
 }
 
+uint8_t Metavalues::heldBy(const Carrier carrier) const {
+    const auto it = m_held.find(carrier);
+    return it == m_held.end() ? 0 : it->second;
+}
 uint8_t Metavalues::of(const Expr& expr) const {
     uint8_t held = 0;
     parts(expr, [&](const Carrier carrier, const uint8_t literal) {
-        const auto it = m_held.find(carrier);
-        held |= it == m_held.end() ? literal : it->second;
+        held |= carrier ? heldBy(carrier) | heldBy(anywhere()) : literal;
     });
     return held;
 }
@@ -3753,344 +3858,73 @@ uint8_t Metavalues::ofType(const TypeDef* typep) const {
     uint8_t held = 0;
     if (!typep || typep->kind != TypeDef::RECORD) return held;
     for (std::size_t i = 0; i < typep->fields.size(); ++i) {
-        const auto it = m_held.find(fieldOf(typep, i));
-        if (it != m_held.end()) held |= it->second;
-        held |= ofType(typep->fields[i].second);
+        held |= heldBy(fieldOf(typep, i)) | ofType(typep->fields[i].second);
     }
     return held;
 }
 uint8_t Metavalues::of(const Declaration& decl) const {
-    const auto it = m_held.find(carrierOf(decl));
-    return (it == m_held.end() ? 0 : it->second) | ofType(decl.typep);
+    return heldBy(carrierOf(decl)) | heldBy(anywhere()) | ofType(decl.typep);
 }
 
-//! Finds what each carrier may hold, from all assignments and associations of the design. The
-//! calls of a subprogram and the instances of an entity are not told apart.
-class MetavalueFlow final {
-    using Carrier = Metavalues::Carrier;
-
-    Metavalues& m_all;  // What is found
-    std::unordered_map<Carrier, std::vector<Carrier>> m_next;  // What each one is assigned to
-    // The declaration that stands for a port or a generic, by the names of the entity or component
-    // and of itself
-    std::map<std::pair<std::string, std::string>, std::pair<const Declaration*, PortMode>> m_ports;
-    const SubprogramDecl* m_subp = nullptr;  // Innermost subprogram
-
-    void flow(const Carrier to, const Expr& value) {
-        m_all.parts(value, [&](const Carrier from, const uint8_t literal) {
-            if (from) m_next[from].push_back(to);
-            if (literal) m_all.m_held[to] |= literal;
+void Metavalues::give(const Carrier to, const Expr& value) {
+    parts(value, [&](const Carrier from, const uint8_t literal) {
+        if (from) {
+            m_next[from].push_back(to);
+        } else if (literal) {
+            m_held[to] |= literal;
+        }
+    });
+}
+void Metavalues::give(const TypeDef& record, const std::size_t field, const Expr& value) {
+    give(fieldOf(&record, field), value);
+}
+void Metavalues::assign(const Expr& target, const Expr& value) {
+    parts(target, [&](const Carrier to, uint8_t) { give(to ? to : anywhere(), value); });
+    if (!target.basep || target.basep->kind != TypeDef::RECORD) return;
+    if (target.kind != Expr::AGG_POSITIONAL && target.kind != Expr::AGG_NAMED) return;
+    // The elements of the value go to the objects in the aggregate
+    for (std::size_t i = 0; i < target.args.size(); ++i) {
+        std::size_t field = i;
+        if (!target.choices[i].empty())
+            field = target.basep->fieldIndex(target.choices[i][0]->text);
+        if (field >= target.basep->fields.size()) continue;
+        parts(*target.args[i], [&](const Carrier to, uint8_t) {
+            m_next[fieldOf(target.basep, field)].push_back(to ? to : anywhere());
         });
     }
-    void flow(const Expr& target, const Expr& value) {
-        m_all.parts(target, [&](const Carrier to, uint8_t) {
-            if (to) flow(to, value);
-        });
-    }
-    void flowBack(const Expr& actual, const Carrier from) {
-        m_all.parts(actual, [&](const Carrier to, uint8_t) {
-            if (to) m_next[from].push_back(to);
-        });
-    }
-    void associate(const Declaration* formalp, const PortMode mode, const Expr& actual) {
-        if (!formalp) return;
-        const Carrier formal = m_all.carrierOf(*formalp);
-        if (mode != PortMode::OUT) flow(formal, actual);
-        if (mode != PortMode::IN) flowBack(actual, formal);
-    }
-    void values(const DeclaredNames& names, const ExprP& initp) {
-        if (!initp) return;
-        value(*initp);
-        for (const DeclaredName& name : names) flow(m_all.carrierOf(*name.declp), *initp);
-    }
+}
+void Metavalues::assign(const Expr& target, const Declaration& from) {
+    parts(target, [&](const Carrier to, uint8_t) {
+        m_next[carrierOf(from)].push_back(to ? to : anywhere());
+    });
+}
+void Metavalues::assignUnknown(const Expr& target) {
+    parts(target, [&](const Carrier to, uint8_t) { m_held[to ? to : anywhere()] = ANY; });
+}
 
-    void call(const Expr& expr, const Declaration& decl) {
-        const SubprogramDecl* const subp = sourceOf(decl);
-        if (!subp) return;
-        std::vector<std::pair<const Declaration*, PortMode>> formals;
-        for (const FormalDecl& formal : subp->formals) {
-            for (const DeclaredName& name : formal.names) {
-                formals.emplace_back(name.declp, formal.mode);
-            }
-        }
-        for (std::size_t i = 0; i < expr.args.size(); ++i) {
-            const std::size_t place = expr.formalOf(i);
-            if (!expr.args[i] || place >= formals.size()) continue;
-            associate(formals[place].first, formals[place].second, *expr.args[i]);
-        }
-    }
-    void recordAggregate(const Expr& expr) {
-        const TypeDef* const typep = expr.basep;
-        const auto all = [&](const Expr& value) {
-            for (std::size_t i = 0; i < typep->fields.size(); ++i) flow(fieldOf(typep, i), value);
-        };
-        if (expr.kind == Expr::AGG_OTHERS) return all(*expr.a);
-        for (std::size_t i = 0; i < expr.args.size(); ++i) {
-            if (expr.kind == Expr::AGG_POSITIONAL || expr.choices[i].empty()) {
-                flow(fieldOf(typep, i), *expr.args[i]);
-                continue;
-            }
-            for (const ExprP& choicep : expr.choices[i]) {
-                const std::size_t index = typep->fieldIndex(choicep->text);
-                if (choicep->role == Expr::ROLE_FIELD && index < typep->fields.size()) {
-                    flow(fieldOf(typep, index), *expr.args[i]);
-                } else {
-                    all(*expr.args[i]);  // others
-                }
-            }
+void Metavalues::spread() {
+    std::vector<Carrier> changed;
+    for (const auto& entry : m_held) changed.push_back(entry.first);
+    while (!changed.empty()) {
+        const Carrier from = changed.back();
+        changed.pop_back();
+        const uint8_t held = m_held[from];
+        for (const Carrier to : m_next[from]) {
+            uint8_t& known = m_held[to];
+            if ((known | held) == known) continue;
+            known |= held;
+            changed.push_back(to);
         }
     }
-    //! The calls and the records in an expression
-    void value(const Expr& expr) {
-        (void)anyPart(expr, [&](const Expr& part) {
-            if (part.kind == Expr::CALL && part.declp) {
-                call(part, *part.declp);
-                const auto it = m_all.m_actuals.find(part.declp->targetp());
-                if (it != m_all.m_actuals.end()) {
-                    for (const Declaration* const declp : it->second) call(part, *declp);
-                }
-            } else if ((part.kind == Expr::AGG_POSITIONAL || part.kind == Expr::AGG_NAMED
-                        || part.kind == Expr::AGG_OTHERS)
-                       && part.basep && part.basep->kind == TypeDef::RECORD) {
-                recordAggregate(part);
-            }
-            return false;
-        });
-    }
-    void assign(const Expr& target, const Expr& expr) {
-        value(expr);
-        flow(target, expr);
-    }
-    void delays(const Expr& target, const DelayClause& clause) {
-        for (const Waveform& waveform : clause.waveforms) {
-            for (const auto& element : waveform.more) assign(target, *element.first);
-        }
-    }
-
-    void statements(const std::vector<StmtP>& stmts) {
-        for (const StmtP& stmtp : stmts) {
-            if (!stmtp) continue;
-            const Stmt& stmt = *stmtp;
-            if (stmt.kind == Stmt::ASSIGN || stmt.kind == Stmt::VAR_ASSIGN) {
-                flow(*stmt.target, *stmt.value);
-                delays(*stmt.target, stmt.delays);
-            } else if (stmt.kind == Stmt::RETURN && m_subp && stmt.value) {
-                flow(m_subp, *stmt.value);
-            }
-            for (const Expr* const exprp :
-                 {stmt.target.get(), stmt.value.get(), stmt.selector.get(), stmt.message.get(),
-                  stmt.b.get(), stmt.c.get()}) {
-                if (exprp) value(*exprp);
-            }
-            for (const auto& branch : stmt.branches) {
-                if (branch.first) value(*branch.first);
-                statements(branch.second);
-            }
-            for (const auto& item : stmt.caseItems) statements(item.second);
-            statements(stmt.body);
-        }
-    }
-    template <typename T_Part>
-    void aliases(const T_Part& part) {
-        for (const AliasDecl& alias : part.aliases) {
-            if (alias.declp && alias.declp->isObject()) {
-                m_all.m_aliases.emplace(alias.declp, alias.designator.get());
-            }
-        }
-    }
-    template <typename T_Part>
-    void declarations(const T_Part& part) {
-        aliases(part);
-        for (const Decl& decl : part.decls) values(decl.names, decl.init);
-        for (const SubprogramDecl& subp : part.subprograms) {
-            VL_RESTORER(m_subp);
-            m_subp = &subp;
-            for (const FormalDecl& formal : subp.formals) values(formal.names, formal.init);
-            declarations(subp);
-            statements(subp.body);
-        }
-    }
-
-    //! Ports and generics of one name are one carrier, in each entity and component of one name
-    static PortMode modeOf(const PortDecl& port) {
-        return port.isView ? PortMode::INOUT : port.dir;
-    }
-    static PortMode modeOf(const GenericDecl&) { return PortMode::IN; }
-    template <typename T_Decls>
-    void interface(const std::string& unit, const T_Decls& decls) {
-        for (const auto& decl : decls) {
-            for (const DeclaredName& name : decl.names) {
-                if (!name.declp) continue;
-                const auto it = m_ports.emplace(std::make_pair(unit, name.first),
-                                                std::make_pair(name.declp, modeOf(decl)));
-                m_all.m_interface.emplace(name.declp, it.first->second.first);
-            }
-        }
-    }
-    void associations(const std::string& unit, const std::vector<PortAssoc>& map) {
-        for (const PortAssoc& assoc : map) {
-            if (!assoc.actual) continue;
-            value(*assoc.actual);
-            const auto it = m_ports.find({unit, assoc.formal});
-            if (it == m_ports.end()) continue;
-            associate(it->second.first, it->second.second, *assoc.actual);
-        }
-    }
-    void actuals(const std::vector<SubprogramActual>& pairs) {
-        for (const SubprogramActual& pair : pairs) {
-            if (pair.actualp) m_all.m_actuals[pair.formalp].push_back(pair.actualp);
-        }
-    }
-    void bindings(const std::vector<ConfigBinding>& decls) {
-        for (const ConfigBinding& binding : decls) {
-            associations(binding.entity, binding.genericMap);
-            if (binding.component == binding.entity) continue;
-            const auto end = m_ports.end();
-            for (auto it = m_ports.lower_bound({binding.component, ""});
-                 it != end && it->first.first == binding.component; ++it) {
-                const auto otherIt = m_ports.find({binding.entity, it->first.second});
-                if (otherIt == end) continue;
-                m_next[it->second.first].push_back(otherIt->second.first);
-                m_next[otherIt->second.first].push_back(it->second.first);
-            }
-        }
-    }
-
-    template <typename T_Func>
-    static void eachConcurrent(const std::vector<std::unique_ptr<Concurrent>>& stmts,
-                               const T_Func& func) {
-        for (const std::unique_ptr<Concurrent>& stmtp : stmts) {
-            if (!stmtp) continue;
-            func(*stmtp);
-            eachConcurrent(stmtp->body, func);
-            for (const GenBranch& branch : stmtp->branches) eachConcurrent(branch.stmts, func);
-        }
-    }
-    //! The interface of each unit, before anything that uses it
-    template <typename T_Unit>
-    void components(const T_Unit& unit) {
-        for (const ComponentDecl& comp : unit.components) {
-            interface(comp.name, comp.ports);
-            interface(comp.name, comp.generics);
-        }
-    }
-    void prepare(const std::vector<std::unique_ptr<Concurrent>>& stmts) {
-        eachConcurrent(stmts, [&](const Concurrent& stmt) {
-            components(stmt);
-            for (const GenBranch& branch : stmt.branches) components(branch);
-            actuals(stmt.subprogramActuals);
-        });
-    }
-
-    void concurrents(const std::vector<std::unique_ptr<Concurrent>>& stmts,
-                     const DesignLibrary& library) {
-        eachConcurrent(stmts, [&](const Concurrent& stmt) {
-            declarations(stmt);
-            for (const GenBranch& branch : stmt.branches) declarations(branch);
-            for (const PortDecl& port : stmt.ports) values(port.names, port.init);
-            for (const GenericDecl& generic : stmt.generics) values(generic.names, generic.init);
-            if (stmt.process) {
-                declarations(*stmt.process);
-                statements(stmt.process->body);
-            }
-            if (stmt.kind == Concurrent::CALL) value(*stmt.value);
-            if (stmt.kind == Concurrent::INSTANCE) {
-                std::string unit = stmt.instanceName;
-                for (const ConfigurationUnit& config : library.configurations) {
-                    if (stmt.configurationInstantiation && config.name == unit) {
-                        unit = config.entityName;
-                    }
-                }
-                associations(unit, stmt.genericAssociations);
-                associations(unit, stmt.associations);
-            } else if (stmt.kind == Concurrent::BLOCK) {
-                blockMap(stmt.genericAssociations, stmt.generics);
-                blockMap(stmt.associations, stmt.ports);
-            }
-            if (!stmt.target || stmt.kind == Concurrent::ASSERT) return;
-            if (stmt.value) assign(*stmt.target, *stmt.value);
-            for (const auto& entry : stmt.alternatives) assign(*stmt.target, *entry.first);
-            for (const auto& entry : stmt.choices) assign(*stmt.target, *entry.second);
-            delays(*stmt.target, stmt.delays);
-        });
-    }
-    template <typename T_Decls>
-    void blockMap(const std::vector<PortAssoc>& map, const T_Decls& decls) {
-        for (const PortAssoc& assoc : map) {
-            for (const auto& decl : decls) {
-                for (const DeclaredName& name : decl.names) {
-                    if (!assoc.actual || name.first != assoc.formal) continue;
-                    value(*assoc.actual);
-                    associate(name.declp, modeOf(decl), *assoc.actual);
-                }
-            }
-        }
-    }
-
-public:
-    MetavalueFlow(Metavalues& all, const DesignLibrary& library)
-        : m_all{all} {
-        for (const EntityUnit& unit : library.entities) {
-            interface(unit.name, unit.ports);
-            interface(unit.name, unit.generics);
-            components(unit);
-        }
-        for (const PackageUnit& unit : library.packages) {
-            aliases(unit);
-            components(unit);
-            if (!unit.isBody) interface(unit.name, unit.generics);
-        }
-        for (const PackageInstance& inst : library.packageInstances) {
-            actuals(inst.subprogramActuals);
-        }
-        for (const Architecture& unit : library.archs) {
-            components(unit);
-            prepare(unit.stmts);
-        }
-        for (const PackageInstance& inst : library.packageInstances) {
-            associations(inst.baseName, inst.genericAssociations);
-        }
-        for (const PackageUnit& unit : library.packages) {
-            declarations(unit);
-            for (const GenericDecl& generic : unit.generics) values(generic.names, generic.init);
-        }
-        for (const EntityUnit& unit : library.entities) {
-            declarations(unit);
-            for (const PortDecl& port : unit.ports) values(port.names, port.init);
-            for (const GenericDecl& generic : unit.generics) values(generic.names, generic.init);
-            concurrents(unit.stmts, library);
-        }
-        for (const Architecture& unit : library.archs) {
-            declarations(unit);
-            concurrents(unit.stmts, library);
-        }
-        for (const ConfigurationUnit& unit : library.configurations) bindings(unit.bindings);
-
-        std::vector<Carrier> changed;
-        for (const auto& entry : m_all.m_held) changed.push_back(entry.first);
-        while (!changed.empty()) {
-            const Carrier from = changed.back();
-            changed.pop_back();
-            const uint8_t held = m_all.m_held[from];
-            for (const Carrier to : m_next[from]) {
-                uint8_t& known = m_all.m_held[to];
-                if ((known | held) == known) continue;
-                known |= held;
-                changed.push_back(to);
-            }
-        }
-    }
-};
-
-Metavalues::Metavalues(const DesignLibrary& library) { MetavalueFlow{*this, library}; }
+    m_next.clear();
+}
 
 void bindDesign(DesignLibrary& library) {
     library.declarations = std::make_shared<Declarations>();
-    const int errorsBefore = V3Error::errorCount();
-    Binder{library, *library.declarations}.bindAll();
-    if (V3Error::errorCount() == errorsBefore) {
-        library.metavalues = std::make_shared<const Metavalues>(library);
-    }
+    const auto metavaluesp = std::make_shared<Metavalues>();
+    Binder{library, *library.declarations, *metavaluesp}.bindAll();
+    metavaluesp->spread();
+    library.metavalues = metavaluesp;
 }
 
 }  // namespace vhdlnative

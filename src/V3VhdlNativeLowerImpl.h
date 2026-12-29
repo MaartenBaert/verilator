@@ -2136,6 +2136,7 @@ class Lowering final {
     bool passesDontCare(const AstNodeExpr* nodep) const;
     AstNodeExpr* identical(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, bool negated) const;
     bool orderKnown(const Expr& expr, const AstNodeExpr* nodep) const;
+    bool isPattern(const Expr& expr, const AstNodeExpr* nodep) const;
     bool dontCares(const Expr& expr, AstNodeExpr* nodep, AstNodeExpr*& maskp,
                    AstNodeExpr*& unknownp);
     AstNodeExpr* lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeExpr* rp,
@@ -2266,14 +2267,14 @@ class Lowering final {
                            WideRanges* wideOut = nullptr, bool highZ = false);
     //! Find the choices of a std_logic case that the two-state model can never select
     //! (m_deadChoices), over all of its choice lists
-    bool classifyChoices(const std::vector<const std::vector<ExprP>*>& arms,
+    bool classifyChoices(const std::vector<const std::vector<ExprP>*>& arms, const Expr& selector,
                          AstNodeExpr* selectorp, const VType& selType, ChoiceCover& covered);
     template <typename T_Arms>
-    bool classifyArms(const T_Arms& items, AstNodeExpr* selectorp, const VType& selType,
-                      ChoiceCover& covered) {
+    bool classifyArms(const T_Arms& items, const Expr& selector, AstNodeExpr* selectorp,
+                      const VType& selType, ChoiceCover& covered) {
         std::vector<const std::vector<ExprP>*> arms;
         for (const auto& item : items) arms.push_back(&item.first);
-        return classifyChoices(arms, selectorp, selType, covered);
+        return classifyChoices(arms, selector, selectorp, selType, covered);
     }
     //! A case alternative none of whose choices can be selected
     bool deadArm(const std::vector<ExprP>& choices) const;
@@ -2634,7 +2635,6 @@ public:
 bool mentionsRealValue(const Expr& expr);
 //! A function of ieee.math_real that this frontend folds and lowers on doubles
 bool isMathRealFunction(const std::string& name);
-bool isIndexRangeAttribute(const std::string& attribute);
 bool aggregateHasOthers(const Expr& expr);
 VType cloneArrayChain(const VType& type);
 V3Number realBits(FileLine* flp, double value);

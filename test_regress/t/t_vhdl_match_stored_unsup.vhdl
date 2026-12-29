@@ -21,11 +21,29 @@ end architecture;
 
 library ieee;
 use ieee.std_logic_1164.all;
+
+entity def is
+  generic (p : std_logic_vector(1 downto 0) := "00");
+  port (i : in std_logic_vector(1 downto 0); o : out std_logic);
+end entity;
+
+architecture a of def is
+begin
+  process (all)
+    variable v : std_logic_vector(1 downto 0);
+  begin
+    v := p;
+    o <= v ?= i;
+  end process;
+end architecture;
+
+library ieee;
+use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity t is
   port (i : in std_logic_vector(1 downto 0); n : in integer range 0 to 1;
-        o : out std_logic_vector(10 downto 0));
+        o : out std_logic_vector(14 downto 0); d : out std_logic);
 end entity;
 
 architecture a of t is
@@ -37,6 +55,10 @@ architecture a of t is
   constant unknown : std_logic_vector(1 downto 0) := "X1";
   signal s : std_logic_vector(1 downto 0);
   signal r : rec_t;
+  component def is
+    generic (p : std_logic_vector(1 downto 0) := "1-");
+    port (i : in std_logic_vector(1 downto 0); o : out std_logic);
+  end component;
 
   function choose(k : integer) return std_logic_vector is
   begin
@@ -45,11 +67,28 @@ architecture a of t is
     end if;
     return "10";
   end function;
+
+  function both(k : std_logic) return rec_t is
+    variable z : rec_t;
+  begin
+    z.f := "1-";
+    z.g := "0" & k;
+    return z;
+  end function;
+
+  function has(p, w : std_logic_vector(1 downto 0); n : integer) return std_logic is
+  begin
+    case p(n) is
+      when '-' => return '1';
+      when others => return w(n);
+    end case;
+  end function;
 begin
+  u_def : def port map (i, d);
   u : entity work.sub port map (i(0), s);
   r <= (f => "1-", g => i) when n = 0 else (others => i);
   process (all)
-    variable v : std_logic_vector(1 downto 0);
+    variable v, w, x : std_logic_vector(1 downto 0);
   begin
     o <= (others => '0');
     v := pats(n);
@@ -64,6 +103,12 @@ begin
       o(7) <= '1';
     end if;
     o(9) <= unsigned(i) ?= rotate_left(unsigned(pats(n)), 1);
+    (w, x) := both(i(0));
+    o(11) <= i ?= w;
+    w := (others => std_ulogic'val(8));
+    o(12) <= i ?= w;
+    o(13) <= has(pats(n), i, n);
+    o(14) <= r.f ?= pats(n);  -- Right, as r.f is the data
     o(8) <= i ?= r.g;  -- Right
     o(10) <= i ?= pats(n);  -- Right
   end process;

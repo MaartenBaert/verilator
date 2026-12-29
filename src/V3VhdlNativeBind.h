@@ -118,6 +118,7 @@ struct Declaration final {
         const TypeDef* typep = nullptr;  // Null if it is unknown, and for a subprogram
         const Declaration* declp = nullptr;  // SUBPROGRAM: as the generic clause declares it
         const Declaration* defaultp = nullptr;  // SUBPROGRAM: the default, if it has a name
+        const Declaration* objectp = nullptr;  // OBJECT in the source: what it is inside
         FileLine* flp = nullptr;  // Null for a standard package
         FormalDecl::Class cls = FormalDecl::CONSTANT;
         PortMode mode = PortMode::IN;
@@ -317,31 +318,52 @@ public:
 };
 
 //! Which declarations a '-' or another metavalue may reach. A signal or a variable has two states,
-//! so a '-' in it is lost, and an operator that gives it a meaning has to refuse it.
+//! so a '-' in it is lost, and an operator that gives it a meaning has to refuse it. The binder
+//! reports each value that it binds for an object, an element or a result. The calls of a
+//! subprogram and the instances of an entity are not told apart.
 class Metavalues final {
 public:
     // What a value may hold, as bits
     static constexpr uint8_t DONT_CARE = 1;  // '-'
     static constexpr uint8_t UNKNOWN = 2;  // 'U', 'X' or 'W'
-    //! A declaration, an element of a record type, or a subprogram for the result
+    static constexpr uint8_t ANY = DONT_CARE | UNKNOWN;  // It is not known what it holds
+    //! A declaration, an element of a record type, or a function for its result
     using Carrier = const void*;
 
 private:
-    friend class MetavalueFlow;
     std::unordered_map<Carrier, uint8_t> m_held;
+    std::unordered_map<Carrier, std::vector<Carrier>> m_next;  // What each one is given to
     std::unordered_map<const Declaration*, const Expr*> m_aliases;  // What each one renames
-    // A port or a generic: the first one of this name in an entity or component of one name
-    std::unordered_map<const Declaration*, const Declaration*> m_interface;
-    // The functions that a generic function stands for in the instances
-    std::unordered_map<const Declaration*, DeclarationList> m_actuals;
 
-    Carrier carrierOf(const Declaration& decl) const;
+    static Carrier carrierOf(const Declaration& decl);
     uint8_t ofType(const TypeDef* typep) const;
+    //! What an unknown target got, which may be any
+    Carrier anywhere() const { return this; }
+    uint8_t heldBy(Carrier carrier) const;
     template <typename T_Func>
     void parts(const Expr& expr, const T_Func& func) const;
+    void give(Carrier to, const Expr& value);
 
 public:
-    explicit Metavalues(const DesignLibrary& library);
+    static bool canHold(const TypeDef* typep);
+    void rename(const Declaration& alias, const Expr& name) { m_aliases[&alias] = &name; }
+    //! An object or the result of a function gets a value
+    void give(const Declaration& to, const Expr& value) { give(carrierOf(to), value); }
+    //! An element of a record gets it
+    void give(const TypeDef& record, std::size_t field, const Expr& value);
+    //! What a target names gets a value
+    void assign(const Expr& target, const Expr& value);
+    //! What a target names gets the value of an object, or of a function
+    void assign(const Expr& target, const Declaration& from);
+    //! What a target names gets a value from elsewhere, such as a file
+    void assignUnknown(const Expr& target);
+    //! An object gets the value of another one
+    void pass(const Declaration& from, const Declaration& to) {
+        m_next[carrierOf(from)].push_back(carrierOf(to));
+    }
+    //! Follow the values, once all are given
+    void spread();
+
     //! What the value of a bound expression may hold
     uint8_t of(const Expr& expr) const;
     //! What an object may hold, or an element of it

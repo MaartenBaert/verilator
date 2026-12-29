@@ -1062,7 +1062,8 @@ bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, st
     bits.clear();
     for (const char c : found) {
         if (!hex) {
-            bits += (c == '1' || c == 'H' || c == 'h') ? '1' : '0';
+            bits += static_cast<char>(
+                std::toupper(static_cast<unsigned char>(c)));  // As in a literal
             continue;
         }
         const int v = std::isdigit(static_cast<unsigned char>(c))
@@ -1863,7 +1864,7 @@ Lowering::EvalEnd Lowering::evalCase(const Stmt& stmt, int depth) {
     AstConst* const constp = evalConst(stmt.flp, selectorp->cloneTree(false));
     bool ok = constp && !constp->num().isFourState();
     ChoiceCover covered;
-    ok = ok && classifyArms(stmt.caseItems, selectorp, selType, covered);
+    ok = ok && classifyArms(stmt.caseItems, *stmt.selector, selectorp, selType, covered);
     // Every choice is lowered, so that a bad one is found
     const std::vector<StmtP>* armp = nullptr;
     for (const auto& item : stmt.caseItems) {

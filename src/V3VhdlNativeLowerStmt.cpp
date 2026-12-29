@@ -197,7 +197,7 @@ bool Lowering::deadArm(const std::vector<ExprP>& choices) const {
 //! a case also names that '0' or '1' the weak choice is never selected. Duplicates and
 //! coverage are judged on the nine values as written (IEEE 1076-2008 10.9)
 bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arms,
-                               AstNodeExpr* selectorp, const VType& selType,
+                               const Expr& selector, AstNodeExpr* selectorp, const VType& selType,
                                ChoiceCover& covered) {
     for (const std::vector<ExprP>* const armp : arms) {
         for (const ExprP& choicep : *armp) m_deadChoices.erase(choicep->serial);
@@ -235,6 +235,11 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
     for (std::size_t arm = 0; arm < arms.size(); ++arm) {
         for (const ExprP& choicep : *arms[arm]) {
             const std::string text = spelling(*choicep);
+            if (text.find('-') != std::string::npos
+                && (m_designp->metavalues->of(selector) & Metavalues::DONT_CARE)) {
+                unsupportedError(choicep->flp, "choice with '-' for a value that may hold it");
+                return false;
+            }
             if (text.find_first_of("UXW-") != std::string::npos) {
                 if (!fixedUnknown) m_deadChoices.insert(choicep->serial);
                 continue;
@@ -1181,7 +1186,7 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
         return nullptr;
     }
     ChoiceCover spelled;
-    if (!classifyArms(conc.choices, ctx.selectorp, ctx.selectorType, spelled)) {
+    if (!classifyArms(conc.choices, *conc.selector, ctx.selectorp, ctx.selectorType, spelled)) {
         ctx.lhsp->deleteTree();
         ctx.selectorp->deleteTree();
         return nullptr;
@@ -1912,7 +1917,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     AstCaseItem* itemsp = nullptr;
     AstCaseItem* currentp = nullptr;  // The "others" alternative, if seen
     ChoiceCover covered;
-    if (!classifyArms(stmt.caseItems, selectorp, selType, covered)) {
+    if (!classifyArms(stmt.caseItems, *stmt.selector, selectorp, selType, covered)) {
         selectorp->deleteTree();
         return nullptr;
     }

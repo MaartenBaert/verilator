@@ -74,7 +74,8 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");
         return;
     }
-    if (isUnreadAttribute(names.front().first)) return;
+    // An attribute specification may name nothing
+    if (names.empty() || isUnreadAttribute(names.front().first)) return;
     if (deferredOk && deferUnresolvedConstant(names, type, *initp, flp)) return;
     ConstantTypeInfo info;
     if (!resolveConstantType(type, *initp, flp, info)) return;
