@@ -381,7 +381,12 @@ difference and from what the same process records; whether it runs before or aft
 not matter. ``emitTransactions`` adds a toggle for ``'transaction`` beside every assignment, at the
 end of the module, when all of them are known.
 
-**Choice lists.** Only the alternative that a constant selector picks is lowered, as an ``if``
+**Choice lists.** ``choiceRange`` gives the values that a choice holds, for each statement that has
+choices and for array aggregates; ``classifyChoices`` marks those that are null, with the ones that
+are never selected for another reason, and an alternative of only such choices is dropped
+(``deadArm``). Only ``others`` has an empty choice list. ``chosenArm`` picks the alternative where
+elaboration knows the selector: a ``case`` in a function that it evaluates, and a case generate.
+Only the alternative that a constant selector picks is lowered, as an ``if``
 lowers only the branch that can run. Every case and selected-assignment choice list is validated
 as it lowers: a value covered twice (an overlapping range is one), a second
 ``others`` arm, and a list without ``others`` that does not cover every value

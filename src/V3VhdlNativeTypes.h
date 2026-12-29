@@ -421,7 +421,7 @@ int controlCharacterCode(const std::string& name);
 std::string characterImage(int code);
 bool literalIntegerExpr(const Expr& expr);
 bool discreteSelectorType(const VType& type);
-bool scalarValue(const VType& type, int position);
+int scalarValue(const VType& type, int position);
 
 }  // namespace vhdlnative
 #endif  // Guard

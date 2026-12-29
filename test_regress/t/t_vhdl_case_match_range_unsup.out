@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_agg_range_choice_unsup.vhdl:15:37: Unsupported: VHDL non-static aggregate choice range.
+%Error-UNSUPPORTED: t/t_vhdl_case_match_range_unsup.vhdl:21:12: Unsupported: VHDL range as a choice of a matching case.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: Exiting due to

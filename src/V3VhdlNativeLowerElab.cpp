@@ -2309,7 +2309,15 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         // Conditions are evaluated in order; elaboration proceeds in the first
         // branch whose condition is true, or in the else part
         const GenBranch* takenp = nullptr;
+        if (stmt.selector) {
+            std::vector<const std::vector<ExprP>*> arms;
+            for (const GenBranch& branch : stmt.branches) arms.push_back(&branch.choices);
+            const int chosen = chosenArm(stmt.flp, *stmt.selector, arms);
+            if (chosen < 0) return;
+            takenp = &stmt.branches[chosen];
+        }
         for (const GenBranch& branch : stmt.branches) {
+            if (takenp) break;
             if (!branch.cond) {  // The else part
                 takenp = &branch;
                 break;
@@ -2371,31 +2379,9 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
     VType range;
     int64_t first = 0;
     int64_t last = 0;
-    // `for i in obj'range generate` iterates the object's own bounds, which come from
-    // its type just as a `prefix'range` slice does
-    const Expr* const rangep
-        = !stmt.hi && stmt.lo && stmt.lo->kind == Expr::ATTR
-                  && (stmt.lo->text == "range" || stmt.lo->text == "reverse_range")
-              ? stmt.lo.get()
-              : nullptr;
-    if (!stmt.hi && stmt.lo && discreteTypeRange(*stmt.lo, range)) {
-        // `for i in <type mark> generate` or `<type mark>'range`
-    } else if (rangep) {
-        if (!rangep->a || rangep->a->kind != Expr::NAME) {
-            unsupportedError(stmt.flp, "generate over 'range of a non-name prefix");
-            return;
-        }
-        const VType* const rangeTypep = typeOfName(*rangep->a);
-        if (!rangeTypep) {
-            unsupportedError(stmt.flp, "generate over 'range of an unknown name");
-            return;
-        }
-        range.takeBounds(*rangeTypep);
-        if (rangep->text == "reverse_range") range.reverseBounds();
-    } else if (!stmt.hi && stmt.lo && stmt.lo->kind == Expr::NAME) {
-        unsupportedError(stmt.flp, "generate over a name that is not a subtype");
-        return;
-    } else if (loopBounds(stmt.lo, stmt.hi, first, last)) {
+    if (!stmt.hi && stmt.lo && namedRange(*stmt.lo, range) && range.hasStaticBounds()) {
+        // `for i in <type mark>` or `<name>'range`
+    } else if (stmt.hi && loopBounds(stmt.lo, stmt.hi, first, last)) {
         range.setBounds(first, last, stmt.rangeAscending);
     } else {
         unsupportedError(stmt.flp, "generate range that is not static");

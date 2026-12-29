@@ -145,9 +145,11 @@ are refused, and so are a port map and ``use open``. ``--top-module`` may name a
 its entity and architecture are the top, and other configurations of that entity do not apply.
 Every other configuration of the design applies to the architecture it configures, used or not.
 
-The choices of a ``case`` statement or a selected assignment on an integer may be ranges or subtype
-names of any width, in a process, a function or a procedure: a range of a few values is expanded
-to one case item per value, and a wider one lowers the statement to comparisons. A
+The choices of a ``case`` statement, a selected assignment or a case generate may be ranges, subtype
+names or ``'range`` attributes, of any width on an integer: a range of a few values is expanded
+to one case item per value, and a wider one lowers the statement to comparisons. A null range holds
+no value, so an alternative with nothing else is left out. A range as a choice of ``case?`` or on a
+``std_logic`` selector is refused. A
 sequential selected assignment, ``with sel select x <= ...`` or ``x := ...``, is a case
 statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4), and so is a
 concurrent one with ``select?`` or an aggregate target. An aggregate target may name the

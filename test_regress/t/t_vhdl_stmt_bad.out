@@ -1,4 +1,3 @@
-%Error: t/t_vhdl_stmt_bad.vhdl:20:12: VHDL: empty choice range.
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_stmt_bad.vhdl:25:3: VHDL: more than one 'others' choice in a selected assignment.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

@@ -825,6 +825,7 @@ struct LocalDecls VL_NOT_FINAL {
 //! part, which is taken only when no preceding condition is true.
 struct GenBranch final : LocalDecls {
     ExprP cond;  // Condition of this branch; null for the final else
+    std::vector<ExprP> choices;  // Those of a case generate; empty for `others`
     std::string label;  // `if label: cond generate`, folded, or empty
     std::vector<std::unique_ptr<Concurrent>> stmts;  // Concurrent statements of the branch
 };
@@ -853,7 +854,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     ExprP value;  // ASSIGN/SEL_ASSIGN
     // COND_ASSIGN: (value, condition); a null condition marks the final else
     std::vector<std::pair<ExprP, ExprP>> alternatives;
-    ExprP selector;  // SEL_ASSIGN
+    ExprP selector;  // SEL_ASSIGN, and GEN_IF for a case generate
     // SEL_ASSIGN: (choices, value); an empty choice list marks "others"
     std::vector<std::pair<std::vector<ExprP>, ExprP>> choices;
     std::unique_ptr<Process> process;  // PROCESS

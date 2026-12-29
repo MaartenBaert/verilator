@@ -107,28 +107,8 @@ bool Lowering::aggregateRange(const Expr& agg, const VType& type, VType& range) 
     for (std::size_t i = 0; i < agg.args.size() && i < agg.choices.size(); ++i) {
         for (const ExprP& choicep : agg.choices[i]) {
             if (choicep->kind == Expr::NAME && choicep->text == "others") return false;
-            const bool attribute
-                = choicep->kind == Expr::ATTR
-                  && (choicep->text == "range" || choicep->text == "reverse_range");
             VType choice;
-            int64_t left = 0;
-            int64_t right = 0;
-            if (choicep->kind == Expr::SLICE) {
-                const bool up = choicep->text == "to";
-                if (indexBounds(choicep->b, choicep->c, indexp, left, right)) {
-                    choice.setBounds(left, right, up);
-                } else if (!relativeRange(*choicep->b, *choicep->c, up, choice)) {
-                    return false;
-                }
-            } else if (attribute) {
-                VType prefix;
-                if (!typeOfDesignator(*choicep->a, prefix) || !prefix.isVector()) return false;
-                choice.takeBounds(prefix);
-                if (choicep->text == "reverse_range") choice.reverseBounds();
-            } else {
-                if (!indexPosition(*choicep, indexp, left)) return false;
-                choice.setBounds(left, left, true);
-            }
+            if (!choiceRange(*choicep, indexp, choice)) return false;
             if (!counted) first.takeBounds(choice);
             counted = true;
             if (!rebaseRange(first, choice)) return false;
@@ -193,6 +173,14 @@ bool Lowering::deadArm(const std::vector<ExprP>& choices) const {
               });
 }
 
+//! The values of a choice that is a range, as positions in the type of the selector
+bool Lowering::selectedRange(const Expr& choice, const VType& selType, VType& range) {
+    return isRange(choice)
+           && choiceRange(choice, selType.kind == VType::INT ? nullptr : &selType, range)
+           && range.hasStaticBounds();
+}
+
+//! A null range holds no value.
 //! Two states never hold 'U', 'X', 'W' or '-', and 'L' and 'H' read as '0' and '1', so where
 //! a case also names that '0' or '1' the weak choice is never selected. Duplicates and
 //! coverage are judged on the nine values as written (IEEE 1076-2008 10.9)
@@ -200,7 +188,14 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
                                const Expr& selector, AstNodeExpr* selectorp, const VType& selType,
                                ChoiceCover& covered) {
     for (const std::vector<ExprP>* const armp : arms) {
-        for (const ExprP& choicep : *armp) m_deadChoices.erase(choicep->serial);
+        for (const ExprP& choicep : *armp) {
+            VType range;
+            if (selectedRange(*choicep, selType, range) && !range.rangeLength()) {
+                m_deadChoices.insert(choicep->serial);
+            } else {
+                m_deadChoices.erase(choicep->serial);
+            }
+        }
     }
     if (!hasMetavalues(selType)) return true;
     const auto spelling = [](const Expr& expr) {
@@ -282,48 +277,16 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
     std::map<int64_t, std::string> seenValues;  // Value -> the text that named it
     for (const ExprP& choicep : choices) {
         if (m_deadChoices.count(choicep->serial)) continue;
-        // A subtype name stands for all the values of the subtype
-        const VType* const subtypep = findType(choicep->declp);
-        const bool subtypeChoice
-            = subtypep && (subtypep->kind == VType::INT || subtypep->kind == VType::ENUM);
-        // A slice of an object has a prefix and is a value; a range has none
-        const bool rangeChoice = choicep->kind == Expr::SLICE && !choicep->a;
-        if (rangeChoice || subtypeChoice) {
+        if (isRange(*choicep)) {
             // A choice range expands to one case item per value
-            int64_t left = 0;
-            int64_t right = 0;
-            int64_t step = 1;
-            if (subtypeChoice) {
-                const VType& subtype = *subtypep;
-                const bool isInt = subtype.kind == VType::INT;
-                if (!subtype.hasStaticBounds()) {
-                    unsupportedError(choicep->flp, "non-static choice range");
-                    return false;
-                }
-                left = isInt ? subtype.intLow : subtype.staticLow();
-                right = isInt ? subtype.intHigh : subtype.staticHigh();
-            } else {
-                // A character literal bound is its position in the selector's type
-                const auto bound = [&](const ExprP& exprp, int64_t& value) {
-                    if (choiceType.kind != VType::ENUM || exprp->kind != Expr::CHAR_LIT) {
-                        return staticInt(exprp, value);
-                    }
-                    value = choiceType.indexOf(std::string{"'"} + exprp->charValue + "'");
-                    return value >= 0;
-                };
-                if (!bound(choicep->b, left) || !bound(choicep->c, right)) {
-                    unsupportedError(choicep->flp, "non-static choice range");
-                    return false;
-                }
-                step = choicep->text == "to" ? 1 : -1;
-            }
-            if ((right - left) * step < 0) {
-                choicep->flp->v3error("VHDL: empty choice range.");
+            VType range;
+            if (!selectedRange(*choicep, selType, range) || hasMetavalues(selType)) {
+                unsupportedError(choicep->flp, "non-static choice range");
                 return false;
             }
-            const int64_t count = (right - left) * step + 1;
+            const int64_t count = range.rangeLength();
             if (count > MAX_EXPANDED_RANGE_VALUES && wideOut && choiceType.kind == VType::INT) {
-                wideOut->emplace_back(std::min(left, right), std::max(left, right));
+                wideOut->emplace_back(range.staticLow(), range.staticHigh());
                 continue;
             }
             if (count > MAX_CHOICE_RANGE_VALUES) {
@@ -333,14 +296,14 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
                                       + " values needs a selector of an integer type.");
                 return false;
             }
-            for (int64_t value = left;; value += step) {
-                AstNodeExpr* const exprp = makeVectorConst(choicep->flp, choiceType, value);
+            for (int64_t i = 0; i < count; ++i) {
+                AstNodeExpr* const exprp
+                    = makeVectorConst(choicep->flp, choiceType, range.indexAt(i).offset());
                 AstConst* const constp = VN_CAST(exprp, Const);
                 // A signed choice type reads each expanded value back as signed, as a
                 // folded choice does; otherwise a negative value covers no subtype value
                 constp->num().isSigned(constp->dtypep()->isSigned());
                 cops.push_back(constp);
-                if (value == right) break;
             }
             continue;
         }
@@ -433,16 +396,12 @@ AstAssign* Lowering::newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNode
     return new AstAssign{flp, lhsp, rhsp};
 }
 
-bool Lowering::choiceListWide(const std::vector<ExprP>& choices) {
-    for (const ExprP& choicep : choices) {
-        int64_t low = 0;
-        int64_t high = 0;
-        if (choicep && choiceRangeBounds(*choicep, low, high)
-            && high - low >= MAX_EXPANDED_RANGE_VALUES) {
-            return true;
-        }
-    }
-    return false;
+bool Lowering::choiceListWide(const std::vector<ExprP>& choices, const VType& selType) {
+    return std::any_of(choices.begin(), choices.end(), [&](const ExprP& choicep) {
+        VType range;
+        return selType.kind == VType::INT && selectedRange(*choicep, selType, range)
+               && range.rangeLength() > MAX_EXPANDED_RANGE_VALUES;
+    });
 }
 
 AstNodeExpr* Lowering::choiceCond(FileLine* flp, const AstNodeExpr* selectorp,
@@ -469,6 +428,11 @@ AstNodeExpr* Lowering::choiceCond(FileLine* flp, const AstNodeExpr* selectorp,
     }
     cops.clear();
     for (const auto& range : wide) {
+        if (range.first == range.second) {
+            orIn(new AstEq{flp, const_cast<AstNodeExpr*>(selectorp)->cloneTree(false),
+                           makeIntConst(flp, range.first)});
+            continue;
+        }
         AstNodeExpr* const gep
             = new AstGteS{flp, const_cast<AstNodeExpr*>(selectorp)->cloneTree(false),
                           makeIntConst(flp, range.first)};
@@ -582,16 +546,16 @@ bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
         return next > selType.intHigh;
     }
     if (hasMetavalues(selType)) return false;
+    if (selType.scalarLeft >= 0) {
+        const int low = std::min(selType.scalarLeft, selType.scalarRight);
+        const int high = std::max(selType.scalarLeft, selType.scalarRight);
+        for (int position = low; position <= high; ++position) {
+            if (!covered.count(scalarValue(selType, position))) return false;
+        }
+        return true;
+    }
     if (selType.isVector() && selType.width > 0) type = selType;
     if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
-        if (selType.scalarLeft >= 0) {
-            const int low = std::min(selType.scalarLeft, selType.scalarRight);
-            const int high = std::max(selType.scalarLeft, selType.scalarRight);
-            for (int position = low; position <= high; ++position) {
-                if (!covered.count(scalarValue(selType, position))) return false;
-            }
-            return true;
-        }
         return covered.count(0) && covered.count(1);
     }
     if (type.isVector() && type.width > 0 && type.width <= 16) {
@@ -1186,7 +1150,8 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
         return nullptr;
     }
     ChoiceCover spelled;
-    if (!classifyArms(conc.choices, *conc.selector, ctx.selectorp, ctx.selectorType, spelled)) {
+    if (!classifyChoices(armsOf(conc.choices), *conc.selector, ctx.selectorp, ctx.selectorType,
+                         spelled)) {
         ctx.lhsp->deleteTree();
         ctx.selectorp->deleteTree();
         return nullptr;
@@ -1237,6 +1202,7 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
     ChoiceCover covered;
     covered.allSpelled = ctx.allSpelled;
     bool bad = false;
+    const bool hasOthers = conc.choices.back().first.empty();
     // Built from the inside out, so the alternatives with a 'Z' choice are tested first
     std::vector<std::size_t> order;
     for (std::size_t i = conc.choices.size(); i-- > 0;) order.push_back(i);
@@ -1263,7 +1229,7 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
             ctx.selectorp->deleteTree();
             return nullptr;
         }
-        if (cops.empty() && wide.empty()) {  // The `others` alternative is the fall-through
+        if (conc.choices[i].first.empty()) {  // The `others` alternative is the fall-through
             if (restp) {
                 // A second `others` can never be selected (IEEE 1076-2008 10.5.4, 10.9)
                 flp->v3error("VHDL: more than one 'others' choice in a selected "
@@ -1278,23 +1244,23 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
         if (!addChoiceValues(cops, covered, "selected assignment")) bad = true;
         if (!addWideChoices(flp, wide, covered, "selected assignment")) bad = true;
         AstNodeExpr* const condp = choiceCond(flp, ctx.selectorp, cops, wide);
+        if (!restp) {  // Without `others` they have to be complete, and one needs no test
+            condp->deleteTree();
+            restp = valuep;
+            continue;
+        }
         AstCond* const condexprp = new AstCond{flp, condp, valuep, restp};
         condexprp->dtypep(ctx.targetType.dtp);
         restp = condexprp;
     }
     ctx.selectorp->deleteTree();
-    if (!restp) {
-        // A selected assignment without `others` must be exhaustive; the
-        // fall-through is then unreachable, but a conditional expression needs one.
-        if (bad || !choicesComplete(ctx.selDtp, ctx.selectorType, covered)) {
-            flp->v3error("VHDL: selected assignment does not cover every value of "
-                         "its selector (IEEE 1076-2008 10.5.4, 10.9).");
-            ctx.lhsp->deleteTree();
-            return nullptr;
-        }
-        restp = makeRepeatedConst(flp, ctx.targetType, '0');
-    } else if (bad) {
-        restp->deleteTree();
+    if (!bad && !hasOthers && !choicesComplete(ctx.selDtp, ctx.selectorType, covered)) {
+        flp->v3error("VHDL: selected assignment does not cover every value of "
+                     "its selector (IEEE 1076-2008 10.5.4, 10.9).");
+        bad = true;
+    }
+    if (bad || !restp) {
+        if (restp) restp->deleteTree();
         ctx.lhsp->deleteTree();
         return nullptr;
     }
@@ -1308,9 +1274,9 @@ AstNodeStmt* Lowering::lowerSelectedCase(SelectedLowering& ctx) {
     const Concurrent& conc = *ctx.concp;
     // A choice range too wide to expand is a comparison, which the conditional-expression
     // form of a selected assignment holds
-    if (ctx.selectorType.kind == VType::INT
-        && std::any_of(conc.choices.begin(), conc.choices.end(),
-                       [this](const auto& choice) { return choiceListWide(choice.first); })) {
+    if (std::any_of(conc.choices.begin(), conc.choices.end(), [&](const auto& choice) {
+            return choiceListWide(choice.first, ctx.selectorType);
+        })) {
         return lowerSelectedTristate(ctx);
     }
     std::vector<AstNodeExpr*>& values = ctx.values;
@@ -1352,17 +1318,13 @@ AstNodeStmt* Lowering::lowerSelectedCase(SelectedLowering& ctx) {
         itemsp = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, itemp) : itemp;
     }
     ctx.lhsp->deleteTree();
-    if (!itemsp) {
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
     if (!bad && !currentp && !choicesComplete(ctx.selDtp, ctx.selectorType, covered)) {
         flp->v3error("VHDL: selected assignment does not cover every value of its selector "
                      "(IEEE 1076-2008 10.5.4, 10.9).");
         bad = true;
     }
-    if (bad) {
-        itemsp->deleteTree();
+    if (bad || !itemsp) {
+        if (itemsp) itemsp->deleteTree();
         ctx.selectorp->deleteTree();
         return nullptr;
     }
@@ -1757,22 +1719,6 @@ AstNodeStmt* Lowering::lowerExit(const Stmt& stmt) {
     return condp ? new AstIf{stmt.flp, condp, new AstJumpGo{stmt.flp, targetp}} : nullptr;
 }
 
-bool Lowering::choiceRangeBounds(const Expr& choice, int64_t& low, int64_t& high) {
-    if (choice.kind == Expr::SLICE) {
-        int64_t first = 0;
-        int64_t last = 0;
-        if (!staticInt(choice.b, first) || !staticInt(choice.c, last)) return false;
-        low = std::min(first, last);
-        high = std::max(first, last);
-        return true;
-    }
-    const VType* const subtypep = findType(choice.declp);
-    if (!subtypep || subtypep->kind != VType::INT || !subtypep->hasStaticBounds()) return false;
-    low = subtypep->intLow;
-    high = subtypep->intHigh;
-    return true;
-}
-
 AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
                                        const VType& selType) {
     FileLine* const flp = stmt.flp;
@@ -1781,89 +1727,46 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
         AstNodeStmt* bodyp = nullptr;
     };
     std::vector<Alternative> alternatives;
-    std::vector<std::pair<int64_t, int64_t>> intervals;
+    ChoiceCover covered;
     bool hasOthers = false;
     bool bad = false;
-    const auto logic = [this, flp] { return findBasic(flp, VBasicDTypeKwd::LOGIC); };
     AstConst* const selConstp = foldStatic(selectorp);
     VL_RESTORER(m_maybeDead);
     m_maybeDead += !selConstp && !namesObject(*stmt.selector);
     bool found = false;
     for (const auto& item : stmt.caseItems) {
-        Alternative alt;
-        bool runs = !selConstp;
-        const bool others
-            = item.first.empty()
-              || std::any_of(item.first.begin(), item.first.end(), [](const ExprP& c) {
-                     return c && c->kind == Expr::NAME && c->text == "others";
-                 });
-        if (others) {
-            if (hasOthers) {
-                flp->v3error("VHDL: more than one 'others' choice in a case statement.");
-                bad = true;
-            }
-            hasOthers = true;
+        if (deadArm(item.first)) continue;
+        const bool others = item.first.empty();
+        if (others && hasOthers) {
+            flp->v3error("VHDL: more than one 'others' choice in a case statement.");
+            bad = true;
         }
+        hasOthers = hasOthers || others;
+        WideRanges ranges;
         for (const ExprP& choicep : item.first) {
-            if (!choicep || (choicep->kind == Expr::NAME && choicep->text == "others")) continue;
-            int64_t low = 0;
-            int64_t high = 0;
-            AstNodeExpr* condp = nullptr;
-            if (choiceRangeBounds(*choicep, low, high)) {
-                AstNodeExpr* const gep
-                    = new AstGteS{flp, selectorp->cloneTree(false), makeIntConst(flp, low)};
-                gep->dtypep(logic());
-                AstNodeExpr* const lep
-                    = new AstLteS{flp, selectorp->cloneTree(false), makeIntConst(flp, high)};
-                lep->dtypep(logic());
-                condp = new AstAnd{flp, gep, lep};
-                condp->dtypep(logic());
-            } else if (staticIntFold(choicep, low)) {
-                high = low;
-                condp = new AstEq{flp, selectorp->cloneTree(false), makeIntConst(flp, low)};
-                condp->dtypep(logic());
-            } else {
+            if (m_deadChoices.count(choicep->serial)) continue;
+            VType range;
+            if (!choiceRange(*choicep, nullptr, range) || !range.hasStaticBounds()) {
                 unsupportedError(choicep->flp, "non-static case choice");
                 bad = true;
                 continue;
             }
-            intervals.emplace_back(low, high);
-            if (selConstp && selConstp->num().toSInt() >= low
-                && selConstp->num().toSInt() <= high) {
-                runs = true;
-            }
-            if (alt.condp) {
-                AstNodeExpr* const orp = new AstOr{flp, alt.condp, condp};
-                orp->dtypep(logic());
-                condp = orp;
-            }
-            alt.condp = condp;
+            ranges.emplace_back(range.staticLow(), range.staticHigh());
         }
+        if (!addWideChoices(flp, ranges, covered, "case statement")) bad = true;
+        const bool runs = !selConstp || wideContains(ranges, selConstp);
         found = found || runs;
+        std::vector<AstConst*> noConsts;
+        Alternative alt;
+        alt.condp = choiceCond(flp, selectorp, noConsts, ranges);
         // As in an if, an alternative that cannot run may hold what has no model form
         if (runs || (others && !found)) alt.bodyp = lowerStmtList(item.second);
         alternatives.push_back(alt);
     }
     if (selConstp) selConstp->deleteTree();
-    // Choices must neither overlap nor, without others, leave a value of the selector out
-    std::sort(intervals.begin(), intervals.end());
-    for (size_t i = 1; i < intervals.size(); ++i) {
-        if (intervals[i].first <= intervals[i - 1].second) {
-            flp->v3error("VHDL: duplicate choice in a case statement (IEEE 1076-2008 10.9).");
-            bad = true;
-            break;
-        }
-    }
-    if (!bad && !hasOthers) {
-        int64_t next = selType.intLow;
-        for (const auto& interval : intervals) {
-            if (interval.first > next) break;
-            next = std::max(next, interval.second + 1);
-        }
-        if (next <= selType.intHigh) {
-            errorCaseCoverage(flp);
-            bad = true;
-        }
+    if (!bad && !hasOthers && !choicesComplete(selectorp->dtypep(), selType, covered)) {
+        errorCaseCoverage(flp);
+        bad = true;
     }
     selectorp->deleteTree();
     AstNodeStmt* chainp = nullptr;
@@ -1873,14 +1776,12 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
             if (alt.condp) alt.condp->deleteTree();
             if (alt.bodyp) alt.bodyp->deleteTree();
         } else if (!alt.condp) {
-            // The others alternative ends the chain
-            if (chainp) chainp->deleteTree();
-            chainp = alt.bodyp;
+            chainp = alt.bodyp;  // The others alternative ends the chain
         } else {
             chainp = new AstIf{flp, alt.condp, alt.bodyp, chainp};
         }
     }
-    return bad ? nullptr : chainp;
+    return chainp;
 }
 
 AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
@@ -1899,27 +1800,17 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         selectorp->deleteTree();
         return nullptr;
     }
-    // A choice range wider than can be expanded to one case item per value is a comparison
-    if (selType.kind == VType::INT) {
-        bool wide = false;
-        for (const auto& item : stmt.caseItems) {
-            for (const ExprP& choicep : item.first) {
-                int64_t low = 0;
-                int64_t high = 0;
-                if (choicep && choiceRangeBounds(*choicep, low, high)
-                    && high - low >= MAX_EXPANDED_RANGE_VALUES) {
-                    wide = true;
-                }
-            }
-        }
-        if (wide) return lowerCaseRanges(stmt, selectorp, selType);
-    }
     AstCaseItem* itemsp = nullptr;
     AstCaseItem* currentp = nullptr;  // The "others" alternative, if seen
     ChoiceCover covered;
-    if (!classifyArms(stmt.caseItems, *stmt.selector, selectorp, selType, covered)) {
+    if (!classifyChoices(armsOf(stmt.caseItems), *stmt.selector, selectorp, selType, covered)) {
         selectorp->deleteTree();
         return nullptr;
+    }
+    // A choice range wider than can be expanded to one case item per value is a comparison
+    if (std::any_of(stmt.caseItems.begin(), stmt.caseItems.end(),
+                    [&](const auto& item) { return choiceListWide(item.first, selType); })) {
+        return lowerCaseRanges(stmt, selectorp, selType);
     }
     std::vector<std::pair<AstNodeExpr*, AstNodeStmt*>> highZArms;  // Tested before the case
     bool bad = false;
@@ -1971,16 +1862,12 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
             = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, caseItemp) : caseItemp;
     }
     if (selConstp) selConstp->deleteTree();
-    if (!itemsp) {
-        selectorp->deleteTree();
-        return nullptr;
-    }
     if (!bad && !currentp && !choicesComplete(selDtp, selType, covered)) {
         errorCaseCoverage(flp);
         bad = true;
     }
-    if (bad) {
-        itemsp->deleteTree();
+    if (bad || !itemsp) {
+        if (itemsp) itemsp->deleteTree();
         selectorp->deleteTree();
         return nullptr;
     }
@@ -3279,30 +3166,8 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
         }
         return true;
     }
-    // `for i in subtype loop`: a discrete subtype is its own range
-    if (stmt.b && discreteTypeRange(*stmt.b, range)) return true;
-    // `for i in name'range loop`: the bounds come from the prefix's type
-    if (!stmt.b || stmt.b->kind != Expr::ATTR
-        || (stmt.b->text != "range" && stmt.b->text != "reverse_range") || !stmt.b->a) {
-        unsupportedError(flp, "loop range without 'to' or 'downto'");
-        return false;
-    }
-    VType prefix;
-    if (const VType* const typep = typeOfName(*stmt.b->a)) {
-        prefix = *typep;
-    } else if (!typeOfDesignator(*stmt.b->a, prefix)) {
-        unsupportedError(flp, "loop range of an unresolved name");
-        return false;
-    }
-    const VType* const levelp = indexRangeLevel(*stmt.b, prefix);
-    if (!levelp) {
-        unsupportedError(flp, "loop range of an unknown index");
-        return false;
-    }
-    range.takeBounds(*levelp);
-    if (stmt.b->text == "reverse_range") range.reverseBounds();
-    if (range.hasBounds()) return true;
-    unsupportedError(flp, "loop range of a value whose bounds are not static");
+    if (stmt.b && namedRange(*stmt.b, range) && range.hasBounds()) return true;
+    unsupportedError(flp, "loop range whose bounds are not static");
     return false;
 }
 

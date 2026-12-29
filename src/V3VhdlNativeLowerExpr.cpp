@@ -3582,10 +3582,13 @@ AstNodeExpr* Lowering::lowerCharacterAttr(FileLine* flp, const Expr& expr,
         resultp->dtypep(type.dtp);
         return resultp;
     }
-    if (attribute == "left" || attribute == "low") return makeIntConst(flp, 0);
-    if (attribute == "right" || attribute == "high") return makeIntConst(flp, 255);
-    if (attribute == "length") return makeIntConst(flp, 256);
-    if (attribute == "ascending") return bitConst(flp, '1');
+    VType range = type;
+    indexTypeBounds(range);
+    if (attribute == "left") return makeVectorConst(flp, type, range.staticLeft());
+    if (attribute == "right") return makeVectorConst(flp, type, range.staticRight());
+    if (attribute == "low") return makeVectorConst(flp, type, range.staticLow());
+    if (attribute == "high") return makeVectorConst(flp, type, range.staticHigh());
+    if (attribute == "ascending") return bitConst(flp, range.ascending ? '1' : '0');
     unsupportedError(flp, "character attribute '" + attribute + "'");
     return nullptr;
 }
@@ -4083,10 +4086,10 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
         unsupportedError(flp, "attribute '" + attribute + "' of an unresolved name");
         return nullptr;
     }
-    if (info.typeMark && standardMark(expr.a->declp) == "character") {
+    // An image has text, not a value, so it takes the argument path that folds it
+    if (info.typep->isCharacter() && attribute != "image") {
         return lowerCharacterAttr(flp, expr, attribute, *info.typep);
     }
-    // An image has text, not a value, so it takes the argument path that folds it
     if (info.typep->kind == VType::ENUM && attribute != "image") {
         return lowerEnumAttr(flp, expr, attribute, *info.typep);
     }
@@ -4447,22 +4450,11 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
             continue;
         }
         for (const ExprP& choicep : choiceList) {
-            if (choicep->kind == Expr::SLICE) {
+            if (choicep->kind == Expr::SLICE && !choicep->a && !type.hasStaticBounds()) {
                 VBound left{0};
                 VBound right{0};
-                // A bound may be a folded call, e.g. `(log2(SIZE) - 1 downto 0 => '0')`
-                if (!type.hasStaticBounds()) {
-                    if (!choiceIndex(*choicep->b, left) || !choiceIndex(*choicep->c, right)) {
-                        return refuseRange();
-                    }
-                } else {
-                    int64_t first = 0;
-                    int64_t last = 0;
-                    if (!indexBounds(choicep->b, choicep->c, type.indexp.get(), first, last)) {
-                        return refuseRange();
-                    }
-                    left = VBound{first};
-                    right = VBound{last};
+                if (!choiceIndex(*choicep->b, left) || !choiceIndex(*choicep->c, right)) {
+                    return refuseRange();
                 }
                 VType range;
                 range.setBounds(left.offset(), right.offset(), choicep->text == "to",
@@ -4470,15 +4462,13 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                 addRange(range);
                 continue;
             }
-            if (choicep->kind == Expr::ATTR
-                && (choicep->text == "range" || choicep->text == "reverse_range") && choicep->a) {
-                // The range of an object, e.g. `a'range`
-                VType rangeType;
-                if (!typeOfDesignator(*choicep->a, rangeType) || !rangeType.isVector()
-                    || !rebaseRange(type, rangeType)) {
+            if (isRange(*choicep)) {
+                VType range;
+                if (!choiceRange(*choicep, type.indexp.get(), range)
+                    || !rebaseRange(type, range)) {
                     return refuseRange();
                 }
-                addRange(rangeType);
+                addRange(range);
                 continue;
             }
             VBound index{0};

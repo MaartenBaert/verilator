@@ -1852,38 +1852,45 @@ Lowering::EvalEnd Lowering::evalReturn(const Stmt& stmt) {
     return EvalEnd::RETURN;
 }
 
-Lowering::EvalEnd Lowering::evalCase(const Stmt& stmt, int depth) {
+//! The alternative of a case that elaboration evaluates, or of a case generate, as an index into
+//! `arms`; -1 after an error
+int Lowering::chosenArm(FileLine* flp, const Expr& selector,
+                        const std::vector<const std::vector<ExprP>*>& arms) {
     AstNodeExpr* selectorp = nullptr;
     {
-        const CallCheck check{*this, {stmt.selector.get()}};
-        selectorp = lowerExpr(*stmt.selector, nullptr);
-        if (!selectorp) return EvalEnd::ERROR;
+        const CallCheck check{*this, {&selector}};
+        selectorp = lowerExpr(selector, nullptr);
+        if (!selectorp) return -1;
         check.finish();
     }
-    const VType selType = typeOfLowered(*stmt.selector, selectorp);
-    AstConst* const constp = evalConst(stmt.flp, selectorp->cloneTree(false));
+    const VType selType = typeOfLowered(selector, selectorp);
+    AstConst* const constp = evalConst(flp, selectorp->cloneTree(false));
     bool ok = constp && !constp->num().isFourState();
     ChoiceCover covered;
-    ok = ok && classifyArms(stmt.caseItems, *stmt.selector, selectorp, selType, covered);
+    ok = ok && classifyChoices(arms, selector, selectorp, selType, covered);
     // Every choice is lowered, so that a bad one is found
-    const std::vector<StmtP>* armp = nullptr;
-    for (const auto& item : stmt.caseItems) {
-        if (!ok) break;
-        if (deadArm(item.first)) continue;
+    int chosen = -1;
+    for (std::size_t i = 0; ok && i < arms.size(); ++i) {
+        if (deadArm(*arms[i])) continue;
         std::vector<AstConst*> cops;
         WideRanges wide;
-        ok = lowerChoiceConsts(item.first, selectorp, selType, cops, &wide);
-        bool matches = (cops.empty() && wide.empty()) || (ok && wideContains(wide, constp));
+        ok = lowerChoiceConsts(*arms[i], selectorp, selType, cops, &wide);
+        bool matches = arms[i]->empty() || (ok && wideContains(wide, constp));
         for (AstConst* const cop : cops) {
             matches |= cop->num().isCaseEq(constp->num());
             cop->deleteTree();
         }
-        if (ok && matches && !armp) armp = &item.second;
+        if (ok && matches && chosen < 0) chosen = static_cast<int>(i);
     }
     if (constp) constp->deleteTree();
     selectorp->deleteTree();
-    if (ok && !armp) errorCaseCoverage(stmt.flp);
-    return ok && armp ? evalStmts(*armp, depth) : EvalEnd::ERROR;
+    if (ok && chosen < 0) errorCaseCoverage(flp);
+    return ok ? chosen : -1;
+}
+
+Lowering::EvalEnd Lowering::evalCase(const Stmt& stmt, int depth) {
+    const int chosen = chosenArm(stmt.flp, *stmt.selector, armsOf(stmt.caseItems));
+    return chosen < 0 ? EvalEnd::ERROR : evalStmts(stmt.caseItems[chosen].second, depth);
 }
 
 Lowering::EvalEnd Lowering::evalLoop(const Stmt& stmt, int depth) {

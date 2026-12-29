@@ -566,10 +566,9 @@ class Parser final {
     //! Consume PSL/label/instantiation/process prefixes; return true if the statement is done
     bool parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::string& label);
     void parseConcurrentBody(Architecture& arch, FileLine* flp, const std::string& label);
-    static StmtP selectedAsCase(FileLine* flp, ExprP selector, const Expr& target, bool variable,
-                                bool matching,
-                                std::vector<std::pair<std::vector<ExprP>, ExprP>>& arms,
-                                DelayClause& delays);
+    StmtP selectedAsCase(FileLine* flp, ExprP selector, const Expr& target, bool variable,
+                         bool matching, std::vector<std::pair<std::vector<ExprP>, ExprP>>& arms,
+                         DelayClause& delays);
     ExprP parseTarget();
     void parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch);
     void parseConcurrentForGenerate(FileLine* flp, Architecture& arch, const std::string& label);
@@ -622,7 +621,7 @@ class Parser final {
     StmtP parseConditionalTail(Stmt& stmt);
     StmtP parseIf(FileLine* flp, const std::string& label);
     StmtP parseCase(FileLine* flp, const std::string& label);
-    static StmtP matchingCaseToIf(Stmt& caseStmt);
+    StmtP matchingCaseToIf(Stmt& caseStmt);
     StmtP parseFor(FileLine* flp, const std::string& label);
     bool parseLoopRange(ExprP& left, ExprP& right, bool& ascending, const char* what);
     bool parseLoopEnd(const char* what, const std::string& label);
@@ -2865,9 +2864,17 @@ void Parser::parseArchitecture(FileLine* flp) {
 ExprP Parser::parseChoice() {
     ExprP choice = parseExpr();
     if (!choice) return nullptr;
+    std::vector<std::string> mark;  // `mark range a to b`
+    if (isId("range") && (choice->kind == Expr::NAME || choice->kind == Expr::SELECTED)) {
+        advance();
+        mark = selectedNames(*choice);
+        choice = parseExpr();
+        if (!choice) return nullptr;
+    }
     if (!isId("to") && !isId("downto")) return choice;
     ExprP range = std::make_unique<Expr>(Expr::SLICE);
     range->flp = choice->flp;
+    range->prefix = std::move(mark);
     range->text = m_cur.text;
     advance();
     range->b = std::move(choice);
@@ -3164,29 +3171,18 @@ void Parser::parseConcurrentIfGenerate(FileLine* flp, Architecture& arch,
     arch.stmts.push_back(std::move(gen));
 }
 
-//! A case generate is an if generate whose conditions test the selector against each
-//! choice; `others` is the else part. Its choices are static and may not overlap
-//! (IEEE 1076-2008 11.8), so the order of the tests does not matter.
+//! A case generate is a GEN_IF with a selector, whose branches have choices (IEEE 1076-2008 11.8)
 void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
                                          const std::string& label) {
     advance();
     auto gen = std::make_unique<Concurrent>(Concurrent::GEN_IF);
     gen->flp = flp;
-    const ExprP selector = parseExpr();
-    if (!selector) return;
+    gen->selector = parseExpr();
+    if (!gen->selector) return;
     if (!expectId("generate")) return;
-    const auto binary = [](const char* op, ExprP lhs, ExprP rhs) {
-        ExprP out = std::make_unique<Expr>(Expr::BINARY);
-        out->flp = lhs->flp;
-        out->text = op;
-        out->implied = true;
-        out->a = std::move(lhs);
-        out->b = std::move(rhs);
-        return out;
-    };
     while (isId("when")) {
         advance();
-        GenBranch branch;  // No condition for `others`: the else part
+        GenBranch branch;
         if (m_cur.kind == Token::ID) {  // An alternative label, `when name: choice =>`
             const auto saved = m_lexer.state();
             const Token nameTok = m_cur;
@@ -3200,27 +3196,13 @@ void Parser::parseConcurrentCaseGenerate(FileLine* flp, Architecture& arch,
                 advance();  // The colon
             }
         }
-        std::vector<ExprP> choices;
-        if (!parseChoices(choices)) return;
+        if (!parseChoices(branch.choices)) return;
         expectSym("=>");
         if (m_failed) return;
-        for (ExprP& choice : choices) {
-            ExprP match;
-            if (choice->kind == Expr::SLICE) {
-                const bool up = choice->text == "to";
-                ExprP lo = binary(up ? ">=" : "<=", cloneExpr(*selector), std::move(choice->b));
-                ExprP hi = binary(up ? "<=" : ">=", cloneExpr(*selector), std::move(choice->c));
-                match = binary("and", std::move(lo), std::move(hi));
-            } else {
-                match = binary("=", cloneExpr(*selector), std::move(choice));
-            }
-            branch.cond = branch.cond ? binary("or", std::move(branch.cond), std::move(match))
-                                      : std::move(match);
-        }
         parseConcurrentList(branch.stmts, &branch);
         if (m_failed) return;
         parseAlternativeEnd(branch.label);
-        const bool others = !branch.cond;
+        const bool others = branch.choices.empty();
         gen->branches.push_back(std::move(branch));
         if (others) break;  // `others` is the last alternative
     }
@@ -4285,6 +4267,10 @@ StmtP Parser::matchingCaseToIf(Stmt& caseStmt) {
     for (auto& item : caseStmt.caseItems) {
         ExprP cond;
         for (ExprP& choice : item.first) {
+            if (choice->kind == Expr::SLICE && !choice->a) {
+                unsupported(choice->flp, "range as a choice of a matching case");
+                return nullptr;
+            }
             ExprP match = std::make_unique<Expr>(Expr::BINARY);
             match->flp = choice->flp;
             match->text = "?=";

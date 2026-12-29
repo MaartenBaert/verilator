@@ -1844,6 +1844,13 @@ class Binder final {
     //! A choice of a case or an array aggregate. Whether it is a range.
     bool bindChoice(Expr& choice, const TypeDef* const typep) {
         if (choice.kind == Expr::SLICE && !choice.a) {
+            const Declaration* const markp
+                = choice.prefix.empty() ? nullptr : findMark(choice.prefix, choice.flp);
+            if (markp && markp->typep && typep && markp->typep != typep) {
+                error(choice.flp, "a range of " + typeName(markp->typep) + " where one of "
+                                      + typeName(typep) + " is needed");
+                return true;
+            }
             settle(*choice.b, typep);
             settle(*choice.c, typep);
             choice.basep = typep;
@@ -3550,8 +3557,13 @@ class Binder final {
             break;
         }
         case Concurrent::GEN_IF:
+            if (stmt.selector) bindSelector(stmt.selector);
             for (GenBranch& branch : stmt.branches) {
                 bindCondition(branch.cond);
+                for (ExprP& choicep : branch.choices) {
+                    VL_RESTORER_CLEAR(m_options);
+                    if (stmt.selector->basep) (void)bindChoice(*choicep, stmt.selector->basep);
+                }
                 const RegionScope outer{*this, stmt.label};
                 Region* const regionp = m_all.newRegion(branch.label, m_regionp);
                 if (!branch.label.empty()) {

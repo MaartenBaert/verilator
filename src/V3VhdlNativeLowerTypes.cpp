@@ -264,7 +264,8 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     const std::string& attribute = expr.text;
     // Fold to the index range the attribute names, which a bracketed index selects
     typep = indexRangeLevel(expr, *typep);
-    if (!typep || typep->kind == VType::LOGIC || typep->kind == VType::BIT) {
+    if (!typep || typep->kind == VType::LOGIC || typep->kind == VType::BIT
+        || typep->isCharacter()) {
         return false;  // A scalar's bounds are values of its own type, not integers
     }
     if (attribute == "length") {
@@ -1966,14 +1967,15 @@ static bool isDiscrete(const VType& type) {
 
 //! Set the bounds of a discrete type to the positions of its values
 void Lowering::indexTypeBounds(VType& type) {
-    if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
+    if (type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter()) {
         const bool logic = type.kind == VType::LOGIC && !type.isBoolean();
         const bool constrained = type.scalarLeft >= 0;
         const int left = constrained ? type.scalarLeft : 0;
-        const int right = constrained ? type.scalarRight : logic ? 8 : 1;
+        const int right = constrained          ? type.scalarRight
+                          : type.isCharacter() ? 255
+                          : logic              ? 8
+                                               : 1;
         type.setBounds(left, right, left <= right);
-    } else if (type.isCharacter()) {
-        type.setBounds(0, 255, true);
     }
 }
 
@@ -2336,6 +2338,47 @@ bool Lowering::discreteTypeRange(const Expr& rangeExpr, VType& range) {
     return true;
 }
 
+//! The range that a name stands for: that of a discrete subtype, or `prefix'range`
+bool Lowering::namedRange(const Expr& name, VType& range) {
+    if (discreteTypeRange(name, range)) return true;
+    if (name.kind != Expr::ATTR || (name.text != "range" && name.text != "reverse_range")) {
+        return false;
+    }
+    VType prefix;
+    if (!typeOfDesignator(*name.a, prefix) && !typeOfCall(*name.a, prefix)) {
+        // A range attribute's prefix may be a type mark rather than an object, which only a
+        // plain name can name
+        const VType* const typep = findType(name.a->declp);
+        if (!typep) return false;
+        prefix = *typep;
+    }
+    const VType* const levelp = indexRangeLevel(name, prefix);
+    if (!levelp) return false;
+    range.takeBounds(*levelp);
+    if (name.text == "reverse_range") range.reverseBounds();
+    return true;
+}
+
+//! The values that a choice of a case, selected assignment, generate or array aggregate holds,
+//! as positions in `type`, or as integers if there is none; a null range holds none. False if
+//! its bounds are not known.
+bool Lowering::choiceRange(const Expr& choice, const VType* typep, VType& range) {
+    if (choice.role == Expr::ROLE_TYPE) return namedRange(choice, range) && range.hasBounds();
+    int64_t left = 0;
+    int64_t right = 0;
+    if (!isRange(choice)) {
+        if (!indexPosition(choice, typep, left)) return false;
+        range.setBounds(left, left, true);
+        return true;
+    }
+    const bool ascending = choice.text == "to";
+    if (!indexBounds(choice.b, choice.c, typep, left, right)) {
+        return !typep && relativeRange(*choice.b, *choice.c, ascending, range);
+    }
+    range.setBounds(left, right, ascending);
+    return true;
+}
+
 //! The discrete type a mark names, its bounds as positions; false for anything else
 bool Lowering::discreteMark(const Expr& name, VType& out) const {
     if (!formalType(specOf(name, name.flp), out)) return false;
@@ -2384,22 +2427,7 @@ bool Lowering::constraintBounds(const TypeSpec& spec, VType& range, const VType*
         }
         return !indexp && relativeRange(*spec.left, *spec.right, spec.ascending, range);
     }
-    if (!spec.left || spec.left->kind != Expr::ATTR
-        || (spec.left->text != "range" && spec.left->text != "reverse_range") || !spec.left->a) {
-        return false;
-    }
-    VType prefix;
-    if (!typeOfDesignator(*spec.left->a, prefix) && !typeOfCall(*spec.left->a, prefix)) {
-        // A range attribute's prefix may be a type mark rather than an object, which only a
-        // plain name can name
-        const VType* const typep = findType(spec.left->a->declp);
-        if (!typep) return false;
-        prefix = *typep;
-    }
-    const VType* const levelp = indexRangeLevel(*spec.left, prefix);
-    if (!levelp) return false;
-    range.takeBounds(*levelp);
-    if (spec.left->text == "reverse_range") range.reverseBounds();
+    if (!spec.left || !namedRange(*spec.left, range)) return false;
     if (range.hasStaticBounds()) {
         range.leftValue = static_cast<double>(range.staticLeft());
         range.rightValue = static_cast<double>(range.staticRight());
@@ -2488,8 +2516,9 @@ bool Lowering::scalarPosition(const Expr& bound, const VType& type, int& positio
     return true;
 }
 
-//! The two-state value of a position of a bit, boolean or std_logic type
-bool scalarValue(const VType& type, int position) {
+//! The two-state value of a position of a bit, boolean, std_logic or character type
+int scalarValue(const VType& type, int position) {
+    if (type.isCharacter()) return position;
     const bool logic = type.kind == VType::LOGIC && !type.isBoolean();
     return logic ? position == 3 || position == 7 : position == 1;
 }
@@ -2505,7 +2534,8 @@ bool Lowering::constrainArray(FileLine* flp, VType& type, const VType& range) {
 
 bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
     FileLine* const flp = spec.flp;
-    if (spec.hasRange && (type.kind == VType::LOGIC || type.kind == VType::BIT)) {
+    if (spec.hasRange
+        && (type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter())) {
         const auto numeric = [](const Expr* boundp) {
             return boundp && (boundp->kind == Expr::INT_LIT || boundp->kind == Expr::REAL_LIT);
         };
@@ -2513,11 +2543,13 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
             flp->v3error("VHDL: range constraint on scalar type '" + spec.mark + "'.");
             return false;
         }
-        if (!spec.left || !spec.right || !scalarPosition(*spec.left, type, type.scalarLeft)
-            || !scalarPosition(*spec.right, type, type.scalarRight)) {
+        VType range;
+        if (!constraintBounds(spec, range, &type) || !range.hasStaticBounds()) {
             unsupportedError(flp, "non-static range constraint");
             return false;
         }
+        type.scalarLeft = static_cast<int>(range.staticLeft());
+        type.scalarRight = static_cast<int>(range.staticRight());
         type.leftValue = scalarValue(type, type.scalarLeft);
         return true;
     }
@@ -2564,6 +2596,7 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         VType index;
         if (const VType* const indexp = findType(spec.constraintDeclp)) {
             index = *indexp;
+            indexTypeBounds(index);
         } else {
             const std::string& mark = standardMark(spec.constraintDeclp);
             if (!openStandardType(flp, spec.constraintDeclp, index)) {
@@ -2577,12 +2610,6 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         // integer subtype gives an array's index range, as `unsigned(Addr_c)` uses it
         VType range;
         range.takeBounds(index);
-        if (index.kind == VType::LOGIC || index.kind == VType::BIT) {
-            const bool constrained = index.scalarLeft >= 0;
-            const int left = constrained ? index.scalarLeft : 0;
-            const int right = constrained ? index.scalarRight : 1;
-            range.setBounds(left, right, left <= right);
-        }
         if (type.isVector()) return constrainArray(flp, type, range);
         type.takeBounds(range);
         if (type.kind == VType::INT) {
@@ -2876,7 +2903,7 @@ bool Lowering::typeOfObject(const TypeSpec& spec, VType& out) {
 //! Whether an indication gives an array type that has its index range another one
 bool Lowering::constrainedTwice(const TypeSpec& spec, const VType& type) {
     const bool constraint = spec.hasRange || !spec.constraintMark.empty();
-    if (!constraint || !type.isVector() || !type.dtp) return false;
+    if (!constraint || !type.isVector() || type.isCharacter() || !type.dtp) return false;
     spec.flp->v3error("VHDL: array type '" + spec.mark
                       + "' already has an index range (IEEE 1076-2008 5.3.2.2).");
     return true;
@@ -2981,10 +3008,7 @@ bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark
     if (mark == "character") {
         out = vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 8);
         out.basep = m_std.characterp;
-        if (spec.left && spec.left->kind == Expr::CHAR_LIT) {
-            out.leftValue = static_cast<unsigned char>(spec.left->charValue);
-        }
-        return true;
+        return applyRange(spec, out);
     }
     if (mark == "string") {
         // A string is an array of 8-bit character; a use supplies the index range,

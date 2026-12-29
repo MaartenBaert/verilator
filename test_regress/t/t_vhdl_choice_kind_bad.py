@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL aggregate choice that is a range attribute of a subtype
+# DESCRIPTION: Verilator: choices of another type
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,7 +10,9 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_agg_range_choice_unsup.vhdl'
+test.top_filename = 't/t_vhdl_choice_kind_bad.vhdl'
+
+# IEEE 1076-2008 10.9: a choice has the type of the selector
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

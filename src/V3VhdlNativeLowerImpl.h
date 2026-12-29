@@ -1523,6 +1523,12 @@ class Lowering final {
     bool indexBounds(const ExprP& leftp, const ExprP& rightp, const VType* indexp, int64_t& left,
                      int64_t& right);
     bool discreteTypeRange(const Expr& rangeExpr, VType& range);
+    bool namedRange(const Expr& name, VType& range);
+    //! Whether a choice is a range or a subtype, and not one value
+    static bool isRange(const Expr& choice) {
+        return choice.role == Expr::ROLE_TYPE || (choice.kind == Expr::SLICE && !choice.a);
+    }
+    bool choiceRange(const Expr& choice, const VType* typep, VType& range);
     AstNodeExpr* loopValue(FileLine* flp, const VBound& value, const VType* enump) const {
         return enump && !value.originp() ? makeEnumConst(flp, *enump, value.offset())
                                          : makeIndex(flp, value);
@@ -1944,8 +1950,6 @@ class Lowering final {
                          const VType& range);
 
     AstNodeStmt* lowerCase(const Stmt& stmt);
-    //! The static bounds a choice stands for when it is a range or a subtype name
-    bool choiceRangeBounds(const Expr& choice, int64_t& low, int64_t& high);
     //! A case over integer choices, some of them ranges too wide to expand, lowered as
     //! comparisons. Takes the selector.
     AstNodeStmt* lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp, const VType& selType);
@@ -2270,17 +2274,19 @@ class Lowering final {
     bool classifyChoices(const std::vector<const std::vector<ExprP>*>& arms, const Expr& selector,
                          AstNodeExpr* selectorp, const VType& selType, ChoiceCover& covered);
     template <typename T_Arms>
-    bool classifyArms(const T_Arms& items, const Expr& selector, AstNodeExpr* selectorp,
-                      const VType& selType, ChoiceCover& covered) {
+    static std::vector<const std::vector<ExprP>*> armsOf(const T_Arms& items) {
         std::vector<const std::vector<ExprP>*> arms;
         for (const auto& item : items) arms.push_back(&item.first);
-        return classifyChoices(arms, selector, selectorp, selType, covered);
+        return arms;
     }
+    int chosenArm(FileLine* flp, const Expr& selector,
+                  const std::vector<const std::vector<ExprP>*>& arms);
     //! A case alternative none of whose choices can be selected
     bool deadArm(const std::vector<ExprP>& choices) const;
     std::set<uint64_t> m_deadChoices;  // By serial
     //! Whether a choice list holds a range wider than can be expanded
-    bool choiceListWide(const std::vector<ExprP>& choices);
+    bool choiceListWide(const std::vector<ExprP>& choices, const VType& selType);
+    bool selectedRange(const Expr& choice, const VType& selType, VType& range);
     //! The condition that the selector is one of the constants or inside a wide range. The
     //! constants are consumed; null when the choice list is empty (the `others` arm).
     AstNodeExpr* choiceCond(FileLine* flp, const AstNodeExpr* selectorp,
