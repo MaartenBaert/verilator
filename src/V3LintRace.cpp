@@ -49,7 +49,7 @@ class LintRace final {
     using Grains = VIntervalSet<uint64_t>;
     using VarGrains = std::unordered_map<AstVarScope*, Grains>;
     struct Block final {
-        AstNodeProcedure* const m_nodep;
+        AstNodeProcedure* const m_nodep;  // The block
         bool m_comb = false;  // Without a clock, or at least without an edge in its list
         AstVarScope* m_clockp = nullptr;  // The clock, if it has one
         VEdgeType m_edge = VEdgeType::ET_CHANGED;  // Edge of the clock
@@ -189,15 +189,17 @@ class LintRace final {
         }
         const V3StaticPrefix list{alwaysp->sentreep()};
         const V3StaticPrefix body{alwaysp};
+        const auto& listRefs = list.varRefs();
+        const auto& bodyRefs = body.varRefs();
         string names;
         const AstVarRef* firstp = nullptr;
         for (const auto& pair : reads(block)) {
             AstVarScope* const vscp = pair.first;
             Grains missing = pair.second;
-            const auto listIt = list.varRefs().find(vscp);
-            if (listIt != list.varRefs().end()) missing = missing.minus(listIt->second.m_mayRd);
-            const auto bodyIt = body.varRefs().find(vscp);
-            if (bodyIt != body.varRefs().end()) missing = missing.minus(bodyIt->second.m_mayWr);
+            const auto listIt = listRefs.find(vscp);
+            if (listIt != listRefs.end()) missing = missing.minus(listIt->second.m_mayRd);
+            const auto bodyIt = bodyRefs.find(vscp);
+            if (bodyIt != bodyRefs.end()) missing = missing.minus(bodyIt->second.m_mayWr);
             if (missing.empty() || !mayChange(vscp, &block)) continue;
             const AstVarRef* const refp = findRead(alwaysp, vscp);
             if (!refp) continue;
@@ -253,11 +255,12 @@ class LintRace final {
         block.m_nodep->foreach([&](AstNodeAssign* nodep) {
             if (VN_IS(nodep, AssignDly)) return;
             const V3StaticPrefix target{nodep->lhsp()};
+            const auto& targetRefs = target.varRefs();
             nodep->lhsp()->foreach([&](const AstVarRef* refp) {
                 if (!refp->access().isWriteOrRW()) return;
                 AstVarScope* const vscp = refp->varScopep();
-                const auto it = target.varRefs().find(vscp);
-                if (it == target.varRefs().end()) return;  // Out of range
+                const auto it = targetRefs.find(vscp);
+                if (it == targetRefs.end()) return;  // Out of range
                 if (!written.count(vscp)) refps.push_back(refp);
                 written[vscp].add(it->second.m_mayWr);
             });
