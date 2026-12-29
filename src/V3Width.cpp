@@ -3912,6 +3912,9 @@ class WidthVisitor final : public VNVisitor {
         // UINFOTREE(1, nodep, "", "CastSizeClc");
         // Next step, make the proper output width
         {
+            // A '1 has its final size now, so it must not fill a wider context
+            AstNodeExpr* exprp = VN_AS(underp, NodeExpr);
+            if (exprp->isOne() && fixAutoExtend(exprp /*ref*/, width)) underp = exprp;
             AstNodeDType* const outDtp
                 = nodep->findBitOrLogicDType(width, width, numeric, underDtp->isFourstate());
             nodep->dtypep(outDtp);
