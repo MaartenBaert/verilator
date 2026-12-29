@@ -49,7 +49,9 @@ module t (
   // Counts events
   reg [7:0] count = 0;
   always @(a) count = count + 1;
-  always @(posedge clk) q5 <= count;
+  reg [7:0] count2 = 0;
+  always @(a) count2 <= count2 + 1;
+  always @(posedge clk) q5 <= count ^ count2;
 
   // Only prints it
   always @(a) begin

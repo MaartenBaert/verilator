@@ -24,4 +24,22 @@
                           t/t_lint_multidriven_proc_bad.v:119:25: ... Location of other write
   119 |   always @(posedge clk) same.val1 <= d;
       |                         ^~~~
+%Warning-MULTIDRIVENPROC: t/t_lint_multidriven_proc_bad.v:126:25: Variable written to in always block also written by another always block: 'both'
+                                                                : ... note: In instance 't.u3.u4'
+                          t/t_lint_multidriven_proc_bad.v:126:25: 
+  126 |   always @(posedge clk) both <= '{d, d};
+      |                         ^~~~
+                          t/t_lint_multidriven_proc_bad.v:124:25: ... Location of other write
+  124 |   always @(posedge clk) both.val1 <= d;
+      |                         ^~~~
+%Warning-MULTIDRIVEN: t/t_lint_multidriven_proc_bad.v:126:25: Variable also written to in always_ff (IEEE 1800-2023 9.2.2.4): 'both'
+                                                            : ... note: In instance 't.u3.u4'
+                      t/t_lint_multidriven_proc_bad.v:126:25: 
+  126 |   always @(posedge clk) both <= '{d, d};
+      |                         ^~~~
+                      t/t_lint_multidriven_proc_bad.v:125:28: ... Location of always_ff write
+  125 |   always_ff @(posedge clk) both.val2 <= ~d;
+      |                            ^~~~
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
 %Error: Exiting due to

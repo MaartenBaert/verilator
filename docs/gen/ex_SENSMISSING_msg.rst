@@ -3,9 +3,9 @@
 
    %Warning-SENSMISSING: example.v:1:3 Block reads signals that are missing from its sensitivity list: 'b'
                                                         : ... Synthesis updates the result when they change, but simulation does not
-                                                        : ... Suggest 'always @*'
-      34 |   always @(a) q0 = a & b;
+                                                        : ... Suggest 'always_comb' or 'always @*'
+      35 |   always @(a) q0 = a & b;
          |   ^~~~~~
                          example.v:1:24 ... Location of read
-      34 |   always @(a) q0 = a & b;
+      35 |   always @(a) q0 = a & b;
          |                        ^

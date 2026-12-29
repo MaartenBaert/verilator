@@ -2,10 +2,10 @@
 .. code-block::
 
    %Warning-BLKSEQRACE: example.v:1:25 Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.r0'
-                                                       : ... The value read depends on the order of the blocks
+                                                       : ... The value read may depend on the order of the blocks
                                                        : ... Suggest using delayed assignment '<='
-      31 |   always @(posedge clk) r0 = a;
+      33 |   always @(posedge clk) r0 = a;
          |                         ^~
                         example.v:1:31 ... Location of read
-      32 |   always @(posedge clk) q0 <= r0;
+      34 |   always @(posedge clk) q0 <= r0;
          |                               ^~

@@ -28,7 +28,8 @@ module t (
     output reg [7:0] q5,
     output reg [7:0] q6,
     output [7:0] q7,
-    output [7:0] q8
+    output [7:0] q8,
+    output reg [7:0] q9
 );
 
   always @(a) q0 = a & b;
@@ -59,4 +60,11 @@ module t (
 
   sub sub0 (.in(a), .other(b), .out(q7));
   sub sub1 (.in(b), .other(a), .out(q8));
+
+  // Reads the old value of what it writes with '<='
+  reg [7:0] r9;
+  always @(a) begin
+    r9 <= a;
+    q9 = ~r9;
+  end
 endmodule

@@ -15,7 +15,7 @@ test.lint(fails=True, expect_filename=test.golden_filename)
 
 test.extract(in_filename=test.top_filename,
              out_filename=test.root + "/docs/gen/ex_SENSMISSING_faulty.rst",
-             lines="34")
+             lines="35")
 
 test.extract(in_filename=test.golden_filename,
              out_filename=test.root + "/docs/gen/ex_SENSMISSING_msg.rst",

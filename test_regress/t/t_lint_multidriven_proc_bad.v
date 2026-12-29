@@ -119,4 +119,10 @@ module t4 (
   always @(posedge clk) same.val1 <= d;
   always @(posedge clk) same.val1 <= ~d;
 
+  // Does not hide the MULTIDRIVEN of another member
+  str_t both;
+  always @(posedge clk) both.val1 <= d;
+  always_ff @(posedge clk) both.val2 <= ~d;
+  always @(posedge clk) both <= '{d, d};
+
 endmodule

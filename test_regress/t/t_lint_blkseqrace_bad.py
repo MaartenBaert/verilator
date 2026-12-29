@@ -15,7 +15,7 @@ test.lint(fails=True, expect_filename=test.golden_filename)
 
 test.extract(in_filename=test.top_filename,
              out_filename=test.root + "/docs/gen/ex_BLKSEQRACE_faulty.rst",
-             lines="30-32")
+             lines="32-34")
 
 test.extract(in_filename=test.golden_filename,
              out_filename=test.root + "/docs/gen/ex_BLKSEQRACE_msg.rst",

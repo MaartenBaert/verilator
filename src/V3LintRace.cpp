@@ -21,7 +21,7 @@
 //
 // BLKSEQRACE:
 //      A block writes a variable with '=' at a clock edge, and another block reads it at the
-//      same edge, also through logic without a clock. The value depends on their order.
+//      same edge, also through logic without a clock. The value may depend on their order.
 //
 // This runs just before V3Active, when functions are inlined, constant conditions are gone, and
 // ports and other plain copies are one variable with what they are connected to.
@@ -35,6 +35,7 @@
 #include "V3Cfg.h"
 #include "V3StaticPrefix.h"
 
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -47,7 +48,11 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 class LintRace final {
     // TYPES
     using Grains = VIntervalSet<uint64_t>;
-    using VarGrains = std::unordered_map<AstVarScope*, Grains>;
+    struct Read final {
+        AstVarScope* m_vscp;  // The variable
+        Grains m_grains;  // What is read of it
+        const AstVarRef* m_refp;  // The first read
+    };
     struct Block final {
         AstNodeProcedure* const m_nodep;  // The block
         bool m_comb = false;  // Without a clock, or at least without an edge in its list
@@ -57,16 +62,23 @@ class LintRace final {
         // Verilator, e.g. for an assertion.
         std::vector<AstVarScope*> m_writeps;
         bool m_readsDone = false;  // m_reads is set
-        // What it reads before it assigns it
-        std::vector<std::pair<AstVarScope*, Grains>> m_reads;
+        std::vector<Read> m_reads;  // See reads()
         explicit Block(AstNodeProcedure* nodep)
             : m_nodep{nodep} {}
     };
 
+    // A block that reads something at a clock edge, and the read, or nullptr for any of its reads
+    using Sampler = std::pair<const Block*, const AstVarRef*>;
+    // By block without a clock: up to two that sample its result, also through other logic. One
+    // could be the block that writes, and does not count.
+    using Samplers = std::unordered_map<const Block*, std::vector<Sampler>>;
+
     // STATE
     std::vector<std::unique_ptr<Block>> m_blockps;  // All blocks
     std::unordered_map<const AstVarScope*, std::vector<Block*>> m_readers;  // Blocks that read it
-    std::unordered_map<const AstVarScope*, std::vector<Block*>> m_writers;  // Blocks that write it
+    // Blocks that write it, other than only at the start
+    std::unordered_map<const AstVarScope*, std::vector<Block*>> m_writers;
+    std::map<std::pair<const AstVarScope*, int>, Samplers> m_samplers;  // By clock and edge
     std::set<const FileLine*> m_reported;  // To report once what is in several instances
 
     // METHODS
@@ -92,27 +104,25 @@ class LintRace final {
         });
     }
 
-    // The first read of the variable other than to print it
-    static const AstVarRef* findRead(const AstNode* nodep, const AstVarScope* vscp) {
+    // What the block reads before it assigns it, other than to print it
+    static const std::vector<Read>& reads(Block& block) {
+        if (block.m_readsDone) return block.m_reads;
+        block.m_readsDone = true;
+        if (isTestbench(block.m_nodep)) return block.m_reads;
         std::unordered_set<const AstVarRef*> printed;
-        nodep->foreach([&](const AstDisplay* displayp) {
+        block.m_nodep->foreach([&](const AstDisplay* displayp) {
             displayp->foreach([&](const AstVarRef* refp) { printed.insert(refp); });
         });
-        const AstVarRef* foundp = nullptr;
-        nodep->foreach([&](const AstVarRef* refp) {
-            if (foundp || refp->varScopep() != vscp || !refp->access().isReadOrRW()) return;
-            if (!printed.count(refp)) foundp = refp;
-        });
-        return foundp;
-    }
-
-    // What the block reads before it assigns it
-    static const std::vector<std::pair<AstVarScope*, Grains>>& reads(Block& block) {
-        if (!block.m_readsDone) {
-            block.m_readsDone = true;
-            if (!isTestbench(block.m_nodep)) {
-                block.m_reads = V3Cfg::liveVarScopes(*CfgGraph::build(block.m_nodep->stmtsp()));
+        std::unordered_map<const AstVarScope*, const AstVarRef*> refps;
+        block.m_nodep->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isReadOrRW() && !printed.count(refp)) {
+                refps.emplace(refp->varScopep(), refp);
             }
+        });
+        for (auto& pair : V3Cfg::liveVarScopes(*CfgGraph::build(block.m_nodep->stmtsp()))) {
+            const auto it = refps.find(pair.first);
+            if (it == refps.end()) continue;
+            block.m_reads.push_back({pair.first, pair.second, it->second});
         }
         return block.m_reads;
     }
@@ -150,6 +160,8 @@ class LintRace final {
             m_blockps.emplace_back(new Block{procp});
             Block* const blockp = m_blockps.back().get();
             findClock(*blockp);
+            const bool later
+                = VN_IS(procp, Always) || isTestbench(procp);  // Not only at the start
             procp->stmtsp()->foreachAndNext([&](const AstVarRef* refp) {
                 AstVarScope* const vscp = refp->varScopep();
                 const auto add = [&](std::vector<Block*>& blockps) {
@@ -158,7 +170,8 @@ class LintRace final {
                     return true;
                 };
                 if (refp->access().isReadOrRW()) add(m_readers[vscp]);
-                if (refp->access().isWriteOrRW() && add(m_writers[vscp]) && !isInternal(vscp)) {
+                if (later && refp->access().isWriteOrRW() && add(m_writers[vscp])
+                    && !isInternal(vscp)) {
                     blockp->m_writeps.push_back(vscp);
                 }
             });
@@ -173,8 +186,7 @@ class LintRace final {
         const auto it = m_writers.find(vscp);
         if (it == m_writers.end()) return false;
         for (const Block* const blockp : it->second) {
-            if (blockp == exceptp) continue;
-            if (VN_IS(blockp->m_nodep, Always) || isTestbench(blockp->m_nodep)) return true;
+            if (blockp != exceptp) return true;
         }
         return false;
     }
@@ -187,23 +199,33 @@ class LintRace final {
                 [](const AstNode* nodep) { return VN_IS(nodep, Finish) || VN_IS(nodep, Stop); })) {
             return;
         }
+        // Written with '<=', so it reads the old value, unless it counts events
+        std::unordered_set<const AstVarScope*> laterps;
+        alwaysp->foreach([&](const AstAssignDly* nodep) {
+            nodep->lhsp()->foreach([&](const AstVarRef* refp) {
+                const bool counts = nodep->rhsp()->exists(
+                    [&](const AstVarRef* rp) { return rp->varScopep() == refp->varScopep(); });
+                if (refp->access().isWriteOrRW() && !counts) laterps.insert(refp->varScopep());
+            });
+        });
         const V3StaticPrefix list{alwaysp->sentreep()};
         const V3StaticPrefix body{alwaysp};
         const auto& listRefs = list.varRefs();
         const auto& bodyRefs = body.varRefs();
         string names;
         const AstVarRef* firstp = nullptr;
-        for (const auto& pair : reads(block)) {
-            AstVarScope* const vscp = pair.first;
-            Grains missing = pair.second;
+        for (const Read& read : reads(block)) {
+            AstVarScope* const vscp = read.m_vscp;
+            Grains missing = read.m_grains;
             const auto listIt = listRefs.find(vscp);
             if (listIt != listRefs.end()) missing = missing.minus(listIt->second.m_mayRd);
-            const auto bodyIt = bodyRefs.find(vscp);
-            if (bodyIt != bodyRefs.end()) missing = missing.minus(bodyIt->second.m_mayWr);
-            if (missing.empty() || !mayChange(vscp, &block)) continue;
-            const AstVarRef* const refp = findRead(alwaysp, vscp);
-            if (!refp) continue;
-            if (!firstp) firstp = refp;
+            if (!laterps.count(vscp)) {
+                if (!mayChange(vscp, &block)) continue;
+                const auto bodyIt = bodyRefs.find(vscp);
+                if (bodyIt != bodyRefs.end()) missing = missing.minus(bodyIt->second.m_mayWr);
+            }
+            if (missing.empty()) continue;
+            if (!firstp) firstp = read.m_refp;
             names += (names.empty() ? "" : ", ") + vscp->varp()->prettyNameQ();
         }
         if (!firstp || !m_reported.insert(alwaysp->fileline()).second) return;
@@ -213,35 +235,75 @@ class LintRace final {
                             << alwaysp->warnMore()
                             << "... Synthesis updates the result when they change, but simulation"
                                " does not\n"
-                            << alwaysp->warnMore() << "... Suggest 'always @*'\n"
+                            << alwaysp->warnMore() << "... Suggest 'always_comb' or 'always @*'\n"
                             << alwaysp->warnContextPrimary() << '\n'
                             << firstp->warnOther() << "... Location of read\n"
                             << firstp->warnContextSecondary());
     }
 
-    // A read of the variable at the edge that the block writes it, or nullptr
-    const AstVarRef* findRace(const Block& block, AstVarScope* writtenp, const Grains& written) {
-        std::unordered_set<const AstVarScope*> doneps{writtenp};
-        std::vector<AstVarScope*> todops{writtenp};
-        while (!todops.empty()) {
-            AstVarScope* const vscp = todops.back();
-            todops.pop_back();
-            for (Block* const readerp : m_readers[vscp]) {
-                if (readerp == &block || readerp->m_writeps.empty()) continue;
-                if (!readerp->m_comb
-                    && (readerp->m_clockp != block.m_clockp || readerp->m_edge != block.m_edge)) {
-                    continue;
+    // The block without a clock that makes all of what is read and nothing else, or nullptr. What
+    // other blocks make may not depend on everything that they read.
+    Block* madeBy(const Read& read) {
+        const std::vector<Block*>& writerps = m_writers[read.m_vscp];
+        if (writerps.size() != 1 || !writerps[0]->m_comb) return nullptr;
+        const Grains all{0, read.m_vscp->dtypep()->grains()};
+        if (!all.minus(read.m_grains).empty()) return nullptr;
+        for (const AstVarScope* const vscp : writerps[0]->m_writeps) {
+            if (vscp == read.m_vscp) continue;
+            const std::vector<Block*>& readerps = m_readers[vscp];
+            const bool temporary = readerps.size() == 1 && readerps[0] == writerps[0];
+            if (!temporary || vscp->varp()->isPrimaryIO()) return nullptr;
+        }
+        return writerps[0];
+    }
+
+    // Go back from everything that is read at the edge of the block
+    Samplers& samplers(const Block& block) {
+        const auto pair
+            = m_samplers.emplace(std::make_pair(block.m_clockp, block.m_edge), Samplers{});
+        Samplers& samplers = pair.first->second;
+        if (!pair.second) return samplers;
+        std::vector<std::pair<Block*, Sampler>> todos;  // Blocks with reads to follow
+        for (const auto& blockp : m_blockps) {
+            if (blockp->m_comb || blockp->m_writeps.empty()) continue;
+            if (blockp->m_clockp != block.m_clockp || blockp->m_edge != block.m_edge) continue;
+            todos.push_back({blockp.get(), {blockp.get(), nullptr}});
+        }
+        while (!todos.empty()) {
+            const auto todo = todos.back();
+            todos.pop_back();
+            for (const Read& read : reads(*todo.first)) {
+                Block* const makerp = madeBy(read);
+                if (!makerp) continue;
+                std::vector<Sampler>& found = samplers[makerp];
+                if (found.size() == 2) continue;
+                if (!found.empty() && found[0].first == todo.second.first) continue;
+                found.push_back(todo.second);
+                if (!found.back().second) found.back().second = read.m_refp;
+                todos.push_back({makerp, found.back()});
+            }
+        }
+        return samplers;
+    }
+
+    // Another block's read of the variable at the edge that the block writes it, or nullptr
+    const AstVarRef* findRace(const Block& block, AstVarScope* vscp, const Grains& written) {
+        Samplers* samplersp = nullptr;
+        for (Block* const readerp : m_readers[vscp]) {
+            if (readerp == &block || readerp->m_writeps.empty()) continue;
+            const AstVarRef* sampledp = nullptr;
+            if (readerp->m_comb) {
+                if (!samplersp) samplersp = &samplers(block);
+                for (const Sampler& sampler : (*samplersp)[readerp]) {
+                    if (sampler.first != &block) sampledp = sampler.second;
                 }
-                for (const auto& pair : reads(*readerp)) {
-                    if (pair.first != vscp) continue;
-                    if (vscp == writtenp && common(pair.second, written).empty()) continue;
-                    const AstVarRef* const refp = findRead(readerp->m_nodep, vscp);
-                    if (!refp) continue;
-                    if (!readerp->m_comb) return refp;
-                    for (AstVarScope* const nextp : readerp->m_writeps) {
-                        if (doneps.insert(nextp).second) todops.push_back(nextp);
-                    }
-                }
+                if (!sampledp) continue;
+            } else if (readerp->m_clockp != block.m_clockp || readerp->m_edge != block.m_edge) {
+                continue;
+            }
+            for (const Read& read : reads(*readerp)) {
+                if (read.m_vscp != vscp || common(read.m_grains, written).empty()) continue;
+                return sampledp ? sampledp : read.m_refp;
             }
         }
         return nullptr;
@@ -249,39 +311,38 @@ class LintRace final {
 
     // BLKSEQRACE
     void checkBlocking(const Block& block) {
-        if (!block.m_clockp || block.m_writeps.empty()) return;
-        VarGrains written;
-        std::vector<const AstVarRef*> refps;  // First write of each variable
+        if (!block.m_clockp || block.m_writeps.empty() || isTestbench(block.m_nodep)) return;
+        std::unordered_set<const AstVarScope*> doneps;  // Variables with a message
         block.m_nodep->foreach([&](AstNodeAssign* nodep) {
             if (VN_IS(nodep, AssignDly)) return;
             const V3StaticPrefix target{nodep->lhsp()};
             const auto& targetRefs = target.varRefs();
             nodep->lhsp()->foreach([&](const AstVarRef* refp) {
-                if (!refp->access().isWriteOrRW()) return;
                 AstVarScope* const vscp = refp->varScopep();
+                if (!refp->access().isWriteOrRW() || isInternal(vscp)) return;
+                if (doneps.count(vscp)) return;
+                if (vscp->varp()->fileline()->warnIsOff(V3ErrorCode::BLKSEQRACE)) return;
                 const auto it = targetRefs.find(vscp);
                 if (it == targetRefs.end()) return;  // Out of range
-                if (!written.count(vscp)) refps.push_back(refp);
-                written[vscp].add(it->second.m_mayWr);
+                const bool known = m_reported.count(refp->fileline());
+                const AstVarRef* const readp
+                    = known ? nullptr : findRace(block, vscp, it->second.m_mayWr);
+                if (known || readp) doneps.insert(vscp);
+                if (!readp) return;
+                m_reported.insert(refp->fileline());
+                refp->v3warn(BLKSEQRACE,
+                             "Variable written with '=' in a sequential block is read by another"
+                             " block on the same clock edge: "
+                                 << vscp->varp()->prettyNameQ() << '\n'
+                                 << refp->warnMore()
+                                 << "... The value read may depend on the order of the blocks\n"
+                                 << refp->warnMore()
+                                 << "... Suggest using delayed assignment '<='\n"
+                                 << refp->warnContextPrimary() << '\n'
+                                 << readp->warnOther() << "... Location of read\n"
+                                 << readp->warnContextSecondary());
             });
         });
-        for (const AstVarRef* const refp : refps) {
-            AstVarScope* const vscp = refp->varScopep();
-            if (isInternal(vscp)) continue;
-            if (vscp->varp()->fileline()->warnIsOff(V3ErrorCode::BLKSEQRACE)) continue;
-            const AstVarRef* const readp = findRace(block, vscp, written.at(vscp));
-            if (!readp || !m_reported.insert(refp->fileline()).second) continue;
-            refp->v3warn(BLKSEQRACE,
-                         "Variable written with '=' in a sequential block is read by another block"
-                         " on the same clock edge: "
-                             << vscp->varp()->prettyNameQ() << '\n'
-                             << refp->warnMore()
-                             << "... The value read depends on the order of the blocks\n"
-                             << refp->warnMore() << "... Suggest using delayed assignment '<='\n"
-                             << refp->warnContextPrimary() << '\n'
-                             << readp->warnOther() << "... Location of read\n"
-                             << readp->warnContextSecondary());
-        }
     }
 
 public:

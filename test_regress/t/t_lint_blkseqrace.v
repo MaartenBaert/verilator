@@ -16,7 +16,10 @@ module t (
     output reg [7:0] q2,
     output reg [7:0] q3,
     output [7:0] q4,
-    output reg [7:0] q5
+    output reg [7:0] q5,
+    output reg [7:0] q6,
+    output [7:0] q7,
+    output reg [7:0] q8
 );
 
   // Only this block reads it
@@ -81,4 +84,23 @@ module t (
   reg [7:0] r9;
   always @(posedge clk) r8 = a;
   always @(posedge clk) r9 <= r8;
+
+  // Results of a block without a clock that do not depend on it
+  reg [7:0] r11;
+  reg [7:0] w11, w12;
+  reg [1:0] w13;
+  always @(posedge clk) r11 = a;
+  always @* begin
+    w11 = r11;
+    w12 = ~a;
+    w13[0] = r11[0];
+    w13[1] = a[1];
+  end
+  always @(posedge clk) q6 <= {w12[7:1], w13[1]};
+  assign q7 = w11;
+
+  // Written later than the edge
+  reg [7:0] r14;
+  always @(posedge clk) #1 r14 = a;
+  always @(posedge clk) q8 <= r14;
 endmodule

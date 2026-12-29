@@ -780,7 +780,6 @@ class UndrivenVisitor final : public VNVisitorConst {
                                   << nodep->warnContextPrimary() << '\n'
                                   << otherWritep->warnOther() << "... Location of other write\n"
                                   << otherWritep->warnContextSecondary());
-                warned = true;
             }
             warned |= warnClockingDrivenProc(nodep, driver, otherWritep, otherWriteIsStaticInit);
         }

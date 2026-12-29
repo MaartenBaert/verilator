@@ -363,7 +363,7 @@ List Of Warnings
 
    Warns that a sequential block writes a variable with a blocking assignment (=), and another
    block reads it on the same edge of the same clock, also through ports, continuous assignments
-   and combinational blocks. The value that is read depends on the order in which the simulator
+   and combinational blocks. The value that is read may depend on the order in which the simulator
    runs the blocks, so it may be the old or the new one, and it may differ between tools.
 
    Faulty example:
@@ -377,6 +377,11 @@ List Of Warnings
    To fix, use a delayed assignment (<=). Variables that only the same block reads, or that every
    block assigns before it reads them, such as loop variables, are not reported; see
    :option:`BLKSEQ` to report every blocking assignment in a sequential block.
+
+   Conditions are not considered, so a read is also reported if it never happens in the same cycle
+   as the write, for example because the two blocks have opposite enables. Reads through a
+   combinational block are only reported if it is the only writer of a single variable that is read
+   as a whole, as another result may not depend on the written variable.
 
    Ignoring this warning will only suppress the lint check. The simulation is not changed, but its
    results may differ from those of other simulators and of the synthesized hardware.
@@ -2228,7 +2233,9 @@ List Of Warnings
 
    .. include:: ../../docs/gen/ex_SENSMISSING_msg.rst
 
-   To fix, add the signal to the list, or better use :code:`always @*` or :code:`always_comb`.
+   To fix, add the signal to the list, or better use :code:`always_comb` or :code:`always @*`.
+   Only :code:`always_comb` also waits for the signals that a function reads without having them as
+   arguments.
 
    Signals that never change after the start, and blocks with delays, events or
    :code:`$finish` are not reported.

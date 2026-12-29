@@ -24,7 +24,9 @@ module t (
     output reg [7:0] q2,
     output reg [7:0] q3,
     output [7:0] q4,
-    output reg [7:0] q5
+    output reg [7:0] q5,
+    output reg [7:0] q6,
+    output reg [7:0] q7
 );
 
   reg [7:0] r0;
@@ -33,7 +35,7 @@ module t (
 
   // Through logic without a clock, and with an asynchronous reset
   reg [7:0] r1;
-  reg [7:0] w1;
+  reg [7:0] w1 = 0;
   wire [7:0] w2 = r1 + 1;
   always @(posedge clk or negedge rst_n)
     if (!rst_n) r1 = 0;
@@ -64,4 +66,17 @@ module t (
     r5[7:4] <= a[7:4];
   end
   always @(posedge clk) q5 <= {4'd0, r5[3:0]};
+
+  // At the write of the bits that are read, even if others are written before
+  reg [7:0] r6;
+  always @(posedge clk) begin
+    r6[7:4] = a[7:4];
+    r6[2:0] = a[2:0];
+  end
+  always @(posedge clk) q6 <= {5'd0, r6[2:0]};
+
+  // The pass does not look at conditions
+  reg [7:0] r7;
+  always @(posedge clk) if (rst_n) r7 = a;
+  always @(posedge clk) if (!rst_n) q7 <= r7;
 endmodule

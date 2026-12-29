@@ -1,64 +1,72 @@
-%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:34:3: Block reads signals that are missing from its sensitivity list: 'b'
+%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:35:3: Block reads signals that are missing from its sensitivity list: 'b'
                                                      : ... Synthesis updates the result when they change, but simulation does not
-                                                     : ... Suggest 'always @*'
-   34 |   always @(a) q0 = a & b;
+                                                     : ... Suggest 'always_comb' or 'always @*'
+   35 |   always @(a) q0 = a & b;
       |   ^~~~~~
-                      t/t_lint_sensmissing_bad.v:34:24: ... Location of read
-   34 |   always @(a) q0 = a & b;
+                      t/t_lint_sensmissing_bad.v:35:24: ... Location of read
+   35 |   always @(a) q0 = a & b;
       |                        ^
                       ... For warning description see https://verilator.org/warn/SENSMISSING?v=latest
                       ... Use "/* verilator lint_off SENSMISSING */" and lint_on around source to disable this message.
-%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:37:3: Block reads signals that are missing from its sensitivity list: 'a'
+%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:38:3: Block reads signals that are missing from its sensitivity list: 'a'
                                                      : ... Synthesis updates the result when they change, but simulation does not
-                                                     : ... Suggest 'always @*'
-   37 |   always @(a[3:0]) q1 <= a;
+                                                     : ... Suggest 'always_comb' or 'always @*'
+   38 |   always @(a[3:0]) q1 <= a;
       |   ^~~~~~
-                      t/t_lint_sensmissing_bad.v:37:12: ... Location of read
-   37 |   always @(a[3:0]) q1 <= a;
+                      t/t_lint_sensmissing_bad.v:38:12: ... Location of read
+   38 |   always @(a[3:0]) q1 <= a;
       |            ^
-%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:40:3: Block reads signals that are missing from its sensitivity list: 'a'
+%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:41:3: Block reads signals that are missing from its sensitivity list: 'a'
                                                      : ... Synthesis updates the result when they change, but simulation does not
-                                                     : ... Suggest 'always @*'
-   40 |   always @(clk) q2 <= a;
+                                                     : ... Suggest 'always_comb' or 'always @*'
+   41 |   always @(clk) q2 <= a;
       |   ^~~~~~
-                      t/t_lint_sensmissing_bad.v:40:23: ... Location of read
-   40 |   always @(clk) q2 <= a;
+                      t/t_lint_sensmissing_bad.v:41:23: ... Location of read
+   41 |   always @(clk) q2 <= a;
       |                       ^
-%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:41:3: Block reads signals that are missing from its sensitivity list: 'b'
+%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:42:3: Block reads signals that are missing from its sensitivity list: 'b'
                                                      : ... Synthesis updates the result when they change, but simulation does not
-                                                     : ... Suggest 'always @*'
-   41 |   always @(clk) if (clk) q3 = b;
+                                                     : ... Suggest 'always_comb' or 'always @*'
+   42 |   always @(clk) if (clk) q3 = b;
       |   ^~~~~~
-                      t/t_lint_sensmissing_bad.v:41:31: ... Location of read
-   41 |   always @(clk) if (clk) q3 = b;
+                      t/t_lint_sensmissing_bad.v:42:31: ... Location of read
+   42 |   always @(clk) if (clk) q3 = b;
       |                               ^
-%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:46:3: Block reads signals that are missing from its sensitivity list: 't.mem'
+%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:47:3: Block reads signals that are missing from its sensitivity list: 't.mem'
                                                      : ... Synthesis updates the result when they change, but simulation does not
-                                                     : ... Suggest 'always @*'
-   46 |   always @(addr) q4 = mem[addr];
+                                                     : ... Suggest 'always_comb' or 'always @*'
+   47 |   always @(addr) q4 = mem[addr];
       |   ^~~~~~
-                      t/t_lint_sensmissing_bad.v:46:23: ... Location of read
-   46 |   always @(addr) q4 = mem[addr];
+                      t/t_lint_sensmissing_bad.v:47:23: ... Location of read
+   47 |   always @(addr) q4 = mem[addr];
       |                       ^~~
-%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:52:3: Block reads signals that are missing from its sensitivity list: 'b'
+%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:53:3: Block reads signals that are missing from its sensitivity list: 'b'
                                                      : ... Synthesis updates the result when they change, but simulation does not
-                                                     : ... Suggest 'always @*'
-   52 |   always @(a) q5 = masked(a);
+                                                     : ... Suggest 'always_comb' or 'always @*'
+   53 |   always @(a) q5 = masked(a);
       |   ^~~~~~
-                      t/t_lint_sensmissing_bad.v:50:22: ... Location of read
-   50 |     masked = value & b;
+                      t/t_lint_sensmissing_bad.v:51:22: ... Location of read
+   51 |     masked = value & b;
       |                      ^
-%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:55:3: Block reads signals that are missing from its sensitivity list: 'b'
+%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:56:3: Block reads signals that are missing from its sensitivity list: 'b'
                                                      : ... Synthesis updates the result when they change, but simulation does not
-                                                     : ... Suggest 'always @*'
-   55 |   always @(a) begin
+                                                     : ... Suggest 'always_comb' or 'always @*'
+   56 |   always @(a) begin
       |   ^~~~~~
-                      t/t_lint_sensmissing_bad.v:56:14: ... Location of read
-   56 |     q6 = a | b;
+                      t/t_lint_sensmissing_bad.v:57:14: ... Location of read
+   57 |     q6 = a | b;
       |              ^
+%Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:66:3: Block reads signals that are missing from its sensitivity list: 't.r9'
+                                                     : ... Synthesis updates the result when they change, but simulation does not
+                                                     : ... Suggest 'always_comb' or 'always @*'
+   66 |   always @(a) begin
+      |   ^~~~~~
+                      t/t_lint_sensmissing_bad.v:68:11: ... Location of read
+   68 |     q9 = ~r9;
+      |           ^~
 %Warning-SENSMISSING: t/t_lint_sensmissing_bad.v:14:3: Block reads signals that are missing from its sensitivity list: 'a'
                                                      : ... Synthesis updates the result when they change, but simulation does not
-                                                     : ... Suggest 'always @*'
+                                                     : ... Suggest 'always_comb' or 'always @*'
    14 |   always @(in) out = in ^ other;   
       |   ^~~~~~
                       t/t_lint_sensmissing_bad.v:14:27: ... Location of read
