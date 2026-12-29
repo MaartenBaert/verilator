@@ -1274,7 +1274,8 @@ Summary:
 
    Enable hierarchical Verilation; otherwise, the
    :option:`/*verilator&32;hier_block*/` metacomment is ignored. See
-   :ref:`Hierarchical Verilation`.
+   :ref:`Hierarchical Verilation`. The inputs of such a block have no declared
+   value, so an ``always @(list)`` there runs at the start, see :ref:`Unknown States`.
 
 .. option:: --hierarchical-block <block>
 

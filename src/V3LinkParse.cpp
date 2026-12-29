@@ -1216,6 +1216,7 @@ class LinkParseVisitor final : public VNVisitor {
             if (AstSenTree* const sentreep = nodep->sentreep()) {
                 sentreep->unlinkFrBackWithNext();
                 alwaysp->sentreep(sentreep);
+                alwaysp->userList(true);
             }
             if (nodep->stmtsp()) alwaysp->addStmtsp(nodep->stmtsp()->unlinkFrBackWithNext());
             VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);

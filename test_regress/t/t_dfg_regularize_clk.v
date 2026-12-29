@@ -27,7 +27,8 @@ module sub (
 `endif
     ++count;
   end
-  final `checkd(count, 1);
+  // At the start, as inputs of a hier_block have no declared value, and when it becomes 1
+  final `checkd(count, 2);
 endmodule
 
 module t (  /*AUTOARG*/

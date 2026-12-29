@@ -59,6 +59,7 @@
 #include "V3ExecGraph.h"
 #include "V3Expand.h"
 #include "V3File.h"
+#include "V3FirstChange.h"
 #include "V3Force.h"
 #include "V3Fork.h"
 #include "V3FsmDetect.h"
@@ -416,6 +417,9 @@ static void process() {
             // Move assignments/sensitives into a SBLOCK for each unique sensitivity list
             // (May convert some ALWAYS to combo blocks, so should be before V3Gate step.)
             V3Active::activeAll(v3Global.rootp());
+
+            // Let the first value of a signal run the blocks that have it in their list
+            if (!v3Global.opt.xInitialEdge()) V3FirstChange::firstChangeAll(v3Global.rootp());
 
             // Decompose arrays and structs into their elements and members
             if (v3Global.opt.fDecompose()) V3Decompose::decomposeAll(v3Global.rootp());
