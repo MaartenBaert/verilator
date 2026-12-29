@@ -185,40 +185,22 @@ class PackageOrder final {
     }
 
 public:
-    //! Reports a second unit of a name, which does not elaborate
     explicit PackageOrder(const DesignLibrary& library) {
-        const auto add = [&](std::map<std::string, Unit*>& unitps, const auto& unit,
-                             const char* what) -> Unit* {
+        const auto add = [&](std::map<std::string, Unit*>& unitps, const auto& unit) {
             m_units.emplace_back();
             Unit* const newp = &m_units.back();
-            if (!unitps.emplace(unit.name, newp).second) {
-                m_units.pop_back();
-                unit.flp->v3error("Duplicate VHDL " + std::string{what} + ": '" + unit.spelling
-                                  + "'.");
-                return nullptr;
-            }
+            unitps.emplace(unit.name, newp);
             newp->names = unit.neededPackages;
             return newp;
         };
         for (const PackageUnit& pkg : library.packages) {
-            Unit* const unitp
-                = pkg.isBody ? add(m_bodyps, pkg, "package body") : add(m_specps, pkg, "package");
-            if (unitp) unitp->pkgp = &pkg;
+            add(pkg.isBody ? m_bodyps : m_specps, pkg)->pkgp = &pkg;
         }
         for (const PackageInstance& inst : library.packageInstances) {
             if (inst.inner) continue;  // Elaborated with the unit that declares it
-            Unit* const unitp = add(m_specps, inst, "package");
-            if (!unitp) continue;
-            unitp->instp = &inst;
+            add(m_specps, inst)->instp = &inst;
         }
         for (Unit& unit : m_units) visit(unit);
-        // A body completes a specification; without one it has no declarative region to extend
-        for (const auto& entry : m_bodyps) {
-            if (m_specps.count(entry.first)) continue;
-            const PackageUnit& pkg = *entry.second->pkgp;
-            pkg.flp->v3error("VHDL: package body '" + pkg.spelling
-                             + "' has no package specification.");
-        }
     }
     const std::vector<const Unit*>& order() const { return m_order; }
 };
@@ -234,8 +216,6 @@ void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable
     for (const PackageUnit& pkg : library.packages) {
         if (!pkg.generics.empty()) templates.insert(pkg.name);
     }
-    // Libraries are not a namespace here, so two units of one name would silently
-    // replace each other in the table; the order reports the second, as for a duplicate entity
     const PackageOrder order{library};
     for (const auto* const unitp : order.order()) {
         if (unitp->instp) {

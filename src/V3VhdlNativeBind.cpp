@@ -3508,6 +3508,10 @@ class Binder final {
         }
     }
 
+    //! Libraries are not a namespace here, so a second unit of a name is an error
+    static void duplicate(const char* const what, const std::string& name, FileLine* const flp) {
+        flp->v3error("Duplicate VHDL " + std::string{what} + ": '" + name + "'.");
+    }
     //! What the name of a primary unit denotes in its library
     Declaration* declareUnit(const NameClass cls, const std::string& name, FileLine* const flp) {
         Declaration* const declp = m_all.newDecl(cls, name);
@@ -3526,19 +3530,28 @@ public:
         : m_library{library}
         , m_all{all} {
         for (ContextUnit& context : library.contexts) {
-            if (m_contexts.emplace(context.name, &context).second) continue;
-            context.flp->v3error("Duplicate VHDL context: '" + context.name + "'.");
+            if (!m_contexts.emplace(context.name, &context).second)
+                duplicate("context", context.name, context.flp);
         }
         for (EntityUnit& unit : library.entities) {
             EntityInfo& info = m_entities[unit.name];
-            if (info.declp) continue;  // Reported as a duplicate
+            if (info.declp) {
+                duplicate("entity", unit.spelling, unit.flp);
+                continue;
+            }
             info.unitp = &unit;
             info.declp = declareUnit(NameClass::NONE, unit.name, unit.flp);
         }
+        std::set<std::string> bodies;
         for (PackageUnit& unit : library.packages) {
-            if (unit.isBody) continue;
-            PackageInfo& info = addPackage(unit.name, unit.flp);
-            if (!info.unitp) info.unitp = &unit;
+            if (unit.isBody) {
+                if (!bodies.insert(unit.name).second)
+                    duplicate("package body", unit.spelling, unit.flp);
+            } else if (m_packages.count(unit.name)) {
+                duplicate("package", unit.spelling, unit.flp);
+            } else {
+                addPackage(unit.name, unit.flp).unitp = &unit;
+            }
         }
         for (PackageInstance& inst : library.packageInstances) {
             inst.inner
@@ -3546,7 +3559,12 @@ public:
                               [&](const auto& u) { return isWithin(u, inst.place.begin); })
                   || std::any_of(library.archs.begin(), library.archs.end(),
                                  [&](const auto& u) { return isWithin(u, inst.place.begin); });
-            if (!inst.inner) addPackage(inst.name, inst.flp).instancep = &inst;
+            if (inst.inner) continue;
+            if (m_packages.count(inst.name)) {
+                duplicate("package", inst.spelling, inst.flp);
+            } else {
+                addPackage(inst.name, inst.flp).instancep = &inst;
+            }
         }
     }
     void bindAll() {

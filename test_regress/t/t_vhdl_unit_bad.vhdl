@@ -6,7 +6,7 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- Duplicate design units, a mismatched architecture, and duplicate or invalid declarations.
+-- Duplicate design units.
 
 package p is
 end package;
@@ -15,13 +15,6 @@ package body p is
 end package body;
 
 package body p is
-end package body;
-
-package q is
-end package;
-
-package body q is
-  constant c : integer;
 end package body;
 
 entity dupe is

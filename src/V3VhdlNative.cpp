@@ -168,7 +168,7 @@ struct EmitContext final {
     std::string topName;  // Folded entity of the requested top, empty when none is
     // Entities in elaboration order, instantiated entities first
     std::vector<const vhdlnative::EntityUnit*> order;
-    std::set<std::string> entityNames;  // Entity names elaborated so far, to reject duplicates
+    std::set<std::string> entityNames;  // Entity names elaborated so far
     std::set<std::string> deletedModules;  // Entity names whose base module is removed
     //! Those modules. The tables of `design` have pointers to what is in them, so that has to
     //! stay until the last use of these tables, or a new node could take its address.
@@ -533,10 +533,7 @@ void orderEntities(EmitContext& ctx) {
 void elaborateEntities(EmitContext& ctx) {
     for (const vhdlnative::EntityUnit* const entryp : ctx.order) {
         const vhdlnative::EntityUnit& entity = *entryp;
-        if (!ctx.entityNames.insert(entity.name).second) {
-            entity.flp->v3error("Duplicate VHDL entity: '" + entity.spelling + "'.");
-            continue;
-        }
+        ctx.entityNames.insert(entity.name);
         const auto it = ctx.archByEntity.find(entity.name);
         if (it == ctx.archByEntity.end()) {
             entity.flp->v3error("Entity '" + entity.spelling
