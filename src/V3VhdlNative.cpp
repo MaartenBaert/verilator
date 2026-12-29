@@ -2155,7 +2155,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::foldHighZCompares(rootp);
     vhdlnative::resolveHighZDrivers(rootp, ctx.design);
     vhdlnative::makeCombProcesses(rootp, ctx.design);
-    vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);
+    vhdlnative::linkPackageSignalRefs(rootp, ctx.design);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
     for (AstModule* const modp : ctx.removedps) modp->deleteTree();

@@ -190,8 +190,8 @@ public:
 // Frontend syntax tree
 
 //! Where a node stands in the source: the number of its design unit, and of the last token before
-//! it was made. Every node takes the place where the parser is, and copies keep it. A node that the
-//! lowering makes has none, unless it is given one.
+//! it was made. Every node takes the place where the parser is, and copies keep it. A node that
+//! the lowering makes has none, unless it is given one.
 class SourcePlace final {
     static SourcePlace s_now;  // Where the parser is
     static uint32_t s_units;  // Units so far
@@ -214,12 +214,8 @@ public:
     bool known() const { return m_unit != 0; }
     bool sameUnit(const SourcePlace& other) const { return m_unit == other.m_unit; }
     // Other units are complete before they are used
-    bool isAfter(const SourcePlace& other) const {
-        return !sameUnit(other) || m_at > other.m_at;
-    }
-    bool isBefore(const SourcePlace& other) const {
-        return sameUnit(other) && m_at < other.m_at;
-    }
+    bool isAfter(const SourcePlace& other) const { return !sameUnit(other) || m_at > other.m_at; }
+    bool isBefore(const SourcePlace& other) const { return sameUnit(other) && m_at < other.m_at; }
 };
 
 //! The places of a declaration. It hides an outer one of the same name from its beginning on, but
@@ -238,6 +234,8 @@ struct TypeSpec;
 struct Declaration;  // V3VhdlNativeBind.h, as the next two
 struct TypeDef;
 class Declarations;
+class Region;
+struct PackageInstance;
 using ExprP = std::unique_ptr<Expr>;
 
 struct Expr final {
@@ -656,6 +654,8 @@ struct ContextClause VL_NOT_FINAL {
     // Use clauses. A unit has those of its own declarative part here too.
     std::vector<UseClause> uses;
     std::vector<ContextReference> contexts;
+    // The instances of packages in the declarative part of an entity or an architecture
+    std::vector<const PackageInstance*> packages;
 };
 
 //! A function or procedure declaration; `hasBody` is false for a package prototype, whose
@@ -882,6 +882,7 @@ struct PackageUnit final : ContextClause {
     std::vector<ComponentDecl> components;  // Component declarations of the package
     std::vector<Decl> files;  // As in LocalDecls
     DeclPlace place;
+    const Region* regionp = nullptr;  // The one of the specification, from the binder
 };
 //! `package NAME is new BASE [generic map (...)];` instantiates a generic package
 struct PackageInstance final : ContextClause {
@@ -896,6 +897,9 @@ struct PackageInstance final : ContextClause {
     std::vector<PortAssoc> genericAssociations;  // Generic map associations
     std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
     std::string entityName;  // Entity of the architecture that declares it, or empty
+    const Region* regionp = nullptr;  // Of its declarations, from the binder
+    const Region* templatep = nullptr;  // The one of the generic package
+    bool inner = false;  // In an entity or an architecture, see ContextClause
 };
 
 //! One component binding of a configuration: `for <instances> : <comp> use entity <lib>.<ent>;`

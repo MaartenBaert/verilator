@@ -54,7 +54,7 @@ void Lowering::registerSubprograms(const std::vector<SubprogramDecl>& decls, int
         ref.declp = &decl;
         ref.part = part;
         ref.frame = frame;
-        if (frame >= 0) ref.unit = m_inlineFrames[frame].unit;
+        if (frame >= 0) ref.unitp = m_inlineFrames[frame].unitp;
         ref.scopep = frame >= 0 ? nullptr : part >= 0 ? &m_localParts[part] : &m_moduleScope;
     }
 }
@@ -72,9 +72,8 @@ SubprogramRef Lowering::calledRef(const Declaration& decl, const ScopeSave* scop
         return ref;
     }
     // The instances of a generic package share its subprograms
-    const auto packageIt = m_packagesp->packages.find(target.inp->name);
-    if (packageIt != m_packagesp->packages.end()) {
-        const auto& subprograms = packageIt->second.subprograms;
+    if (const PackageInfo* const packagep = packageOf(target)) {
+        const auto& subprograms = packagep->subprograms;
         const auto subpIt = subprograms.find(target.templatep ? target.templatep : &target);
         if (subpIt != subprograms.end()) return subpIt->second;
     }
@@ -83,8 +82,26 @@ SubprogramRef Lowering::calledRef(const Declaration& decl, const ScopeSave* scop
 
 SubprogramRef Lowering::calledRef(const Expr& call) const {
     UASSERT_OBJ(call.declp, call.flp, "Call without a declaration");
-    const SubprogramRef ref = calledRef(*call.declp);
-    UASSERT_OBJ(ref.declp || ref.standardp, call.flp, "Call of an unregistered subprogram");
+    SubprogramRef ref = calledRef(*call.declp);
+    if (ref.declp || ref.standardp) return ref;
+    // The instance of its package failed or cannot be elaborated yet. The specification of the
+    // generic package has a declaration without a body.
+    const Declaration& target = *call.declp->targetp();
+    const auto innerIt = m_innerPackages.find(target.inp);
+    if (innerIt != m_innerPackages.end() && !Speculation::active()) {
+        // Tell why
+        Lowering& self = const_cast<Lowering&>(*this);
+        self.elaborateInner(self.m_innerPackages.at(target.inp), true);
+    }
+    const Declaration* const declp = target.templatep;
+    for (const PackageUnit& pkg : *m_designp->packageUnitsp) {
+        if (!declp || pkg.isBody || pkg.regionp != declp->inp) continue;
+        for (const SubprogramDecl& decl : pkg.subprograms) {
+            if (decl.declp == declp) ref.declp = &decl;
+        }
+    }
+    UASSERT_OBJ(ref.declp, call.flp, "Call of an unregistered subprogram");
+    ref.scopep = &m_moduleScope;
     return ref;
 }
 
@@ -116,7 +133,8 @@ const Expr* Lowering::actualOf(const Expr& call, std::size_t formal) {
 bool Lowering::hasBody(const Expr& call, const SubprogramRef& ref) const {
     if (ref.standardp) {
         unsupportedError(call.flp, "call of '" + call.spelling + "'");
-    } else if (!ref.declp->hasBody) {
+    } else if (!ref.declp->hasBody
+               && !(call.declp->targetp()->templatep && Speculation::errorCount())) {
         unsupportedError(call.flp,
                          "call to subprogram '" + call.spelling + "' whose body was not read");
     }
@@ -224,6 +242,7 @@ bool Lowering::actualType(const Expr& expr, VType& out) const {
         if (typeOfDesignator(expr, out)) return true;
         break;
     case Expr::SLICE: {
+        if (!expr.a) return false;  // A range in a choice
         if (typeOfDesignator(expr, out)) return true;
         VType base;
         if (actualType(*expr.a, base) && dynamicSliceType(expr, base, out)) return true;
@@ -744,9 +763,12 @@ void Lowering::captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineE
     }
     base = declaredScope(ref);
     // The signals of the parent are variables of another module
-    const bool own = !ref.scopep || ref.scopep == &m_moduleScope
-                     || std::any_of(m_localParts.begin(), m_localParts.end(),
-                                    [&](const ScopeSave& part) { return &part == ref.scopep; });
+    const bool own
+        = !ref.scopep || ref.scopep == &m_moduleScope
+          || std::any_of(m_localParts.begin(), m_localParts.end(),
+                         [&](const ScopeSave& part) { return &part == ref.scopep; })
+          || std::any_of(m_innerPackages.begin(), m_innerPackages.end(),
+                         [&](const auto& entry) { return &entry.second.scope == ref.scopep; });
     if (!own) {
         const ObjectMap objects = base.objects.materialize();
         for (const auto& entry : objects) {
@@ -759,8 +781,8 @@ void Lowering::captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineE
 
 const ScopeSave& Lowering::declaredScope(const SubprogramRef& ref) const {
     if (ref.frame >= 0) return m_inlineFrames[ref.frame].liveScope;
-    if (ref.unit.empty()) return *ref.scopep;
-    return ref.unit == m_unitName ? m_moduleScope : packageScope(ref.unit);
+    if (ref.scopep) return *ref.scopep;
+    return ref.unitp == m_unitp ? m_moduleScope : packageScope(ref.unitp);
 }
 
 Lowering::InlineEnv Lowering::cloneInlineEnv(const InlineEnv& env) {

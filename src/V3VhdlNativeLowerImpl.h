@@ -82,7 +82,7 @@ struct Object final {
     std::shared_ptr<AstConst> valuep;  // CONSTANT, LITERAL
     // ALIAS: what it is another name for. The type is the one of the subtype indication.
     const Expr* designatorp = nullptr;
-    std::string unit;  // ALIAS: the package that publishes it, or empty
+    const Region* unitp = nullptr;  // ALIAS: the package that publishes it, or null
 
     Object() = default;
     Object(AstVar* varp_, const VType& type_)
@@ -106,21 +106,21 @@ struct SubprogramRef final {
     const Declaration* standardp = nullptr;  // The one of a standard package or type instead
     int part = -1;  // Index in m_localParts of the nested part that declares it, or -1
     int frame = -1;  // Active inline frame that owns it, or -1
-    std::string unit;  // Package or package instance that it is written in, or empty
-    //! What its body sees where a declarative part of an entity or process declares it.
+    const Region* unitp = nullptr;  // Package or package instance that it is written in, or null
+    //! What its body sees where a declarative part of an entity or process declares it, or a
+    //! package instance in one
     const ScopeSave* scopep = nullptr;
 };
 
 struct PackageInfo final {
     bool instance = false;  // Of a generic package
     ObjectMap objects;  // Also those of its body
-    std::vector<std::pair<const AstVar*, AstPackage*>> signals;  // Where its signals are
     TypeMap types;  // Also those of its body
     std::map<const Declaration*, SubprogramRef> subprograms;  // Also those of its body
 };
 
 struct PackageTable::Impl final {
-    std::map<std::string, PackageInfo> packages;  // Folded package name -> contents
+    std::unordered_map<const Region*, PackageInfo> packages;  // By that of the specification
 };
 
 //! Statically bound value of one generic actual
@@ -491,7 +491,7 @@ class Lowering final {
     //! An active inlining: the body, the scope its callee captures, and its bindings
     struct InlineFrame final {
         const SubprogramDecl* declp = nullptr;  // The subprogram body being inlined
-        std::string unit;  // As in SubprogramRef
+        const Region* unitp = nullptr;  // As in SubprogramRef
         ScopeSave liveScope;  // Grows with procedure locals
         InlineEnv* envp = nullptr;  // Bindings of this inlining
         int serial = 0;  // Tells the inlinings of a subprogram apart
@@ -505,7 +505,7 @@ class Lowering final {
     std::deque<InlineFrame> m_inlineFrames;  // Active inlinings, innermost last
     int m_inlineSeq = 0;  // Number of inlinings so far
     void pushInlineFrame(const SubprogramRef& ref, InlineEnv& env) {
-        m_inlineFrames.push_back(InlineFrame{ref.declp, ref.unit, ScopeSave{}, &env});
+        m_inlineFrames.push_back(InlineFrame{ref.declp, ref.unitp, ScopeSave{}, &env});
         m_inlineFrames.back().serial = ++m_inlineSeq;
     }
     std::map<const SubprogramDecl*, int> m_functionDepth;  // Active inlinings of a subprogram
@@ -749,7 +749,7 @@ class Lowering final {
         const TypeSpec* typep = nullptr;  // Declared subtype indication
         const Expr* initp = nullptr;  // Initial value expression
         FileLine* flp = nullptr;  // Source location
-        std::string owner;  // Unit that declared it: only that unit completes it
+        const Region* ownerp;  // Package that declared it, or null: only that completes it
     };
     //! An object whose value before its first driver depends on what drives it
     struct DefaultObject final {
@@ -760,7 +760,7 @@ class Lowering final {
     std::vector<DefaultObject> m_defaultObjects;  // Of the module, until its drivers are known
     // Package constants whose initialization is deferred
     std::vector<DeferredConst> m_deferredConsts;
-    std::string m_unitName;  // Unit being emitted, which owns its deferred constants
+    const Region* m_unitp = nullptr;  // Package being emitted, which owns its deferred constants
     //! Counts the packages emitted into the table, so a frozen inline visibility of one
     //! knows whether the package exports changed after it was taken
     size_t m_packageSerial = 1;
@@ -882,9 +882,20 @@ class Lowering final {
     std::set<std::string> m_memberNames;  // Names of the module's own objects and instances
     const ModuleMap* m_modulesp = nullptr;  // Modules of the instantiated entities
     const PackageTable::Impl* m_packagesp = nullptr;  // Packages visible to this unit
-    AstPackage* m_pkgp = nullptr;  // Package whose signals are being emitted
-    std::vector<std::pair<const AstVar*, AstPackage*>> m_packageSignals;  // Of that package
-    std::map<std::string, PackageScope> m_packageScopes;  // Built by packageScope
+    AstNodeModule* m_pkgp = nullptr;  // Where the signals of the package being emitted are
+    //! The module of the unit that declares the instance of a package that is being emitted, null
+    //! for a package that is a unit of its own
+    AstNodeModule* m_packageModp = nullptr;
+    std::map<const Region*, PackageScope> m_packageScopes;  // Built by packageScope
+    //! An instance of a package that the unit being lowered declares. Nothing outside it can name
+    //! what the package declares, and the actuals may be of the unit.
+    struct InnerPackage final {
+        const PackageInstance* instp;
+        enum : uint8_t { WAITING, STARTED, DONE, FAILED } state = WAITING;
+        PackageInfo info;
+        ScopeSave scope;  // What its bodies see
+    };
+    std::map<const Region*, InnerPackage> m_innerPackages;
     //! Owns what VType::originp points to, such as the low bound of a formal whose actual is
     //! a slice `v(i to i + 3)`
     std::unordered_map<uint32_t, std::vector<AstNodeExpr*>> m_origins;  // By their hash
@@ -1376,7 +1387,6 @@ class Lowering final {
     bool resolveArrayElement(const TypeDecl& decl, VType& elem);
     bool registerArrayType(const TypeDecl& decl, VType& type);
     bool registerRecordType(const TypeDecl& decl, VType& type);
-    void emitPackage(const PackageUnit& pkg);
     //! Register a declarative part's types, deferring one whose constraint names a constant
     //! of the same part written above it that the pre-scan did not fold: the part's
     //! constants are emitted after all of its types, so only a first use can see the value
@@ -1395,7 +1405,11 @@ class Lowering final {
     bool typeDeclNeedsLaterObject(const TypeDecl& decl) const;
     bool exprNeedsLaterObject(const Expr& expr) const;
     //! What the bodies of a package or package instance see
-    const ScopeSave& packageScope(const std::string& name) const;
+    const PackageInfo* packageOf(const Declaration& decl) const;
+    bool elaborateInner(InnerPackage& package, bool report);
+    void declareInnerPackages();
+    const ScopeSave& packageScope(const Region* unitp) const;
+    static ScopeSave scopeOfInstance(const PackageInfo& info);
     //! What the body and the declaration of a visible subprogram see
     const ScopeSave& declaredScope(const SubprogramRef& ref) const;
     //! Makes the scope of an instance of a generic package current for the designator of its
@@ -2355,8 +2369,8 @@ class Lowering final {
     SubprogramDecl::Behaviour behaviourOf(const SubprogramRef& ref) const;
     //! A subprogram without its frame or scope, which its text does not depend on. The instances
     //! of a generic package share their declarations.
-    using SubprogramText = std::pair<const SubprogramDecl*, std::string>;
-    static SubprogramText textOf(const SubprogramRef& ref) { return {ref.declp, ref.unit}; }
+    using SubprogramText = std::pair<const SubprogramDecl*, const Region*>;
+    static SubprogramText textOf(const SubprogramRef& ref) { return {ref.declp, ref.unitp}; }
     mutable std::map<SubprogramText, SubprogramDecl::Behaviour> m_behaviours;
     SubprogramRef calledRef(const Declaration& decl, const ScopeSave* scopep = nullptr) const;
     SubprogramRef calledRef(const Expr& call) const;
@@ -2583,14 +2597,24 @@ public:
                            const VType& portType, VType& type, int& lsb);
     bool bindInstancePort(InstancePortBind& ctx, AstVar* portp, AstPin*& pinsp);
 
-    void emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
+    void emitPackage(const PackageUnit& pkg, const Region& region, PackageTable::Impl& table,
                      const GenericBindings* bindingsp = nullptr,
-                     const std::string& publishName = {});
+                     const std::string& instanceName = {});
     void emitPackageSignal(const PackageUnit& pkg, const Decl& decl, const std::string& pubName);
     void completeDeferredConsts();
     PackageInfo publishedInfo();
-    void instantiatePackage(const std::vector<PackageUnit>& packages, const PackageInstance& inst,
-                            PackageTable::Impl& table);
+    //! What one instance of a generic package consists of
+    struct PackageParts final {
+        const PackageUnit* specp = nullptr;
+        const PackageUnit* bodyp = nullptr;
+        GenericBindings bindings;
+    };
+    bool bindPackage(const PackageInstance& inst, PackageParts& parts);
+    void emitInstance(const PackageInstance& inst, PackageParts& parts, PackageTable::Impl& table);
+    void instantiatePackage(const PackageInstance& inst, PackageTable::Impl& table) {
+        PackageParts parts;
+        if (bindPackage(inst, parts)) emitInstance(inst, parts, table);
+    }
 };
 
 // Helpers shared by the lowering translation units

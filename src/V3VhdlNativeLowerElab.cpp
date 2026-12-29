@@ -132,18 +132,40 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
 
 //! What a body of the package sees. The instances of a generic package share their declarations,
 //! so a body of one has them in its scope. The other packages are found by the declaration.
-const ScopeSave& Lowering::packageScope(const std::string& name) const {
+const ScopeSave& Lowering::packageScope(const Region* unitp) const {
+    const auto innerIt = m_innerPackages.find(unitp);
+    if (innerIt != m_innerPackages.end()) return innerIt->second.scope;
     // A const folder may build a scope too
-    PackageScope& entry = const_cast<Lowering&>(*this).m_packageScopes[name];
+    PackageScope& entry = const_cast<Lowering&>(*this).m_packageScopes[unitp];
     if (entry.serial == m_packageSerial) return entry.scope;
     entry.serial = m_packageSerial;
-    entry.scope = ScopeSave{};
-    const PackageInfo& info = m_packagesp->packages.at(name);
-    if (!info.instance) return entry.scope;
-    for (const auto& object : info.objects) entry.scope.objects[object.first] = object.second;
-    for (const auto& type : info.types) entry.scope.types[type.first] = type.second;
-    for (const auto& subp : info.subprograms) entry.scope.subprograms[subp.first] = subp.second;
+    const PackageInfo& info = m_packagesp->packages.at(unitp);
+    entry.scope = info.instance ? scopeOfInstance(info) : ScopeSave{};
     return entry.scope;
+}
+
+ScopeSave Lowering::scopeOfInstance(const PackageInfo& info) {
+    ScopeSave scope;
+    for (const auto& object : info.objects) scope.objects[object.first] = object.second;
+    for (const auto& type : info.types) scope.types[type.first] = type.second;
+    for (const auto& subp : info.subprograms) scope.subprograms[subp.first] = subp.second;
+    return scope;
+}
+
+//! The package that a declaration is in, null if it is in none or that is not elaborated yet
+const PackageInfo* Lowering::packageOf(const Declaration& decl) const {
+    if (!decl.inp) return nullptr;
+    const Region* const regionp = decl.inp->specp();
+    const auto innerIt = m_innerPackages.find(regionp);
+    if (innerIt != m_innerPackages.end()) {
+        InnerPackage& package = const_cast<InnerPackage&>(innerIt->second);
+        // A const folder may ask first too
+        const bool done = const_cast<Lowering&>(*this).elaborateInner(package, false);
+        return done ? &package.info : nullptr;
+    }
+    if (!m_packagesp) return nullptr;
+    const auto it = m_packagesp->packages.find(regionp);
+    return it == m_packagesp->packages.end() ? nullptr : &it->second;
 }
 
 //! Add what one more emission of a package publishes to its existing entry
@@ -151,7 +173,6 @@ static void mergePackageInfo(PackageInfo& dest, PackageInfo& info) {
     for (const auto& object : info.objects) dest.objects[object.first] = object.second;
     for (const auto& type : info.types) dest.types[type.first] = type.second;
     for (const auto& subp : info.subprograms) dest.subprograms[subp.first] = subp.second;
-    dest.signals.insert(dest.signals.end(), info.signals.begin(), info.signals.end());
 }
 
 //! Complete the constants this unit deferred because a call had no body yet. They run
@@ -161,7 +182,7 @@ void Lowering::completeDeferredConsts() {
     std::vector<DeferredConst> owned;
     std::vector<DeferredConst> others;
     for (const DeferredConst& deferred : m_deferredConsts) {
-        (deferred.owner == m_unitName ? owned : others).push_back(deferred);
+        (deferred.ownerp == m_unitp ? owned : others).push_back(deferred);
     }
     m_deferredConsts = std::move(others);
     for (const DeferredConst& deferred : owned) {
@@ -174,7 +195,7 @@ void Lowering::completeDeferredConsts() {
     // does complete it, rather than reporting the name as unknown
     const bool stillDeferred
         = std::any_of(m_deferredConsts.begin(), m_deferredConsts.end(),
-                      [&](const DeferredConst& d) { return d.owner == m_unitName; });
+                      [&](const DeferredConst& d) { return d.ownerp == m_unitp; });
     if (!stillDeferred) finishDeferredTypes();
 }
 
@@ -186,20 +207,26 @@ void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
     if (rejectUnmodelledObject(type, decl.flp)) return;
     for (const DeclaredName& name : decl.names) {
         if (!m_pkgp) {
-            m_pkgp = new AstPackage{pkg.flp, pubName, pkg.libname};
-            m_pkgp->inLibrary(pkg.inLibrary);
-            m_rootp->addModulesp(m_pkgp);
+            m_pkgp = m_packageModp;
+            if (!m_pkgp) {
+                m_pkgp = new AstPackage{pkg.flp, pubName, pkg.libname};
+                m_pkgp->inLibrary(pkg.inLibrary);
+                m_rootp->addModulesp(m_pkgp);
+            }
         }
-        AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, name.first, type.dtp};
+        const std::string varName
+            = m_packageModp ? "__Vpkg_" + pubName + "__" + name.first : name.first;
+        AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, varName, type.dtp};
         traceDeclared(varp);
         m_pkgp->addStmtsp(varp);
         if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
-        m_packageSignals.emplace_back(varp, m_pkgp);
+        if (!m_packageModp) m_designp->packageSignals[varp] = VN_AS(m_pkgp, Package);
         declareObject(name.declp, Object{varp, type});
         emitInitialValue(m_pkgp, varp, type, decl.init.get());
     }
     if (!m_pkgp) return;
     emitDefaultValues(m_pkgp);
+    if (m_packageModp) return;  // foldInitialReads finds them there
     for (AstNode* stmtp = m_pkgp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
         AstInitialStatic* const initp = VN_CAST(stmtp, InitialStatic);
         AstAssign* const assignp = initp ? VN_CAST(initp->stmtsp(), Assign) : nullptr;
@@ -223,26 +250,24 @@ PackageInfo Lowering::publishedInfo() {
     m_objects.forEach([&](const auto& entry) {
         if (entry.second.kind == Object::EARLY) return;  // Its declaration is yet to come
         Object& object = info.objects[entry.first] = entry.second;
-        object.unit = m_unitName;
+        object.unitp = m_unitp;
     });
-    info.signals = std::move(m_packageSignals);
     m_subprograms.forEach([&](const auto& entry) {
         SubprogramRef& ref = info.subprograms[entry.first] = entry.second;
         // The actual of a generic one has its own scope
         if (ref.scopep != &m_moduleScope) return;
-        ref.unit = m_unitName;
+        ref.unitp = m_unitp;
         ref.scopep = nullptr;
     });
     m_types.clear();
     m_objects.clear();
-    m_packageSignals.clear();
     return info;
 }
 
-void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
-                           const GenericBindings* bindingsp, const std::string& publishName) {
-    const std::string& pubName = publishName.empty() ? pkg.name : publishName;
-    m_unitName = pubName;
+void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, PackageTable::Impl& table,
+                           const GenericBindings* bindingsp, const std::string& instanceName) {
+    const std::string& pubName = instanceName.empty() ? pkg.name : instanceName;
+    m_unitp = &region;
 
     m_types.clear();
     m_objects.clear();
@@ -251,10 +276,9 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_exprTypes.clear();
     m_subprograms.clear();
     m_pkgp = nullptr;
-    m_packageSignals.clear();
     // A body continues its specification, which is always published first, see lowerPackages(); an
     // instance emits it directly before its body
-    const auto specIt = table.packages.find(pubName);
+    const auto specIt = table.packages.find(&region);
     if (pkg.isBody && specIt != table.packages.end()) {
         const PackageInfo& spec = specIt->second;
         for (const auto& object : spec.objects) m_objects[object.first] = object.second;
@@ -294,12 +318,12 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     completeDeferredConsts();
 
     PackageInfo info = publishedInfo();
-    info.instance = !publishName.empty();
+    info.instance = !instanceName.empty();
     ++m_packageSerial;  // The package exports in the table change from here
 
-    const auto existing = table.packages.find(pubName);
+    const auto existing = table.packages.find(&region);
     if (existing == table.packages.end()) {
-        table.packages.emplace(pubName, std::move(info));
+        table.packages.emplace(&region, std::move(info));
         return;
     }
     // A package body (or a repeated declaration) adds to what is already published
@@ -826,6 +850,12 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     m_modp = modp;
     m_entityName = entity.name;
     m_archName = arch.name;
+    m_innerPackages.clear();
+    for (const auto* const packagesp : {&entity.packages, &arch.packages}) {
+        for (const PackageInstance* const instp : *packagesp) {
+            m_innerPackages[instp->regionp].instp = instp;
+        }
+    }
     if (!emitPrelude(entity, arch, bindingsp)) return false;
     emitEntityDecls(entity, arch);
     emitPorts(entity, portBoundsp);
@@ -839,6 +869,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
                          });
     for (const AliasDecl& alias : entity.aliases) registerAlias(alias);
     emitArchitectureDecls(arch);
+    declareInnerPackages();
 
     // Subprograms of the declarative part capture the module scope as it stands here
     m_moduleScope = saveScope();
@@ -1186,7 +1217,8 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
             // package share theirs, and one that no package declares may read other
             // constants in each unit or generate iteration.
             const SubprogramRef& ref = m_genericActuals.at(declp);
-            key.genericPart += "|subp:" + cvtToHex(ref.declp) + cvtToHex(ref.standardp) + ref.unit;
+            key.genericPart
+                += "|subp:" + cvtToHex(ref.declp) + cvtToHex(ref.standardp) + cvtToHex(ref.unitp);
             if (ref.scopep) {
                 const ScopeSave& scope = *ref.scopep;
                 for (const size_t identity : {scope.objects.identity(), scope.types.identity(),

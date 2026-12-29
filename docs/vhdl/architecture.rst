@@ -174,7 +174,10 @@ Elaboration
    and shared.
 2. **Elaborate packages.** ``lowerPackages`` fills a ``PackageTable``; a
    package body completes the constants its specification deferred, and a
-   generic package is instantiated per binding.
+   generic package is instantiated per binding. The table and ``SubprogramRef``
+   name a package by its region from the binder. An instance in an entity or an
+   architecture is elaborated with each module of that, by ``elaborateInner``,
+   as soon as something asks for one of its declarations.
 3. **Create one module per entity.** ``createModules`` makes the base module
    before any instance is seen, so an instance can bind to any entity.
 4. **Find unconstrained ports.** An entity with a port whose index ranges come

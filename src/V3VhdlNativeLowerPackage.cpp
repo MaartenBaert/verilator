@@ -152,7 +152,7 @@ bool Lowering::deferUnresolvedConstant(const DeclaredNames& names, const TypeSpe
         return ref.declp && !ref.declp->hasBody;
     });
     if (!lacksBody) return false;
-    m_deferredConsts.push_back(DeferredConst{names, &type, &init, flp, m_unitName});
+    m_deferredConsts.push_back(DeferredConst{names, &type, &init, flp, m_unitp});
     return true;
 }
 
@@ -251,27 +251,18 @@ bool unconstrainedVectorSpec(const TypeSpec& spec) {
            && spec.indexConstraints.empty() && spec.memberConstraints.empty();
 }
 
-void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
-                                  const PackageInstance& inst, PackageTable::Impl& table) {
-    const PackageUnit* specp = nullptr;
-    const PackageUnit* bodyp = nullptr;
-    for (const PackageUnit& pkg : packages) {
-        if (pkg.name != inst.baseName) continue;
-        if (pkg.isBody)
-            bodyp = &pkg;
-        else
-            specp = &pkg;
+//! Find the generic package of an instance and evaluate the actuals. False after an error.
+bool Lowering::bindPackage(const PackageInstance& inst, PackageParts& parts) {
+    for (const PackageUnit& pkg : *m_designp->packageUnitsp) {
+        if (!inst.templatep || pkg.regionp != inst.templatep) continue;
+        (pkg.isBody ? parts.bodyp : parts.specp) = &pkg;
     }
+    const PackageUnit* const specp = parts.specp;
     if (!specp) {
         unsupportedError(inst.flp, "package instantiation of unknown '" + inst.baseName + "'");
-        return;
+        return false;
     }
-    GenericBindings bindings;
-    const auto freeBindings = [](GenericBindings& bs) {
-        for (auto& entry : bs) {
-            if (entry.second.valuep) entry.second.valuep->deleteTree();
-        }
-    };
+    GenericBindings& bindings = parts.bindings;
     // Flatten the generics so a positional map can be matched by declaration order
     struct Item final {
         const GenericDecl* declp;  // Generic declaration of the item
@@ -284,8 +275,7 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
     for (const Item& item : items) {
         const GenericDecl& gen = *item.declp;
         if (!bindGenericSubprograms(inst.flp, gen, nullptr, inst.subprogramActuals)) {
-            freeBindings(bindings);
-            return;
+            return false;
         }
         if (gen.isSubprogram) {
             bindings[item.folded].isSubprogram = true;
@@ -300,8 +290,7 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
                 inst.flp->v3error("VHDL: package generic '" + item.folded + "' of '"
                                   + inst.baseName + "' is not bound in instance '" + inst.spelling
                                   + "'.");
-                freeBindings(bindings);
-                return;
+                return false;
             }
             continue;  // The generic keeps its own default value
         }
@@ -310,24 +299,90 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
             binding.isType = true;
             if (!resolveTypeActual(*assocp->actual, binding.typeValue)) {
                 unsupportedError(assocp->flp, "generic type actual");
-                freeBindings(bindings);
-                return;
+                return false;
             }
         } else {
             binding.isInt = evalInt(*assocp->actual, binding.intValue);
             binding.isReal = !binding.isInt && evalReal(*assocp->actual, binding.realValue);
             if (!binding.isInt && !binding.isReal) {
                 unsupportedError(assocp->flp, "package generic actual that is not static");
-                freeBindings(bindings);
-                return;
+                return false;
             }
         }
         bindings[item.folded] = binding;
     }
-    // Publish the spec and body under the instance name, with the generics bound
-    emitPackage(*specp, table, &bindings, inst.name);
-    if (bodyp) emitPackage(*bodyp, table, &bindings, inst.name);
-    freeBindings(bindings);
+    return true;
+}
+
+//! Publish the specification and the body under the region of the instance, with the generics
+//! bound
+void Lowering::emitInstance(const PackageInstance& inst, PackageParts& parts,
+                            PackageTable::Impl& table) {
+    emitPackage(*parts.specp, *inst.regionp, table, &parts.bindings, inst.name);
+    if (parts.bodyp) emitPackage(*parts.bodyp, *inst.regionp, table, &parts.bindings, inst.name);
+}
+
+//! Elaborate an instance that the unit being lowered declares. What its actuals need may not be
+//! lowered yet when something asks for it first, so then a failure is no error.
+bool Lowering::elaborateInner(InnerPackage& package, bool report) {
+    if (package.state != InnerPackage::WAITING) return package.state == InnerPackage::DONE;
+    package.state = InnerPackage::STARTED;
+    PackageParts parts;
+    bool bound = false;
+    {
+        // The actuals are of the declarative part, also if a body that is being lowered asks
+        const ScopeGuard guard{*this};
+        VL_RESTORER(m_inlinep);
+        VL_RESTORER(m_materializeLocals);
+        if (!m_inlineFrames.empty()) restoreScope(m_moduleScope);
+        m_inlinep = &m_ownEnv;
+        m_materializeLocals = false;
+        if (report) {
+            bound = bindPackage(*package.instp, parts);
+        } else {
+            const Trying trying{*this};
+            bound = bindPackage(*package.instp, parts) && !trying.failed();
+        }
+    }
+    if (!bound) {
+        package.state = report ? InnerPackage::FAILED : InnerPackage::WAITING;
+        return false;
+    }
+    Lowering inner{m_rootp, m_packagesp, nullptr, m_designp};
+    inner.m_genericActuals = m_genericActuals;
+    inner.m_packageModp = m_modp;
+    PackageTable::Impl table;
+    inner.emitInstance(*package.instp, parts, table);
+    package.info = std::move(table.packages.at(package.instp->regionp));
+    for (auto& entry : package.info.subprograms) {
+        SubprogramRef& ref = entry.second;
+        if (ref.unitp == package.instp->regionp) ref.scopep = &package.scope;
+    }
+    package.scope = scopeOfInstance(package.info);
+    package.state = InnerPackage::DONE;
+    return true;
+}
+
+//! Add what the instances of this unit declare to its scope, where the lowering of an instance
+//! finds it that has one of the subprograms as an actual
+void Lowering::declareInnerPackages() {
+    for (auto& entry : m_innerPackages) {
+        InnerPackage& package = entry.second;
+        if (!elaborateInner(package, true)) continue;
+        for (const auto& names : package.instp->regionp->all()) {
+            for (const Declaration* const declp : names.second) {
+                if (!declp->templatep) continue;
+                const auto objectIt = package.info.objects.find(declp->templatep);
+                if (objectIt != package.info.objects.end()) m_objects[declp] = objectIt->second;
+                const auto typeIt = package.info.types.find(declp->templatep);
+                if (typeIt != package.info.types.end()) m_types[declp] = typeIt->second;
+                const auto subpIt = package.info.subprograms.find(declp->templatep);
+                if (subpIt != package.info.subprograms.end()) {
+                    m_subprograms[declp] = subpIt->second;
+                }
+            }
+        }
+    }
 }
 
 }  // namespace vhdlnative

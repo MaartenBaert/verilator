@@ -138,24 +138,20 @@ bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
 const Object* Lowering::findObject(const Declaration* declp) const {
     if (!declp) return nullptr;
     if (const auto it = m_objects.find(declp)) return &it->second;
-    if (declp->standard || !declp->inp || !m_packagesp) return nullptr;
-    const auto packageIt = m_packagesp->packages.find(declp->inp->name);
-    if (packageIt == m_packagesp->packages.end()) return nullptr;
-    const ObjectMap& objects = packageIt->second.objects;
-    const auto it = objects.find(declp->templatep ? declp->templatep : declp);
-    return it == objects.end() ? nullptr : &it->second;
+    const PackageInfo* const packagep = declp->standard ? nullptr : packageOf(*declp);
+    if (!packagep) return nullptr;
+    const auto it = packagep->objects.find(declp->templatep ? declp->templatep : declp);
+    return it == packagep->objects.end() ? nullptr : &it->second;
 }
 
 const VType* Lowering::findType(const Declaration* declp, const ScopeSave* scopep) const {
     for (; declp; declp = declp->aliasOfp) {
         if (const auto it = (scopep ? scopep->types : m_types).find(declp)) return &it->second;
         if (declp->standard) return nullptr;
-        if (!declp->inp || !m_packagesp) continue;
-        const auto packageIt = m_packagesp->packages.find(declp->inp->name);
-        if (packageIt == m_packagesp->packages.end()) continue;
-        const TypeMap& types = packageIt->second.types;
-        const auto it = types.find(declp->templatep ? declp->templatep : declp);
-        if (it != types.end()) return &it->second;
+        const PackageInfo* const packagep = packageOf(*declp);
+        if (!packagep) continue;
+        const auto it = packagep->types.find(declp->templatep ? declp->templatep : declp);
+        if (it != packagep->types.end()) return &it->second;
     }
     return nullptr;
 }
@@ -477,7 +473,8 @@ std::string Lowering::subprogramKey(const SubprogramRef& ref) const {
     const int serial = ref.frame >= 0 ? m_inlineFrames[ref.frame].serial
                        : ref.scopep   ? ref.scopep->serial
                                       : 0;
-    return cvtToHex(ref.declp) + ref.unit + (ref.frame >= 0 ? "@" : "/") + std::to_string(serial);
+    return cvtToHex(ref.declp) + cvtToHex(ref.unitp) + (ref.frame >= 0 ? "@" : "/")
+           + std::to_string(serial);
 }
 
 //! The unknown that stands for a value that `key` tells how to compute. Two equal keys are

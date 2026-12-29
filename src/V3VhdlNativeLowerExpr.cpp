@@ -4159,8 +4159,8 @@ AstNodeExpr* Lowering::sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& b
 Lowering::AliasScope::AliasScope(const Lowering& lowering, const Object& alias)
     : m_lowering{const_cast<Lowering&>(lowering)}
     , m_saved{m_lowering.saveScope()} {
-    if (alias.unit.empty() || alias.unit == lowering.m_unitName) return;
-    m_lowering.restoreScope(lowering.packageScope(alias.unit));
+    if (!alias.unitp || alias.unitp == lowering.m_unitp) return;
+    m_lowering.restoreScope(lowering.packageScope(alias.unitp));
 }
 
 Lowering::AliasScope::~AliasScope() { m_lowering.restoreScope(m_saved); }

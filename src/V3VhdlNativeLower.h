@@ -100,6 +100,8 @@ void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
 struct Design final {
     std::shared_ptr<Declarations> declarations;  // Of the binder
     std::shared_ptr<const StandardTypes> standard;  // Those that the lowering makes itself
+    const std::vector<PackageUnit>* packageUnitsp = nullptr;  // All specifications and bodies
+    std::unordered_map<const AstVar*, AstPackage*> packageSignals;  // Where each one is
     std::unordered_map<std::string, const EntityUnit*> entities;  // Folded entity name -> entity
     // Folded entity name -> default architecture
     std::unordered_map<std::string, const Architecture*> archs;
@@ -216,7 +218,7 @@ void collectUnconstrainedPorts(const DesignLibrary& library, AstNetlist* rootp,
 
 //! Point every reference to a package signal at its package, which the references of one
 //! unit cannot name themselves
-void linkPackageSignalRefs(AstNetlist* rootp, const PackageTable& table) VL_MT_DISABLED;
+void linkPackageSignalRefs(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 //! Type each one-bit select as `bit`, as the optimizer does for the one-bit values it builds,
 //! so two selects of one bit compare equal wherever it merges them
 void normalizeBitSelects(AstNetlist* rootp) VL_MT_DISABLED;

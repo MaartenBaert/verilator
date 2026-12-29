@@ -308,6 +308,8 @@ public:
     const std::unordered_map<std::string, DeclarationList>& all() const { return m_decls; }
     const std::vector<const TypeDef*>& types() const { return m_types; }
     bool isStandard() const { return m_tablep; }
+    //! The one of the specification if this is a package body
+    const Region* specp() const { return extendsp ? extendsp : this; }
     VL_UNCOPYABLE(Region);
 };
 

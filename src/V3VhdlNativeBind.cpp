@@ -2456,6 +2456,7 @@ class Binder final {
         // An instance of a package is only declared within an entity or an architecture
         for (PackageInstance& inst : m_library.packageInstances) {
             if (!isWithin(unit, inst.place.begin)) continue;
+            unit.packages.push_back(&inst);
             items.push_back({inst.place.begin, [this, &inst]() {
                                  Declaration* const declp
                                      = m_all.newDecl(NameClass::PACKAGE, inst.name);
@@ -2591,6 +2592,7 @@ class Binder final {
         m_regionp->declare(info.declp);
         info.declp->regionp = m_all.newRegion(unit.name, m_regionp);
         info.declp->regionp->packagep = info.declp;
+        unit.regionp = info.declp->regionp;
         const RegionScope scope{*this, info.declp->regionp};
         declareGenerics(unit.generics, *info.declp);
         bindPackagePart(unit);
@@ -2613,6 +2615,7 @@ class Binder final {
                          "package body '" + unit.name + "' has no package specification");
         Region* const regionp = m_all.newRegion(unit.name, specp);
         regionp->extendsp = specp;
+        unit.regionp = specp;
         const UnitScope scope{*this, regionp};
         bindContextOf(unit);
         bindPackagePart(unit);
@@ -2863,6 +2866,8 @@ class Binder final {
         Region* const templatep = denoted.regionp;
         if (!templatep) return nullptr;
         Region* const regionp = m_all.newRegion(inst.name, nullptr);
+        inst.regionp = regionp;
+        inst.templatep = templatep;
         TypeMap types;
         types.regionp = regionp;
         bindGenericMap(inst.genericAssociations, packagep->generics, types, inst.flp,
@@ -3459,12 +3464,12 @@ public:
             if (!info.unitp) info.unitp = &unit;
         }
         for (PackageInstance& inst : library.packageInstances) {
-            const bool inner
+            inst.inner
                 = std::any_of(library.entities.begin(), library.entities.end(),
                               [&](const auto& u) { return isWithin(u, inst.place.begin); })
                   || std::any_of(library.archs.begin(), library.archs.end(),
                                  [&](const auto& u) { return isWithin(u, inst.place.begin); });
-            if (!inner) addPackage(inst.name, inst.flp).instancep = &inst;
+            if (!inst.inner) addPackage(inst.name, inst.flp).instancep = &inst;
         }
     }
     void bindAll() {

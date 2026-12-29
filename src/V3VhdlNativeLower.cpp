@@ -203,7 +203,7 @@ public:
             }
             for (const UseClause& use : unit.uses) newp->names.insert(use.pkg);
             const auto it = scopeps.find({kind, unit.name});
-            if (it == scopeps.end()) return newp;  // An instance within another unit
+            if (it == scopeps.end()) return newp;
             for (const ScopeEvent& event : it->second->events) {
                 if (event.kind != ScopeEvent::REFER && event.kind != ScopeEvent::USE) continue;
                 newp->names.insert(event.names.begin(), event.names.end());
@@ -217,6 +217,7 @@ public:
             if (unitp) unitp->pkgp = &pkg;
         }
         for (const PackageInstance& inst : library.packageInstances) {
+            if (inst.inner) continue;  // Elaborated with the unit that declares it
             Unit* const unitp = add(m_specps, inst, ScopeUnit::PACKAGE_INSTANCE, "package");
             if (!unitp) continue;
             unitp->instp = &inst;
@@ -238,6 +239,7 @@ void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable
                    Design& design) {
     // A package may refer to those elaborated before it, so it sees the table under construction
     Lowering lowering{rootp, &table.impl(), nullptr, &design};
+    design.packageUnitsp = &library.packages;
     // A package that declares generics is a template: elaborate only its instances. The
     // generics are written in the specification alone.
     std::set<std::string> templates;
@@ -249,25 +251,21 @@ void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable
     const PackageOrder order{library};
     for (const auto* const unitp : order.order()) {
         if (unitp->instp) {
-            lowering.instantiatePackage(library.packages, *unitp->instp, table.impl());
+            lowering.instantiatePackage(*unitp->instp, table.impl());
         } else if (!templates.count(unitp->pkgp->name)) {
-            lowering.emitPackage(*unitp->pkgp, table.impl());
+            lowering.emitPackage(*unitp->pkgp, *unitp->pkgp->regionp, table.impl());
         }
     }
 }
 
-void linkPackageSignalRefs(AstNetlist* rootp, const PackageTable& table) {
+void linkPackageSignalRefs(AstNetlist* rootp, const Design& design) {
     // A reference to a package signal names its package, which the scope pass needs to find
     // the variable's scope; the references of one unit cannot name it themselves
-    std::unordered_map<const AstVar*, AstPackage*> owners;
-    for (const auto& entry : table.impl().packages) {
-        owners.insert(entry.second.signals.begin(), entry.second.signals.end());
-    }
-    if (owners.empty()) return;
+    if (design.packageSignals.empty()) return;
     for (AstNodeModule* const modp : rootp->modulespList()) {
         modp->foreach([&](AstVarRef* const refp) {
-            const auto it = owners.find(refp->varp());
-            if (it != owners.end()) refp->classOrPackagep(it->second);
+            const auto it = design.packageSignals.find(refp->varp());
+            if (it != design.packageSignals.end()) refp->classOrPackagep(it->second);
         });
     }
 }

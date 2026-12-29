@@ -101,6 +101,7 @@ begin
     check(code(not o(n to n + 3)), 20509, "not, ascending");
     check(code(o(n to n + 3) or o(0 to 3)), 20515, "or, ascending");
     check(later(b, n), 3050210, "constant from a slice");
+    check(to_integer(signed'(3 => u(7), 2 downto 0 => '0')), 1, "range in a choice of an actual");
     n <= 4;
     wait for 1 ns;
     check(code(not b(n + 3 downto n)), 70406, "not, elsewhere");
