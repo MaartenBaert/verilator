@@ -1,10 +1,12 @@
-%Error: t/t_vhdl_choice_values_bad.vhdl:25:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_choice_values_bad.vhdl:28:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
-%Error: t/t_vhdl_choice_values_bad.vhdl:33:3: VHDL: selected assignment does not cover every value of its selector (IEEE 1076-2008 10.5.4, 10.9).
-%Error: t/t_vhdl_choice_values_bad.vhdl:34:3: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
-%Error: t/t_vhdl_choice_values_bad.vhdl:43:10: VHDL: duplicate choice in a case (IEEE 1076-2008 10.9).
-%Error: t/t_vhdl_choice_values_bad.vhdl:48:3: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
-%Error-UNSUPPORTED: t/t_vhdl_choice_values_bad.vhdl:53:10: Unsupported: VHDL metavalue in a case or selected choice.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_choice_values_bad.vhdl:31:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_choice_values_bad.vhdl:36:3: VHDL: selected assignment does not cover every value of its selector (IEEE 1076-2008 10.5.4, 10.9).
+%Error: t/t_vhdl_choice_values_bad.vhdl:37:3: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_choice_values_bad.vhdl:46:10: VHDL: duplicate choice in a case (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_choice_values_bad.vhdl:51:3: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error-UNSUPPORTED: t/t_vhdl_choice_values_bad.vhdl:56:10: Unsupported: VHDL metavalue in a case or selected choice.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_choice_values_bad.vhdl:61:3: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_choice_values_bad.vhdl:23:34: VHDL: duplicate choice in a case (IEEE 1076-2008 10.9).
 %Error: Exiting due to

@@ -482,8 +482,7 @@ bool Lowering::addChoiceValues(const std::vector<AstConst*>& cops, ChoiceCover& 
                                const char* what) {
     bool ok = true;
     for (AstConst* const cop : cops) {
-        if (cop->num().isFourState()) continue;  // 'Z', which classifyChoices compares
-        if (cop->width() > 32) {
+        if (cop->width() > 32 || cop->num().isFourState()) {
             if (covered.longValues.insert(cop->num().ascii()).second) continue;
         } else {
             const int64_t value = cop->num().isSigned()
@@ -523,14 +522,6 @@ void errorCaseCoverage(FileLine* flp) {
 bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
                                const ChoiceCover& covered) const {
     if (covered.allSpelled) return true;
-    VType enumType;
-    if (enumTypeOfDType(selDtp, enumType)) {
-        for (size_t i = 0; i < enumType.literals.size(); ++i) {
-            if (!covered.count(static_cast<int64_t>(i))) return false;
-        }
-        return true;
-    }
-    VType type = typeOfDType(selDtp);
     if (selType.kind == VType::INT) {
         // An integer selector's choices must cover its subtype, not the base 32-bit
         // type (IEEE 1076-2008 10.9); a range too wide to enumerate needs `others`
@@ -546,18 +537,18 @@ bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
         return next > selType.intHigh;
     }
     if (hasMetavalues(selType)) return false;
-    if (selType.scalarRange) {
+    if (selType.scalarRange || selType.kind == VType::ENUM) {
         for (int64_t i = 0; i < selType.rangeLength(); ++i) {
             const int position = static_cast<int>(selType.indexAt(i).offset());
             if (!covered.count(scalarValue(selType, position))) return false;
         }
         return true;
     }
-    if (selType.isVector() && selType.width > 0) type = selType;
+    const VType type = selType.isVector() ? selType : typeOfDType(selDtp);
     if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
         return covered.count(0) && covered.count(1);
     }
-    if (type.isVector() && type.width > 0 && type.width <= 16) {
+    if (type.isVector() && type.width <= 16) {
         return covered.size() == (size_t{1} << type.width);
     }
     return false;
@@ -1147,6 +1138,13 @@ void resolveHighZDrivers(AstNetlist* rootp, const Design& design) {
     }
 }
 
+//! Whether choices that cover a type can leave out a value that its bits can have in the base type
+static bool isPartOfBase(const VType& type) {
+    return type.scalarRange || type.isNull()
+           || (type.kind == VType::ENUM
+               && type.rangeLength() < static_cast<int64_t>(type.literals.size()));
+}
+
 //! Turn the last item into the default
 static void makeDefault(AstCaseItem* itemsp) {
     while (itemsp->nextp()) itemsp = VN_AS(itemsp->nextp(), CaseItem);
@@ -1361,7 +1359,7 @@ AstNodeStmt* Lowering::lowerSelectedCase(SelectedLowering& ctx) {
         ctx.selectorp->deleteTree();
         return nullptr;
     }
-    if (!currentp && ctx.selectorType.scalarRange) makeDefault(itemsp);
+    if (!currentp && isPartOfBase(ctx.selectorType)) makeDefault(itemsp);
     return makeCase(flp, ctx.selectorp, itemsp);
 }
 
@@ -1912,9 +1910,8 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         itemsp->deleteTree();
         selectorp->deleteTree();
     } else {
-        // A scalar subrange may cover its choices without covering both bit values; the
-        // value it cannot hold takes any arm
-        if (!currentp && selType.scalarRange) makeDefault(itemsp);
+        // A value that the subtype cannot hold takes any arm
+        if (!currentp && isPartOfBase(selType)) makeDefault(itemsp);
         casep = makeCase(flp, selectorp, itemsp);
     }
     if (fixedp) fixedp->deleteTree();

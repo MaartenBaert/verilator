@@ -2518,9 +2518,9 @@ bool Lowering::scalarPosition(const Expr& bound, const VType& type, int& positio
     return true;
 }
 
-//! The two-state value of a position of a bit, boolean, std_logic or character type
+//! The two-state value of a position of an enumeration type
 int scalarValue(const VType& type, int position) {
-    if (type.isCharacter()) return position;
+    if (type.isCharacter() || type.kind == VType::ENUM) return position;
     const bool logic = type.kind == VType::LOGIC && !type.isBoolean();
     return logic ? position == 3 || position == 7 : position == 1;
 }
