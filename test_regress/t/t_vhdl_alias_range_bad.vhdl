@@ -44,5 +44,5 @@ architecture rtl of t is
   end function;
 begin
   q <= dynamic(v, n);
-  b <= longer(x, n);
+  b <= longer(x, n) xor wrong_way(5);
 end architecture;
