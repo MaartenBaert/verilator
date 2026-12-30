@@ -2263,6 +2263,7 @@ class TimingAudit final {
     std::vector<bool> m_outside;  // The net changes from outside the design, or by time
     std::map<std::pair<int, AstVar*>, int> m_nets;  // Net of a variable of an instance
     std::vector<Node> m_nodes;  // Blocks of all instances
+    std::vector<std::pair<int, int>> m_inouts;  // Nets of inout ports in m_nodes, and of actuals
     int m_instances = 0;  // Number of instances so far
     // Bits of each package signal that an instance drives
     std::map<AstVar*, std::vector<VIntervalSet<uint64_t>>> m_packageDrives;
@@ -2391,6 +2392,29 @@ class TimingAudit final {
                                            << " before assigning it, so it keeps a value");
         }
     }
+    //! One direction of a pin: from the port to the actual if 'out', which an inout port has too
+    static Block pinBlock(AstPin* pinp, bool out) {
+        Block block;
+        block.kind = Kind::PIN;
+        block.nodep = pinp;
+        pinp->exprp()->foreach([&](AstVarRef* refp) {
+            if (refp->varp()->isParam()) return;
+            int lsb = 0;
+            int width = 0;
+            const bool exact = selectedBits(refp, lsb, width);
+            block.readBits += width;
+            bool same = false;
+            const VIntervalSet<uint64_t> bits = refBits(refp, same);
+            // An index is read in either direction
+            if (out && refp->access().isWriteOrRW()) {
+                block.addWrite(refp->varp(), bits);
+            } else {
+                block.addRead(refp->varp(), bits);
+            }
+            if (!exact) block.readBits += 2;
+        });
+        return block;
+    }
     void addCell(Module& module, AstCell* cellp) {
         const auto it = m_moduleps.find(cellp->modName());
         Port port{it == m_moduleps.end() ? nullptr : it->second, {}, {}, cellp->prettyName()};
@@ -2404,27 +2428,8 @@ class TimingAudit final {
                 port.sameps.emplace_back(portp, refp->varp());
                 continue;
             }
-            Block block;
-            block.kind = Kind::PIN;
-            block.nodep = pinp;
-            pinp->exprp()->foreach([&](AstVarRef* pinRefp) {
-                if (pinRefp->varp()->isParam()) return;
-                int lsb = 0;
-                int width = 0;
-                const bool exact = selectedBits(pinRefp, lsb, width);
-                block.readBits += width;
-                // An index is read in either direction
-                const bool actual = pinRefp->access().isWriteOrRW();
-                bool same = false;
-                const VIntervalSet<uint64_t> bits = refBits(pinRefp, same);
-                if (actual && portp->isWritable()) {
-                    block.addWrite(pinRefp->varp(), bits);
-                } else {
-                    block.addRead(pinRefp->varp(), bits);
-                }
-                if (!exact) block.readBits += 2;
-            });
-            port.pins.emplace_back(portp, std::move(block));
+            if (portp->isWritable()) port.pins.emplace_back(portp, pinBlock(pinp, true));
+            if (portp->isNonOutput()) port.pins.emplace_back(portp, pinBlock(pinp, false));
         }
         if (!known) {
             if (m_latepsp) return;
@@ -2589,9 +2594,13 @@ class TimingAudit final {
                 addRanges(node);
                 const int inner = net(child, port.modp, pin.first);
                 const uint64_t width = std::max(pin.first->width(), 1);
-                (pin.first->isWritable() ? node.readRanges : node.writeRanges)
+                const bool out = !pin.second.writeps.empty();
+                (out ? node.readRanges : node.writeRanges)
                     .emplace_back(inner, VIntervalSet<uint64_t>{0, width});
-                (pin.first->isWritable() ? node.reads : node.writes).push_back(inner);
+                (out ? node.reads : node.writes).push_back(inner);
+                if (out && pin.first->isNonOutput()) {
+                    for (const int outer : node.writes) m_inouts.emplace_back(inner, outer);
+                }
                 m_nodes.push_back(std::move(node));
             }
             if (depth < 1000) {
@@ -2764,7 +2773,8 @@ class TimingAudit final {
             AstConst* const constp
                 = it == readps.end() ? nullptr
                                      : settled(find(node.readRanges[it - readps.begin()].first));
-            if (!constp || constp->num().isAnyXZ()) {
+            // A net of an inout port may be wider than the port
+            if (!constp || constp->width() != refp->varp()->width() || constp->num().isAnyXZ()) {
                 known = false;
                 break;
             }
@@ -2928,6 +2938,9 @@ class TimingAudit final {
         }
     }
     void audit() {
+        auditLoops();
+        // What follows is by net, without bits, so a net is one with those of its inout ports
+        for (const auto& pair : m_inouts) m_parent[find(pair.first)] = find(pair.second);
         const std::size_t nets = m_parent.size();
         m_drivers.resize(nets);
         m_readers.resize(nets);
@@ -2941,6 +2954,7 @@ class TimingAudit final {
                 std::sort(listp->begin(), listp->end());
                 listp->erase(std::unique(listp->begin(), listp->end()), listp->end());
             }
+            if (node.blockp->kind == Kind::PIN && node.reads == node.writes) continue;
             for (const int net : node.writes) m_drivers[net].push_back(i);
             for (const int net : node.reads) m_readers[net].push_back(i);
             clocks.insert(node.clocks.begin(), node.clocks.end());
@@ -2977,7 +2991,6 @@ class TimingAudit final {
             if (!isPrimary(clock)) auditDerivedClock(clock);
         }
         flushReports();
-        auditLoops();
     }
     //! Report logic without a clock that feeds itself, first by net, then by bit of those nets
     void auditLoops() {
@@ -3012,18 +3025,24 @@ class TimingAudit final {
                 }
             }
         };
+        std::vector<const V3GraphVertex*> logicps;
         for (const Node& node : m_nodes) {
             if (node.blockp->kind == Kind::REGISTER) continue;
             V3GraphVertex* const nodeVtxp = new V3GraphVertex{&graph};
+            if (node.blockp->kind != Kind::PIN) logicps.push_back(nodeVtxp);
             each(node.readRanges,
                  [&](V3GraphVertex* vtxp) { new V3GraphEdge{&graph, vtxp, nodeVtxp, 1}; });
             each(node.writeRanges,
                  [&](V3GraphVertex* vtxp) { new V3GraphEdge{&graph, nodeVtxp, vtxp, 1}; });
         }
         graph.stronglyConnected(&V3GraphEdge::followAlwaysTrue);
+        // Ports and actuals alone are one signal, which an inout port connects in both directions
+        std::set<uint32_t> colors;
+        for (const V3GraphVertex* const vtxp : logicps) colors.insert(vtxp->color());
         std::vector<uint32_t> result(m_parent.size(), 0);
         for (const auto& entry : vertexps) {
-            if (entry.second->color()) result[entry.first.first] = entry.second->color();
+            const uint32_t color = entry.second->color();
+            if (color && colors.count(color)) result[entry.first.first] = color;
         }
         return result;
     }

@@ -2637,7 +2637,7 @@ bool hasMetavalues(const VType& type);
 AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp, const char* what);
 bool canReport(const AstNode* nodesp);
-bool selectedBits(AstVarRef* refp, int& lsb, int& width);
+bool selectedBits(const AstVarRef* refp, int& lsb, int& width);
 bool readsFile(const SubprogramDecl& subp);
 bool isUnconstrainedMark(const std::string& mark);
 //! Whether a base type is std_ulogic, boolean or bit

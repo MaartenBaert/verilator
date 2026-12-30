@@ -21,13 +21,25 @@ end;
 library ieee;
 use ieee.std_logic_1164.all;
 
+entity pin is
+  port (io : inout std_logic := 'Z'; o : out std_logic);
+end;
+
+architecture a of pin is
+begin
+  o <= io;
+end;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
 entity t is
-  port (clk : in std_logic; en : in std_logic; d : in std_logic; q : out std_logic);
+  port (clk : in std_logic; en : in std_logic; d : in std_logic; q, r : out std_logic);
 end;
 
 architecture a of t is
-  signal gated, inverted, noted, sampled : std_logic;
-  signal route, behind : std_logic_vector(1 downto 0);
+  signal gated, inverted, noted, sampled, taken : std_logic;
+  signal route, behind, pins : std_logic_vector(1 downto 0);
 begin
   process (all)  -- Warns: a report has events, and logic has none
   begin
@@ -54,5 +66,17 @@ begin
   process (inverted)
   begin
     if falling_edge(inverted) then q <= sampled; end if;
+  end process;
+
+  process (all)  -- Warns: an inout port takes the clock to the entity
+  begin
+    pins(0) <= clk;
+    report "clock";
+  end process;
+  pins(1) <= '0';
+  u_pin : entity work.pin port map (pins(0), taken);
+  process (taken)
+  begin
+    if rising_edge(taken) then r <= sampled; end if;
   end process;
 end;

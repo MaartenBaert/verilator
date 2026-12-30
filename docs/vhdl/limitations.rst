@@ -259,11 +259,12 @@ neither smaller nor larger, as in ``numeric_std``; one in a rotated value is not
 refused. A released signal reads as ``'0'``, or as its pull.
 
 A signal that copies one that may be ``'Z'``, as in ``bus <= a``, is ``'Z'`` in VHDL while that one
-is released. Here it reads as ``'0'`` then, which only matters if something else drives it as well.
-Such a copy is refused where no driver of the signal has a ``'Z'`` of its own, and where a pull
-``'H'`` of either signal should decide. The search for these takes all instances of an entity
-together. A copy under a condition with a ``'Z'`` of its own is a buffer, whose value is ``'0'``
-while its input is released.
+is released. Here it may drive ``'0'`` then, which gives way to every other driver but not to a
+pull. If the signal has a driver with a ``'Z'`` of its own or a pull, or is an ``inout`` port or
+connected to one, such a copy is refused if the value of a pull may reach the signal or its source.
+Any other signal must have no second driver of the same bits. The search takes all instances of an
+entity together, and a pull on one bit counts for the whole signal. A pull in Verilog, above an
+``inout`` port, is not seen.
 
 The default of a signal or port is the initial value of each of its drivers (IEEE 1076-2008
 14.7.3), not one more driver. For a signal that is driven with ``'Z'`` or has a pull, and for an
@@ -274,8 +275,9 @@ drives keeps its default, also behind a port, but a default other than ``'0'`` o
 refused if only some of its bits have a driver. The ``inout`` ports of an entity that Verilog
 instantiates count as driven, like those of a top entity. An ``out`` or ``inout`` port with a
 default of ``'H'`` or ``'L'``, or of a constant with such a value, that nothing in its entity
-drives is a pull in VHDL. It is refused: assign the port ``'H'`` or ``'L'``. All of this is about
-such signals only: a register that samples a bus is an ordinary register with an ordinary default.
+drives is a pull in VHDL. It is refused: assign the port ``'H'`` or ``'L'``. This is not noticed if
+the constant takes the value from an index or another expression. All of this is about such signals
+only: a register that samples a bus is an ordinary register with an ordinary default.
 A process with a sensitivity list that drives such a signal and is more than logic runs once for
 its start and the events of the first delta cycle together, which a report or a counter in it can
 show.

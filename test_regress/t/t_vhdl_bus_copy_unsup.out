@@ -7,5 +7,7 @@
 %Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:44:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
 %Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:45:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
 %Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:47:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
-%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:49:3: Unsupported: VHDL copy of a signal with a pull 'H' in an assignment that also has a 'Z'; assign it to another signal first, and that one here.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:49:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:51:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:57:7: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
 %Error: Exiting due to

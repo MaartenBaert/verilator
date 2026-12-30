@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: VHDL copies of a signal that V3Tristate does not resolve
+-- DESCRIPTION: Verilator: VHDL copies of a signal where a pull or another copy decides
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3,
@@ -20,7 +20,7 @@ end;
 
 architecture a of t is
   signal one, two, pulled, step : std_logic;
-  signal both, clocked, mixed, idle, buffered, good, parts : std_logic_vector(1 downto 0);
+  signal both, clocked, mixed, idle, buffered, gated, good, parts : std_logic_vector(1 downto 0);
 begin
   one <= d when en = '1' else 'Z';
   two <= d when en = '0' else 'Z';
@@ -48,8 +48,20 @@ begin
   idle(1) <= 'H';
   buffered(0) <= pulled when en = '1' else 'Z';  -- Refused, loses the pull
 
-  good(0) <= one;
-  good(0) <= 'H';
+  gated(0) <= step when en = '1' else 'Z';  -- Refused, drives '0' against the pull
+  gated(0) <= 'H';
+  gated(1) <= 'H';
+  process (all)
+  begin
+    if en = '1' then
+      gated(1) <= step;  -- Refused, the same
+    else
+      gated(1) <= 'Z';
+    end if;
+  end process;
+
+  good(0) <= step when en = '1' else 'Z';
+  good(0) <= d when en = '0' else 'Z';
   parts(0) <= one;
   parts(1) <= two;
 end;
