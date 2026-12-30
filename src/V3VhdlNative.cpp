@@ -1309,6 +1309,7 @@ class ForeignModules final {
     // TYPES
     struct Module final {
         VerilogNames names;  // Of its ports
+        VerilogNames params;  // Of its parameters
         std::vector<const AstPort*> portps;  // Those ports
         std::map<std::string, const AstVar*> varps;  // Declaration of the direction of each
     };
@@ -1360,6 +1361,7 @@ class ForeignModules final {
                 module.portps.push_back(portp);
                 module.names.add(portp->name());
             } else if (const AstVar* const varp = VN_CAST(nodep, Var)) {
+                if (varp->isGParam()) module.params.add(varp->name());
                 if (varp->direction().isAny()) module.varps.emplace(varp->name(), varp);
             }
         }
@@ -1369,27 +1371,38 @@ class ForeignModules final {
         return '\n' + nodep->warnOther() + "... Location of " + what + '\n'
                + nodep->warnContextSecondary();
     }
-    void matchPorts(Foreign& foreign) {
+    //! Find what a generic or port of the component is in the Verilog module
+    static void matchName(Foreign& foreign, FileLine* flp, const std::string& kind,
+                          const vhdlnative::DeclaredName& name, const VerilogNames& names) {
+        const std::string component = "component '" + foreign.componentp->spelling + "'";
+        const std::set<std::string> found = names.find(name.first);
+        if (found.size() > 1) {
+            VerilogNames::ambiguous(flp, kind + " '" + name.second + "' of " + component, found);
+        } else if (found.empty()) {
+            flp->v3error("VHDL: " << component << " declares " << kind << " '" << name.second
+                                  << "', which Verilog module " << foreign.modp->prettyNameQ()
+                                  << " does not have"
+                                  << (kind == "generic" ? " as a parameter" : "") << ".\n"
+                                  << flp->warnContextPrimary()
+                                  << location(foreign.modp, "the module"));
+        } else {
+            foreign.names.emplace(name.first, *found.begin());
+        }
+    }
+    void matchNames(Foreign& foreign) {
         const vhdlnative::ComponentDecl& component = *foreign.componentp;
         const Module& module = portsOf(foreign.modp);
         const std::string verilog = "Verilog module " + foreign.modp->prettyNameQ();
+        for (const vhdlnative::GenericDecl& gen : component.generics) {
+            for (const vhdlnative::DeclaredName& name : gen.names) {
+                matchName(foreign, gen.flp, "generic", name, module.params);
+            }
+        }
         std::set<std::string> used;
         for (const vhdlnative::PortDecl& port : component.ports) {
             for (const vhdlnative::DeclaredName& name : port.names) {
+                matchName(foreign, port.flp, "port", name, module.names);
                 const std::set<std::string> found = module.names.find(name.first);
-                const std::string what
-                    = "port '" + name.second + "' of component '" + component.spelling + "'";
-                if (found.size() > 1) {
-                    VerilogNames::ambiguous(port.flp, what, found);
-                } else if (found.empty()) {
-                    port.flp->v3error("VHDL: component '"
-                                      << component.spelling << "' declares port '" << name.second
-                                      << "', which " << verilog << " does not have.\n"
-                                      << port.flp->warnContextPrimary()
-                                      << location(foreign.modp, "the module"));
-                } else {
-                    foreign.ports.emplace(name.first, *found.begin());
-                }
                 used.insert(found.begin(), found.end());
             }
         }
@@ -1429,7 +1442,7 @@ public:
                 VerilogNames::ambiguous(foreign.flp, "'" + foreign.name + "'", found);
             } else if (!found.empty()) {
                 foreign.modp = m_modules.at(*found.begin());
-                matchPorts(foreign);
+                matchNames(foreign);
             } else if (V3Error::errorCount() == errors) {
                 foreign.flp->v3error("Cannot find VHDL entity or Verilog module '"
                                      << foreign.name << "' for instance '" << foreign.label
@@ -1451,6 +1464,19 @@ void linkForeignModules(EmitContext& ctx) {
         if (it == ctx.design.foreigns.end() || !it->second.modp) return;
         const Foreign& foreign = it->second;
         cellp->modName(foreign.modp->name());
+        int params = 0;
+        for (const auto& generic : foreign.generics) {
+            const auto nameIt = foreign.names.find(generic.first);
+            if (nameIt == foreign.names.end()) continue;  // Reported
+            FileLine* const flp = cellp->fileline();
+            // As a number without a width in Verilog
+            V3Number num{flp, 32, static_cast<uint32_t>(generic.second), false};
+            num.isSigned(true);
+            AstPin* const paramp
+                = new AstPin{flp, ++params, nameIt->second, new AstConst{flp, num}};
+            paramp->param(true);
+            cellp->addParamsp(paramp);
+        }
         for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
             const AstVar* const portp = pinp->modVarp();
             V3VhdlLink::bindPin(pinp, portp->fileline(),
@@ -1458,8 +1484,8 @@ void linkForeignModules(EmitContext& ctx) {
                                     + foreign.componentp->spelling + "'",
                                 portp->direction(), portp->width());
             pinp->modVarp(nullptr);
-            const auto portIt = foreign.ports.find(portp->name());
-            if (portIt != foreign.ports.end()) pinp->name(portIt->second);  // Else reported
+            const auto portIt = foreign.names.find(portp->name());
+            if (portIt != foreign.names.end()) pinp->name(portIt->second);  // Else reported
         }
     });
     for (const auto& entry : ctx.design.foreigns) {

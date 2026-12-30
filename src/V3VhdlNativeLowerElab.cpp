@@ -1459,10 +1459,60 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
     return true;
 }
 
+//! Find the values of the generics of a component that no entity has, and declare them for the
+//! types and defaults of its ports
+bool Lowering::bindForeignGenerics(const Concurrent& conc,
+                                   std::map<std::string, int32_t>& values) {
+    static const std::set<std::string> marks{"integer", "natural", "positive", "boolean"};
+    for (const GenericDecl& gen : conc.componentp->generics) {
+        VType type;
+        if (gen.isType || gen.isSubprogram || !marks.count(standardMark(gen.type))
+            || !resolveType(gen.type, type)) {
+            unsupportedError(gen.flp, "generic of component '" + conc.componentp->spelling
+                                          + "', which has no entity, that is no integer, natural,"
+                                            " positive or boolean");
+            return false;
+        }
+        for (const DeclaredName& name : gen.names) {
+            const auto& assocs = conc.genericAssociations;
+            const auto it
+                = std::find_if(assocs.begin(), assocs.end(), [&](const PortAssoc& assoc) {
+                      return assoc.formal == name.first && assoc.actual;
+                  });
+            const Expr* const exprp = it == assocs.end() ? gen.init.get() : it->actual.get();
+            if (!exprp) {
+                conc.flp->v3error("VHDL: generic '" + name.second
+                                  + "' has no default value and is not associated.");
+                return false;
+            }
+            AstNodeExpr* const valuep = lowerExpr(*exprp, &type);
+            AstConst* const constp = valuep ? foldStatic(valuep) : nullptr;
+            if (valuep) VL_DO_DANGLING(valuep->deleteTree(), valuep);
+            if (!constp) {
+                if (!Speculation::errorCount()) {
+                    unsupportedError(exprp->flp, "generic actual that is not static");
+                }
+                return false;
+            }
+            const int32_t value = type.isInt() ? constp->toSInt() : constp->num().isNeqZero();
+            values[name.first] = value;
+            if (type.isInt()) {
+                declareInteger(name.declp, value, &type);
+                VL_DO_DANGLING(constp->deleteTree(), constp);
+            } else {
+                declareConstant(name.declp, constp, &type);
+            }
+        }
+    }
+    return true;
+}
+
 //! A module with the ports of a component that no entity has. It stands for the Verilog module of
 //! that name until the design is lowered.
 AstModule* Lowering::newForeignModule(const Concurrent& conc) {
     const ComponentDecl& component = *conc.componentp;
+    std::map<std::string, int32_t> generics;
+    if (!bindForeignGenerics(conc, generics)) return nullptr;
     AstModule* const modp = new AstModule{
         component.flp, component.name + "__Vforeign" + std::to_string(++m_designp->specSeq),
         "work"};
@@ -1503,8 +1553,9 @@ AstModule* Lowering::newForeignModule(const Concurrent& conc) {
     // A configuration may bind the component to another name
     const std::string& name
         = conc.instanceName == component.name ? component.spelling : conc.instanceName;
-    m_designp->foreigns.emplace(
-        modp->name(), Design::Foreign{modp, name, &component, conc.instanceLabel, conc.flp});
+    m_designp->foreigns.emplace(modp->name(),
+                                Design::Foreign{modp, name, &component, conc.instanceLabel,
+                                                conc.flp, std::move(generics)});
     return modp;
 }
 
@@ -1520,11 +1571,6 @@ bool Lowering::lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
     if (conc.instanceName.empty()) return false;  // Naming it failed and was reported
     const auto modIt = m_modulesp->find(conc.instanceName);
     if (modIt == m_modulesp->end() && conc.componentp && !conc.entityInstantiation) {
-        if (!conc.componentp->generics.empty()) {
-            unsupportedError(flp, "generics of component '" + conc.componentp->spelling
-                                      + "', which has no entity");
-            return false;
-        }
         modp = newForeignModule(conc);
         return modp;
     }

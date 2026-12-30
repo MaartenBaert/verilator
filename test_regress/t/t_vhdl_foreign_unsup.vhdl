@@ -25,8 +25,16 @@ entity t is
 end;
 
 architecture rtl of t is
-  component with_generic is
-    generic (n : natural := 1);
+  component with_string is
+    generic (s : string := "a");
+    port (a : in std_logic);
+  end component;
+  component with_vector is
+    generic (v : std_logic_vector(1 downto 0));
+    port (a : in std_logic);
+  end component;
+  component with_natural is
+    generic (n : natural);
     port (a : in std_logic);
   end component;
   component with_integer is
@@ -48,7 +56,9 @@ architecture rtl of t is
   signal r : rec_t;
   signal m : arr_t;
 begin
-  u_generic : with_generic port map (a);
+  u_signal : with_natural generic map (i) port map (a);
+  u_string : with_string port map (a);
+  u_vector : with_vector generic map ("00") port map (a);
   u_integer : with_integer port map (i);
   u_record : with_record port map (r);
   u_array : with_array port map (m);

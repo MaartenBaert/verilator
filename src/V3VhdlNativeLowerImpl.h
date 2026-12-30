@@ -2591,6 +2591,7 @@ public:
                               GenericBindings& bindings);
 
     AstModule* newForeignModule(const Concurrent& conc);
+    bool bindForeignGenerics(const Concurrent& conc, std::map<std::string, int32_t>& values);
     bool lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
                               const EntityUnit*& entityp);
     bool checkComponentConformance(const Concurrent& conc, const EntityUnit& entity);
