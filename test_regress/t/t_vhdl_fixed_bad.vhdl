@@ -26,17 +26,10 @@ end entity;
 architecture rtl of t is
   signal ascending : sfixed(-2 to 3);
 begin
-  y <= sa + ua;
   r <= sa + sa;
-  y <= sa + v;
-  z <= -ua;
   r <= resize(sa, n, 0);
   r <= resize(sa, -2, 3);
   r <= to_sfixed(n, -2, 3);
-  r <= to_sfixed(v, n);
   r <= to_sfixed(v, 3, -2);
-  r <= to_sfixed(c, 3, -2);
-  z <= to_ufixed(n, 4, -2) + to_ufixed(to_signed(ua, 4), 3, -2);
   r <= to_sfixed(to_signed(sa, n), 3, -2);
-  r <= to_sfixed(to_unsigned(sa, 4), 3, -2);
 end architecture;

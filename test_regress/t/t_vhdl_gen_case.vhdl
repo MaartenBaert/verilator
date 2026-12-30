@@ -41,10 +41,11 @@ begin
       y <= (others => '0');
   end generate g1;
 
-  -- M = 9 matches nothing and there is no others, so z has no driver here
+  -- M = 9 takes the empty alternative, so z has no driver here
   g2 : case M generate
     when 1 | 2 =>
       z <= a;
+    when others =>
   end generate g2;
   z <= not a when M = 9 else a;
 

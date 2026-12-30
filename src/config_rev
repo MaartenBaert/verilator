@@ -60,6 +60,6 @@ Args = parser.parse_args()
 
 os.chdir(Args.directory)
 
-rev = get_rev()
+rev = get_rev() + " (Attila)"
 print("config_rev using " + rev, file=sys.stderr)
 print("static const char* const DTVERSION_rev = \"" + rev + "\";")

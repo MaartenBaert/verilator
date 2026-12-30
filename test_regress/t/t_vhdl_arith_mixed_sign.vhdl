@@ -15,7 +15,8 @@ entity t is
         s : in std_logic_vector(3 downto 0);
         sum : out std_logic_vector(4 downto 0);
         diff : out std_logic_vector(4 downto 0);
-        wide : out std_logic_vector(5 downto 0));
+        wide : out std_logic_vector(5 downto 0);
+        product : out std_logic_vector(8 downto 0));
 end entity t;
 
 architecture rtl of t is
@@ -29,4 +30,5 @@ begin
   sum <= std_logic_vector(signed'(uu + ss));
   diff <= std_logic_vector(signed'(uu - ss));
   wide <= std_logic_vector(conv_unsigned(uu + ss, 6));
+  product <= std_logic_vector(signed'(uu * ss));  -- As long as both, with that extra bit
 end architecture rtl;

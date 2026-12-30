@@ -4,6 +4,7 @@
 %Warning-VHDLSENS: t/t_vhdl_synth_startup_lint.vhdl:131:3: Process reads 'v0', 'v1', missing from its sensitivity list; simulated as if listed, as synthesis does
                    ... For warning description see https://verilator.org/warn/VHDLSENS?v=latest
                    ... Use "/* verilator lint_off VHDLSENS */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_synth_startup_lint.vhdl:58:10: Signal 'v0' may depend on itself without a clock between
 %Warning-VHDLCLOCK: t/t_vhdl_synth_startup_lint.vhdl:101:3: Register samples 'flags', which is or depends on the level of a clock
                     ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
                     ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.
@@ -19,7 +20,6 @@
 %Warning-VHDLCLOCK: t/t_vhdl_synth_startup_lint.vhdl:101:3: Register on derived clock 'flags' samples 'flags', which is not driven from that clock alone; delta cycles decide whether it gets the old or the new value
 %Warning-VHDLCLOCK: t/t_vhdl_synth_startup_lint.vhdl:34:3: Clock 'ck_port' may have an event at startup, as the initial value of 'o' may differ from the one that drives it; in instance 'u0'
 %Warning-VHDLCLOCK: t/t_vhdl_synth_startup_lint.vhdl:18:3: Register on derived clock '__Vact_1' samples 'x', which is not driven from that clock alone; delta cycles decide whether it gets the old or the new value; in instance 'u1'
-%Warning-VHDLAUDIT: t/t_vhdl_synth_startup_lint.vhdl:58:10: Signal 'v0' may depend on itself without a clock between
 %Warning-UNOPTFLAT: t/t_vhdl_synth_startup_lint.vhdl:58:10: Signal unoptimizable: Circular combinational logic: 't.v1'
                     ... For warning description see https://verilator.org/warn/UNOPTFLAT?v=latest
                     ... Use "/* verilator lint_off UNOPTFLAT */" and lint_on around source to disable this message.

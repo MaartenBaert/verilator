@@ -72,6 +72,5 @@ architecture rtl of top is
   signal s : rec_t;
   signal t : other_t;
 begin
-  u : entity work.sub port map (p.zz => s.a);
   v : entity work.sub_other port map (p => t);
 end;

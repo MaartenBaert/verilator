@@ -45,6 +45,7 @@ class FileLine;
 namespace vhdlnative {
 
 class VType;
+struct StandardTypes;
 
 //! Module created for each entity, so instances can bind to it by name
 using ModuleMap = std::map<std::string, AstModule*>;
@@ -97,6 +98,15 @@ void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
 //! Design context shared by every lowering of one run. Entities whose generics lack
 //! a default get a module per generic binding; the specializations are cached by key.
 struct Design final {
+    std::shared_ptr<Declarations> declarations;  // Of the binder
+    std::shared_ptr<const Metavalues> metavalues;  // Of the binder
+    // The declaration of a variable, null for a copy of a value that cannot hold a '-'
+    std::unordered_map<const AstVar*, const Declaration*> declarationps;
+    // For a copy of a pattern, the variable that tells where the '-' are
+    std::unordered_map<const AstVar*, AstVar*> dontCareps;
+    std::shared_ptr<const StandardTypes> standard;  // Those that the lowering makes itself
+    const std::vector<PackageUnit>* packageUnitsp = nullptr;  // All specifications and bodies
+    std::unordered_map<const AstVar*, AstPackage*> packageSignals;  // Where each one is
     std::unordered_map<std::string, const EntityUnit*> entities;  // Folded entity name -> entity
     // Folded entity name -> default architecture
     std::unordered_map<std::string, const Architecture*> archs;
@@ -133,11 +143,6 @@ struct Design final {
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
     // First port of each entity whose index ranges are those of the actual, not the entity's
     std::unordered_map<const EntityUnit*, const PortDecl*> unconstrainedPorts;
-    // Physical unit name -> multiple of its type's step unit, and the names two physical
-    // types give different multiples to, which no literal can name without its type
-    std::unordered_map<std::string, int64_t> unitFactors;
-    // Unit names with conflicting multiples; no literal can name them
-    std::unordered_set<std::string> ambiguousUnits;
     // Names some external name reads as a constant, which then needs a variable to be found
     std::set<std::string> externalConstants;
     std::set<std::string> forcedExternals;  // Names of the signals that external names force
@@ -157,13 +162,15 @@ struct Design final {
             ASSOCIATION,  // Connects a port to its actual, which takes no delta
             OTHER  // Has no hardware, and is reported as such where it is found
         } kind;
-        std::vector<AstVar*> clockps;  // Signals whose events it tests
+        std::vector<SignalUse> clocks;  // Signals whose events it tests
         // REGISTER: what it reads in a run on a clock, and drives in one
         std::vector<SignalUse> reads;
         std::vector<SignalUse> writes;
         // REGISTER: the same for a run without an event of a clock
         std::vector<SignalUse> asyncReads;
         std::vector<SignalUse> asyncWrites;
+        // An association, or a concurrent statement, that gives all it drives a value in each run
+        bool continuous;
     };
     //! Every process with a sensitivity. One without an entry is not known to the audit
     std::unordered_map<const AstNode*, ProcessInfo> processes;
@@ -178,20 +185,23 @@ struct Design final {
         std::string message;  // What to report
     };
     std::vector<AuditNote> auditNotes;
-    // Concurrent assignments of only 'H' and 'L' -> their levels, one for all or one a bit. None
-    // where they are given under a condition, which no pull can model.
-    std::unordered_map<const AstNode*, std::string> weakDrivers;
+    std::unordered_set<const FileLine*> notedRanges;  // Places with a note by noteRange
+    // Concurrent assignments of only 'H' and 'L', which are pulls -> their levels, one for all or
+    // one a bit
+    std::unordered_map<const AstNode*, std::string> pulls;
+    std::unordered_set<const AstVar*> resolvedps;  // Set by findResolvedSignals
+    std::unordered_set<const AstVar*> weakDefaultps;  // Ports with an 'H' or 'L' in the default
     // Targets of variable assignments, which are no drivers as those of a signal are
     std::unordered_set<const AstVar*> variableps;
-    // Functions that call the predefined function an alias renames, by alias declaration
-    std::map<const AliasDecl*, SubprogramDecl> aliasFunctions;
-    // Aliases of a predefined subprogram that has no such function
-    std::unordered_set<std::string> unmodelledAliases;
+    // Subprograms that are declared in another one: the body, or the declaration if it has none
+    std::unordered_map<const Declaration*, const SubprogramDecl*> nestedSubprograms;
     // Signals whose 'driving_value is read, and where
     std::vector<std::pair<const AstVar*, FileLine*>> drivingValues;
     bool realElements = false;  // Some object has a real element
-    // Values on their way to the pending transactions of a driver, where a 'Z' would be lost
-    std::unordered_set<const AstVar*> delayedValueps;
+    // Values on their way to the pending transactions of a driver, where a 'Z' would be lost, and
+    // the variable that gets them after the delay
+    std::unordered_map<const AstVar*, const AstVar*> delayedValueps;
+    std::unordered_set<const AstNode*> startValueps;  // Where such a driver starts as its signal
     bool timedUpdates = false;  // See DesignLibrary
     int specSeq = 0;  // Disambiguates the specialized module names
     // Specializations of one entity active on the lowering stack, by folded entity name
@@ -216,11 +226,10 @@ void collectUnconstrainedPorts(const DesignLibrary& library, AstNetlist* rootp,
                                const PackageTable& table, Design& design) VL_MT_DISABLED;
 
 //! Record the physical unit names declared by the packages and entities of the library
-void collectPhysicalUnits(const DesignLibrary& library, Design& design) VL_MT_DISABLED;
 
 //! Point every reference to a package signal at its package, which the references of one
 //! unit cannot name themselves
-void linkPackageSignalRefs(AstNetlist* rootp, const PackageTable& table) VL_MT_DISABLED;
+void linkPackageSignalRefs(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 //! Type each one-bit select as `bit`, as the optimizer does for the one-bit values it builds,
 //! so two selects of one bit compare equal wherever it merges them
 void normalizeBitSelects(AstNetlist* rootp) VL_MT_DISABLED;
@@ -233,6 +242,17 @@ void checkDrivingValues(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Assign the bits of a double where the target is a real element of an array or record
 void packRealTargets(AstNode* rootp, const Design& design) VL_MT_DISABLED;
+
+//! Find the signals that V3Tristate resolves: each inout port, what a statement may release or
+//! pull, and what is connected to such a port. An assignment from one is an ordinary driver.
+//! Refuse the few of those that V3Tristate does not resolve as VHDL does.
+void findResolvedSignals(AstNetlist* rootp, Design& design) VL_MT_DISABLED;
+
+//! Leave out the default of a signal that V3Tristate resolves, which would take it for a driver.
+//! It is the initial value of each driver (IEEE 1076-2008 14.7.3), and logic replaces that at
+//! once.
+void dropDefaults(AstNetlist* rootp, const Design& design,
+                  const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
 //! Let a variable pass on a 'Z' to a signal
 void lowerHighZVariables(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
@@ -248,16 +268,15 @@ void resolveHighZDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED
 void removeSelfAssigns(AstNetlist* rootp,
                        const std::vector<AstNodeModule*>& modules) VL_MT_DISABLED;
 
-//! Decide each comparison with 'Z' of a value that is never 'Z'
-void foldHighZCompares(AstNetlist* rootp) VL_MT_DISABLED;
-
 //! Report the registers whose value may depend on the order of delta cycles, and processes that
 //! are not provably a function or a register
 void auditTiming(AstNetlist* rootp, const Design& design,
                  const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
-//! Turn each process that is provably combinational into a combinational block
-void makeCombProcesses(AstNetlist* rootp, Design& design) VL_MT_DISABLED;
+//! Turn each process that is provably combinational into a combinational block. Report any other
+//! one without a clock that a clock depends on.
+void makeCombProcesses(AstNetlist* rootp, Design& design,
+                       const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
 //! Lower one entity/architecture pair into the module created for its entity. False
 //! if the entity's generics have no defaults to elaborate, and no binding supplied

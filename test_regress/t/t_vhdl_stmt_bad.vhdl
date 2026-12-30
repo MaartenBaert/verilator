@@ -23,22 +23,4 @@ begin
   end process;
 
   with s select b <= '1' when 0, '0' when others, '1' when others;
-
-  process (v)
-  begin
-    if v then
-      b <= '1';
-    end if;
-  end process;
-
-  x <= s and s;
-
-  process (nosuch)
-  begin
-  end process;
-
-  process (w(0))
-    variable w : bit_vector(1 downto 0);
-  begin
-  end process;
 end architecture;

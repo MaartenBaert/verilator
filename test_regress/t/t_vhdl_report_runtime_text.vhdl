@@ -24,6 +24,7 @@ architecture a of t_vhdl_report_runtime_text is
   type some_enum is (ea, eb, ec);
   signal sig_s : string(1 to 3) := "sig";
   signal sig_b : boolean := true;
+  signal sig_l : std_logic := '1';
   signal st : some_enum := ec;
   signal sv : std_logic_vector(7 downto 0) := x"a5";
   function up (s : string) return string is
@@ -31,6 +32,26 @@ architecture a of t_vhdl_report_runtime_text is
   begin
     for i in s'range loop
       r(i) := character'val(character'pos(s(i)) - 32);
+    end loop;
+    return r;
+  end function;
+  function level (x : std_logic) return character is
+  begin
+    case x is
+      when '0' => return '0';
+      when '1' => return '1';
+      when 'L' => return 'L';
+      when others => return '?';
+    end case;
+  end function;
+  function levels (x : std_logic_vector) return string is
+    variable y : std_logic_vector(x'length downto 1) := x;
+    variable r : string(1 to x'length);
+    variable j : natural := 0;
+  begin
+    for i in y'range loop
+      j := j + 1;
+      r(j) := level(y(i));
     end loop;
     return r;
   end function;
@@ -64,6 +85,8 @@ begin
   begin
     wait for 1 ns;
     report "ten " & to_string(n);
+    -- What the first call runs stays when the second one turns out not to be a constant
+    report "eleven " & level(sig_l) & levels("10");
     std.env.finish;
     wait;
   end process;

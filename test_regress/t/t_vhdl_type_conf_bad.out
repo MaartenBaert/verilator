@@ -1,26 +1,25 @@
-%Error: t/t_vhdl_type_conf_bad.vhdl:58:37: VHDL: constant value of type 'integer' does not have the target's base type 'std_logic'.
+%Error: t/t_vhdl_type_conf_bad.vhdl:58:37: VHDL: this has universal_integer, where std_logic_1164.std_ulogic is needed.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_type_conf_bad.vhdl:59:31: VHDL: type conversion 'time' from an unrelated type.
-%Error: t/t_vhdl_type_conf_bad.vhdl:60:34: VHDL: initial value of type 'integer' does not have the target's base type 'std_logic'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:76:12: VHDL: assignment value uses an enumeration literal of another type.
-%Error: t/t_vhdl_type_conf_bad.vhdl:78:12: VHDL: assignment value of type 'integer' does not have the target's base type 'std_logic'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:79:12: VHDL: assignment value of type 'std_logic_vector' does not have the target's base type 'integer'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:80:12: VHDL: assignment value of type 'std_logic_vector' does not have the target's base type 'unsigned'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:81:13: VHDL: assignment value of type 'boolean' does not have the target's base type 'std_logic'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:82:13: VHDL: logical operator operands do not have the same element type.
-%Error: t/t_vhdl_type_conf_bad.vhdl:83:13: VHDL: 'not' operand is not a logic or bit value.
-%Error: t/t_vhdl_type_conf_bad.vhdl:84:13: VHDL: 'not' operand is not a logic or bit value.
-%Error: t/t_vhdl_type_conf_bad.vhdl:85:13: VHDL: relational operator operands do not have the same base type.
-%Error: t/t_vhdl_type_conf_bad.vhdl:86:13: VHDL: relational operator operands do not have the same base type.
-%Error: t/t_vhdl_type_conf_bad.vhdl:87:13: VHDL: relational operator compares an array with a scalar.
-%Error: t/t_vhdl_type_conf_bad.vhdl:88:13: VHDL: relational operator compares an array with a scalar.
-%Error: t/t_vhdl_type_conf_bad.vhdl:64:12: VHDL: return value of type 'integer' does not have the target's base type 'std_logic'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:93:13: VHDL: arguments to 'ident' do not conform to its formal parameters.
-%Error: t/t_vhdl_type_conf_bad.vhdl:96:13: VHDL: type conversion 'std_logic_vector' from an unrelated type.
-%Error: t/t_vhdl_type_conf_bad.vhdl:97:12: VHDL: type conversion 'integer' from an unrelated type.
-%Error: t/t_vhdl_type_conf_bad.vhdl:102:10: VHDL: assignment value of type 'integer' does not have the target's base type 'std_logic'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:106:54: VHDL: assignment value of type 'integer' does not have the target's base type 'std_logic_vector'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:107:42: VHDL: selected assignment value of type 'integer' does not have the target's base type 'std_logic'.
-%Error: t/t_vhdl_type_conf_bad.vhdl:109:49: VHDL: generic actual does not have the target's type.
-%Error: t/t_vhdl_type_conf_bad.vhdl:75:12: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_type_conf_bad.vhdl:59:31: VHDL: no conversion from universal_integer to time.
+%Error: t/t_vhdl_type_conf_bad.vhdl:60:34: VHDL: this has universal_integer, where std_logic_1164.std_ulogic is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:64:12: VHDL: this has universal_integer, where std_logic_1164.std_ulogic is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:76:12: VHDL: this has rtl.b_t, where rtl.a_t is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:78:12: VHDL: this has universal_integer, where std_logic_1164.std_ulogic is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:79:12: VHDL: this has std_logic_1164.std_ulogic_vector, where integer is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:80:12: VHDL: this has std_logic_1164.std_ulogic_vector, where numeric_std.unresolved_unsigned is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:81:13: VHDL: this has boolean, where std_logic_1164.std_ulogic is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:82:17: VHDL: no operator 'and' for (std_logic_1164.std_ulogic, boolean) is visible here.
+%Error: t/t_vhdl_type_conf_bad.vhdl:83:13: VHDL: no operator 'not' for (integer) is visible here.
+%Error: t/t_vhdl_type_conf_bad.vhdl:84:13: VHDL: no operator 'not' for (string) is visible here.
+%Error: t/t_vhdl_type_conf_bad.vhdl:85:17: VHDL: no operator '=' for (std_logic_1164.std_ulogic, integer) is visible here.
+%Error: t/t_vhdl_type_conf_bad.vhdl:86:15: VHDL: no operator '=' for (boolean, std_logic_1164.std_ulogic) is visible here.
+%Error: t/t_vhdl_type_conf_bad.vhdl:87:18: VHDL: no operator '=' for (std_logic_1164.std_ulogic_vector, boolean) is visible here.
+%Error: t/t_vhdl_type_conf_bad.vhdl:88:18: VHDL: no operator '=' for (std_logic_1164.std_ulogic_vector, std_logic_1164.std_ulogic) is visible here.
+%Error: t/t_vhdl_type_conf_bad.vhdl:93:13: VHDL: no function 'ident' for (universal_integer) is visible here.
+%Error: t/t_vhdl_type_conf_bad.vhdl:96:13: VHDL: no conversion from universal_integer to std_logic_1164.std_ulogic_vector.
+%Error: t/t_vhdl_type_conf_bad.vhdl:97:12: VHDL: no conversion from std_logic_1164.std_ulogic_vector to integer.
+%Error: t/t_vhdl_type_conf_bad.vhdl:102:10: VHDL: this has universal_integer, where std_logic_1164.std_ulogic is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:106:54: VHDL: this has universal_integer, where std_logic_1164.std_ulogic_vector is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:107:42: VHDL: this has universal_integer, where std_logic_1164.std_ulogic is needed.
+%Error: t/t_vhdl_type_conf_bad.vhdl:109:49: VHDL: string literal where integer is needed.
 %Error: Exiting due to

@@ -21,6 +21,7 @@ begin
   end block b;
 
   c: block is generic (type tp);
+  generic map (tp => bit);
   begin
   end block c;
 

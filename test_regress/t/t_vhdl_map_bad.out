@@ -1,0 +1,12 @@
+%Error: t/t_vhdl_map_bad.vhdl:13:44: VHDL: generic 'x' is associated more than once (IEEE 1076-2008 6.5.7.1).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_map_bad.vhdl:14:47: VHDL: more actuals than generics.
+%Error: t/t_vhdl_map_bad.vhdl:19:1: VHDL: no actual for the generic 'g'.
+%Error: t/t_vhdl_map_bad.vhdl:40:38: VHDL: port 'p' is associated more than once (IEEE 1076-2008 6.5.7.1).
+%Error: t/t_vhdl_map_bad.vhdl:41:43: VHDL: port 'p' is associated more than once (IEEE 1076-2008 6.5.7.1).
+%Error: t/t_vhdl_map_bad.vhdl:42:65: VHDL: port 'q' is associated more than once (IEEE 1076-2008 6.5.7.1).
+%Error: t/t_vhdl_map_bad.vhdl:43:41: VHDL: more actuals than generics.
+%Error: t/t_vhdl_map_bad.vhdl:44:41: VHDL: more actuals than ports.
+%Error: t/t_vhdl_map_bad.vhdl:47:18: VHDL: port 'i' is associated more than once (IEEE 1076-2008 6.5.7.1).
+%Error: t/t_vhdl_map_bad.vhdl:52:8: VHDL: no function 'rising_edge' for (bit) is visible here.
+%Error: Exiting due to

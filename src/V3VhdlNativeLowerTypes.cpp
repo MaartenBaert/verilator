@@ -22,6 +22,7 @@
 
 #include "V3Error.h"
 #include "V3FileLine.h"
+#include "V3Hasher.h"
 #include "V3VhdlNativeLower.h"
 #include "V3VhdlNativeLowerImpl.h"
 
@@ -45,27 +46,10 @@
 
 namespace vhdlnative {
 
-//! Whether an attribute names one index range of an array, which a bracketed index selects:
-//! A'LEFT(N), A'RIGHT(N), A'HIGH(N), A'LOW(N), A'RANGE(N), A'REVERSE_RANGE(N), A'LENGTH(N)
-//! and A'ASCENDING(N) of IEEE 1076-2008 16.2.3. The attributes that take a *value*, like
-//! `T'pos(red)`, are not among them.
 bool isIndexRangeAttribute(const std::string& attribute) {
     return attribute == "range" || attribute == "reverse_range" || attribute == "left"
            || attribute == "right" || attribute == "high" || attribute == "low"
            || attribute == "length" || attribute == "ascending";
-}
-
-//! Whether an expression has type universal_integer: only literals, and the results of
-//! 'pos and 'length, combine into one; a named constant or generic is an integer
-bool isUniversalInteger(const Expr& expr) {
-    switch (expr.kind) {
-    case Expr::INT_LIT: return true;
-    case Expr::PAREN:
-    case Expr::UNARY: return isUniversalInteger(*expr.a);
-    case Expr::BINARY: return isUniversalInteger(*expr.a) && isUniversalInteger(*expr.b);
-    case Expr::ATTR: return expr.text == "pos" || expr.text == "length";
-    default: return false;
-    }
 }
 
 //! The index range an array attribute refers to: one element level per unit above the index
@@ -73,10 +57,6 @@ bool isUniversalInteger(const Expr& expr) {
 const VType* Lowering::indexRangeLevel(const Expr& expr, const VType& type) const {
     const VType* levelp = &type;
     if (!isIndexRangeAttribute(expr.text)) return levelp;
-    if (!expr.args.empty() && !isUniversalInteger(*expr.args[0])) {
-        expr.flp->v3error("VHDL: the index of attribute '" + expr.text
-                          + "' must be a universal integer expression (IEEE 1076-2008 16.2.3).");
-    }
     int64_t index = 1;
     if (!expr.args.empty() && (!staticInt(expr.args[0], index) || index < 1)) return nullptr;
     for (int64_t i = 1; i < index; ++i) {
@@ -86,19 +66,37 @@ const VType* Lowering::indexRangeLevel(const Expr& expr, const VType& type) cons
     return levelp;
 }
 
+//! The integer a constant holds. A fold is speculative and reports nothing, so a value that does
+//! not fit an integer is simply not folded (a string, or more than 64 bits).
+static bool constValue(const AstConst& constant, int64_t& value) {
+    const V3Number& num = constant.num();
+    if (num.isFourState() || num.isDouble() || constant.width() > 64) return false;
+    // The data type carries the sign; the number of a loop parameter does not
+    const bool isSigned = constant.dtypep() && constant.dtypep()->isSigned();
+    value = isSigned ? num.toSQuad() : static_cast<int64_t>(num.toUQuad());
+    return true;
+}
+
+//! A real as an integer, rounded to nearest like a conversion (IEEE 1076-2008 9.3.6)
+static bool roundReal(double real, int64_t& value) {
+    if (!(std::fabs(real) < 9.2e18)) return false;
+    value = static_cast<int64_t>(std::llround(real));
+    return true;
+}
+
 //! Value of an expression of an integer, enumeration or physical type. One of a real type has
 //! none here: it is only rounded where the source converts it.
 bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
     switch (expr.kind) {
     case Expr::INT_LIT: value = expr.intValue; return true;
-    case Expr::PHYS_LIT: return physicalValue(*m_designp, expr, value);
+    case Expr::PHYS_LIT: return physicalValue(expr, value);
     case Expr::NAME: return evalIntName(expr, value);
     case Expr::ATTR: return evalIntAttribute(expr, value);
     case Expr::PAREN:
     case Expr::QUAL: return evalInt(*expr.a, value);
     case Expr::UNARY: {
         int64_t operand = 0;
-        if (!evalInt(*expr.a, operand) || !isPredefinedOperation(expr)) return false;
+        if (!evalInt(*expr.a, operand)) return false;
         if (expr.text == "+") {
             value = operand;
             return true;
@@ -114,115 +112,115 @@ bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
         return false;
     }
     case Expr::BINARY: return evalIntBinary(expr, value);
-    case Expr::INDEX: return evalIntIndex(expr, value);
+    case Expr::CALL: {
+        const Expr& call = instantiated(expr);
+        if (call.kind != Expr::CALL) return evalInt(call, value);
+        AstConst* const constp = evalCall(call, VType::INT);
+        const bool integer = constp && constValue(*constp, value);
+        if (constp) constp->deleteTree();
+        return integer;
+    }
+    case Expr::CONVERSION: {
+        double real = 0.0;
+        return expr.basep && expr.basep->isInteger()
+               && (evalInt(*expr.a, value) || (evalReal(*expr.a, real) && roundReal(real, value)));
+    }
     default: return false;
     }
 }
 
-//! The integer a constant holds. A fold is speculative and reports nothing, so a value that does
-//! not fit an integer is simply not folded (a string, or more than 64 bits).
-static bool constValue(const AstConst& constant, int64_t& value) {
-    const V3Number& num = constant.num();
-    if (num.isFourState() || num.isDouble() || constant.width() > 64) return false;
-    // The data type carries the sign; the number of a loop parameter does not
-    const bool isSigned = constant.dtypep() && constant.dtypep()->isSigned();
-    value = isSigned ? num.toSQuad() : static_cast<int64_t>(num.toUQuad());
-    return true;
+//! What a declaration stands for here, null if it is no object or literal, or not known yet. The
+//! instances of a generic package share the declarations, so a body of one has them in its scope.
+const Object* Lowering::findObject(const Declaration* declp) const {
+    if (!declp) return nullptr;
+    if (const auto it = m_objects.find(declp)) return &it->second;
+    const PackageInfo* const packagep = declp->standard ? nullptr : packageOf(*declp);
+    if (!packagep) return nullptr;
+    const auto it = packagep->objects.find(declp->templatep ? declp->templatep : declp);
+    return it == packagep->objects.end() ? nullptr : &it->second;
 }
 
-//! Integer value of a name: a constant, or a call whose value is known
+const VType* Lowering::findType(const Declaration* declp, const ScopeSave* scopep) const {
+    for (; declp; declp = declp->aliasOfp) {
+        if (const auto it = (scopep ? scopep->types : m_types).find(declp)) return &it->second;
+        if (declp->standard) return nullptr;
+        const PackageInfo* const packagep = packageOf(*declp);
+        if (!packagep) continue;
+        const auto it = packagep->types.find(declp->templatep ? declp->templatep : declp);
+        if (it != packagep->types.end()) return &it->second;
+    }
+    return nullptr;
+}
+
+const std::string& standardMark(const Declaration* declp) {
+    static const std::string none;
+    static const std::map<std::string, std::string> shortNames{
+        {"unresolved_unsigned", "u_unsigned"},
+        {"unresolved_signed", "u_signed"},
+        {"unresolved_ufixed", "u_ufixed"},
+        {"unresolved_sfixed", "u_sfixed"}};
+    const Declaration* const targetp = declp ? declp->targetp() : nullptr;
+    if (!targetp || !targetp->standard || targetp->cls != NameClass::TYPE) return none;
+    const auto it = shortNames.find(targetp->name);
+    return it == shortNames.end() ? targetp->name : it->second;
+}
+
+bool isResolvedMark(const std::string& mark) {
+    return mark == "std_logic" || mark == "std_logic_vector" || mark == "unsigned"
+           || mark == "signed" || mark == "sfixed" || mark == "ufixed";
+}
+bool isLogicType(const TypeDef* typep) {
+    return typep && !typep->flp && typep->name == "std_ulogic";
+}
+bool isBooleanType(const TypeDef* typep) { return typep && typep->isPredefined("boolean"); }
+bool isBitType(const TypeDef* typep) { return typep && typep->isPredefined("bit"); }
+
+//! Integer value of a name
 bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
-    const InlineEnv& bindings = activeEnv();
-    const auto bindIt = bindings.find(expr.text);
-    if (bindIt != bindings.end()) {
-        const AstConst* const boundp = VN_CAST(bindIt->second.nodep(), Const);
-        if (isAggregateType(bindIt->second.type)) return false;
+    if (const InlineBinding* const bindingp = findBinding(expr)) {
+        const AstConst* const boundp = VN_CAST(bindingp->nodep(), Const);
+        if (isAggregateType(bindingp->type)) return false;
         if (!boundp) return m_readsKnown && valueOfName(expr, true).isConstant(value);
         return constValue(*boundp, value);
     }
-    if (m_readsKnown && (m_scope.count(expr.text) || m_aliases.count(expr.text))
-        && valueOfName(expr, true).isConstant(value)) {
+    const Object* const objectp = findObject(expr);
+    if (!objectp && expr.declp && expr.declp->cls == NameClass::LITERAL) {
+        // Of a standard package
+        const std::vector<std::string>& literals = expr.declp->typep->literals;
+        value = std::find(literals.begin(), literals.end(), expr.declp->name) - literals.begin();
         return true;
     }
-    const auto it = m_consts.find(expr.text);
-    if (it != m_consts.end()) {
-        value = it->second;
+    if (!objectp) return unitValue(expr, value);
+    switch (objectp->kind) {
+    case Object::VARIABLE:
+    case Object::ALIAS: return m_readsKnown && valueOfName(expr, true).isConstant(value);
+    case Object::INTEGER:
+    case Object::EARLY: value = objectp->intValue; return true;
+    case Object::LITERAL:
+        value = static_cast<int64_t>(objectp->valuep->num().toUInt());
         return true;
-    }
-    const auto preIt = m_preConsts.find(expr.text);
-    if (preIt != m_preConsts.end()) {
-        value = preIt->second;
-        return true;
-    }
-    if (m_ambiguousLiterals.count(expr.text)) return false;
-    const auto enumIt = m_enumConsts.find(expr.text);
-    if (enumIt != m_enumConsts.end()) {
-        value = static_cast<int64_t>(enumIt->second->num().toUInt());
-        return true;
-    }
-    const auto valueIt = m_constValues.find(expr.text);
-    if (valueIt != m_constValues.end()) {
-        const auto constTypeIt = m_constTypes.find(expr.text);
-        if (constTypeIt != m_constTypes.end()) {
-            // An integer is 32-bit signed, so a negative value is not zero-extended; a
-            // 64-bit time keeps its full value
-            if (constTypeIt->second.kind == VType::INT) {
-                value = constTypeIt->second.width == 64
-                            ? valueIt->second->num().toSQuad()
-                            : static_cast<int32_t>(valueIt->second->num().toUInt());
-                return true;
-            }
-            if (constTypeIt->second.kind == VType::ENUM) {
-                value = static_cast<int64_t>(valueIt->second->num().toUInt());
-                return true;
-            }
+    case Object::CONSTANT:
+        // An integer is 32-bit signed, so a negative value is not zero-extended; a
+        // 64-bit time keeps its full value
+        if (objectp->type.kind == VType::INT) {
+            value = objectp->type.width == 64
+                        ? objectp->valuep->num().toSQuad()
+                        : static_cast<int32_t>(objectp->valuep->num().toUInt());
+            return true;
         }
-    }
-    // A function without a formal may be named without parentheses
-    if (AstConst* const constp = evalCall(expr, VType::INT)) {
-        const bool integer = constValue(*constp, value);
-        constp->deleteTree();
-        return integer;
-    }
-    return unitValue(expr, value);
-}
-
-//! Whether a name denotes an object outside the bodies that are being lowered
-bool Lowering::isObject(const std::string& name) const {
-    return m_scope.count(name) || m_aliases.count(name) || m_consts.count(name)
-           || m_preConsts.count(name) || m_constValues.count(name) || m_constTypes.count(name)
-           || m_realConsts.count(name);
-}
-
-//! Only for a name nothing declares, which a unit is visible behind (IEEE 1076-2008 5.2.4.1)
-bool Lowering::unitValue(const Expr& expr, int64_t& value) const {
-    const std::string& name = expr.text;
-    if (activeEnv().count(name) || isObject(name) || m_subprograms.count(name)
-        || m_types.count(name) || m_enumConsts.count(name)) {
-        return false;
-    }
-    int64_t factor = 0;
-    if (!m_designp->unitFactors.count(expr.text) && !predefinedUnit(expr.text, factor)) {
-        return false;
-    }
-    Expr literal{Expr::PHYS_LIT};
-    literal.flp = expr.flp;
-    literal.text = expr.text;
-    literal.spelling = expr.spelling;
-    literal.realValue = 1;
-    return physicalValue(*m_designp, literal, value);
-}
-
-//! Position of the argument of an attribute such as `e'pos(red)`. All but 'val take a value
-//! of the prefix type, which picks its own literal among the visible ones of that name
-bool Lowering::evalAttrArgument(const Expr& expr, const VType& type, int64_t& value) const {
-    const Expr& arg = *expr.args[0];
-    if (type.kind == VType::ENUM && expr.text != "val" && arg.kind == Expr::NAME
-        && m_enumConsts.count(arg.text) && type.declares(arg.text)) {
-        value = type.indexOf(arg.text);
+        if (objectp->type.kind != VType::ENUM) return false;
+        value = static_cast<int64_t>(objectp->valuep->num().toUInt());
         return true;
+    case Object::REAL: return false;
     }
-    return evalInt(arg, value);
+    return false;
+}
+
+//! The value of a unit of a physical type
+bool Lowering::unitValue(const Expr& expr, int64_t& value) const {
+    if (!expr.declp || expr.declp->cls != NameClass::UNIT) return false;
+    value = expr.declp->targetp()->factor;
+    return true;
 }
 
 //! Integer value of an attribute of a type mark, including its position attributes
@@ -255,23 +253,19 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     if (!expr.a || expr.a->kind != Expr::NAME) return false;
     const VType* typep = typeOfName(*expr.a);
     VType predefined;
-    if (!typep && m_aliases.count(expr.a->text) && typeOfDesignator(*expr.a, predefined)) {
+    if (!typep && localAlias(*expr.a) && typeOfDesignator(*expr.a, predefined)) {
         typep = &predefined;
     } else if (!typep) {
-        const auto typeIt = m_types.find(expr.a->text);
-        if (typeIt != m_types.end()) {
-            typep = &typeIt->second;
-        } else if (predefinedIntegerType(expr.flp, expr.a->text, predefined)) {
-            typep = &predefined;
-        } else {
+        if (!predefinedIntegerType(expr.flp, standardMark(expr.a->declp), predefined))
             return false;
-        }
+        typep = &predefined;
     }
     if (typep->kind == VType::REAL) return false;
     const std::string& attribute = expr.text;
     // Fold to the index range the attribute names, which a bracketed index selects
     typep = indexRangeLevel(expr, *typep);
-    if (!typep || typep->kind == VType::LOGIC || typep->kind == VType::BIT) {
+    if (!typep || typep->kind == VType::LOGIC || typep->kind == VType::BIT
+        || typep->isCharacter()) {
         return false;  // A scalar's bounds are values of its own type, not integers
     }
     if (attribute == "length") {
@@ -299,7 +293,7 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     }
     if (expr.args.size() != 1) return false;
     int64_t position = 0;
-    if (!evalAttrArgument(expr, *typep, position)) return false;
+    if (!evalInt(*expr.args[0], position)) return false;
     if (attribute == "pos") {
         value = position;
         return true;
@@ -342,13 +336,6 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     return true;
 }
 
-//! A real as an integer, rounded to nearest like a conversion (IEEE 1076-2008 9.3.6)
-static bool roundReal(double real, int64_t& value) {
-    if (!(std::fabs(real) < 9.2e18)) return false;
-    value = static_cast<int64_t>(std::llround(real));
-    return true;
-}
-
 //! Integer value of a binary operation on two constant operands
 bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     const std::string& op = expr.text;
@@ -361,11 +348,11 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
         const Expr& scaled = lhsKnown ? *expr.a : *expr.b;
         VType type;
         double real = 0.0;
-        return (actualType(scaled, type) ? type.isPhysical() : !isUniversalInteger(scaled))
-               && evalReal(lhsKnown ? *expr.b : *expr.a, real) && isPredefinedOperation(expr)
-               && evalReal(expr, real) && roundReal(real, value);
+        return actualType(scaled, type) && type.isPhysical()
+               && evalReal(lhsKnown ? *expr.b : *expr.a, real) && evalReal(expr, real)
+               && roundReal(real, value);
     }
-    if (!lhsKnown || !rhsKnown || !isPredefinedOperation(expr)) return false;
+    if (!lhsKnown || !rhsKnown) return false;
     if (op == "+") {
         value = lhs + rhs;
     } else if (op == "-") {
@@ -402,30 +389,8 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     return true;
 }
 
-//! Integer value of an indexed call, either of a pure function or a builtin
-bool Lowering::evalIntIndex(const Expr& expr, int64_t& value) const {
-    // The callee may be qualified (`ieee.math_real.round(...)`), whose selected name
-    // is the function itself
-    if (!expr.a || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::SELECTED)) return false;
-    if (AstConst* const constp = evalCall(expr, VType::INT)) {
-        const bool integer = constValue(*constp, value);
-        constp->deleteTree();
-        return integer;
-    }
-    const std::string& fn = expr.a->text;
-    if (expr.args.size() != 1 || (fn != "natural" && fn != "positive" && fn != "integer")
-        || !callsLibrary(expr)) {
-        return false;
-    }
-    double real = 0.0;
-    return evalInt(*expr.args[0], value)
-           || (evalReal(*expr.args[0], real) && roundReal(real, value));
-}
-
-bool Lowering::staticIntFold(const ExprP& exprp, int64_t& value) {
-    if (!exprp) return false;
-    if (evalInt(*exprp, value)) return true;
-    return foldLowered(*exprp, value);
+bool Lowering::staticIntFold(const Expr& expr, int64_t& value) {
+    return evalInt(expr, value) || foldLowered(expr, value);
 }
 
 //! Report why the value of an integer expression is not static, which a failed attempt does not
@@ -434,13 +399,14 @@ void Lowering::explainNotStatic(const Expr* exprp) {
     if (Speculation::active() || !exprp) return;
     VL_RESTORER(m_materializeLocals);
     m_materializeLocals = false;
-    if (AstNodeExpr* const valuep = lowerIntExpr(*exprp)) valuep->deleteTree();
-    std::set<std::string> names;
-    collectExprNames(*exprp, names);
-    for (const std::string& name : names) {
-        const auto it = m_scope.find(name);
-        if (it != m_scope.end() && it->second.type.isInt()) explainNotStatic(it->second.initp);
-    }
+    if (AstNodeExpr* const valuep = lowerExpr(*exprp, nullptr)) valuep->deleteTree();
+    (void)anyPart(*exprp, [&](const Expr& part) {
+        const Object* const objectp = findObject(part);
+        if (objectp && objectp->isVariable() && objectp->type.isInt()) {
+            explainNotStatic(objectp->initp);
+        }
+        return false;
+    });
 }
 
 //! Value of an expression from the code that is made for it, if elaboration can compute it. A call
@@ -459,7 +425,7 @@ bool Lowering::foldLowered(const Expr& expr, int64_t& value) {
 
 bool Lowering::foldEvaluated(const Expr& expr, int64_t& value) {
     const Trying trying{*this};
-    AstNodeExpr* const valuep = lowerIntExpr(expr);
+    AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
     if (!valuep) return false;
     AstConst* const constp = foldStatic(valuep);
     valuep->deleteTree();
@@ -487,15 +453,23 @@ std::string exactText(double value) {
     return "r" + std::to_string(bits);
 }
 
-//! The subprograms or operators that a name may call here. One of an inlined body may read what
-//! that call bound.
-std::string Lowering::subprogramsKey(const Expr& name) const {
-    std::string key;
-    for (const SubprogramRef* const refp : namedSubprograms(name)) {
-        key += cvtToHex(refp->declp);
-        if (refp->frame >= 0) key += "@" + std::to_string(m_inlineFrames[refp->frame].serial);
-    }
-    return key;
+//! What an expression calls here, or which declaration it names otherwise
+std::string Lowering::declarationKey(const Expr& expr) const {
+    if (!expr.declp) return "";
+    return expr.kind == Expr::CALL ? subprogramKey(calledRef(expr))
+                                   : cvtToHex(expr.declp->targetp());
+}
+
+//! A subprogram with all that its body can see: the instances of a generic package and the
+//! iterations of a generate statement share its declaration, and one of an inlined body may read
+//! what that call bound
+std::string Lowering::subprogramKey(const SubprogramRef& ref) const {
+    if (ref.standardp) return cvtToHex(ref.standardp);
+    const int serial = ref.frame >= 0 ? m_inlineFrames[ref.frame].serial
+                       : ref.scopep   ? ref.scopep->serial
+                                      : 0;
+    return cvtToHex(ref.declp) + cvtToHex(ref.unitp) + (ref.frame >= 0 ? "@" : "/")
+           + std::to_string(serial);
 }
 
 //! The unknown that stands for a value that `key` tells how to compute. Two equal keys are
@@ -610,12 +584,10 @@ KnownValue Lowering::valueOfBound(const VBound& bound, bool recorded) const {
 //! of the source compute the same. This never reports anything.
 KnownValue Lowering::valueOf(const Expr& expr, bool recorded, bool discrete) const {
     const Speculation speculation;
-    const TypeMemo memo{*this, expr};
     VL_RESTORER(m_readsKnown);
     m_readsKnown = recorded;
     const KnownValue value = callsImpure(expr) ? KnownValue::unknown(++m_unknownSeq)
                                                : valueOfPart(expr, recorded, discrete);
-    if (speculation.failed()) m_actualTypes.clear();
     return value;
 }
 
@@ -624,29 +596,17 @@ KnownValue Lowering::valueOf(const Expr& expr, bool recorded, bool discrete) con
 //! are constants, or else the unknown of its operator and their values.
 KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete) const {
     if (expr.kind == Expr::PAREN) return valueOfPart(*expr.a, recorded, discrete);
+    if (&instantiated(expr) != &expr) return valueOfPart(instantiated(expr), recorded, discrete);
     int64_t constant = 0;
     VType type;
     if (evalInt(expr, constant)) return KnownValue{constant};
     if (expr.kind == Expr::EXTERNAL) return KnownValue::unknown(++m_unknownSeq);
     if (expr.kind == Expr::NAME) return valueOfName(expr, recorded);
-    std::string pkgName;
-    if (expr.kind == Expr::SELECTED && packageNameOf(*expr.a, pkgName)) {
-        const PackageInfo& info = m_packagesp->packages.at(pkgName);
-        const auto signalIt = info.signals.find(expr.text);
-        return signalIt != info.signals.end() ? valueOfVar(signalIt->second.varp, recorded)
-                                              : unknownOf(pkgName + "." + expr.text);
-    }
-    if (expr.kind == Expr::SELECTED && expr.a->kind == Expr::NAME && !namesObject(*expr.a)
-        && !m_aliases.count(expr.a->text)) {
-        // The expanded name of an object, `label.v`
-        return KnownValue::unknown(++m_unknownSeq);
-    }
-    const auto markIt = expr.kind == Expr::ATTR ? m_types.find(expr.a->text) : m_types.end();
-    const bool scalarMark = markIt != m_types.end() && markIt->second.isInt()
-                            && expr.a->kind == Expr::NAME && expr.text != "length";
+    const VType* const markp = expr.kind == Expr::ATTR ? findType(expr.a->declp) : nullptr;
+    const bool scalarMark = markp && markp->isInt() && expr.text != "length";
     if (expr.kind == Expr::ATTR && isIndexRangeAttribute(expr.text) && expr.text != "ascending"
         && (scalarMark || typeOfDesignator(*expr.a, type))) {
-        const VType* const levelp = scalarMark ? &markIt->second : indexRangeLevel(expr, type);
+        const VType* const levelp = scalarMark ? markp : indexRangeLevel(expr, type);
         if (levelp && (levelp->isVector() || scalarMark) && levelp->dtp && levelp->hasBounds()) {
             if (expr.text == "length") return KnownValue{levelp->length()};
             const bool left
@@ -660,8 +620,7 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
     };
     if (discrete && (expr.kind == Expr::UNARY || expr.kind == Expr::BINARY)
         && (expr.text == "+" || expr.text == "-"
-            || (expr.text == "*" && !scales(*expr.a) && !scales(*expr.b)))
-        && namedSubprograms(expr).empty()) {
+            || (expr.text == "*" && !scales(*expr.a) && !scales(*expr.b)))) {
         const KnownValue lhs = valueOfPart(*expr.a, recorded, true);
         if (expr.kind == Expr::UNARY) return lhs.times(expr.text == "-" ? -1 : 1);
         const KnownValue rhs = valueOfPart(*expr.b, recorded, true);
@@ -669,8 +628,8 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
         if (lhs.isConstant(constant)) return rhs.times(constant);
         if (rhs.isConstant(constant)) return lhs.times(constant);
     }
-    // What is visible here and the types of the operands tell which operation this is
-    std::string key = std::to_string(expr.kind) + expr.text + subprogramsKey(expr) + " "
+    if (callsStandard(expr) && expr.text == "now") return KnownValue::unknown(++m_unknownSeq);
+    std::string key = std::to_string(expr.kind) + expr.text + declarationKey(expr) + " "
                       + std::to_string(expr.intValue) + " " + exactText(expr.realValue)
                       + std::to_string(static_cast<unsigned char>(expr.charValue));
     if (expr.kind == Expr::STRING_LIT || expr.kind == Expr::BITS_LIT) {
@@ -680,15 +639,14 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
         key += ",";
         if (!operandp) return;
         VType operandType;
-        const bool typed = (operandp->kind != Expr::NAME || !m_subprograms.count(operandp->text))
-                           && actualType(*operandp, operandType);
+        const bool typed = actualType(*operandp, operandType);
         key += valueOfPart(*operandp, recorded, typed && operandType.isInt()).text();
-        if (typed) key += operandType.typeName + operandType.shapeText();
+        if (typed) key += operandType.keyText();
     };
     for (const ExprP* const partp : {&expr.a, &expr.b, &expr.c}) addOperand(partp->get());
-    for (std::size_t i = 0; i < expr.actualCount(); ++i) {
-        addOperand(expr.actualp(i));
-        if (i < expr.formalNames.size()) key += "=" + expr.formalNames[i];
+    for (std::size_t i = 0; i < expr.args.size(); ++i) {
+        addOperand(expr.args[i].get());
+        if (expr.kind == Expr::CALL) key += "=" + std::to_string(expr.formalOf(i));
         if (i >= expr.choices.size()) continue;
         for (const ExprP& choicep : expr.choices[i]) addOperand(choicep.get());
     }
@@ -712,38 +670,23 @@ KnownValue Lowering::valueOfPart(const Expr& expr, bool recorded, bool discrete)
 //! What is known about the value of an object. Any other name stands for what it denotes here,
 //! as another subprogram may use the same one for something else.
 KnownValue Lowering::valueOfName(const Expr& name, bool recorded) const {
-    const InlineEnv& bindings = activeEnv();
-    const auto bindingIt = bindings.find(name.text);
-    if (bindingIt != bindings.end()) {
-        AstNodeExpr* const nodep = bindingIt->second.nodep();
+    if (const InlineBinding* const bindingp = findBinding(name)) {
+        AstNodeExpr* const nodep = bindingp->nodep();
         return nodep ? valueOfNode(nodep, recorded) : KnownValue::unknown(++m_unknownSeq);
     }
-    const auto objectIt = m_scope.find(name.text);
-    if (objectIt != m_scope.end()) return valueOfVar(objectIt->second.varp, recorded);
-    const auto aliasIt = m_aliases.find(name.text);
-    if (aliasIt != m_aliases.end()) {
-        if (!m_aliasBusy.insert(name.text).second) return KnownValue::unknown(++m_unknownSeq);
-        const Expr& designator = *aliasIt->second.designatorp;
-        const AliasScope scope{*this, aliasIt->second};
-        const KnownValue value = valueOf(designator, recorded, false);
-        m_aliasBusy.erase(name.text);
-        return value;
-    }
-    std::string key = name.text;
-    const auto constIt = m_constValues.find(name.text);
-    const auto typeIt = m_types.find(name.text);
+    std::string key = declarationKey(name);
     double real = 0;
-    if (constIt != m_constValues.end()) {
-        key += cvtToHex(constIt->second);
-    } else if (isRealConst(name.text, &real)) {
-        key += "=" + exactText(real);
-    } else if (typeIt != m_types.end()) {
-        key += cvtToHex(typeIt->second.dtp) + typeIt->second.shapeText();
-    } else if (name.text == "now") {
-        return KnownValue::unknown(++m_unknownSeq);
-    } else {
-        key += subprogramsKey(name);
+    if (const Object* const objectp = findObject(name)) {
+        if (objectp->isVariable()) return valueOfVar(objectp->varp, recorded);
+        if (objectp->isAlias()) {
+            const AliasScope scope{*this, *objectp};
+            return valueOf(*objectp->designatorp, recorded, false);
+        }
+        if (objectp->valuep) return valueOfNode(objectp->valuep.get(), recorded);
+    } else if (const VType* const typep = findType(name.declp)) {
+        key += typep->keyText();
     }
+    if (isRealConst(name, &real)) key += "=" + exactText(real);
     return unknownOf(key);
 }
 
@@ -785,7 +728,6 @@ void Lowering::noteWrites(AstNodeStmt* stmtsp, const Expr* sourcep) {
             const AstNodeVarRef* const refp = VN_CAST(partp, NodeVarRef);
             if (refp && refp->access().isWriteOrRW() && m_known.count(refp->varp())) {
                 m_known.erase(refp->varp());
-                m_actualTypes.clear();  // The width of a slice may depend on it
             }
             waits |= partp->isTimingControl();
         });
@@ -811,12 +753,14 @@ AstNodeExpr* Lowering::keepOrigin(AstNodeExpr* originp, bool hold) {
         originp = holdInTemp(originp->fileline(), "origin", originp);
         m_heldOrigins.insert(VN_AS(originp, VarRef)->varp());
     }
-    for (AstNodeExpr* const keptp : m_origins) {
+    std::vector<AstNodeExpr*>& samep = m_origins[V3Hasher::uncachedHash(originp).value()];
+    for (AstNodeExpr* const keptp : samep) {
         if (!keptp->sameTree(originp)) continue;
         originp->deleteTree();
         return keptp;
     }
-    m_origins.push_back(originp);
+    samep.push_back(originp);
+    originp->foreach([&](const AstVarRef* refp) { m_originVars.insert(refp->varp()); });
     return originp;
 }
 
@@ -848,7 +792,7 @@ bool Lowering::relativeRange(const Expr& left, const Expr& right, bool ascending
         return false;
     }
     const VType index = intType(low.flp);
-    AstNodeExpr* const originp = lowerIntExpr(low);
+    AstNodeExpr* const originp = lowerExpr(low, nullptr);
     if (!originp || !lowerUnseen(ascending ? right : left, &index)) return false;
     range.setBounds(ascending ? 0 : span, ascending ? span : 0, ascending,
                     keepOrigin(originp, true));
@@ -905,13 +849,10 @@ bool Lowering::rebaseRange(const VType& type, VType& range) const {
 }
 
 //! Whether a mark denotes an array type without bounds
-bool Lowering::leavesBoundsOpen(const std::string& mark) const {
-    const auto it = m_types.find(mark);
-    if (it != m_types.end()) return it->second.isVector() && !it->second.dtp;
-    TypeSpec spec;
-    spec.mark = mark;
-    return isUnconstrainedVectorMark(spec) || mark == "u_unsigned" || mark == "u_signed"
-           || mark == "string";
+bool Lowering::leavesBoundsOpen(const Declaration* markp) const {
+    if (const VType* const typep = findType(markp)) return typep->isVector() && !typep->dtp;
+    const std::string& mark = standardMark(markp);
+    return isUnconstrainedMark(mark);
 }
 
 //! The operand that gives an expression its value and bounds: one in parentheses, or that of a
@@ -922,61 +863,25 @@ const Expr& Lowering::plainOperand(const Expr& expr, bool converted) const {
     while (true) {
         if (operandp->a
             && (operandp->kind == Expr::PAREN
-                || (operandp->kind == Expr::QUAL && leavesBoundsOpen(operandp->text)))) {
+                || (operandp->kind == Expr::QUAL && leavesBoundsOpen(operandp->declp)))) {
             operandp = operandp->a.get();
-        } else if (converted && operandp->kind == Expr::INDEX && operandp->args.size() == 1
-                   && operandp->args[0] && operandp->a && operandp->a->kind == Expr::NAME
-                   && leavesBoundsOpen(operandp->a->text)
-                   && !m_subprograms.count(operandp->a->text)) {
-            operandp = operandp->args[0].get();
+        } else if (converted && operandp->kind == Expr::CONVERSION
+                   && leavesBoundsOpen(operandp->declp)) {
+            operandp = operandp->a.get();
         } else {
             return *operandp;
         }
     }
 }
 
-//! Give the type of a lowered value the bounds of the object or the slice that it is, which may
-//! only be known at run time. False after an error.
-bool Lowering::takeOrigin(const Expr& actual, VType& type) {
-    const Expr* const slicep = &plainOperand(actual, true);
-    const int span = type.length() - 1;
-    if (!type.isVector() || isFixedType(type) || type.indexp || span < 0) {
-        return true;  // A null slice has a placeholder
-    }
-    if (slicep->kind != Expr::SLICE || !slicep->c) {
-        VType operand;
-        const auto it = m_exprTypes.find(slicep->serial);
-        if (slicep != &actual
-            && (typeOfDesignator(*slicep, operand)
-                || (it != m_exprTypes.end() && (operand = it->second.type, true)))
-            && operand.isVector() && operand.hasBounds() && operand.length() == type.length()) {
-            type.takeBounds(operand);
-        }
-        return true;
-    }
-    const bool ascending = slicep->text != "downto";
-    int64_t left = 0;
-    int64_t right = 0;
-    const bool leftKnown = staticIntFold(slicep->b, left);
-    const bool rightKnown = staticIntFold(slicep->c, right);
-    if (leftKnown && rightKnown && std::llabs(left - right) != span) return true;
-    if (leftKnown || rightKnown) {
-        // The other one follows from the length
-        if (!leftKnown) left = ascending ? right - span : right + span;
-        if (!rightKnown) right = ascending ? left + span : left - span;
-        type.setBounds(left, right, ascending);
-        return true;
-    }
-    const auto loweredIt = m_exprTypes.find(slicep->serial);
-    if (loweredIt != m_exprTypes.end() && loweredIt->second.type.originp()) {
-        type.takeBounds(loweredIt->second.type);
-        return true;
-    }
-    AstNodeExpr* const originp = lowerIntExpr(ascending ? *slicep->b : *slicep->c);
-    if (!originp) return false;
-    type.setBounds(ascending ? 0 : span, ascending ? span : 0, ascending,
-                   keepOrigin(originp, false));
-    return true;
+//! Give the type of the value that was just lowered the bounds that were noted for it, if only its
+//! length is known so far
+void Lowering::takeNotedBounds(const Expr& expr, VType& type) const {
+    if (!type.isVector() || type.hasBounds()) return;
+    const auto it = m_exprTypes.find(plainOperand(expr, true).serial);
+    if (it == m_exprTypes.end()) return;
+    const VType& noted = it->second.type;
+    if (noted.originp() && noted.length() == type.length()) type.takeBounds(noted);
 }
 
 //! The constant that an actual gives a formal of a scalar type, if the folders can tell
@@ -988,7 +893,7 @@ AstConst* Lowering::evalActual(const Expr& actual, const VType& type) const {
     if (type.kind == VType::REAL) {
         return evalReal(actual, realValue) ? makeRealConst(flp, realValue) : nullptr;
     }
-    if (type.typeName == "boolean") {
+    if (type.isBoolean()) {
         return evalCond(actual, condition) ? VN_AS(bitConst(flp, condition ? '1' : '0'), Const)
                                            : nullptr;
     }
@@ -1003,39 +908,24 @@ AstConst* Lowering::evalActual(const Expr& actual, const VType& type) const {
 //! known and elaboration can compute it. Reports nothing. The actuals are not lowered, so that
 //! nested calls take no more than one evaluation each.
 AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
-    const Expr& callee = call.kind == Expr::INDEX ? *call.a : call;
-    if (namedSubprograms(callee).empty()) return nullptr;
+    const SubprogramRef ref = calledRef(call);
+    if (ref.standardp || !ref.declp->hasBody) return nullptr;
     // What an evaluation leaves behind is dropped, so this stays const
     Lowering& self = const_cast<Lowering&>(*this);
-    const SubprogramRef* refp = nullptr;
-    {
-        TypeSpec spec;
-        spec.flp = call.flp;
-        spec.mark = kind == VType::INT ? "integer" : kind == VType::REAL ? "real" : "boolean";
-        VType context;
-        const Speculation speculation;
-        if (!formalType(spec, context) || !self.resolveCall(call, true, &refp, &context)) {
-            return nullptr;
-        }
-    }
-    const SubprogramDecl& subp = *refp->declp;
+    const SubprogramDecl& subp = *ref.declp;
     VType result;
-    if (subp.impure || readsFile(subp) || behaviourOf(*refp) == SubprogramDecl::VARIES
-        || !formalType(subp.returnType, result, &declaredScope(*refp))
+    if (subp.impure || readsFile(subp) || behaviourOf(ref) == SubprogramDecl::VARIES
+        || !formalType(subp.returnType, result, &declaredScope(ref))
         || (kind == VType::LOGIC
-                ? result.typeName != "boolean"
+                ? !result.isBoolean()
                 : result.kind != kind && (kind != VType::INT || result.kind != VType::ENUM))) {
         return nullptr;
     }
     const auto slots = formalSlots(subp);
-    const auto named = [](const std::string& name) { return !name.empty(); };
-    if (slots.size() != call.args.size()
-        || std::any_of(call.formalNames.begin(), call.formalNames.end(), named)) {
-        return nullptr;
-    }
+    if (slots.size() != call.args.size()) return nullptr;
     ScopeSave base;
     InlineEnv env;
-    self.captureBaseFor(*refp, base, env);
+    self.captureBaseFor(ref, base, env);
     for (std::size_t i = 0; i < slots.size(); ++i) {
         VType type;
         AstConst* const constp = call.args[i] && formalType(slots[i].first->type, type, &base)
@@ -1045,9 +935,8 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
             deleteInlineEnv(env);
             return nullptr;
         }
-        bindName(env, slots[i].second, InlineBinding{constp, false, true, type, nullptr});
+        bindName(env, slots[i].second->declp, InlineBinding{constp, false, true, type, nullptr});
     }
-    checkReturns(*refp);
     const KnownScope scope{self};
     // The limits on these are for the code that is made
     const int recursiveCalls = m_recursiveCalls;
@@ -1055,7 +944,7 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
     AstNodeExpr* valuep = nullptr;
     {
         const Trying trying{self};
-        valuep = self.evaluate(call, *refp, env, base);
+        valuep = self.evaluate(call, ref, env, base);
         if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
     }
     self.m_recursiveCalls = recursiveCalls;
@@ -1072,15 +961,15 @@ bool isMathRealFunction(const std::string& name) {
     return names.count(name) != 0;
 }
 
-//! Whether a name is a real constant visible here, with its value when `value` is given.
-//! The constants of ieee.math_real (IEEE 1076.2-1996 5.1) count unless a declaration of
-//! the same name is visible.
-bool Lowering::isRealConst(const std::string& name, double* value) const {
-    const auto realIt = m_realConsts.find(name);
-    if (realIt != m_realConsts.end()) {
-        if (value) *value = realIt->second;
-        return true;
+//! Whether a name is a real constant with a known value, which `value` takes if it is given. The
+//! constants of ieee.math_real (IEEE 1076.2-1996 5.1) count.
+bool Lowering::isRealConst(const Expr& name, double* value) const {
+    if (name.kind != Expr::NAME || !name.declp) return false;
+    if (const Object* const objectp = findObject(name)) {
+        if (value && objectp->kind == Object::REAL) *value = objectp->realValue;
+        return objectp->kind == Object::REAL;
     }
+    if (!name.declp->standard) return false;
     static const std::map<std::string, double> mathRealConsts
         = {{"math_e", 2.71828182845904523536},
            {"math_1_over_e", 0.36787944117144232160},
@@ -1100,11 +989,8 @@ bool Lowering::isRealConst(const std::string& name, double* value) const {
            {"math_sqrt_pi", 1.77245385090551602730},
            {"math_deg_to_rad", 0.01745329251994329577},
            {"math_rad_to_deg", 57.29577951308232087680}};
-    const auto mathIt = mathRealConsts.find(name);
-    if (mathIt == mathRealConsts.end() || m_scope.count(name) || m_consts.count(name)
-        || m_constValues.count(name)) {
-        return false;
-    }
+    const auto mathIt = mathRealConsts.find(name.declp->name);
+    if (mathIt == mathRealConsts.end()) return false;
     if (value) *value = mathIt->second;
     return true;
 }
@@ -1112,15 +998,11 @@ bool Lowering::isRealConst(const std::string& name, double* value) const {
 //! A bound of a real type or subtype, as `real'high`
 bool Lowering::evalRealBound(const Expr& attr, double& value) const {
     if (!attr.a || attr.a->kind != Expr::NAME || !attr.args.empty()) return false;
-    TypeSpec real;
-    real.flp = attr.flp;
-    real.mark = "real";
     VType type;
-    const auto declared = m_types.find(attr.a->text);
-    if (declared) {
-        type = declared->second;
-    } else if (attr.a->text != "real" || !const_cast<Lowering*>(this)->resolveType(real, type)) {
-        return false;
+    if (const VType* const declaredp = findType(attr.a->declp)) {
+        type = *declaredp;
+    } else if (standardMark(attr.a->declp) == "real") {
+        type = realType(attr.flp);
     }
     if (type.kind != VType::REAL) return false;
     if (attr.text == "left") {
@@ -1139,35 +1021,25 @@ bool Lowering::evalRealBound(const Expr& attr, double& value) const {
 
 bool Lowering::evalReal(const Expr& expr, double& value) const {
     switch (expr.kind) {
-    case Expr::SELECTED: {
-        std::string pkgName;
-        if (!expr.a || !packageNameOf(*expr.a, pkgName)) return false;
-        const std::map<std::string, double>& consts = m_packagesp->packages.at(pkgName).realConsts;
-        const auto constIt = consts.find(expr.text);
-        if (constIt == consts.end()) return false;
-        value = constIt->second;
-        return true;
-    }
     case Expr::INT_LIT: value = static_cast<double>(expr.intValue); return true;
     case Expr::PHYS_LIT: {
         int64_t scaled = 0;
-        if (!physicalValue(*m_designp, expr, scaled)) return false;
+        if (!physicalValue(expr, scaled)) return false;
         value = static_cast<double>(scaled);
         return true;
     }
     case Expr::REAL_LIT: value = expr.realValue; return true;
     case Expr::NAME: {
-        const InlineEnv& bindings = activeEnv();
-        const auto bindIt = bindings.find(expr.text);
-        if (bindIt != bindings.end()) {
+        const InlineBinding* const bindingp = findBinding(expr);
+        if (bindingp) {
             // A real local bound to a constant holds that value
-            const AstConst* const boundp = VN_CAST(bindIt->second.nodep(), Const);
+            const AstConst* const boundp = VN_CAST(bindingp->nodep(), Const);
             if (boundp && boundp->num().isDouble()) {
                 value = boundp->num().toDouble();
                 return true;
             }
         }
-        if (bindIt == bindings.end() && isRealConst(expr.text, &value)) return true;
+        if (!bindingp && isRealConst(expr, &value)) return true;
         int64_t intValue = 0;
         if (!evalInt(expr, intValue)) return false;
         value = static_cast<double>(intValue);
@@ -1186,7 +1058,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
     case Expr::QUAL: return evalReal(*expr.a, value);
     case Expr::UNARY: {
         double operand = 0.0;
-        if (!evalReal(*expr.a, operand) || !isPredefinedOperation(expr)) return false;
+        if (!evalReal(*expr.a, operand)) return false;
         if (expr.text == "+") {
             value = operand;
         } else if (expr.text == "-") {
@@ -1201,9 +1073,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
     case Expr::BINARY: {
         double lhs = 0.0;
         double rhs = 0.0;
-        if (!evalReal(*expr.a, lhs) || !evalReal(*expr.b, rhs) || !isPredefinedOperation(expr)) {
-            return false;
-        }
+        if (!evalReal(*expr.a, lhs) || !evalReal(*expr.b, rhs)) { return false; }
         const std::string& op = expr.text;
         // Two integers divide as integers inside a real expression too, as in `real(7/2)`.
         // A physical literal counts: its value here is the integer number of base units
@@ -1242,22 +1112,28 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         }
         return true;
     }
-    case Expr::INDEX: {
-        // The callee may be qualified (`ieee.math_real.round(...)`), whose selected name
-        // is the function itself
-        if (!expr.a || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::SELECTED))
-            return false;
-        if (AstConst* const constp = evalCall(expr, VType::REAL)) {
+    case Expr::CONVERSION:
+        if (!evalReal(*expr.a, value)) return false;
+        if (expr.basep && expr.basep->isInteger()) {
+            value = static_cast<double>(static_cast<int64_t>(std::llround(value)));
+            return true;
+        }
+        return expr.basep && expr.basep->isReal();
+    case Expr::CALL: {
+        const Expr& call = instantiated(expr);
+        if (call.kind != Expr::CALL) return evalReal(call, value);
+        if (!callsStandard(call)) {
+            AstConst* const constp = evalCall(call, VType::REAL);
+            if (!constp) return false;
             value = constp->num().toDouble();
             constp->deleteTree();
             return true;
         }
-        if (!callsLibrary(expr)) return false;
-        const std::string& fn = expr.a->text;
-        if (expr.args.size() == 2) {
+        const std::string& fn = call.text;
+        if (call.args.size() == 2) {
             double lhs = 0.0;
             double rhs = 0.0;
-            if (!evalReal(*expr.args[0], lhs) || !evalReal(*expr.args[1], rhs)) return false;
+            if (!evalReal(*call.args[0], lhs) || !evalReal(*call.args[1], rhs)) return false;
             if (fn == "realmax" || fn == "maximum") {
                 value = lhs >= rhs ? lhs : rhs;
             } else if (fn == "realmin" || fn == "minimum") {
@@ -1272,12 +1148,10 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
             }
             return true;
         }
-        if (expr.args.size() != 1) return false;
+        if (call.args.size() != 1) return false;
         double operand = 0.0;
-        if (!evalReal(*expr.args[0], operand)) return false;
-        if (fn == "real") {
-            value = operand;
-        } else if (fn == "ceil") {
+        if (!evalReal(*call.args[0], operand)) return false;
+        if (fn == "ceil") {
             value = std::ceil(operand);
         } else if (fn == "floor") {
             value = std::floor(operand);
@@ -1332,8 +1206,6 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         } else if (fn == "log10") {
             if (operand <= 0.0) return false;
             value = std::log10(operand);
-        } else if (fn == "integer" || fn == "natural" || fn == "positive") {
-            value = static_cast<double>(static_cast<int64_t>(std::llround(operand)));
         } else {
             return false;
         }
@@ -1343,24 +1215,28 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
     }
 }
 
-//! Text of a string literal or of a string generic visible here
 //! The literal that `T'value("text")` names, qualified with T, where the text is fixed at
 //! elaboration; null for anything else
 ExprP Lowering::valueLiteral(const Expr& attr) const {
     std::string text;
     VType type;
-    TypeSpec spec;
     if (attr.text != "value" || attr.args.size() != 1 || !stringOperandText(*attr.args[0], text)
         || attr.a->kind != Expr::NAME) {
         return nullptr;
     }
-    spec.flp = attr.flp;
-    spec.mark = attr.a->text;
-    if (!formalType(spec, type)) return nullptr;
+    if (!formalType(specOf(*attr.a, attr.flp), type)) return nullptr;
     const auto make = [&](Expr::Kind kind) {
         ExprP nodep = std::make_unique<Expr>(kind);
         nodep->flp = attr.flp;
         return nodep;
+    };
+    const auto positionOf = [&](const std::string& literal) {
+        ExprP valuep = make(Expr::ATTR);
+        valuep->text = "val";
+        valuep->a = cloneExpr(*attr.a);
+        valuep->args.push_back(make(Expr::INT_LIT));
+        valuep->args[0]->intValue = type.indexOf(literal);
+        return valuep;
     };
     // Whitespace around the literal is allowed (IEEE 1076-2008 16.2.2)
     const std::string blanks{" \t\xA0"};
@@ -1370,7 +1246,9 @@ ExprP Lowering::valueLiteral(const Expr& attr) const {
     // The lexer would report a malformed based literal, which is an error only when evaluated
     if (text.find('#') != std::string::npos) return nullptr;
     ExprP literalp;
-    if (text.size() == 3 && text.front() == '\'' && text.back() == '\'') {
+    if (type.kind == VType::ENUM && text[0] == '\'' && type.declares(text)) {
+        literalp = positionOf(text);
+    } else if (text.size() == 3 && text.front() == '\'' && text.back() == '\'') {
         literalp = make(Expr::CHAR_LIT);
         literalp->charValue = text[1];
     } else {
@@ -1383,7 +1261,12 @@ ExprP Lowering::valueLiteral(const Expr& attr) const {
         if (type.isPhysical()) {
             if (unit.kind != Token::ID || (number && lexer.next().kind != Token::END))
                 return nullptr;
+            Region* const regionp = attr.basep ? attr.basep->regionp : nullptr;
+            const DeclarationList unitps
+                = regionp ? regionp->operationsOf(attr.basep, unit.text) : DeclarationList{};
+            if (unitps.empty()) return nullptr;
             literalp = make(Expr::PHYS_LIT);
+            literalp->declp = unitps[0];
             literalp->text = unit.text;
             literalp->spelling = unit.spelling;
             literalp->realValue = !number ? 1.0
@@ -1399,82 +1282,70 @@ ExprP Lowering::valueLiteral(const Expr& attr) const {
             literalp = make(Expr::REAL_LIT);
             literalp->realValue = first.kind == Token::REAL ? first.realValue
                                                             : static_cast<double>(first.intValue);
-        } else if (!sign && first.kind == Token::ID
-                   && (type.kind == VType::ENUM
-                           ? type.declares(first.text)
-                           : type.typeName == "boolean"
-                                 && (first.text == "true" || first.text == "false"))) {
-            literalp = make(type.kind == VType::ENUM ? Expr::NAME
-                            : first.text == "true"   ? Expr::TRUE_LIT
-                                                     : Expr::FALSE_LIT);
+        } else if (!sign && first.kind == Token::ID && type.kind == VType::ENUM
+                   && type.declares(first.text)) {
+            literalp = positionOf(first.text);
+        } else if (!sign && first.kind == Token::ID && isBooleanType(attr.basep)
+                   && (first.text == "true" || first.text == "false")) {
+            literalp = make(first.text == "true" ? Expr::TRUE_LIT : Expr::FALSE_LIT);
             literalp->text = first.text;
             literalp->spelling = first.spelling;
         } else {
             return nullptr;
         }
         if (text[0] == '-') {
-            ExprP negatedp = make(Expr::UNARY);
-            negatedp->text = "-";
-            negatedp->a = std::move(literalp);
-            literalp = std::move(negatedp);
+            literalp->intValue = -literalp->intValue;
+            literalp->realValue = -literalp->realValue;
         }
     }
     ExprP qualifiedp = make(Expr::QUAL);
     qualifiedp->text = attr.a->text;
     qualifiedp->spelling = attr.a->spelling;
+    qualifiedp->declp = attr.a->declp;
     qualifiedp->a = std::move(literalp);
     return qualifiedp;
 }
 
+//! Text of a string literal or of a string generic visible here
 bool Lowering::stringOperandText(const Expr& expr, std::string& out) const {
     switch (expr.kind) {
     case Expr::STRING_LIT:
     case Expr::BITS_LIT: out = expr.spelling; return true;
     case Expr::PAREN: return expr.a && stringOperandText(*expr.a, out);
     case Expr::NAME: {
-        return stringConstText(expr.text, out);
+        return stringConstText(expr, out);
     }
     default: return false;
     }
 }
 
-bool Lowering::stringConstText(const std::string& name, std::string& out) const {
-    const auto typeIt = m_constTypes.find(name);
-    if (!typeIt || typeIt->second.kind != VType::ARRAY || typeIt->second.elemWidth != 8) {
-        return false;
-    }
-    const auto valueIt = m_constValues.find(name);
-    if (!valueIt) return false;
+bool Lowering::stringConstText(const Expr& name, std::string& out) const {
+    const Object* const objectp = findObject(name);
+    if (!objectp || objectp->kind != Object::CONSTANT) return false;
+    const VType& type = objectp->type;
+    if (type.kind != VType::ARRAY || type.elemWidth != 8) return false;
     // The value of the null string is a placeholder
-    out = typeIt->second.width == 0 ? "" : stringTextOfConst(valueIt->second);
+    out = type.width == 0 ? "" : stringTextOfConst(objectp->valuep.get());
     return true;
 }
 
 bool Lowering::evalCond(const Expr& expr, bool& value) const {
-    const auto calls = [&] {
-        AstConst* const constp = evalCall(expr, VType::LOGIC);
-        if (!constp) return false;
-        value = constp->num().isTrue();
-        constp->deleteTree();
-        return true;
-    };
     switch (expr.kind) {
     case Expr::PAREN: return evalCond(*expr.a, value);
     case Expr::TRUE_LIT: value = true; return true;
     case Expr::FALSE_LIT: value = false; return true;
-    case Expr::NAME: {
-        if (expr.text == "true" || expr.text == "false") {
-            value = expr.text == "true";
-            return true;
-        }
-        return calls();  // A function without a formal may be written as the bare name
+    case Expr::CALL: {
+        const Expr& call = instantiated(expr);
+        if (call.kind != Expr::CALL) return evalCond(call, value);
+        AstConst* const constp = evalCall(call, VType::LOGIC);
+        if (!constp) return false;
+        value = constp->num().isTrue();
+        constp->deleteTree();
+        return true;
     }
-    case Expr::INDEX: return calls();
     case Expr::UNARY: {
         bool operand = false;
-        if (expr.text != "not" || !evalCond(*expr.a, operand) || !isPredefinedOperation(expr)) {
-            return false;
-        }
+        if (expr.text != "not" || !evalCond(*expr.a, operand)) { return false; }
         value = !operand;
         return true;
     }
@@ -1483,21 +1354,25 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         if (op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor") {
             bool lhs = false;
             bool rhs = false;
-            if (!evalCond(*expr.a, lhs) || !isPredefinedOperation(expr)) return false;
-            // The right operand may fail where the left one gives the result
             const bool conjunction = op == "and" || op == "nand";
-            const bool decides = op != "xor" && lhs != conjunction;
-            if (!decides && !evalCond(*expr.b, rhs)) return false;
-            value = decides ? lhs : op == "xor" ? lhs != rhs : rhs;
+            // One operand may give the result, whether or not the value of the other one is known
+            const bool decisive = op != "xor";
+            const bool lhsKnown = evalCond(*expr.a, lhs);
+            if (lhsKnown && decisive && lhs != conjunction) {
+                value = lhs;
+            } else if (!lhsKnown && (!decisive || hasToRun(*expr.a))) {
+                return false;
+            } else {
+                const bool rhsKnown = evalCond(*expr.b, rhs);
+                if (!rhsKnown || (!lhsKnown && rhs == conjunction)) return false;
+                value = op == "xor" ? lhs != rhs : rhs;
+            }
             if (op[0] == 'n') value = !value;
             return true;
         }
         if (op != "=" && op != "/=" && op != "<" && op != "<=" && op != ">" && op != ">=") {
             return false;
         }
-        VL_RESTORER(m_universalOperands);
-        m_universalOperands = m_universalOperands || isUniversalRelation(expr);
-        if (!isPredefinedOperation(expr)) return false;
         if (op == "=" || op == "/=") {
             // A string generic's text is fixed at elaboration, so comparing it with a
             // literal folds even when it is empty and therefore has no packed value
@@ -1508,8 +1383,6 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
                 return true;
             }
         }
-        // The lowering picks the overload of an operand, or reports that none can be picked
-        if (!overloadedTypes(*expr.a).empty() || !overloadedTypes(*expr.b).empty()) return false;
         // A real never compares with an integer; the lowered operator reports it. How vectors
         // compare depends on their type and the packages in use, which the lowering knows.
         VType lhsType;
@@ -1553,25 +1426,26 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
 bool Lowering::mentionsReal(const Expr& expr) const {
     switch (expr.kind) {
     case Expr::REAL_LIT: return true;
-    case Expr::NAME: return isRealConst(expr.text);
+    case Expr::NAME: return isRealConst(expr);
     case Expr::PAREN: return expr.a && mentionsReal(*expr.a);
     case Expr::UNARY: return expr.a && mentionsReal(*expr.a);
     case Expr::BINARY:
         return (expr.a && mentionsReal(*expr.a)) || (expr.b && mentionsReal(*expr.b));
+    case Expr::CONVERSION: return mentionsReal(*expr.a);
     case Expr::INDEX:
-        for (const ExprP& argp : expr.args)
-            if (argp && mentionsReal(*argp)) return true;
-        return false;
+    case Expr::CALL:
+        return std::any_of(expr.args.begin(), expr.args.end(),
+                           [this](const ExprP& argp) { return mentionsReal(*argp); });
     default: return false;
     }
 }
 
 bool Lowering::readsObject(const Expr& expr) const {
-    // `now` changes like an object
-    if (expr.kind == Expr::NAME && (m_scope.count(expr.text) || expr.text == "now")) return true;
-    const auto readsPtr = [&](const ExprP& exprp) { return exprp && readsObject(*exprp); };
-    return readsPtr(expr.a) || readsPtr(expr.b) || readsPtr(expr.c)
-           || std::any_of(expr.args.begin(), expr.args.end(), readsPtr);
+    return anyValue(expr, [&](const Expr& part) {
+        // `now` changes like an object
+        const Object* const objectp = findObject(part);
+        return (objectp && objectp->isVariable()) || (callsStandard(part) && part.text == "now");
+    });
 }
 
 //! Reject an object the model cannot hold so it reports as unsupported instead of emitting a
@@ -1774,7 +1648,9 @@ AstVar* Lowering::newInternalVar(FileLine* flp, const std::string& name, AstNode
     FileLine* const quietFlp = new FileLine{flp};
     quietFlp->modifyWarnOff(V3ErrorCode::UNDRIVEN, true);
     quietFlp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
-    return new AstVar{quietFlp, VVarType::VAR, name, dtp};
+    AstVar* const varp = new AstVar{quietFlp, VVarType::VAR, name, dtp};
+    forgetVar(varp);
+    return varp;
 }
 
 AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const Expr& init) {
@@ -1850,14 +1726,16 @@ void Lowering::emitDefaultValues(AstNodeModule* modp) {
             return;
         }
         const AstAlways* const alwaysp = VN_CAST(stmtp, Always);
-        // An assignment under a condition, or one with a delay, leaves the default visible. The
-        // case of a selected assignment writes in every choice.
+        const auto processIt = m_designp->processes.find(stmtp);
+        // An assignment under a condition, or one with a delay, leaves the default visible
         const bool continuous
-            = alwaysp && alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN
-              && !stmtp->exists([](const AstNode* nodep) {
-                     const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign);
-                     return VN_IS(nodep, If) || (assignp && assignp->timingControlp());
-                 });
+            = processIt != m_designp->processes.end()
+                  ? processIt->second.continuous
+                  : alwaysp && alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN
+                        && !stmtp->exists([](const AstNode* nodep) {
+                               const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign);
+                               return VN_IS(nodep, If) || (assignp && assignp->timingControlp());
+                           });
         stmtp->foreach([&](AstVarRef* refp) {
             if (refp->access() != VAccess::WRITE) return;
             if (continuous) {
@@ -1874,6 +1752,9 @@ void Lowering::emitDefaultValues(AstNodeModule* modp) {
         const auto it = drivers.find(varp);
         if (it == drivers.end()) continue;
         Drivers& driver = it->second;
+        const std::vector<bool>& bits = driver.continuous;
+        const bool whole = std::find(bits.begin(), bits.end(), false) == bits.end();
+        if (object.initp && !whole) driver.other = true;  // The rest keeps its default
         if (object.initp && driver.continuousOnly()) {
             std::shared_ptr<V3Number>& valuep = m_designp->droppedInitials[varp];
             AstNodeAssign* const assignp = VN_CAST(object.initp, NodeAssign);
@@ -1926,23 +1807,22 @@ AstNodeDType* Lowering::enumDType(FileLine* flp, const TypeDecl& decl, int width
 }
 
 void Lowering::registerType(const TypeDecl& decl) {
-    m_actualTypes.clear();
     FileLine* const flp = decl.flp;
     VType type;
     if (isUnreadAttribute(decl.name)) {
-        if (formalType(decl.base, type)) m_types[decl.name] = type;
+        if (formalType(decl.base, type)) m_types[decl.declp] = type;
         return;
     }
     switch (decl.kind) {
     case TypeDecl::SUBTYPE: {
-        TypeSpec base = copySpec(decl.base);
-        VType bound;
-        if (decl.isNumeric && base.left && actualType(*base.left, bound)
-            && bound.kind == VType::REAL) {
-            base.mark = "real";
+        if (decl.isNumeric) {
+            const bool real = decl.declp->typep && decl.declp->typep->isReal();
+            if (!resolveTypePredefined(decl.base, real ? "real" : "integer", type)) return;
+            break;
         }
         // An unconstrained vector type has no index range to resolve
-        if (unconstrainedVectorSpec(base) ? !formalType(base, type) : !resolveType(base, type)) {
+        if (unconstrainedVectorSpec(decl.base) ? !formalType(decl.base, type)
+                                               : !resolveType(decl.base, type)) {
             return;
         }
         break;
@@ -1951,7 +1831,6 @@ void Lowering::registerType(const TypeDecl& decl) {
         // Like the predefined `time', a physical value is a count of the step unit, so the
         // type is a plain 64-bit integer and only the literals carry the units
         type = timeType(flp);
-        addPhysicalUnits(decl, *m_designp);
         if (!applyRange(decl.base, type)) return;
         type.literals.assign({decl.units.front().name});  // The unit of its 'image
         break;
@@ -1967,13 +1846,11 @@ void Lowering::registerType(const TypeDecl& decl) {
         break;
     }
     if (decl.kind == TypeDecl::PHYSICAL || decl.isNumeric) {
-        type.typeName = m_unitName.empty() ? decl.name : m_unitName + "." + decl.name;
-    } else if (decl.kind != TypeDecl::SUBTYPE && type.typeName.empty()) {
-        type.typeName = m_unitName.empty() ? decl.name : m_unitName + "." + decl.name;
+        type.basep = decl.declp->typep;
+    } else if (decl.kind != TypeDecl::SUBTYPE && !type.basep) {
+        type.basep = decl.declp->typep;
     }
-    declareName(decl.name);  // The declaration hides a use-visible homograph
-    m_types[decl.name] = type;
-    m_ambiguousTypes.erase(decl.name);
+    m_types[decl.declp] = type;
 }
 
 //! A mode view takes its record's type; its leaves are the elements it lists, with those of
@@ -2014,16 +1891,15 @@ bool Lowering::registerViewType(const TypeDecl& decl, VType& type) {
                 continue;
             }
             VType inner;
-            if (!findViewByName(nullptr, member.type.mark, member.type.pkg, member.converse,
-                                inner)) {
+            if (!findView(member.type, member.converse, inner)) {
                 flp->v3error("VHDL: '" + member.type.mark + "' is not an interface view.");
                 failed = true;
                 continue;
             }
             const VType& fieldType = *fieldp->type;
             const bool shaped = member.isArray ? fieldType.kind == VType::ARRAY && fieldType.elemp
-                                                     && fieldType.elemp->typeName == inner.typeName
-                                               : fieldType.typeName == inner.typeName;
+                                                     && fieldType.elemp->basep == inner.basep
+                                               : fieldType.basep == inner.basep;
             if (!shaped) {
                 flp->v3error("VHDL: view '" + member.type.mark + "' does not fit element '"
                              + name.second + "' of view '" + decl.spelling + "'.");
@@ -2076,13 +1952,12 @@ void Lowering::registerEnumType(FileLine* flp, const TypeDecl& decl, VType& type
     for (size_t i = 0; i < decl.literals.size(); ++i) {
         AstConst* const constp = new AstConst{flp, V3Number{flp, width, static_cast<uint32_t>(i)}};
         constp->dtypep(type.dtp);
-        // The literal is this unit's own, so it publishes and hides a use-visible homograph
-        declareName(decl.literals[i].first, true);
-        const auto existing = m_enumConsts.find(decl.literals[i].first);
-        if (existing != m_enumConsts.end() && existing->second->dtypep() != type.dtp) {
-            m_ambiguousLiterals.insert(decl.literals[i].first);
-        }
-        m_enumConsts[decl.literals[i].first] = constp;
+        Object literal;
+        literal.kind = Object::LITERAL;
+        literal.valuep.reset(constp);
+        literal.type = type;
+        literal.typed = true;
+        declareObject(decl.literals[i].declp, std::move(literal));
     }
 }
 
@@ -2090,7 +1965,7 @@ void Lowering::registerEnumType(FileLine* flp, const TypeDecl& decl, VType& type
 bool Lowering::resolveArrayElement(const TypeDecl& decl, VType& elem) {
     if (unconstrainedVectorSpec(decl.base)) {
         // An array of an unconstrained vector; a use supplies the element's range
-        elem = unconstrainedVectorType(decl.base.mark);
+        elem = unconstrainedVectorType(decl.base.declp);
     } else if (!resolveType(decl.base, elem)) {
         return false;
     }
@@ -2099,19 +1974,15 @@ bool Lowering::resolveArrayElement(const TypeDecl& decl, VType& elem) {
 
 static bool isDiscrete(const VType& type) {
     return (type.kind == VType::INT && !type.isPhysical()) || type.kind == VType::ENUM
-           || type.kind == VType::LOGIC || type.kind == VType::BIT || type.typeName == "character";
+           || type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter();
 }
 
 //! Set the bounds of a discrete type to the positions of its values
 void Lowering::indexTypeBounds(VType& type) {
-    if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
-        const bool logic = type.kind == VType::LOGIC && type.typeName != "boolean";
-        const bool constrained = type.scalarLeft >= 0;
-        const int left = constrained ? type.scalarLeft : 0;
-        const int right = constrained ? type.scalarRight : logic ? 8 : 1;
-        type.setBounds(left, right, left <= right);
-    } else if (type.typeName == "character") {
-        type.setBounds(0, 255, true);
+    if (type.scalarRange) return;
+    if (type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter()) {
+        const bool logic = type.kind == VType::LOGIC && !type.isBoolean();
+        type.setBounds(0, type.isCharacter() ? 255 : logic ? 8 : 1, true);
     }
 }
 
@@ -2119,9 +1990,9 @@ void Lowering::indexTypeBounds(VType& type) {
 //! of the array
 bool Lowering::indexPosition(const Expr& expr, const VType* indexp, int64_t& position) {
     if (!indexp || indexp->kind == VType::ENUM) return evalInt(expr, position);
-    const auto constIt = m_consts.find(expr.text);
-    if (expr.kind == Expr::NAME && constIt != m_consts.end() && !activeEnv().count(expr.text)) {
-        position = constIt->second;  // A loop parameter
+    const Object* const objectp = findBinding(expr) ? nullptr : findObject(expr);
+    if (objectp && objectp->kind == Object::INTEGER) {
+        position = objectp->intValue;  // A loop parameter
         return true;
     }
     int found = 0;
@@ -2159,15 +2030,11 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
     std::vector<VTypeP> indexTypes(specs.size());
     for (size_t k = 0; k < specs.size(); ++k) {
         VType indexType;
-        TypeSpec markSpec;
-        markSpec.mark = specs[k]->mark;
-        markSpec.pkg = specs[k]->pkg;
-        markSpec.flp = flp;
-        const bool known = predefinedIntegerType(flp, markSpec.mark, indexType)
-                           || (!markSpec.mark.empty() && formalType(markSpec, indexType));
+        const bool known = predefinedIntegerType(flp, standardMark(*specs[k]), indexType)
+                           || (!specs[k]->mark.empty() && formalType(*specs[k], indexType));
         if (known) {
             if (!isDiscrete(indexType)) {
-                flp->v3error("VHDL: array index type '" + markSpec.mark
+                flp->v3error("VHDL: array index type '" + specs[k]->mark
                              + "' is not discrete (IEEE 1076-2008 5.3.2.1).");
                 return false;
             }
@@ -2246,7 +2113,7 @@ bool Lowering::registerRecordType(const TypeDecl& decl, VType& type) {
         VType memberType;
         if (unconstrainedVectorSpec(member.type)) {
             // An unconstrained element: its width comes from a subtype or port binding
-            memberType = unconstrainedVectorType(member.type.mark);
+            memberType = unconstrainedVectorType(member.type.declp);
         } else if (!resolveType(member.type, memberType)) {
             return false;
         }
@@ -2289,25 +2156,14 @@ bool aggregateHasOthers(const Expr& expr) {
     return false;
 }
 
-//! Whether `expr` names any of `names` anywhere in it
-bool Lowering::exprNamesAny(const Expr& expr, const std::set<std::string>& names) {
-    if (expr.kind == Expr::NAME && names.count(expr.text)) return true;
-    if (expr.a && exprNamesAny(*expr.a, names)) return true;
-    if (expr.b && exprNamesAny(*expr.b, names)) return true;
-    for (const ExprP& argp : expr.args) {
-        if (argp && exprNamesAny(*argp, names)) return true;
-    }
-    return false;
-}
-
 //! Whether one of the type's own or members' constraints names any of `names`
-bool Lowering::typeDeclNamesAny(const TypeDecl& decl, const std::set<std::string>& names) {
+bool Lowering::typeDeclNamesAny(const TypeDecl& decl, const DeclSet& names) {
     const auto specNames = [&names](const TypeSpec& spec) {
-        if (spec.left && exprNamesAny(*spec.left, names)) return true;
-        if (spec.right && exprNamesAny(*spec.right, names)) return true;
+        if (spec.left && dependsOn(*spec.left, names)) return true;
+        if (spec.right && dependsOn(*spec.right, names)) return true;
         for (const TypeSpec::MemberConstraint& member : spec.memberConstraints) {
-            if (member.lo && exprNamesAny(*member.lo, names)) return true;
-            if (member.hi && exprNamesAny(*member.hi, names)) return true;
+            if (member.lo && dependsOn(*member.lo, names)) return true;
+            if (member.hi && dependsOn(*member.hi, names)) return true;
         }
         return false;
     };
@@ -2325,12 +2181,15 @@ bool Lowering::typeDeclNamesAny(const TypeDecl& decl, const std::set<std::string
     return false;
 }
 
-//! Whether one of the type's own or members' marks names any of `names`
-bool Lowering::typeDeclMarksAny(const TypeDecl& decl, const std::set<std::string>& names) {
-    const auto specMarks = [&names](const TypeSpec& spec) {
-        if (names.count(spec.mark) || names.count(spec.constraintMark)) return true;
+//! Whether one of the type's own or members' marks names any of `marks`
+bool Lowering::typeDeclMarksAny(const TypeDecl& decl, const DeclSet& marks) {
+    const auto among = [&marks](const Declaration* declp) {
+        return declp && marks.count(declp->targetp()) != 0;
+    };
+    const auto specMarks = [&among](const TypeSpec& spec) {
+        if (among(spec.declp) || among(spec.constraintDeclp)) return true;
         for (const TypeSpec& nested : spec.indexConstraints) {
-            if (names.count(nested.mark) || names.count(nested.constraintMark)) return true;
+            if (among(nested.constraintDeclp)) return true;
         }
         return false;
     };
@@ -2353,13 +2212,8 @@ bool Lowering::exprNeedsLaterObject(const Expr& expr) const {
         && (expr.text == "range" || expr.text == "reverse_range" || expr.text == "low"
             || expr.text == "high" || expr.text == "left" || expr.text == "right"
             || expr.text == "length" || expr.text == "ascending")) {
-        const std::string& name = expr.a->text;
-        const bool known = activeEnv().count(name) || m_scope.count(name) || m_consts.count(name)
-                           || m_preConsts.count(name) || m_constValues.count(name)
-                           || m_constTypes.count(name) || m_enumConsts.count(name)
-                           || m_types.count(name) || isPredefinedIntegerMark(name)
-                           || name == "boolean" || name == "bit" || name == "character"
-                           || name == "std_logic" || name == "std_ulogic";
+        const bool known = findBinding(*expr.a) || findObject(*expr.a) || findType(expr.a->declp)
+                           || !standardMark(expr.a->declp).empty();
         if (!known) return true;
     }
     if (expr.a && exprNeedsLaterObject(*expr.a)) return true;
@@ -2374,8 +2228,9 @@ bool Lowering::exprNeedsLaterObject(const Expr& expr) const {
 bool Lowering::typeDeclNeedsLaterObject(const TypeDecl& decl) const {
     const auto specNeeds = [this](const TypeSpec& spec) {
         // `object'subtype` and `object'element` read an object declared after the types
-        if (!spec.objectName.empty() && !m_scope.count(spec.objectName)
-            && !m_types.count(spec.objectName)) {
+        VType object;
+        if (spec.objectPrefix && !typeOfDesignator(*spec.objectPrefix, object)
+            && !findType(spec.objectPrefix->declp)) {
             return true;
         }
         if (spec.left && exprNeedsLaterObject(*spec.left)) return true;
@@ -2400,30 +2255,34 @@ bool Lowering::typeDeclNeedsLaterObject(const TypeDecl& decl) const {
     return false;
 }
 
+Lowering::DeclSet Lowering::unknownConstants(const std::vector<Decl>& decls,
+                                             const TypeDecl& type) const {
+    DeclSet unknown;
+    for (const Decl& decl : decls) {
+        if (decl.kind != Decl::CONSTANT || decl.flp->lineno() > type.flp->lineno()) continue;
+        for (const DeclaredName& name : decl.names) {
+            const Object* const objectp = findObject(name.declp);
+            const bool known = objectp && !objectp->isVariable() && objectp->kind != Object::REAL;
+            if (!known) unknown.insert(name.declp);
+        }
+    }
+    return unknown;
+}
+
 void Lowering::registerTypes(const std::vector<TypeDecl>& types, const std::vector<Decl>& decls) {
     ++m_deferSeq;  // A part inlined while this one is emitted defers types of its own
-    std::set<std::string> deferredNames;
+    DeclSet deferredTypes;
     for (const TypeDecl& typeDecl : types) {
         // The pre-scan published the constants of the part it could fold; a constraint
         // naming one of the rest has to wait for the value the emitter computes for it
-        std::set<std::string> unpublished;
-        for (const Decl& decl : decls) {
-            if (decl.kind != Decl::CONSTANT || decl.flp->lineno() > typeDecl.flp->lineno())
-                continue;
-            for (const auto& name : decl.names) {
-                if (m_consts.count(name.first) || m_preConsts.count(name.first)
-                    || m_constValues.count(name.first))
-                    continue;
-                unpublished.insert(name.first);
-            }
-        }
+        const DeclSet unpublished = unknownConstants(decls, typeDecl);
         // A type naming a type this part already deferred cannot be resolved either: the
         // deferred one is registered only once the part's constants have values
         if ((!unpublished.empty() && typeDeclNamesAny(typeDecl, unpublished))
-            || (!deferredNames.empty() && typeDeclMarksAny(typeDecl, deferredNames))
+            || (!deferredTypes.empty() && typeDeclMarksAny(typeDecl, deferredTypes))
             || typeDeclNeedsLaterObject(typeDecl)) {
-            m_deferredTypes[typeDecl.name] = DeferredType{&typeDecl, m_deferSeq};
-            deferredNames.insert(typeDecl.name);
+            m_deferredTypes[typeDecl.declp] = DeferredType{&typeDecl, m_deferSeq};
+            deferredTypes.insert(typeDecl.declp);
             continue;
         }
         registerType(typeDecl);
@@ -2437,20 +2296,10 @@ void Lowering::registerReadyDeferredTypes(const std::vector<Decl>& decls) {
         for (auto it = m_deferredTypes.begin(); it != m_deferredTypes.end(); ++it) {
             if (it->second.seq != m_deferSeq) continue;
             const TypeDecl& typeDecl = *it->second.declp;
-            std::set<std::string> unpublished;
-            for (const Decl& decl : decls) {
-                if (decl.kind != Decl::CONSTANT || decl.flp->lineno() > typeDecl.flp->lineno())
-                    continue;
-                for (const auto& name : decl.names) {
-                    if (m_consts.count(name.first) || m_preConsts.count(name.first)
-                        || m_constValues.count(name.first))
-                        continue;
-                    unpublished.insert(name.first);
-                }
-            }
-            std::set<std::string> otherDeferred;
+            const DeclSet unpublished = unknownConstants(decls, typeDecl);
+            DeclSet otherDeferred;
             for (const auto& other : m_deferredTypes) {
-                if (other.first != typeDecl.name) otherDeferred.insert(other.first);
+                if (other.first != typeDecl.declp) otherDeferred.insert(other.first);
             }
             if ((!unpublished.empty() && typeDeclNamesAny(typeDecl, unpublished))
                 || typeDeclMarksAny(typeDecl, otherDeferred)
@@ -2488,11 +2337,7 @@ bool Lowering::discreteTypeRange(const Expr& rangeExpr, VType& range) {
                       && (rangeExpr.text == "range" || rangeExpr.text == "reverse_range");
     const Expr* const namep = attr ? rangeExpr.a.get() : &rangeExpr;
     if (!namep || namep->kind != Expr::NAME) return false;
-    // A declared object of that name hides the type mark
-    if (activeEnv().count(namep->text) || m_scope.count(namep->text)
-        || m_constTypes.count(namep->text)) {
-        return false;
-    }
+    if (namep->declp && namep->declp->isObject()) return false;
     VType type;
     if (!discreteMark(*namep, type)) return false;
     range.takeBounds(type);
@@ -2500,13 +2345,51 @@ bool Lowering::discreteTypeRange(const Expr& rangeExpr, VType& range) {
     return true;
 }
 
+//! The range that a name stands for: that of a discrete subtype, or `prefix'range`
+bool Lowering::namedRange(const Expr& name, VType& range) {
+    if (discreteTypeRange(name, range)) return true;
+    if (name.kind != Expr::ATTR || (name.text != "range" && name.text != "reverse_range")) {
+        return false;
+    }
+    VType prefix;
+    if (!typeOfDesignator(*name.a, prefix) && !typeOfCall(*name.a, prefix)) {
+        // A range attribute's prefix may be a type mark rather than an object, which only a
+        // plain name can name
+        const VType* const typep = findType(name.a->declp);
+        if (!typep) return false;
+        prefix = *typep;
+    }
+    const VType* const levelp = indexRangeLevel(name, prefix);
+    if (!levelp) return false;
+    range.takeBounds(*levelp);
+    if (name.text == "reverse_range") range.reverseBounds();
+    return true;
+}
+
+//! The values that a choice of a case, selected assignment, generate or array aggregate holds,
+//! as positions in `type`, or as integers if there is none; a null range holds none. False if
+//! its bounds are not known.
+bool Lowering::choiceRange(const Expr& choice, const VType* typep, VType& range) {
+    if (choice.role == Expr::ROLE_TYPE) return namedRange(choice, range) && range.hasBounds();
+    int64_t left = 0;
+    int64_t right = 0;
+    if (!isRange(choice)) {
+        if (!indexPosition(choice, typep, left)) return false;
+        range.setBounds(left, left, true);
+        return true;
+    }
+    const bool ascending = choice.text == "to";
+    if (!indexBounds(choice.b, choice.c, typep, left, right)) {
+        return !typep && relativeRange(*choice.b, *choice.c, ascending, range);
+    }
+    range.setBounds(left, right, ascending);
+    return true;
+}
+
 //! The discrete type a mark names, its bounds as positions; false for anything else
 bool Lowering::discreteMark(const Expr& name, VType& out) const {
-    TypeSpec spec;
-    spec.flp = name.flp;
-    spec.mark = name.text;
-    if (!formalType(spec, out)) return false;
-    predefinedIntegerType(name.flp, name.text, out);
+    if (!formalType(specOf(name, name.flp), out)) return false;
+    predefinedIntegerType(name.flp, standardMark(name.declp), out);
     indexTypeBounds(out);
     return isDiscrete(out);
 }
@@ -2526,29 +2409,7 @@ bool Lowering::loopEnumType(const Expr* boundp, bool whole, VType& out) const {
         }
         return name.kind == Expr::NAME && discreteMark(name, out) && !out.isInt();
     }
-    while (boundp->kind == Expr::PAREN) boundp = boundp->a.get();
-    if (boundp->kind == Expr::QUAL) return actualType(*boundp, out) && !out.isInt();
-    const std::string literal = boundp->kind == Expr::CHAR_LIT
-                                    ? std::string{"'"} + boundp->charValue + "'"
-                                    : boundp->text;
-    if (m_ambiguousLiterals.count(literal)) return false;
-    bool found = false;
-    m_types.forEach([&](const auto& entry) {
-        if (found || entry.second.kind != VType::ENUM) return;
-        if (!entry.second.declares(literal)) return;
-        out = entry.second;
-        found = true;
-    });
-    if (found) return true;
-    // A character literal may be one of a logic or bit type too
-    const bool character = boundp->kind == Expr::CHAR_LIT && !vhdlLogicBit(boundp->charValue);
-    if (!character && boundp->kind != Expr::TRUE_LIT && boundp->kind != Expr::FALSE_LIT) {
-        return false;
-    }
-    TypeSpec spec;
-    spec.flp = boundp->flp;
-    spec.mark = character ? "character" : "boolean";
-    return formalType(spec, out);
+    return actualType(*boundp, out) && !out.isInt();
 }
 
 //! Static bounds of a loop or generate range, as positions in the type of its parameter
@@ -2563,7 +2424,6 @@ bool Lowering::loopBounds(const ExprP& leftp, const ExprP& rightp, int64_t& left
 //! The bounds of an index constraint, in the ones of `range`
 bool Lowering::constraintBounds(const TypeSpec& spec, VType& range, const VType* indexp) {
     if (spec.right) {
-        rangeConforms(*spec.left, *spec.right, false);
         int64_t left = 0;
         int64_t right = 0;
         if (indexBounds(spec.left, spec.right, indexp, left, right)) {
@@ -2574,23 +2434,7 @@ bool Lowering::constraintBounds(const TypeSpec& spec, VType& range, const VType*
         }
         return !indexp && relativeRange(*spec.left, *spec.right, spec.ascending, range);
     }
-    if (!spec.left || spec.left->kind != Expr::ATTR
-        || (spec.left->text != "range" && spec.left->text != "reverse_range") || !spec.left->a) {
-        return false;
-    }
-    VType prefix;
-    if (!typeOfDesignator(*spec.left->a, prefix) && !typeOfCall(*spec.left->a, prefix)) {
-        // A range attribute's prefix may be a type mark rather than an object, which only a
-        // plain name can name
-        const auto typeIt
-            = spec.left->a->kind == Expr::NAME ? m_types.find(spec.left->a->text) : m_types.end();
-        if (typeIt == m_types.end()) return false;
-        prefix = typeIt->second;
-    }
-    const VType* const levelp = indexRangeLevel(*spec.left, prefix);
-    if (!levelp) return false;
-    range.takeBounds(*levelp);
-    if (spec.left->text == "reverse_range") range.reverseBounds();
+    if (!spec.left || !namedRange(*spec.left, range)) return false;
     if (range.hasStaticBounds()) {
         range.leftValue = static_cast<double>(range.staticLeft());
         range.rightValue = static_cast<double>(range.staticRight());
@@ -2659,7 +2503,7 @@ bool Lowering::arrayWidthFits(FileLine* flp, const VType& type) {
 //! Position in std_ulogic, whose literals are U X 0 1 Z W L H -, or in bit and boolean
 //! of the bound of a scalar range constraint
 bool Lowering::scalarPosition(const Expr& bound, const VType& type, int& position) {
-    const bool logic = type.kind == VType::LOGIC && type.typeName != "boolean";
+    const bool logic = type.kind == VType::LOGIC && !type.isBoolean();
     if (bound.kind == Expr::CHAR_LIT && logic) {
         const std::size_t found = std::string{"UX01ZWLH-"}.find(bound.charValue);
         position = static_cast<int>(found);
@@ -2679,9 +2523,10 @@ bool Lowering::scalarPosition(const Expr& bound, const VType& type, int& positio
     return true;
 }
 
-//! The two-state value of a position of a bit, boolean or std_logic type
-bool scalarValue(const VType& type, int position) {
-    const bool logic = type.kind == VType::LOGIC && type.typeName != "boolean";
+//! The two-state value of a position of an enumeration type
+int scalarValue(const VType& type, int position) {
+    if (type.isCharacter() || type.kind == VType::ENUM) return position;
+    const bool logic = type.kind == VType::LOGIC && !type.isBoolean();
     return logic ? position == 3 || position == 7 : position == 1;
 }
 
@@ -2696,26 +2541,28 @@ bool Lowering::constrainArray(FileLine* flp, VType& type, const VType& range) {
 
 bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
     FileLine* const flp = spec.flp;
-    if (spec.hasRange && (type.kind == VType::LOGIC || type.kind == VType::BIT)) {
+    if (spec.hasRange
+        && (type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter())) {
         const auto numeric = [](const Expr* boundp) {
             return boundp && (boundp->kind == Expr::INT_LIT || boundp->kind == Expr::REAL_LIT);
         };
         if (numeric(spec.left.get()) || numeric(spec.right.get())) {
-            flp->v3error("VHDL: range constraint on scalar type '" + type.typeName + "'.");
+            flp->v3error("VHDL: range constraint on scalar type '" + spec.mark + "'.");
             return false;
         }
-        if (!spec.left || !spec.right || !scalarPosition(*spec.left, type, type.scalarLeft)
-            || !scalarPosition(*spec.right, type, type.scalarRight)) {
+        VType range;
+        if (!constraintBounds(spec, range, &type) || !range.hasStaticBounds()) {
             unsupportedError(flp, "non-static range constraint");
             return false;
         }
-        type.leftValue = scalarValue(type, type.scalarLeft);
+        type.takeBounds(range);
+        type.scalarRange = true;
+        type.leftValue = scalarValue(type, static_cast<int>(range.staticLeft()));
         return true;
     }
     if (type.kind == VType::REAL) {
         // Only for the default value and the attributes; the range is not checked
         if (!spec.left || !spec.right) return true;
-        rangeConforms(*spec.left, *spec.right, false);
         if (!evalReal(*spec.left, type.leftValue)) type.leftValue = 0;
         if (!evalReal(*spec.right, type.rightValue)) type.rightValue = 0;
         return true;
@@ -2753,29 +2600,30 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         return true;
     }
     if (!spec.constraintMark.empty()) {
-        const auto it = m_types.find(spec.constraintMark);
-        if (it == m_types.end()) {
-            flp->v3error("VHDL: unknown subtype '" + spec.constraintMark + "'.");
-            return false;
+        VType index;
+        if (const VType* const indexp = findType(spec.constraintDeclp)) {
+            index = *indexp;
+            indexTypeBounds(index);
+        } else {
+            const std::string& mark = standardMark(spec.constraintDeclp);
+            if (!openStandardType(flp, spec.constraintDeclp, index)) {
+                unsupportedError(flp, "index constraint '" + spec.constraintMark + "'");
+                return false;
+            }
+            predefinedIntegerType(flp, mark, index);
+            indexTypeBounds(index);
         }
         // The subtype's range constrains this type whatever the subtype itself is: an
         // integer subtype gives an array's index range, as `unsigned(Addr_c)` uses it
-        const VType& index = it->second;
         VType range;
         range.takeBounds(index);
-        if (index.kind == VType::LOGIC || index.kind == VType::BIT) {
-            const bool constrained = index.scalarLeft >= 0;
-            const int left = constrained ? index.scalarLeft : 0;
-            const int right = constrained ? index.scalarRight : 1;
-            range.setBounds(left, right, left <= right);
-        }
         if (type.isVector()) return constrainArray(flp, type, range);
         type.takeBounds(range);
         if (type.kind == VType::INT) {
-            type.intLow = it->second.intLow;
-            type.intHigh = it->second.intHigh;
-            type.leftValue = it->second.leftValue;
-            type.rightValue = it->second.rightValue;
+            type.intLow = index.intLow;
+            type.intHigh = index.intHigh;
+            type.leftValue = index.leftValue;
+            type.rightValue = index.rightValue;
         }
         return true;
     }
@@ -2795,7 +2643,7 @@ void Lowering::setRecordField(FileLine* flp, VField& field, const VType& range) 
         constrained.kwd = field.type->kwd;
         constrained.signing = field.type->signing;
         if (elemWidth > 1) constrained.elemp = field.type->elemp;
-        constrained.typeName = field.type->typeName;
+        constrained.basep = field.type->basep;
     }
     constrained.elemWidth = elemWidth;
     constrained.takeBounds(range);
@@ -2844,8 +2692,10 @@ Lowering::copyMemberConstraints(const std::vector<TypeSpec::MemberConstraint>& m
 TypeSpec Lowering::copySpec(const TypeSpec& spec) {
     TypeSpec out;
     out.mark = spec.mark;
-    out.pkg = spec.pkg;
+    out.declp = spec.declp;
+    out.basep = spec.basep;
     out.resolution = spec.resolution;
+    out.resolutionDeclp = spec.resolutionDeclp;
     out.objectName = spec.objectName;
     out.objectPrefix = spec.objectPrefix;
     out.elementMark = spec.elementMark;
@@ -2853,6 +2703,7 @@ TypeSpec Lowering::copySpec(const TypeSpec& spec) {
     out.hasRange = spec.hasRange;
     out.ascending = spec.ascending;
     out.constraintMark = spec.constraintMark;
+    out.constraintDeclp = spec.constraintDeclp;
     if (spec.left) out.left = cloneExpr(*spec.left);
     if (spec.right) out.right = cloneExpr(*spec.right);
     out.memberConstraints = copyMemberConstraints(spec.memberConstraints);
@@ -2880,23 +2731,34 @@ std::string stringTextOfConst(AstConst* constp) {
     return text;
 }
 
-//! Type of a value that no context gives one, without what computing it leaves behind
-bool Lowering::typeOfOperand(const Expr& value, const VType* contextp, VType& type) {
+//! The type of a value that is not needed itself, without what computing it leaves behind
+bool Lowering::typeOfUnused(const Expr& value, VType& type) {
     if (typeOfDesignator(value, type)) return true;
     const TypeProbe probe{*this};
-    AstNodeExpr* valuep = lowerExpr(value, contextp);
-    if (valuep) {
-        type = typeOfLowered(value, valuep);
-        if (type.countsFromOrigin()) {
-            // Its bounds may count from what is not computed after all
-            unsupportedError(value.flp, "element whose bounds are not static");
-            valuep->deleteTree();
-            valuep = nullptr;
-        } else {
-            valuep->deleteTree();
-        }
+    AstNodeExpr* const valuep = lowerExpr(value, nullptr);
+    if (!valuep) return false;
+    type = typeOfLowered(value, valuep);
+    valuep->deleteTree();
+    // Its bounds may count from what is not computed after all
+    if (!type.countsFromOrigin()) return true;
+    unsupportedError(value.flp, "element whose bounds are not static");
+    return false;
+}
+
+//! The type of a value in an aggregate, which takes its bounds from that. Unless its name tells
+//! them, the value is lowered now, and lowerExpr returns the result when it is asked for.
+bool Lowering::typeAhead(const Expr& value, VType& type) {
+    if (typeOfDesignator(value, type)) return true;
+    for (const AheadValue& ahead : m_ahead) {
+        if (!ahead.nodep || ahead.serial != value.serial) continue;
+        type = ahead.type;
+        return true;
     }
-    return valuep;
+    AstNodeExpr* const valuep = lowerExpr(value, nullptr);
+    if (!valuep) return false;
+    type = typeOfLowered(value, valuep);
+    m_ahead.push_back({value.serial, valuep, type});
+    return true;
 }
 
 //! Take each index range that the type of an aggregate leaves open from the aggregate: its own
@@ -2911,10 +2773,10 @@ void Lowering::sizeAggregateType(const Expr& agg, VType& type) {
         VType elem = *elemp;
         VType valueType;
         const bool aggregate = value.kind == Expr::AGG_POSITIONAL || value.kind == Expr::AGG_NAMED;
-        if (aggregate && elem.kind != VType::VECTOR) {
+        if (aggregate) {
             sizeAggregateType(value, elem);
-        } else if (typeOfOperand(value, isCharacterArray(elem) ? &elem : nullptr, valueType)) {
-            constrainType(value.flp, elem, valueType);
+        } else if (typeAhead(value, valueType)) {
+            constrainType(value.flp, elem, isArrayPart(value) ? *valueType.elemp : valueType);
         }
         elemp = std::make_shared<VType>(elem);
     };
@@ -3042,18 +2904,13 @@ bool Lowering::notATypeView(FileLine* flp, const std::string& mark) {
 
 //! The type of the object a `'subtype` or `'element` indication names
 bool Lowering::typeOfObject(const TypeSpec& spec, VType& out) {
-    if (spec.objectPrefix) return typeOfDesignator(*spec.objectPrefix, out);
-    Expr prefix{Expr::NAME};
-    prefix.flp = spec.flp;
-    prefix.text = spec.objectName;
-    prefix.spelling = spec.objectName;
-    return typeOfDesignator(prefix, out);
+    return typeOfDesignator(*spec.objectPrefix, out);
 }
 
 //! Whether an indication gives an array type that has its index range another one
 bool Lowering::constrainedTwice(const TypeSpec& spec, const VType& type) {
     const bool constraint = spec.hasRange || !spec.constraintMark.empty();
-    if (!constraint || !type.isVector() || !type.dtp) return false;
+    if (!constraint || !type.isVector() || type.isCharacter() || !type.dtp) return false;
     spec.flp->v3error("VHDL: array type '" + spec.mark
                       + "' already has an index range (IEEE 1076-2008 5.3.2.2).");
     return true;
@@ -3064,7 +2921,8 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
     if (!flp) return false;
     // std_logic is the one resolved subtype the model knows: `resolved std_ulogic`
     if (!spec.resolution.empty()
-        && !(spec.resolution == "resolved" && spec.mark.compare(0, 9, "std_ulogi") == 0)) {
+        && !(spec.resolutionDeclp && spec.resolutionDeclp->package == "std_logic_1164"
+             && standardMark(spec).compare(0, 9, "std_ulogi") == 0)) {
         unsupportedError(flp, "resolution function '" + spec.resolution + "'");
         return false;
     }
@@ -3073,9 +2931,8 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
         // as a type or as an object
         if (spec.elementMark) {
             VType base;
-            const auto typeIt = spec.objectPrefix ? m_types.end() : m_types.find(spec.objectName);
-            if (typeIt != m_types.end()) {
-                base = typeIt->second;
+            if (const VType* const typep = findType(spec.objectPrefix->declp)) {
+                base = *typep;
             } else if (!typeOfObject(spec, base)) {
                 return false;
             }
@@ -3088,108 +2945,34 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
         }
         return typeOfObject(spec, out);
     }
-    const std::string& mark = spec.mark;
-    if (!spec.pkg.empty() && m_packagesp) {
-        // A qualified mark names one package's type even when another imported package
-        // declares the same name
-        const auto pkgIt = m_packagesp->packages.find(spec.pkg);
-        if (pkgIt != m_packagesp->packages.end()) {
-            const auto typeIt = pkgIt->second.types.find(mark);
-            if (typeIt != pkgIt->second.types.end()) {
-                if (typeIt->second.viewp) return notATypeView(flp, mark);
-                out = typeIt->second;
-                if (out.typeName.empty()) out.typeName = spec.pkg + "." + mark;
-                if (constrainedTwice(spec, out)) return false;
-                if (!spec.memberConstraints.empty() && !applyMemberConstraints(spec, out)) {
-                    return false;
-                }
-                if (!spec.indexConstraints.empty()) return applyIndexConstraints(spec, out);
-                return applyRange(spec, out);
-            }
-        }
-    }
-    if (m_ambiguousTypes.count(mark)) {
-        flp->v3error("VHDL: type name '" + mark + "' is ambiguous between imported packages.");
-        return false;
-    }
-    auto declared = m_types.find(mark);
-    if (declared == m_types.end() && m_inlineFrames.empty()) {
+    const Declaration* const targetp = spec.declp ? spec.declp->targetp() : nullptr;
+    if (!targetp) return false;  // Reported when it was bound
+    if (targetp->cls == NameClass::VIEW) return notATypeView(flp, spec.mark);
+    const VType* typep = findType(targetp);
+    if (!typep && m_inlineFrames.empty()) {
         // The part deferred this type because its constraint named a constant with no value
         // yet; at a use outside an inlining the part's items are all visible
-        const auto deferred = m_deferredTypes.find(mark);
+        const auto deferred = m_deferredTypes.find(targetp);
         if (deferred != m_deferredTypes.end() && deferred->second.seq == m_deferSeq) {
             const TypeDecl* const declp = deferred->second.declp;
             m_deferredTypes.erase(deferred);
             registerType(*declp);
-            declared = m_types.find(mark);
+            typep = findType(targetp);
         }
     }
-    if (declared == m_types.end() && !spec.pkg.empty()) {
-        // A qualified reference such as `work.defs.rec` may name a package the unit
-        // never imported with a `use` clause; import it so the mark resolves
-        importPackage(spec.pkg);
-        declared = m_types.find(mark);
-    }
-    if (declared != m_types.end()) {
-        if (declared->second.viewp) return notATypeView(flp, mark);
-        out = declared->second;
-        if (out.typeName.empty()) out.typeName = mark;
-        if (constrainedTwice(spec, out)) return false;
-        if (!spec.memberConstraints.empty() && !applyMemberConstraints(spec, out)) return false;
-        if (!spec.indexConstraints.empty()) return applyIndexConstraints(spec, out);
-        return applyRange(spec, out);
-    }
-    // `alias slv is std_logic_vector;` renames a type mark, which takes its constraints
-    const auto aliasIt = m_aliases.find(mark);
-    if (spec.pkg.empty() && aliasIt != m_aliases.end() && !aliasIt->second.hasType) {
-        const Expr& designator = *aliasIt->second.designatorp;
-        if ((designator.kind == Expr::NAME || designator.kind == Expr::SELECTED)
-            && m_aliasBusy.insert(mark).second) {
-            TypeSpec renamed = copySpec(spec);
-            renamed.mark = designator.text;
-            if (designator.kind == Expr::SELECTED) packageNameOf(*designator.a, renamed.pkg);
-            const bool resolved = resolveType(renamed, out);
-            m_aliasBusy.erase(mark);
-            return resolved;
+    if (!typep) {
+        if (targetp->standard) return resolveTypePredefined(spec, standardMark(targetp), out);
+        // Its declaration was reported, unless it comes after this use
+        if (!Speculation::errorCount()) {
+            unsupportedError(flp, "use of type '" + spec.mark + "' here");
         }
+        return false;
     }
-    return resolveTypePredefined(spec, mark, out);
-}
-
-bool Lowering::checkStdTypeVisible(const TypeSpec& spec) {
-    // A mark the name of an object supersedes resolves through that object, so only a
-    // written type mark is checked here
-    if (spec.mark.empty()) return true;
-    return checkStdTypeVisible(spec, spec.mark);
-}
-
-bool Lowering::checkStdTypeVisible(const TypeSpec& spec, const std::string& mark) {
-    // The packages that declare each type of the IEEE libraries; the types of package
-    // STANDARD are always visible
-    static const std::map<std::string, std::vector<std::string>> declaredBy
-        = {{"std_logic", {"std_logic_1164"}},
-           {"std_ulogic", {"std_logic_1164"}},
-           {"std_logic_vector", {"std_logic_1164"}},
-           {"std_ulogic_vector", {"std_logic_1164"}},
-           {"unsigned", {"numeric_std", "numeric_bit", "std_logic_arith"}},
-           {"signed", {"numeric_std", "numeric_bit", "std_logic_arith"}},
-           {"u_unsigned", {"numeric_std", "numeric_bit", "std_logic_arith"}},
-           {"u_signed", {"numeric_std", "numeric_bit", "std_logic_arith"}},
-           {"sfixed", {"fixed_pkg", "fixed_generic_pkg"}},
-           {"ufixed", {"fixed_pkg", "fixed_generic_pkg"}},
-           {"u_sfixed", {"fixed_pkg", "fixed_generic_pkg"}},
-           {"u_ufixed", {"fixed_pkg", "fixed_generic_pkg"}}};
-    const auto declared = declaredBy.find(mark);
-    if (declared == declaredBy.end()) return true;
-    for (const std::string& pkg : declared->second) {
-        if (spec.pkg == pkg || m_stdUses.count(pkg) || m_stdUses.count(pkg + "." + mark)) {
-            return true;
-        }
-    }
-    spec.flp->v3error("VHDL: type '" + mark + "' is not visible; a use clause for package '"
-                      + declared->second.front() + "' is required in this design unit"
-                      + " (IEEE 1076-2008 12.4).");
-    return false;
+    out = *typep;
+    if (constrainedTwice(spec, out)) return false;
+    if (!spec.memberConstraints.empty() && !applyMemberConstraints(spec, out)) return false;
+    if (!spec.indexConstraints.empty()) return applyIndexConstraints(spec, out);
+    return applyRange(spec, out);
 }
 
 //! The predefined arrays of a scalar element (IEEE 1076-2008 5.3.2.3): a use supplies the index
@@ -3200,7 +2983,7 @@ bool Lowering::predefinedArrayType(FileLine* flp, const std::string& mark, VType
     if (mark == "boolean_vector") {
         elem.kind = VType::BOOLEAN;
         elem.dtp = findBasic(flp, VBasicDTypeKwd::BIT);
-        elem.typeName = "boolean";
+        elem.basep = m_std.booleanp;
     } else if (mark == "time_vector") {
         predefinedIntegerType(flp, "time", elem);
     } else if (mark == "integer_vector" || mark == "natural_vector" || mark == "positive_vector") {
@@ -3215,31 +2998,24 @@ bool Lowering::predefinedArrayType(FileLine* flp, const std::string& mark, VType
     out.elemp = std::make_shared<VType>(elem);
     out.elemWidth = elem.width;
     out.width = 0;
-    out.typeName = mark;
     return true;
 }
 
 bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out) {
-    FileLine* const flp = spec.flp;
-    if (!checkStdTypeVisible(spec, mark)) return false;
-    if (mark == "u_unsigned" || mark == "u_signed") {
-        // An unconstrained numeric_std vector type; the use site supplies the index range
-        if (!spec.hasRange && spec.constraintMark.empty()) {
-            unsupportedError(flp, "unconstrained array type mark without an index constraint");
-            return false;
-        }
-        out = vectorType(flp, VBasicDTypeKwd::LOGIC,
-                         mark == "u_signed" ? VSigning::SIGNED : VSigning::UNSIGNED, 1);
-        out.typeName = mark == "u_signed" ? "signed" : "unsigned";
-        return applyRange(spec, out);
+    if (!resolveStandardType(spec, mark, out)) return false;
+    if (spec.declp) {
+        out.basep = spec.declp->typep;
+        out.resolved = isResolvedMark(mark);
     }
+    return true;
+}
+
+bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark, VType& out) {
+    FileLine* const flp = spec.flp;
     if (mark == "character") {
         out = vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 8);
-        out.typeName = "character";
-        if (spec.left && spec.left->kind == Expr::CHAR_LIT) {
-            out.leftValue = static_cast<unsigned char>(spec.left->charValue);
-        }
-        return true;
+        out.basep = m_std.characterp;
+        return applyRange(spec, out);
     }
     if (mark == "string") {
         // A string is an array of 8-bit character; a use supplies the index range,
@@ -3247,13 +3023,13 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         out.kind = VType::ARRAY;
         out.elemp = std::make_shared<VType>(
             vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 8));
-        out.elemp->typeName = "character";
+        out.elemp->basep = m_std.characterp;
         out.elemWidth = 8;
         out.kwd = VBasicDTypeKwd::LOGIC;
-        out.signing = VSigning::UNSIGNED;
+        out.signing = VSigning::NOSIGN;
         out.width = 0;
         out.setBounds(0, 0, out.ascending);
-        out.typeName = "string";
+        out.basep = m_std.stringp;
         out.indexLeft = VBound{1};
         if (spec.hasRange || !spec.constraintMark.empty()) return applyRange(spec, out);
         return true;
@@ -3261,7 +3037,7 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
     if (mark == "std_logic" || mark == "std_ulogic" || mark == "bit" || mark == "boolean") {
         out.kind = mark == "bit" ? VType::BIT : VType::LOGIC;
         out.dtp = findBasic(flp, mark == "bit" ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC);
-        out.typeName = mark == "bit" ? "bit" : (mark == "boolean" ? "boolean" : mark);
+        if (spec.declp) out.basep = spec.declp->typep;  // The positions of a range depend on it
         return applyRange(spec, out);
     }
     if (mark == "integer" || mark == "natural" || mark == "positive") {
@@ -3282,16 +3058,7 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         return applyRange(spec, out);
     }
     if (mark == "real") {
-        // A double: a real constant folds at elaboration, and a real variable or signal is
-        // a double in the model. Its width is that of the double, so a resize is a no-op.
-        out = VType{};
-        out.kind = VType::REAL;
-        out.dtp = findBasic(flp, VBasicDTypeKwd::DOUBLE);
-        out.width = 64;
-        out.kwd = VBasicDTypeKwd::DOUBLE;
-        out.typeName = "real";
-        out.leftValue = std::numeric_limits<double>::lowest();
-        out.rightValue = std::numeric_limits<double>::max();
+        out = realType(flp);
         return applyRange(spec, out);
     }
     if (mark == "text" || mark == "line") {
@@ -3300,34 +3067,10 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         out = VType{};
         out.kind = mark == "line" ? VType::LINE : VType::FILE;
         out.dtp = findBasic(flp, mark == "line" ? VBasicDTypeKwd::STRING : VBasicDTypeKwd::INT);
-        out.typeName = mark;
         return true;
     }
     if (predefinedArrayType(flp, mark, out)) return applyRange(spec, out);
-    if (isFixedName(mark)) {
-        // sfixed and ufixed are vectors whose index range places the binary point; the
-        // range must descend (IEEE 1076-2008 fixed_pkg)
-        if (!spec.hasRange) {
-            unsupportedError(flp, "unconstrained type '" + mark + "'");
-            return false;
-        }
-        out = VType{};
-        out.kind = VType::VECTOR;
-        out.kwd = VBasicDTypeKwd::LOGIC;
-        out.signing
-            = mark == "sfixed" || mark == "u_sfixed" ? VSigning::SIGNED : VSigning::UNSIGNED;
-        out.elemWidth = 1;
-        out.typeName = out.isSigned() ? "sfixed" : "ufixed";
-        if (!applyRange(spec, out)) return false;
-        if (out.ascending) {
-            flp->v3error("VHDL: a fixed-point type needs a descending range.");
-            return false;
-        }
-        return true;
-    }
-    const bool vectorMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
-                            || mark == "bit_vector" || mark == "unsigned" || mark == "signed";
-    if (!vectorMark) {
+    if (!isVectorMark(mark)) {
         unsupportedError(flp, "type '" + mark + "'");
         return false;
     }
@@ -3342,8 +3085,11 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
     out.kwd = mark == "bit_vector" ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC;
     out.signing = vectorSigning(mark);
     out.elemWidth = 1;
-    out.typeName = mark;
     if (!applyRange(spec, out)) return false;
+    if (isFixedMark(mark) && out.ascending) {  // The index range places the binary point
+        flp->v3error("VHDL: a fixed-point type needs a descending range.");
+        return false;
+    }
     return true;
 }
 

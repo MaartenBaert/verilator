@@ -189,11 +189,54 @@ public:
 //######################################################################
 // Frontend syntax tree
 
+//! Where a node stands in the source: the number of its design unit, and of the last token before
+//! it was made. Every node takes the place where the parser is, and copies keep it. A node that
+//! the lowering makes has none, unless it is given one.
+class SourcePlace final {
+    static SourcePlace s_now;  // Where the parser is
+    static uint32_t s_units;  // Units so far
+    uint32_t m_unit;  // Zero for no place
+    uint32_t m_at;
+
+    constexpr SourcePlace(uint32_t unit, uint32_t at)
+        : m_unit{unit}
+        , m_at{at} {}
+
+public:
+    SourcePlace()
+        : SourcePlace{s_now} {}
+    SourcePlace(const SourcePlace&) = default;
+    SourcePlace& operator=(const SourcePlace&) = default;
+    static void nextToken() { ++s_now.m_at; }
+    static void nextUnit() { s_now = SourcePlace{++s_units, 0}; }
+    static void endFile() { s_now = SourcePlace{0, 0}; }
+
+    bool known() const { return m_unit != 0; }
+    bool sameUnit(const SourcePlace& other) const { return m_unit == other.m_unit; }
+    // Other units are complete before they are used
+    bool isAfter(const SourcePlace& other) const { return !sameUnit(other) || m_at > other.m_at; }
+    bool isBefore(const SourcePlace& other) const { return sameUnit(other) && m_at < other.m_at; }
+};
+
+//! The places of a declaration. It hides an outer one of the same name from its beginning on, but
+//! is visible only from its end on (IEEE 1076-2008 12.3).
+struct DeclPlace final {
+    SourcePlace begin;
+    SourcePlace end;
+    void close() { end = SourcePlace{}; }
+};
+
 //! Port mode as written in a port clause
 enum class PortMode : uint8_t { IN, OUT, INOUT };
 
 struct Expr;
 struct TypeSpec;
+struct Declaration;  // V3VhdlNativeBind.h, as the next two
+struct TypeDef;
+class Declarations;
+class Metavalues;
+class Region;
+struct PackageInstance;
 using ExprP = std::unique_ptr<Expr>;
 
 struct Expr final {
@@ -210,9 +253,11 @@ struct Expr final {
         PAREN,  // a
         UNARY,  // text=operator, a
         BINARY,  // text=operator, a, b
-        INDEX,  // a=prefix, args
-        CALL,  // Subprogram call: text=folded name (a=prefix for a qualified name),
-               // args=actuals, formalNames=associated formal of each actual
+        INDEX,  // a=prefix, args. As parsed, also a call without named actuals or a conversion
+        CALL,  // Subprogram call: args=actuals, see formalNames and formalPlaces.
+               // As parsed, text=folded name, a=the whole name if it is an expanded one. Once
+               // bound, every call but that of a predefined operator, text=name of its declaration
+        CONVERSION,  // a=operand, text=type mark. Made by the binder
         SLICE,  // a=prefix, b=left, c=right, text="downto"/"to"
         ATTR,  // a=prefix, text=attribute name, args=optional attribute parameter
         QUAL,  // a=operand, text=type mark of a type qualification
@@ -238,14 +283,37 @@ struct Expr final {
     // AGG_NAMED: the choices associated with each element value; an empty list marks a
     // positional association
     std::vector<std::vector<ExprP>> choices;
-    // CALL: the formal associated with each actual; empty for a positional actual
+    // CALL, as parsed: the formal associated with each actual, empty for a positional actual
     std::vector<std::string> formalNames;
-    // CALL: actuals borrowed from another expression, one per actual, used instead of
-    // `args`. An index written as a call shares the actuals of the INDEX it came from, so
-    // inferring its type reads the nodes that keep their inferred types.
-    std::vector<const Expr*> borrowedArgs;
+    // CALL, once bound: the actuals are in the order of the formals. The place of the formal of
+    // each, or empty if these are the first ones.
+    std::vector<std::size_t> formalPlaces;
     std::shared_ptr<const TypeSpec> typeSpec;  // EXTERNAL: the subtype; shared by copies
-    bool predefined = false;  // UNARY/BINARY: the predefined operator, not a user's
+    // UNARY/BINARY: the predefined operator, not a user's. STRING_LIT: of type string
+    bool predefined = false;
+    bool implied = false;  // UNARY/BINARY: made for a choice, which has the predefined operator
+    // The names before the type mark of a QUAL or a CONVERSION, before an operator called as a
+    // function, and those of the whole mark in a SLICE `v(mark range 3 downto 0)`
+    std::vector<std::string> prefix;
+    SourcePlace place;
+    // What the binder found
+    enum Role : uint8_t {
+        ROLE_NONE,
+        ROLE_UNKNOWN,  // It has an operand whose type depends on something unsupported
+        ROLE_VALUE,  // An object, a literal, a predefined operation or attribute
+        ROLE_TYPE,  // A type, or a range
+        ROLE_FIELD,  // A record element, or the object of an access value
+        ROLE_CALL,
+        ROLE_CONVERSION,
+        ROLE_QUALIFIED,
+        ROLE_INDEX,
+        ROLE_SLICE,
+        ROLE_CALL_INDEX,  // An element or a slice of the result of a call without actuals
+        ROLE_CALL_SLICE,
+        ROLE_PART  // Several elements of the array aggregate around it
+    } role = ROLE_NONE;
+    const Declaration* declp = nullptr;  // The object, literal, subprogram or type
+    const TypeDef* basep = nullptr;  // The base type of the value
     //! Names this expression in tables. Its address does not, as an expression that is made
     //! later can have the same one.
     uint64_t serial = nextSerial();
@@ -257,22 +325,57 @@ struct Expr final {
         return ++s_serial;
     }
 
-    //! Number of actuals, borrowed or held
-    std::size_t actualCount() const {
-        return borrowedArgs.empty() ? args.size() : borrowedArgs.size();
-    }
-    //! One actual, or null for an open association
-    const Expr* actualp(const std::size_t i) const {
-        return i < actualCount() ? (borrowedArgs.empty() ? args[i].get() : borrowedArgs[i])
-                                 : nullptr;
-    }
-
     explicit Expr(Kind kind_)
         : kind{kind_} {}
+    //! CALL, once bound: the place of the formal of an actual
+    std::size_t formalOf(std::size_t actual) const {
+        return formalPlaces.empty() ? actual : formalPlaces[actual];
+    }
 };
 
 struct Stmt;
 using StmtP = std::unique_ptr<Stmt>;
+
+//! Whether an expression or a part of it, but not a choice of an aggregate, is of some kind
+template <typename T_Func>
+bool anyPart(const Expr& expr, const T_Func& func) {
+    const auto any = [&](const ExprP& partp) { return partp && anyPart(*partp, func); };
+    return func(expr) || any(expr.a) || any(expr.b) || any(expr.c)
+           || std::any_of(expr.args.begin(), expr.args.end(), any);
+}
+
+//! Whether an attribute names one index range of an array, which a bracketed index selects:
+//! A'LEFT(N), A'RIGHT(N), A'HIGH(N), A'LOW(N), A'RANGE(N), A'REVERSE_RANGE(N), A'LENGTH(N)
+//! and A'ASCENDING(N) of IEEE 1076-2008 16.2.3. The attributes that take a *value*, like
+//! `T'pos(red)`, are not among them.
+bool isIndexRangeAttribute(const std::string& attribute);
+
+//! Like anyPart, for the parts whose value the value of the expression depends on. The bounds
+//! of an object do not depend on its value, only on the bounds of the slices of it.
+template <typename T_Func>
+bool anyValue(const Expr& expr, const T_Func& func) {
+    const auto any = [&](const ExprP& partp) { return partp && anyValue(*partp, func); };
+    if (expr.kind == Expr::ATTR && isIndexRangeAttribute(expr.text)) {
+        const Expr* prefixp = expr.a.get();
+        while (prefixp->kind == Expr::INDEX || prefixp->kind == Expr::SELECTED
+               || prefixp->kind == Expr::SLICE) {
+            if (any(prefixp->b) || any(prefixp->c)) return true;
+            prefixp = prefixp->a.get();
+        }
+        return prefixp->kind != Expr::NAME && anyValue(*prefixp, func);
+    }
+    return func(expr) || any(expr.a) || any(expr.b) || any(expr.c)
+           || std::any_of(expr.args.begin(), expr.args.end(), any);
+}
+
+//! The elements of a literal as written, in upper case, or nothing for any other expression
+inline std::string logicSpelling(const Expr& expr) {
+    std::string text;
+    if (expr.kind == Expr::CHAR_LIT) text = std::string(1, expr.charValue);
+    if (expr.kind == Expr::BITS_LIT || expr.kind == Expr::STRING_LIT) text = expr.spelling;
+    for (char& c : text) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return text;
+}
 
 //! Deep copy of an expression
 inline ExprP cloneExpr(const Expr& expr) {
@@ -285,10 +388,17 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->charValue = expr.charValue;
     out->bits = expr.bits;
     out->formalNames = expr.formalNames;
+    out->formalPlaces = expr.formalPlaces;
     out->typeSpec = expr.typeSpec;
     out->predefined = expr.predefined;
     out->source = expr.source;
     out->shared = expr.shared;
+    out->implied = expr.implied;
+    out->prefix = expr.prefix;
+    out->place = expr.place;
+    out->role = expr.role;
+    out->declp = expr.declp;
+    out->basep = expr.basep;
     out->a = expr.a ? cloneExpr(*expr.a) : ExprP{};
     out->b = expr.b ? cloneExpr(*expr.b) : ExprP{};
     out->c = expr.c ? cloneExpr(*expr.c) : ExprP{};
@@ -372,19 +482,45 @@ struct Stmt final {
     enum Severity : uint8_t { SEV_NOTE, SEV_WARNING, SEV_ERROR, SEV_FAILURE } severity = SEV_NOTE;
     // FOR: loop variable over b..c, ascending when rangeAscending
     std::string loopVar;
+    const Declaration* loopDeclp = nullptr;  // What the binder declared for it
     bool rangeAscending = true;  // FOR: true for an ascending range
     std::string loopLabel;  // Label of the loop, empty when unlabeled
     ExprP b, c;  // FOR: range bounds b..c, in written order
     std::vector<StmtP> body;  // Loop body statements
 
+    bool alternatives = false;  // IF, CASE: one assignment to a target, with several values
+
+    //! What the source calls a CASE
+    const char* caseName() const {
+        return alternatives ? "selected assignment" : "case statement";
+    }
+
     explicit Stmt(Kind kind_)
         : kind{kind_} {}
+    std::string label;  // Folded, empty when unlabeled
+    ExprP severityName;  // REPORT/ASSERT: the level that is written by name
+    DeclPlace place;  // FOR: that of the parameter
 };
+
+//! A name that a declaration declares, folded and as written. The full declaration of a deferred
+//! constant has the Declaration of the deferred one.
+struct DeclaredName final : std::pair<std::string, std::string> {
+    using std::pair<std::string, std::string>::pair;
+    const Declaration* declp = nullptr;  // What the binder declared for it
+};
+using DeclaredNames = std::vector<DeclaredName>;
 
 struct TypeSpec final {
     std::string mark;  // Folded type mark
-    std::string pkg;  // Package qualifier of a `work.pkg.mark` reference, if any
     std::string resolution;  // Folded name of a resolution function written before the mark
+    bool resolvesElements = false;  // It is in parentheses, so it is for the elements
+    const Declaration* resolutionDeclp = nullptr;  // The same, bound
+    // The names before those of the mark and of the function
+    std::vector<std::string> prefix, resolutionPrefix;
+    std::vector<std::string> rangeMark;  // The mark in `mark range left to right`
+    SourcePlace place;
+    const Declaration* declp = nullptr;  // What the binder found for the mark: a type or a view
+    const TypeDef* basep = nullptr;  // Its base type, or that of the object
     std::string objectName;  // A `name'subtype` indication: the mark above is an object
     bool elementMark = false;  // The indication is `name'element`: an array's element type
     // The whole prefix of a `'subtype`/`'element` when it is more than the object's name
@@ -393,9 +529,11 @@ struct TypeSpec final {
     bool hasRange = false;  // A range constraint is present, bounded by left and right
     bool ascending = false;  // "to", else "downto"
     std::string constraintMark;  // Index constraint that names a subtype, e.g. mark(constraint)
+    const Declaration* constraintDeclp = nullptr;  // The same, bound
     ExprP left, right;  // Range bounds, in written order; see hasRange
     // A record subtype constraint names a discrete range per member: rec_t(x(3 downto 0), ...)
     struct MemberConstraint final {
+        FileLine* flp = nullptr;
         std::string name;  // Folded member name
         bool ascending = false;  // "to", else "downto"
         ExprP lo, hi;  // Bounds in written order, e.g. 3 downto 0 -> lo=3, hi=0
@@ -415,7 +553,7 @@ struct TypeSpec final {
 
 struct PortDecl final {
     FileLine* flp = nullptr;  // Source location
-    std::vector<std::pair<std::string, std::string>> names;  // (folded, spelling)
+    DeclaredNames names;  // (folded, spelling)
     PortMode dir = PortMode::IN;  // Port mode
     TypeSpec type;  // Subtype indication; of a view port, the `of` record type if written
     ExprP init;  // Default value for an unassociated input
@@ -423,19 +561,58 @@ struct PortDecl final {
     TypeSpec viewMark;  // The view's name, see isView
     bool viewConverse = false;  // The view is written `V'converse`
     bool viewArray = false;  // `view (V) of array_type`: an array of views
+    DeclPlace place;
+};
+
+//! What a declaration declares
+enum class NameClass : uint8_t {
+    NONE,
+    COMPONENT,
+    CONSTANT,
+    FILE,
+    FUNCTION,
+    LABEL,
+    LIBRARY,
+    LITERAL,  // Enumeration literal
+    PACKAGE,
+    PROCEDURE,
+    SIGNAL,
+    TYPE,
+    UNIT,  // Physical unit
+    VARIABLE,
+    VIEW
+};
+
+//! The part `of names : class` of an attribute specification
+struct AttributeSpec final {
+    struct Name final {
+        std::string name;  // Folded
+        std::string spelling;  // As written
+        FileLine* flp;  // Source location
+        bool hasSignature;  // `f[integer return bit]`, which `x'attribute` does not tell apart
+    };
+    std::vector<Name> names;
+    bool all = false;  // `all`: every name of the class that the region declares so far
+    bool others = false;  // `others`: those of them that do not have the attribute yet
+    std::string entityClass;  // Folded
 };
 
 struct Decl final {
     enum Kind : uint8_t { SIGNAL, CONSTANT, VARIABLE, FILE } kind;
     FileLine* flp = nullptr;  // Source location
     // Declared names as (folded, spelling)
-    std::vector<std::pair<std::string, std::string>> names;
+    DeclaredNames names;
     TypeSpec type;  // Subtype indication of the declared objects
     ExprP init;  // Initial value, if any
-    std::string fileMode;  // FILE: the open mode
+    ExprP fileMode;  // FILE: the open mode, null for reading
+    // CONSTANT: the attribute specification that it is. The binder makes the names, `x'attribute`
+    std::unique_ptr<AttributeSpec> attributep;
+    DeclPlace place;
     explicit Decl(Kind kind_)
         : kind{kind_} {}
 };
+
+struct SubprogramDecl;
 
 //! One entity generic: a constant with an optional default value
 struct GenericDecl final {
@@ -443,9 +620,14 @@ struct GenericDecl final {
     bool isType = false;  // A generic type parameter; type and init are unused
     bool isSubprogram = false;  // A generic subprogram parameter; only names is modelled
     // Declared names as (folded, spelling)
-    std::vector<std::pair<std::string, std::string>> names;
+    DeclaredNames names;
     TypeSpec type;  // Subtype indication
     ExprP init;  // Default value, if any
+    std::shared_ptr<const SubprogramDecl> spec;  // The specification of a generic subprogram
+    std::vector<std::string> defaultName;  // Its default: the name, or `<>`
+    // The generic subprograms it declares: itself, or the `=` and `/=` of a generic type
+    std::vector<const Declaration*> subprogramps;
+    DeclPlace place;
 };
 
 //! `alias name [: subtype_mark] is designator [ signature ];` renames an existing
@@ -459,6 +641,8 @@ struct AliasDecl final {
     TypeSpec signatureReturn;  // Its result type, without a mark for a procedure
     TypeSpec mark;  // Optional subtype indication, which fixes the alias's index bounds
     ExprP designator;  // The aliased object, slice or subprogram
+    const Declaration* declp = nullptr;  // What the binder declared for it
+    DeclPlace place;
 };
 
 //! A type, subtype or alias declaration
@@ -467,7 +651,8 @@ struct TypeDecl final {
     FileLine* flp = nullptr;  // Source location
     std::string name;  // Folded
     std::string spelling;  // As written
-    std::vector<std::pair<std::string, std::string>> literals;  // ENUM: (folded, spelling)
+    const Declaration* declp = nullptr;  // What the binder declared for it
+    DeclaredNames literals;  // ENUM: (folded, spelling)
     TypeSpec base;  // SUBTYPE: base mark and optional constraint; ARRAY: element type
     bool isNumeric = false;  // SUBTYPE: a new integer or floating-point type, with a range
     TypeSpec index;  // ARRAY: index constraint
@@ -476,7 +661,7 @@ struct TypeDecl final {
     std::vector<TypeSpec> indexes;
     struct Member final {
         // Field names as (folded, spelling)
-        std::vector<std::pair<std::string, std::string>> names;
+        DeclaredNames names;
         TypeSpec type;  // Field subtype indication; VIEW: the view a nested element names
         PortMode mode = PortMode::IN;  // VIEW: mode of the element, unless it names a view
         bool isView = false;  // VIEW: the element is itself a view named by type
@@ -488,11 +673,13 @@ struct TypeDecl final {
     // PHYSICAL: one `unit_name [= <numeric> <unit_name>]` line; the value names an earlier
     // unit of the same type, or a predefined unit of `time'
     struct Unit final {
+        FileLine* flp = nullptr;  // Source location
         std::string name;  // Folded
         std::string spelling;  // As written
         ExprP value;  // Scale: a physical literal in an earlier unit; null for the base unit
     };
     std::vector<Unit> units;  // PHYSICAL, in declaration order; the first sets the step unit
+    DeclPlace place;
 
     explicit TypeDecl(Kind kind_)
         : kind{kind_} {}
@@ -503,10 +690,11 @@ struct FormalDecl final {
     enum Class : uint8_t { CONSTANT, VARIABLE, SIGNAL } cls = CONSTANT;
     FileLine* flp = nullptr;  // Source location
     // Declared names as (folded, spelling)
-    std::vector<std::pair<std::string, std::string>> names;
+    DeclaredNames names;
     PortMode mode = PortMode::IN;  // Parameter mode
     TypeSpec type;  // No range and no constraint mark: unconstrained
     ExprP init;  // Default actual
+    bool isFile = false;  // Of class `file`, which `cls` does not tell
 };
 
 //! One use clause: `use [lib.]pkg.all` or `use [lib.]pkg.decl`, which makes one
@@ -515,6 +703,34 @@ struct UseClause final {
     std::string lib;  // Not modelled beyond the record
     std::string pkg;  // Folded package name
     std::string decl;  // The one declaration named; empty for `.all`
+    FileLine* flp = nullptr;  // Source location
+    SourcePlace place;
+};
+
+//! One name of a library clause
+struct LibraryName final {
+    std::string name;  // Folded
+    FileLine* flp = nullptr;  // Source location
+    SourcePlace place;
+};
+
+//! `context lib.name;`
+struct ContextReference final {
+    std::vector<std::string> names;  // Folded, the library first
+    FileLine* flp = nullptr;  // Source location
+    SourcePlace place;
+};
+
+//! The context clause of one design unit, as it is written before that unit. An architecture or
+//! a package body also sees that of its primary unit, which is not repeated here.
+struct ContextClause VL_NOT_FINAL {
+    std::vector<LibraryName> libraries;
+    // Use clauses. A unit has those of its own declarative part here too.
+    std::vector<UseClause> uses;
+    std::vector<ContextReference> contexts;
+    // The instances of packages in the declarative part of an entity or an architecture
+    std::vector<const PackageInstance*> packages;
+    std::set<std::string> neededPackages;  // The analyzed packages that it names, from the binder
 };
 
 //! A function or procedure declaration; `hasBody` is false for a package prototype, whose
@@ -523,8 +739,6 @@ struct SubprogramDecl final {
     enum Kind : uint8_t { FUNCTION, PROCEDURE } kind;
     bool impure = false;  // `impure` prefix; no subprogram may read a signal yet
     bool hasBody = false;  // False for a package prototype with no body yet
-    // The predefined function that this one, made for an alias of it, calls
-    std::string predefined;
     FileLine* flp = nullptr;  // Source location
     std::string unitName;  // The package that declares it, if any: a body sees that package
     std::string name;  // Folded
@@ -537,16 +751,20 @@ struct SubprogramDecl final {
     std::vector<SubprogramDecl> subprograms;  // Nested declarations, visible in the body
     std::vector<UseClause> uses;  // Use clauses of the body
     std::vector<StmtP> body;  // Statements of the body
-    std::set<std::string> mentions;  // Every name and symbol in its text
-    std::set<std::string> defaultMentions;  // Those in the defaults of its formals
+    bool reports = false;  // Its text has a `report` or an `assert`
+    bool readsExternal = false;  // Its text has an external name
+    // The declarations outside of it that it names, and those that the defaults of its formals do
+    std::set<const Declaration*> named;
+    std::set<const Declaration*> defaultNamed;
     //! What a call does, each of these more than the one before
     enum Behaviour : uint8_t {
-        UNKNOWN,  // The lowering did not ask yet
         SILENT,  // It only gives a value, the same one for the same actuals
         REPORTS,  // It may also print something or stop the simulation
         VARIES  // It may give another value later, or have an effect
     };
-    mutable Behaviour behaviour = UNKNOWN;
+    std::vector<Decl> files;  // As in LocalDecls
+    DeclPlace place;  // That of its specification
+    const Declaration* declp = nullptr;  // What the binder made of it, one for a body too
 
     explicit SubprogramDecl(Kind kind_)
         : kind{kind_} {}
@@ -558,9 +776,9 @@ struct Process final {
     FileLine* flp = nullptr;  // Source location
     bool hasSensitivity = false;  // Sensitivity list is present, including process(all)
     bool sensitivityAll = false;  // process(all): every signal the body reads
-    // The concurrent statement it stands for, which is its body, and whose signals resume it
-    const Concurrent* concurrentp = nullptr;
+    bool concurrent = false;  // Its body is a concurrent statement, whose signals resume it
     std::vector<std::string> sensitivity;  // Folded names
+    std::vector<ExprP> sensitivityNames;  // The same as written
     // Element designators (`rec.field`, `v(i)`, `v(hi downto lo)`): each denotes a
     // subelement signal of the process's sensitivity list (IEEE 1076-2008 10.2)
     std::vector<ExprP> sensitivityElems;
@@ -572,6 +790,15 @@ struct Process final {
     std::vector<StmtP> body;  // Sequential statements of the process
 };
 
+struct Declaration;
+
+//! What a generic subprogram stands for in one instance. A generic type has two of them, its
+//! `=` and `/=` (IEEE 1076-2019 6.5.3).
+struct SubprogramActual final {
+    const Declaration* formalp;
+    const Declaration* actualp;
+};
+
 //! One `formal => actual` of a port map; an `open` actual has no expression
 struct PortAssoc final {
     FileLine* flp = nullptr;  // Source location
@@ -581,12 +808,9 @@ struct PortAssoc final {
     ExprP formalPart;
     ExprP actual;  // Null for `open`
     ExprP partDefault;  // For an `open` part: the whole port's default in the component
-    // Package that declares the component whose default is used here, else empty
-    std::string actualUnit;
-    // `f(port) => actual`: the conversion from the formal to the actual, empty when none
-    std::string formalConversion;
-    std::string formalConversionSpelling;
-    bool conversionKeepsBits = false;  // A conversion between vector types of one element
+    // `f(port) => actual`: the conversion from the formal to the actual, if any. The binder takes
+    // it from formalPart, which keeps the part of the port that is its operand.
+    ExprP conversion;
 };
 
 //! A component declaration: the interface a component instantiation binds to
@@ -596,6 +820,7 @@ struct ComponentDecl final {
     std::string spelling;  // As written
     std::vector<GenericDecl> generics;  // Generic interface
     std::vector<PortDecl> ports;  // Port interface
+    DeclPlace place;
 };
 
 //! The declarative part of a block or a generate body
@@ -606,12 +831,15 @@ struct LocalDecls VL_NOT_FINAL {
     std::vector<SubprogramDecl> subprograms;  // Subprogram declarations
     std::vector<ComponentDecl> components;  // Component declarations
     std::vector<UseClause> uses;  // Use clauses
+    std::vector<Decl> files;  // File declarations that are not lowered, without their name
 };
 
 //! One branch of a conditional generate. A null condition marks the final else
 //! part, which is taken only when no preceding condition is true.
 struct GenBranch final : LocalDecls {
     ExprP cond;  // Condition of this branch; null for the final else
+    std::vector<ExprP> choices;  // Those of a case generate; empty for `others`
+    std::string label;  // `if label: cond generate`, folded, or empty
     std::vector<std::unique_ptr<Concurrent>> stmts;  // Concurrent statements of the branch
 };
 
@@ -619,7 +847,6 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     enum Kind : uint8_t {
         ASSIGN,
         COND_ASSIGN,
-        SEL_ASSIGN,
         PROCESS,
         GEN_FOR,
         GEN_IF,
@@ -631,22 +858,26 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     //! Severity of a concurrent assertion, which decides whether the run continues
     Stmt::Severity severity = Stmt::SEV_NOTE;
     ExprP severityExpr;  // ASSERT: see Stmt
+    ExprP severityName;  // ASSERT: see Stmt
+    std::string label;  // Folded, empty when unlabeled
+    DeclPlace place;  // GEN_FOR: that of the parameter
     FileLine* flp = nullptr;  // Source location
-    ExprP target;  // ASSIGN/COND_ASSIGN/SEL_ASSIGN
-    ExprP value;  // ASSIGN/SEL_ASSIGN
+    ExprP target;  // ASSIGN/COND_ASSIGN
+    ExprP value;  // ASSIGN
     // COND_ASSIGN: (value, condition); a null condition marks the final else
     std::vector<std::pair<ExprP, ExprP>> alternatives;
-    ExprP selector;  // SEL_ASSIGN
-    // SEL_ASSIGN: (choices, value); an empty choice list marks "others"
-    std::vector<std::pair<std::vector<ExprP>, ExprP>> choices;
+    ExprP selector;  // GEN_IF for a case generate
     std::unique_ptr<Process> process;  // PROCESS
     // GEN_FOR: loop variable over lo..hi; BLOCK: plain statement list
     std::string loopVar;
+    const Declaration* loopDeclp = nullptr;  // What the binder declared for it
     bool rangeAscending = true;  // GEN_FOR: true for an ascending range
     ExprP lo, hi;  // GEN_FOR: range bounds lo..hi
     // INSTANCE: the instantiated entity and its port associations
     std::string instanceLabel;
     std::string instanceName;  // Folded entity or component name
+    const ComponentDecl* componentp = nullptr;  // The component, once bound, if it names one
+    std::vector<std::string> instancePrefix;  // The names before it
     // INSTANCE: the selected architecture, empty when none or `-` names any
     std::string architectureName;
     // True for a direct `entity work.X`; false when the instantiation names a component
@@ -659,6 +890,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     std::vector<PortAssoc> associations;  // INSTANCE and BLOCK: port map associations
     // INSTANCE and BLOCK: the `generic map` associations, formal names the generic constant
     std::vector<PortAssoc> genericAssociations;
+    std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
     std::vector<GenericDecl> generics;  // BLOCK: the header's generic clause
     std::vector<PortDecl> ports;  // BLOCK: the header's port clause
     std::vector<std::unique_ptr<Concurrent>> body;  // GEN_FOR/BLOCK: statements
@@ -669,7 +901,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     Concurrent& operator=(const Concurrent&) = delete;
 };
 
-struct EntityUnit final {
+struct EntityUnit final : ContextClause {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -680,19 +912,17 @@ struct EntityUnit final {
     std::vector<Decl> decls;
     std::vector<TypeDecl> types;  // Type declarations of the entity
     std::vector<AliasDecl> aliases;  // Alias declarations of the entity
-    // Packages named by the enclosing context clause
-    std::vector<UseClause> uses;
-    // Context declarations named by the enclosing context clause
-    std::vector<std::string> contextNames;
     // Generic constants, visible in the port clause and every architecture
     std::vector<GenericDecl> generics;
     std::vector<SubprogramDecl> subprograms;  // Subprogram declarations of the entity
     std::vector<ComponentDecl> components;  // Component declarations of the entity
     // The entity statement part: concurrent assertions and passive processes
     std::vector<std::unique_ptr<Concurrent>> stmts;
+    std::vector<Decl> files;  // As in LocalDecls
+    DeclPlace place;
 };
 
-struct Architecture final {
+struct Architecture final : ContextClause {
     std::string name;  // Folded
     std::string entityName;  // Folded
     std::string libname;  // Library name the file was requested in
@@ -704,12 +934,12 @@ struct Architecture final {
     std::vector<SubprogramDecl> subprograms;  // Subprogram declarations of the architecture
     std::vector<ComponentDecl> components;  // Component declarations of the architecture
     std::vector<std::unique_ptr<Concurrent>> stmts;  // Concurrent statements of the architecture
-    std::vector<UseClause> uses;  // Use clauses of the context clause
-    std::vector<std::string> contextNames;  // Context declarations named by the context clause
+    std::vector<Decl> files;  // As in LocalDecls
+    DeclPlace place;
 };
 
 //! A package declaration or body; its declarative part is elaborated once
-struct PackageUnit final {
+struct PackageUnit final : ContextClause {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -720,23 +950,27 @@ struct PackageUnit final {
     std::vector<Decl> decls;  // Object declarations of the package
     std::vector<TypeDecl> types;  // Type declarations of the package
     std::vector<AliasDecl> aliases;  // Alias declarations of the package
-    // Use clauses made visible around the package
-    std::vector<UseClause> uses;
-    std::vector<std::string> contextNames;  // Context declarations named by the context clause
     std::vector<SubprogramDecl> subprograms;  // Prototypes in a spec, bodies in a body
     std::vector<ComponentDecl> components;  // Component declarations of the package
+    std::vector<Decl> files;  // As in LocalDecls
+    DeclPlace place;
+    const Region* regionp = nullptr;  // The one of the specification, from the binder
 };
 //! `package NAME is new BASE [generic map (...)];` instantiates a generic package
-struct PackageInstance final {
+struct PackageInstance final : ContextClause {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
     bool inLibrary = false;  // File came from a -v/--library file
     FileLine* flp = nullptr;  // Source location
     std::string baseName;  // Folded generic package being instantiated
+    std::vector<std::string> basePrefix;  // The names before it
+    DeclPlace place;  // In the unit that declares it, or in one of its own
     std::vector<PortAssoc> genericAssociations;  // Generic map associations
-    std::vector<UseClause> uses;  // Use clauses of the context clause
-    std::vector<std::string> contextNames;  // Context declarations named by the context clause
+    std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
+    const Region* regionp = nullptr;  // Of its declarations, from the binder
+    const Region* templatep = nullptr;  // The one of the generic package
+    bool inner = false;  // In an entity or an architecture, see ContextClause
 };
 
 //! One component binding of a configuration: `for <instances> : <comp> use entity <lib>.<ent>;`
@@ -750,11 +984,12 @@ struct ConfigBinding final {
     std::string entity;  // Folded entity name the `use entity` clause binds
     std::string configuration;  // Folded name after `use configuration`, or empty
     std::vector<PortAssoc> genericMap;  // `generic map (...)` of the binding indication
+    std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
     FileLine* flp = nullptr;  // Source location
 };
 
 //! A configuration design unit: binds the component specifications of one architecture
-struct ConfigurationUnit final {
+struct ConfigurationUnit final : ContextClause {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -764,73 +999,12 @@ struct ConfigurationUnit final {
     std::string archName;  // Folded architecture of that entity
     std::vector<ConfigBinding> bindings;  // Component bindings
     std::vector<std::string> usedConfigurations;  // Folded names of `use configuration`
-    std::vector<UseClause> uses;  // Its context, for the names in a generic map
 };
 
 //! A context declaration: a named bundle of library and use clauses
-struct ContextUnit final {
+struct ContextUnit final : ContextClause {
     std::string name;  // Folded
     FileLine* flp = nullptr;  // Source location
-    std::vector<UseClause> uses;  // Use clauses of the context
-    std::vector<std::string> contextNames;  // Contexts this one references
-};
-
-//! What a declaration declares, as far as the name check tells it apart
-enum class NameClass : uint8_t {
-    NONE,
-    ALIAS,
-    ATTRIBUTE,
-    COMPONENT,
-    CONSTANT,
-    FIELD,  // Record element
-    FILE,
-    FUNCTION,
-    LABEL,
-    LIBRARY,
-    LITERAL,  // Enumeration literal
-    OVERLOAD_ALIAS,  // Alias with a signature
-    PACKAGE,
-    PROCEDURE,
-    SIGNAL,
-    TYPE,
-    UNIT,  // Physical unit
-    VARIABLE,
-    VIEW
-};
-
-//! One declaration, use of a name, or bound of a declarative region, in source order. The syntax
-//! tree keeps neither the order of a declarative part nor all of its names.
-struct ScopeEvent final {
-    enum Kind : uint8_t {
-        OPEN,  // Start of a declarative region; cls=LABEL: a loop, whose labels are outside
-        CLOSE,  // End of the innermost region
-        CONTEXT,  // `context names;`
-        DECLARE,  // names: the name, then the type of a literal
-        DECORATE,  // An attribute specification of a name of class cls; names: name, class
-        ENTITY,  // Instantiated entity
-        REFER,  // Use of the name `names`, prefix first
-        USE  // `use names;`
-    } kind;
-    NameClass cls;
-    FileLine* flp;  // Source location
-    std::vector<std::string> names;  // Folded
-    std::string spelling;  // First name as written, of a REFER or DECORATE
-};
-
-//! The names of one design unit, its context clause included
-struct ScopeUnit final {
-    enum Kind : uint8_t {
-        ARCHITECTURE,
-        CONFIGURATION,
-        CONTEXT,
-        ENTITY,
-        PACKAGE,
-        PACKAGE_BODY,
-        PACKAGE_INSTANCE
-    } kind;
-    std::string name;  // Folded
-    std::string primary;  // Folded primary unit of an architecture or a package body
-    std::vector<ScopeEvent> events;  // In source order
 };
 
 //! Design units parsed from all source files, in source order
@@ -841,16 +1015,20 @@ struct DesignLibrary final {
     std::vector<PackageInstance> packageInstances;  // Generic-package instances
     std::vector<ConfigurationUnit> configurations;  // Configuration units
     std::vector<ContextUnit> contexts;  // Context declarations, in source order
-    std::vector<ScopeUnit> scopes;  // Names of all design units, for the name check
     std::set<std::string> externalConstants;  // Names of `<< constant >>` external names
     std::set<std::string> readAttributes;  // User-defined attributes that an expression reads
     // Something other than a process that waits changes a signal after a time: a delayed
     // assignment, a timeout, or an attribute like 'delayed(5 ns)
     bool timedUpdates = false;
+    std::shared_ptr<Declarations> declarations;  // What the names denote, once they are bound
+    std::shared_ptr<const Metavalues> metavalues;  // Which of them may hold one, after that
 };
 
 //! Parse one design file and append its design units to the library
 void parseFile(const V3VhdlNativeFile& file, DesignLibrary& library) VL_MT_DISABLED;
+
+//! Give every name, operator, literal and call of the design its declaration and base type
+void bindDesign(DesignLibrary& library) VL_MT_DISABLED;
 
 }  // namespace vhdlnative
 

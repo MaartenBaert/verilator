@@ -6,182 +6,176 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- The expected values are what GHDL and NVC both give
-
-library ieee;
-use ieee.std_logic_1164.all;
-
--- Compares its ports and generics
-entity watch is
-  generic (
-    g_z : std_logic := 'Z';
-    g_0 : std_logic := '0'
-  );
-  port (
-    i : in std_logic;
-    v : in std_logic_vector(1 downto 0);
-    o : out std_logic;
-    io : inout std_logic;
-    hits : out integer
-  );
-end entity;
-
-architecture rtl of watch is
-begin
-  o <= i;
-  hits <= 1 when i = 'Z' or 'Z' = v(1) or v = "ZZ" or o = 'Z' or i = g_z or g_0 = 'Z'
-                 or io = 'Z'
-          else 2;
-  no_z : if g_0 = 'Z' generate
-    assert false report "generic" severity failure;
-  end generate;
-end architecture;
+-- Synthesized logic has no 'Z' to compare with, so nothing equals one. Only what elaboration knows
+-- is compared as written. A simulator gives other values, so this has a warning for each place.
 
 library ieee;
 use ieee.std_logic_1164.all;
 
 entity pad is
-  port (
-    en, d : in std_logic;
-    io : inout std_logic;
-    free : out boolean
-  );
+  port (io : inout std_logic; free : out bit);
 end entity;
 
 architecture rtl of pad is
 begin
-  io <= d when en = '1' else 'Z';
-  free <= io = 'Z';
+  io <= 'Z';
+  free <= '1' when io = 'Z' else '0';
 end architecture;
 
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
 
 entity t is
 end entity;
 
-architecture sim of t is
-  type arr_t is array (0 to 1) of std_logic;
-  type mem_t is array (0 to 1) of std_logic_vector(1 downto 0);
-  type rec_t is record
-    b : std_logic;
-    v : std_logic_vector(1 downto 0);
-  end record;
+architecture test of t is
   constant HIZ : std_logic := 'Z';
-  constant ZV : std_logic_vector(1 downto 0) := "Z0";
-  constant ZR : rec_t := ('Z', "00");
+  constant TBL : std_logic_vector(1 downto 0) := "0Z";
+  type rec_t is record
+    a : std_logic;
+    r : real;
+  end record;
+  signal en : std_logic := '0';
+  signal s : std_logic;
+  signal v : std_logic_vector(1 downto 0) := "00";
+  signal u : unsigned(1 downto 0) := "00";
+  signal r : rec_t := ('0', 0.0);
+  signal i : integer range 0 to 1 := 0;
+  signal eq : bit_vector(0 to 22);
+  signal ne : bit_vector(0 to 6);
+  signal c1, c2, c3, c4, c7, c8 : integer;
+  signal free : bit;
 
-  signal n : integer := 1;
-  signal s : std_logic := '0';
-  signal vec : std_logic_vector(3 downto 0) := "0000";
-  signal arr : arr_t := ('0', '0');
-  signal mem : mem_t := ("00", "00");
-  signal rec : rec_t := ('0', "00");
-  signal plain, o : std_logic;
-  signal hits, chosen, woken : integer := 0;
-
-  signal en, d : std_logic := '0';
-  signal cond, proc, two, pin : std_logic;
-  signal part : std_logic_vector(1 downto 0);
-  signal free : boolean;
-
-  function invert(x : std_logic) return std_logic is
+  function to_b(x : boolean) return bit is
   begin
-    return not x;
+    if x then return '1'; end if;
+    return '0';
+  end function;
+  function gate(e : std_logic) return std_logic is
+  begin
+    if e = '1' then return '1'; end if;
+    return 'Z';
   end function;
   function is_z(x : std_logic) return boolean is
   begin
     return x = 'Z';
   end function;
+  -- A table of the nine values has no warning, except with `case?`
+  function convert(x : std_logic) return integer is
+  begin
+    case x is
+      when 'U' => return 1;
+      when 'X' => return 2;
+      when '0' => return 3;
+      when '1' => return 4;
+      when 'Z' => return 5;
+      when others => return 6;
+    end case;
+  end function;
+  constant KNOWN : integer := convert('Z');
+  function convert_match(x : std_logic) return integer is
+  begin
+    case? x is
+      when 'U' => return 1;
+      when 'X' => return 2;
+      when '0' => return 3;
+      when '1' => return 4;
+      when 'Z' => return 5;
+      when others => return 6;
+    end case?;
+  end function;
+  -- Both sides are known, or a part of one, wherever the 'Z' is
+  constant EXACT : boolean := TBL = "0Z" and TBL /= "0X"
+    and std_logic_vector'(HIZ & 'X') /= HIZ & HIZ;
+  constant ZL : std_logic_vector(1 downto 0) := "ZL";
 begin
-  plain <= s;
-  u_watch : entity work.watch
-    port map (i => s, v => vec(1 downto 0), o => o, io => plain, hits => hits);
-  chosen <= 1 when s = 'Z' else 2 when 'Z' /= s else 3;
+  s <= 'Z' when en = '0' else '1';
+  u1 : entity work.pad port map (s, free);
+
+  eq(0) <= to_b(s = 'Z');
+  eq(1) <= to_b('Z' = s);
+  eq(2) <= to_b(s = HIZ);
+  eq(3) <= to_b(v = "ZZ");
+  eq(4) <= to_b(v = TBL);
+  eq(5) <= to_b(v = (v'range => 'Z'));
+  eq(6) <= to_b(gate(en) = 'Z');
+  eq(7) <= to_b(is_z(s));
+  eq(8) <= to_b(u = "ZZ");
+  eq(9) <= to_b(std_match(v, "0Z"));
+  eq(10) <= to_b(r = ('Z', 0.0));
+  eq(11) <= to_b(v = ('Z' & v(0)));
+  eq(12) <= to_b(v(0) = TBL(i));
+  eq(13) <= to_b(TBL(i) = 'Z');
+  eq(14) <= to_b(<<signal .t.s : std_logic>> = 'Z');
+  eq(18) <= to_b(u = ('Z' & u(0)));
+  eq(19) <= to_b(u = ('X' & u(0)));
+  eq(20) <= to_b(u <= "ZZ");
+  eq(21) <= to_b(std_logic_vector'(v(0) & 'Z') = v(1) & 'Z');
+  eq(22) <= to_b((v = "ZZ") = (en = en));
+  process (all)
+    variable x : std_logic;
+  begin
+    x := 'Z';
+    eq(15) <= to_b(x = 'Z');
+    x := gate(en);
+    eq(16) <= to_b(x = 'Z');
+    eq(17) <= to_b((v & x) = "00Z");
+  end process;
+  ne(0) <= to_b(s /= 'Z');
+  ne(1) <= to_b(HIZ /= s);
+  ne(2) <= to_b(v /= "ZZ");
+  ne(3) <= to_b(u /= "ZZ");
+  ne(4) <= to_b(r /= ('Z', 0.0));
+  ne(5) <= to_b(gate(en) /= 'Z');
+  ne(6) <= to_b(u /= ('X' & u(0)));
+
+  process (all)
+  begin
+    case s is
+      when 'Z' => c1 <= 1;
+      when '0' => c1 <= 0;
+      when others => c1 <= 2;
+    end case;
+    case v is
+      when "ZZ" | "Z0" => c2 <= 1;
+      when "00" => c2 <= 0;
+      when TBL => c2 <= 4;
+      when others => c2 <= 2;
+    end case;
+    case? v is
+      when "ZZ" => c4 <= 1;
+      when "0-" => c4 <= 0;
+      when others => c4 <= 2;
+    end case?;
+    case v is
+      when ZL => c8 <= 1;
+      when "Z0" => c8 <= 2;
+      when others => c8 <= 3;
+    end case;
+  end process;
+  with s select c3 <= 1 when 'Z', 0 when '0', 2 when others;
+  gen : case HIZ generate
+    when '1' =>
+      c7 <= 1;
+    when 'Z' =>
+      c7 <= 5;
+    when others =>
+      c7 <= 3;
+  end generate;
+
   process
   begin
-    wait until s /= 'Z' and s = '1';
-    woken <= 1;
-    wait until s = 'Z';
-    woken <= 2;
-    wait;
-  end process;
-
-  -- Signals that a driver releases
-  cond <= d when en = '1' else 'Z';
-  process (en, d)
-  begin
-    if en = '1' then
-      proc <= d;
-    else
-      proc <= 'Z';
-    end if;
-  end process;
-  two <= d when en = '1' else 'Z';
-  two <= '0' when d = '1' and en = '0' else 'Z';
-  part(0) <= d when en = '1' else 'Z';
-  part(1) <= d;
-  u_pad : entity work.pad port map (en => en, d => d, io => pin, free => free);
-
-  process
-    variable x : std_logic := '0';
-    variable xv : std_logic_vector(3 downto 0) := "0000";
-    variable xa : arr_t := ('0', '0');
-    variable xr : rec_t := ('0', "00");
-
-    procedure check_bus(released : boolean) is
-    begin
-      assert (cond = 'Z') = released and (cond /= 'Z') = not released
-        report "conditional driver" severity failure;
-      assert ('Z' = proc) = released report "process driver" severity failure;
-      assert (two = 'Z') = (released and d = '0') report "two drivers" severity failure;
-      assert (part(0) = 'Z') = released and part(1) /= 'Z' report "part" severity failure;
-      assert (part = "0Z") = (released and d = '0') report "vector" severity failure;
-      assert (pin = 'Z') = released and free = released report "port" severity failure;
-      assert (not cond) /= 'Z' and (cond and d) /= 'Z' report "operator" severity failure;
-      assert is_z(cond) = released report "actual" severity failure;
-    end procedure;
-  begin
-    for i in 0 to 1 loop
+    for k in 0 to 1 loop
       wait for 1 ns;
-      -- A value of '0' and then one of '1'
-      assert not (s = 'Z') and not ('Z' = s) and s /= 'Z' and 'Z' /= s
-        report "signal" severity failure;
-      assert not (x = 'Z') and x /= HIZ and ZV(1) /= x and x /= ZR.b
-        report "variable" severity failure;
-      assert vec(n) /= 'Z' and vec(3) /= 'Z' and xv(n) /= 'Z' report "element" severity failure;
-      assert vec /= "ZZZZ" and vec(1 downto 0) /= "ZZ" and xv /= (xv'range => 'Z')
-        report "vector" severity failure;
-      assert arr(n) /= 'Z' and mem(n)(0) /= 'Z' and mem(0) /= "ZZ" and xa(n) /= 'Z'
-             and arr /= arr_t'('Z', 'Z')
-        report "array" severity failure;
-      assert rec.b /= 'Z' and rec.v(n) /= 'Z' and rec /= ZR and xr.b /= 'Z' and xr /= ZR
-             and rec /= rec_t'('Z', "ZZ")
-        report "record" severity failure;
-      assert invert(s) /= 'Z' and (s and x) /= 'Z' and not is_z(s) and is_z('Z')
-        report "function" severity failure;
-      assert (s ?= 'Z') /= '1' and (s ?= 'Z') /= '0' and (HIZ ?/= s) /= '1' and (s ?= '-') = '1'
-        report "matching" severity failure;
-      assert hits = 2 and chosen = 2 and woken = i report "concurrent" severity failure;
-      s <= '1';
-      vec <= "1111";
-      arr <= ('1', '1');
-      mem <= ("11", "11");
-      rec <= ('1', "11");
-      x := '1';
-      xv := "1111";
-      xa := ('1', '1');
-      xr := ('1', "11");
-    end loop;
-
-    for i in 0 to 1 loop
-      wait for 1 ns;
-      check_bus(true);
+      assert eq = (0 to 22 => '0') report to_string(eq) severity failure;
+      assert ne = "1111111" report to_string(ne) severity failure;
+      assert free = '0' severity failure;
+      assert c1 = 2 * k and c2 = 0 and c3 = 2 * k and c4 = 0 severity failure;
+      assert c7 = 5 and c8 = 3 severity failure;
+      assert KNOWN = 5 and is_z('Z') and EXACT severity failure;
+      assert convert(s) = 3 + k and convert_match(s) = 3 + k severity failure;
       en <= '1';
-      wait for 1 ns;
-      check_bus(false);
-      en <= '0';
-      d <= '1';
     end loop;
     report "*-* All Finished *-*";
     std.env.finish;

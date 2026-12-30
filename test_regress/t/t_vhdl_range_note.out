@@ -1,0 +1,12 @@
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:109:12: The index range of 'mask' is 1 to 8 by the source of function not(std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
+                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:21:8: The index range of 'x' is 1 to 8 by the source of function and(std_ulogic_vector, std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:64:12: The index range of 'x' is 1 to 8 by the source of function or(std_ulogic_vector, std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:68:12: The index range of 'x' is 1 to 8 by the source of function xor(std_ulogic_vector, std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:75:18: The index range of 'x' is 1 to 8 by the source of function and(std_ulogic_vector, std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:83:12: The index range of 'x' is 1 to 8 by the source of function not(std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:88:12: The index range of 'x' is 1 to 8 by the source of function not(std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:92:12: The index range of 'x' is 1 to 8 by the source of function and(std_ulogic_vector, std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+%Warning-VHDLAUDIT: t/t_vhdl_range_note.vhdl:107:11: The index range of this value is 1 to 8 by the source of function and(std_ulogic_vector, std_ulogic_vector) return std_ulogic_vector, but 7 downto 0 in a netlist
+%Error: Exiting due to

@@ -2,14 +2,10 @@
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_delay_bad.vhdl:21:25: VHDL: waveform element is not later than the one before it (IEEE 1076-2008 10.5.2.2).
 %Error: t/t_vhdl_delay_bad.vhdl:26:26: VHDL: waveform element is not later than the one before it (IEEE 1076-2008 10.5.2.2).
-%Error: t/t_vhdl_delay_bad.vhdl:27:17: VHDL: pulse rejection limit of type 'integer' does not have the target's base type 'time'.
-%Error: t/t_vhdl_delay_bad.vhdl:28:20: VHDL: delay of type 'integer' does not have the target's base type 'time'.
+%Error: t/t_vhdl_delay_bad.vhdl:30:13: VHDL: a wait on a name that is not a static signal name (IEEE 1076-2008 10.2).
+%Error: t/t_vhdl_delay_bad.vhdl:31:13: VHDL: a wait on a name that is not a static signal name (IEEE 1076-2008 10.2).
 %Error: t/t_vhdl_delay_bad.vhdl:32:13: VHDL: a wait on a name that is not a static signal name (IEEE 1076-2008 10.2).
-%Error: t/t_vhdl_delay_bad.vhdl:33:13: VHDL: a wait on a name that is not a static signal name (IEEE 1076-2008 10.2).
-%Error: t/t_vhdl_delay_bad.vhdl:34:13: VHDL: a wait on a name that is not a static signal name (IEEE 1076-2008 10.2).
-%Error: t/t_vhdl_delay_bad.vhdl:35:28: VHDL: delay of type 'integer' does not have the target's base type 'time'.
-%Error: t/t_vhdl_delay_bad.vhdl:36:10: VHDL: prefix of attribute 'stable' is not a static signal name (IEEE 1076-2008 16.2.4).
-%Error: t/t_vhdl_delay_bad.vhdl:37:10: VHDL: prefix of attribute 'stable' is not a static signal name (IEEE 1076-2008 16.2.4).
-%Error: t/t_vhdl_delay_bad.vhdl:38:10: VHDL: parameter of attribute 'stable' is negative (IEEE 1076-2008 16.2.4).
-%Error: t/t_vhdl_delay_bad.vhdl:39:19: VHDL: attribute parameter of type 'integer' does not have the target's base type 'time'.
+%Error: t/t_vhdl_delay_bad.vhdl:33:10: VHDL: prefix of attribute 'stable' is not a static signal name (IEEE 1076-2008 16.2.4).
+%Error: t/t_vhdl_delay_bad.vhdl:34:10: VHDL: prefix of attribute 'stable' is not a static signal name (IEEE 1076-2008 16.2.4).
+%Error: t/t_vhdl_delay_bad.vhdl:35:10: VHDL: parameter of attribute 'stable' is negative (IEEE 1076-2008 16.2.4).
 %Error: Exiting due to

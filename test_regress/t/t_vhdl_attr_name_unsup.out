@@ -1,7 +1,6 @@
 %Error-UNSUPPORTED: t/t_vhdl_attr_name_unsup.vhdl:19:31: Unsupported: VHDL attribute 'path_name' of anything but a top entity and its own signals.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_vhdl_attr_name_unsup.vhdl:28:12: Unsupported: VHDL attribute 'driving_value' of an inout port.
-%Error-UNSUPPORTED: t/t_vhdl_attr_name_unsup.vhdl:47:12: Unsupported: VHDL attribute 'path_name' of anything but a top entity and its own signals.
-%Error-UNSUPPORTED: t/t_vhdl_attr_name_unsup.vhdl:52:8: Unsupported: VHDL alias of this predefined subprogram.
+%Error-UNSUPPORTED: t/t_vhdl_attr_name_unsup.vhdl:46:12: Unsupported: VHDL attribute 'path_name' of anything but a top entity and its own signals.
 %Error-UNSUPPORTED: t/t_vhdl_attr_name_unsup.vhdl:27:12: Unsupported: VHDL attribute 'driving_value' of a signal with several drivers.
 %Error: Exiting due to

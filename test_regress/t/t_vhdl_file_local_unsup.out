@@ -1,5 +1,4 @@
 %Error-UNSUPPORTED: t/t_vhdl_file_local_unsup.vhdl:21:10: Unsupported: VHDL textio object, where elaboration needs the value.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_vhdl_file_local_unsup.vhdl:25:16: Unsupported: VHDL non-static range constraint.
-%Error-UNSUPPORTED: t/t_vhdl_file_local_unsup.vhdl:25:61: Unsupported: VHDL aggregate without a known target type.
 %Error: Exiting due to

@@ -1,0 +1,901 @@
+#!/usr/bin/env python3
+# DESCRIPTION: Verilator: make the table of the declarations of the VHDL standard packages
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of either the GNU Lesser General Public License Version 3
+# or the Perl Artistic License Version 2.0.
+# SPDX-FileCopyrightText: 2026-2026 Wilson Snyder
+# SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
+#
+######################################################################
+"""Make src/V3VhdlNativeStdTable.h from the package declarations that come with GHDL.
+
+  nodist/vhdl_std_table > src/V3VhdlNativeStdTable.h
+  nodist/vhdl_std_table --check src/V3VhdlNativeStdTable.h      exit status 1 if it differs
+
+Only what a declaration says is taken over: names, types, formals. The bounds of the result
+of a function that returns an array are measured: GHDL runs the function on operands of
+several index ranges, and the formulas that give the bounds each time are looked up in a list.
+src/V3VhdlNativeStd.h describes the format.
+"""
+# pylint: disable=C0103,C0114,C0115,C0116,C0209,C0301,R0902,R0912,R0914,R0915
+
+import argparse
+import collections
+import concurrent.futures
+import itertools
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+# Package, file, and where a package is an instance of another one, that one
+PACKAGES = [
+    ("std", "standard", "std/v08/standard.vhdl"),
+    ("std", "textio", "std/v08/textio.vhdl"),
+    ("std", "env", "std/env.vhdl"),
+    ("ieee", "std_logic_1164", "ieee2008/std_logic_1164.vhdl"),
+    ("ieee", "std_logic_textio", "ieee2008/std_logic_textio.vhdl"),
+    ("ieee", "numeric_std", "ieee2008/numeric_std.vhdl"),
+    ("ieee", "numeric_std_unsigned", "ieee2008/numeric_std_unsigned.vhdl"),
+    ("ieee", "numeric_bit", "ieee2008/numeric_bit.vhdl"),
+    ("ieee", "numeric_bit_unsigned", "ieee2008/numeric_bit_unsigned.vhdl"),
+    ("ieee", "math_real", "ieee2008/math_real.vhdl"),
+    ("ieee", "math_complex", "ieee2008/math_complex.vhdl"),
+    ("ieee", "fixed_float_types", "ieee2008/fixed_float_types.vhdl"),
+    ("ieee", "fixed_generic_pkg", "ieee2008/fixed_generic_pkg.vhdl"),
+    ("ieee", "float_generic_pkg", "ieee2008/float_generic_pkg.vhdl"),
+    ("ieee", "std_logic_arith", "synopsys/std_logic_arith.vhdl"),
+    ("ieee", "std_logic_unsigned", "synopsys/std_logic_unsigned.vhdl"),
+    ("ieee", "std_logic_signed", "synopsys/std_logic_signed.vhdl"),
+    ("ieee", "std_logic_misc", "synopsys/v08/std_logic_misc.vhdl"),
+]
+INSTANCES = {"fixed_pkg": "fixed_generic_pkg", "float_pkg": "float_generic_pkg"}
+
+# Subprograms that the standard declares and the text of GHDL's `standard` leaves out. The other
+# predefined operations follow from the type (IEEE 1076-2008 5) and are made by the frontend.
+STANDARD_EXTRA = """
+  function rising_edge (signal s : boolean) return boolean;
+  function rising_edge (signal s : bit) return boolean;
+  function falling_edge (signal s : boolean) return boolean;
+  function falling_edge (signal s : bit) return boolean;
+  function to_string (value : time; unit : time) return string;
+  function to_string (value : real; digits : natural) return string;
+  function to_string (value : real; format : string) return string;
+  alias to_bstring is to_string [bit_vector return string];
+  alias to_binary_string is to_string [bit_vector return string];
+  function to_ostring (value : bit_vector) return string;
+  alias to_octal_string is to_ostring [bit_vector return string];
+  function to_hstring (value : bit_vector) return string;
+  alias to_hex_string is to_hstring [bit_vector return string];
+"""
+# GHDL has less of `env` than the standard
+ENV_EXTRA = """
+  procedure stop;
+  procedure stop (status : integer);
+  procedure finish;
+  procedure finish (status : integer);
+  function resolution_limit return delay_length;
+"""
+
+KEYWORDS = set("""in out inout buffer constant variable signal file is return""".split())
+
+
+def tokenize(text):
+    out = []
+    for m in re.finditer(
+            r"""--[^\n]*|"(?:[^"]|"")*"|'(?:.)'(?!')|\d[\d_.]*(?:[eE][+-]?\d+)?|\w+|:=|=>|<>|<=|>=|\*\*|\S""",
+            text, re.S):
+        tok = m[0]
+        if tok.startswith("--"):
+            continue
+        out.append(tok if tok[0] in "\"'" else tok.lower())
+    return out
+
+
+class Package:
+
+    def __init__(self, name):
+        self.name = name
+        self.uses = []
+        self.types = collections.OrderedDict()  # name -> declaration text
+        self.subs = []  # (kind, name, impl, result, formals, bounds)
+        self.objects = collections.OrderedDict()
+        self.literals = collections.defaultdict(list)
+
+
+class Parser:
+    """The declarations of a package"""
+
+    def __init__(self, tokens, package, library):
+        self.t = tokens
+        self.i = 0
+        self.p = package
+        self.lib = library
+
+    def cur(self):
+        return self.t[self.i] if self.i < len(self.t) else ""
+
+    def take(self, expected=None):
+        tok = self.cur()
+        if expected is not None and tok != expected:
+            raise SyntaxError("%s: expected %r, got %r near %s" %
+                              (self.p.name, expected, tok, " ".join(self.t[self.i - 8:self.i + 8])))
+        if self.i >= len(self.t):
+            raise SyntaxError("%s: unexpected end" % self.p.name)
+        self.i += 1
+        return tok
+
+    def accept(self, tok):
+        if self.cur() != tok:
+            return False
+        self.i += 1
+        return True
+
+    def skip(self):
+        depth = 0
+        while depth or self.cur() != ";":
+            depth += {"(": 1, ")": -1}.get(self.take(), 0)
+        self.take(";")
+
+    def resolve(self, mark):
+        """The type mark, with its package unless that is `standard` or this one"""
+        if mark in self.p.types:
+            return mark
+        for use in reversed(self.p.uses):
+            if mark in self.lib[use].types:
+                return "%s.%s" % (use, mark)
+        if mark in self.lib["standard"].types:
+            return mark
+        raise SyntaxError("%s: unknown type %s" % (self.p.name, mark))
+
+    def name(self):
+        """The last part of a selected name"""
+        name = self.take()
+        while self.accept("."):
+            name = self.take()
+        return name.strip('"').lower()
+
+    def mark(self):
+        """A subtype indication: only its mark is kept"""
+        if self.cur() == "(":  # (resolved) t
+            self.i += 3
+        name = self.take()
+        while self.accept("."):
+            name = self.take()
+        if re.match(r"[a-z]", self.cur()) and self.cur() not in ("range", "is", "return", "units", "open"):
+            name = self.take()  # The name before was a resolution function
+        while self.cur() in ("range", "("):
+            if self.cur() == "(":
+                depth = 0
+                while True:
+                    depth += {"(": 1, ")": -1}.get(self.take(), 0)
+                    if not depth:
+                        break
+            else:
+                depth = 0
+                while depth or self.cur() not in (";", ":=", ")", "is"):
+                    depth += {"(": 1, ")": -1}.get(self.take(), 0)
+        return self.resolve(name)
+
+    def formals(self):
+        out = []
+        if not self.accept("("):
+            return out
+        while True:
+            flags = ""
+            cls = ""
+            if self.cur() in ("constant", "variable", "signal", "file"):
+                cls = self.take()
+            names = [self.take()]
+            while self.accept(","):
+                names.append(self.take())
+            self.take(":")
+            mode = self.take() if self.cur() in ("in", "out", "inout") else "in"
+            mark = self.mark()
+            default = ""
+            if self.accept(":="):
+                flags += "?"
+                if self.base(mark) == "standard.integer":
+                    default = "=" + self.cur()
+                depth = 0
+                while depth or self.cur() not in (";", ")"):
+                    depth += {"(": 1, ")": -1}.get(self.take(), 0)
+            flags += {"in": "", "out": ">", "inout": "*"}[mode]
+            flags += {"signal": "$", "file": "#"}.get(cls, "")
+            out += [(flags, name, mark, default) for name in names]
+            if self.accept(")"):
+                return out
+            self.take(";")
+
+    def alias(self):
+        name = self.take().strip('"').lower()
+        self.take("is")
+        target = self.name()
+        if not self.accept("["):
+            self.take(";")
+            if target not in self.p.types:
+                raise SyntaxError("alias " + name)
+            self.p.types[name] = "S " + target
+            return
+        marks = []
+        result = ""
+        while self.cur() not in ("]", "return"):
+            marks.append(self.resolve(self.name()))
+            self.accept(",")
+        if self.accept("return"):
+            result = self.resolve(self.name())
+        self.take("]")
+        self.take(";")
+        want = [self.base(x) for x in marks]
+        for sub in self.p.subs + self.lib["standard"].subs:
+            if sub[1] == target and [self.base(f[2]) for f in sub[4]] == want and self.base(
+                    sub[3]) == self.base(result):
+                self.p.subs.append((sub[0], name, sub[2] or target, sub[3], sub[4]))
+                return
+        # The operation that a type of the package has implicitly (IEEE 1076-2008 5.7)
+        if target != "to_string":
+            raise SyntaxError("%s: alias %s of an unknown %s" % (self.p.name, name, target))
+        self.p.subs.append(("F", name, target, result, [("", "value", marks[0], "")]))
+
+    def base(self, mark):
+        if not mark:
+            return ""
+        package = self.p
+        while True:
+            if "." in mark:
+                package, mark = self.lib[mark.split(".")[0]], mark.split(".")[1]
+            if mark not in package.types:
+                package = self.lib["standard"]
+            decl = package.types[mark]
+            if not decl.startswith("S "):
+                return package.name + "." + mark
+            mark = decl[2:]
+
+    def type(self):
+        name = self.take()
+        self.take("is")
+        kind = self.take()
+        if kind == "(":
+            literals = []
+            while True:
+                literals.append(self.take())
+                if self.accept(")"):
+                    break
+                self.take(",")
+            self.p.types[name] = "T enum"
+            for lit in literals:
+                self.p.literals[lit].append(name)
+            self.p.types[name] += " " + " ".join(literals)
+        elif kind == "range":
+            real = False
+            while self.cur() not in (";", "units"):
+                real = ("." in self.take()) or real
+            if self.accept("units"):
+                units = []
+                while not self.accept("end"):
+                    units.append(self.take())
+                    while not self.accept(";"):
+                        self.take()
+                self.take("units")
+                self.p.types[name] = "T physical " + " ".join(units)
+                for unit in units:
+                    self.p.objects[unit] = "U " + name
+            else:
+                self.p.types[name] = "T real" if real else "T integer"
+        elif kind == "array":
+            self.take("(")
+            index = "integer"
+            if re.match(r"[a-z]", self.cur()):
+                index = self.resolve(self.take())
+            while not self.accept(")"):
+                self.take()
+            self.take("of")
+            self.p.types[name] = "T array %s %s" % (index, self.mark())
+        elif kind == "record":
+            fields = []
+            while not self.accept("end"):
+                names = [self.take()]
+                while self.accept(","):
+                    names.append(self.take())
+                self.take(":")
+                mark = self.mark()
+                fields += ["%s:%s" % (x, mark) for x in names]
+                self.take(";")
+            self.take("record")
+            self.p.types[name] = "T record " + " ".join(fields)
+        elif kind == "access":
+            self.p.types[name] = "T access " + self.mark()
+        elif kind == "file":
+            self.take("of")
+            self.p.types[name] = "T file " + self.mark()
+        else:
+            raise SyntaxError("type " + kind)
+        while self.cur() != ";":
+            self.take()
+        self.take(";")
+
+    def generics(self):
+        self.take("(")
+        while True:
+            if self.accept("package"):
+                while self.cur() != "new":
+                    self.take()
+                self.take()
+                self.take()
+                self.take(".")
+                self.p.uses.append(self.take())
+                depth = 0
+                while depth or self.cur() != ")":
+                    depth += {"(": 1, ")": -1}.get(self.take(), 0)
+            else:
+                names = [self.take()]
+                while self.accept(","):
+                    names.append(self.take())
+                self.take(":")
+                mark = self.mark()
+                for name in names:
+                    self.p.objects[name] = "C " + mark
+                while self.cur() not in (";", ")"):
+                    self.take()
+            if self.accept(")"):
+                self.take(";")
+                return
+            self.take(";")
+
+    def parse(self):
+        while self.cur():
+            tok = self.take()
+            if tok == "use":
+                parts = [self.take()]
+                while self.accept("."):
+                    parts.append(self.take())
+                self.take(";")
+                if len(parts) == 3:
+                    self.p.uses.append(parts[1])
+            elif tok in ("library", "attribute"):
+                self.skip()
+            elif tok == "package":
+                if self.cur() == "body":
+                    return
+                self.take(self.p.name)
+                self.take("is")
+            elif tok == "generic":
+                self.generics()
+            elif tok == "type":
+                self.type()
+            elif tok == "subtype":
+                name = self.take()
+                self.take("is")
+                self.p.types[name] = "S " + self.mark()
+                self.take(";")
+            elif tok == "constant":
+                name = self.take()
+                self.take(":")
+                self.p.objects[name] = "C " + self.mark()
+                self.skip()
+            elif tok == "file":
+                name = self.take()
+                self.take(":")
+                self.p.objects[name] = "O " + self.take()
+                self.skip()
+            elif tok == "alias":
+                self.alias()
+            elif tok in ("function", "procedure"):
+                name = self.take().strip('"').lower()
+                formals = self.formals()
+                result = self.mark() if tok == "function" and self.accept("return") else ""
+                self.take(";")
+                self.p.subs.append(("F" if result else "P", name, "", result, formals))
+            elif tok == "end":
+                return
+            elif tok not in ("pure", "impure"):
+                raise SyntaxError("%s: %s" % (self.p.name, " ".join(self.t[self.i - 5:self.i + 10])))
+
+
+######################################################################
+# Bounds of results
+
+# Index ranges of two array operands. Some functions need operands of the same length, and a
+# fixed-point number has a descending range.
+SHAPES = [((9, 6), (2, 5)), ((2, 5), (9, 6)), ((9, 6), (3, 7)), ((3, 8), (9, 6)), ((5, 5), (11, 2)),
+          ((12, 1), (4, 4)), ((4, 8), (12, 8)), ((7, 7), (3, 3))]
+FIXED_SHAPES = [((3, -2), (4, -3)), ((5, -1), (2, -4)), ((4, 1), (6, -5)), ((2, -6), (1, -1)),
+                ((0, 0), (4, -4)), ((-1, -4), (5, 2)), ((7, 2), (-2, -5))]
+# Exponent and fraction of a floating-point number
+FLOAT_SHAPES = [((5, -10), (8, -23)), ((8, -23), (5, -10)), ((6, -9), (4, -12)), ((11, -5), (3, -7)),
+                ((7, -7), (7, -7))]
+
+# The same with null operands, which have a direction as well
+NULL_SHAPES = [((3, 4, False), (1, 0, True)), ((9, 6, False), (4, 3, True)), ((4, 3, True), (9, 6, False)),
+               ((-1, 0, False), (2, 5, True)), ((2, 5, True), (6, 7, False)), ((7, 6, True), (8, 9, False)),
+               ((11, 10, True), (12, 5, False)), ((12, 5, False), (3, 2, True))]
+FIXED_NULL_SHAPES = [((0, 1, False), (0, 1, False)), ((3, -2, False), (0, 1, False)),
+                     ((0, 1, False), (3, -2, False)), ((5, 6, False), (2, -4, False)),
+                     ((5, -1, False), (-3, -2, False)), ((4, 5, False), (-4, -3, False)),
+                     ((-2, -1, False), (6, -5, False)), ((6, -5, False), (7, 8, False))]
+
+
+def null(rng):
+    return rng[0] > rng[1] if rng[2] else rng[0] < rng[1]
+
+
+# Results whose value is measured, for a null operand
+SCALARS = ("standard.boolean", "standard.bit", "standard.integer", "std_logic_1164.std_ulogic")
+
+OPERATORS = "and or xor nand nor xnor not mod rem abs sll srl sla sra rol ror".split()
+
+
+class Bounds:
+
+    def __init__(self, args, library, base):
+        self.args = args
+        self.lib = library
+        self.pool = concurrent.futures.ThreadPoolExecutor(args.jobs)
+        self.base = base  # (package, mark) -> base type
+
+    def literal(self, kind):
+        return {
+            "standard.integer": "3",
+            "standard.real": "1.0",
+            "standard.bit": "bit'('1')",
+            "standard.boolean": "true",
+            "std_logic_1164.std_ulogic": "std_ulogic'('1')",
+            "standard.time": "1 ns"
+        }.get(kind)
+
+    def measure(self, package):
+        """index of the subprogram -> formula"""
+        p = self.lib[package]
+        fixed = package in INSTANCES.values()  # Its numbers have a descending range
+        name = {of: name for name, of in INSTANCES.items()}.get(package, package)
+        shapes = {"fixed_generic_pkg": FIXED_SHAPES, "float_generic_pkg": FLOAT_SHAPES}.get(package, SHAPES)
+        shapes = [tuple((*x, not (fixed or x[0] > x[1])) for x in shape) for shape in shapes]
+        shapes += {"fixed_generic_pkg": FIXED_NULL_SHAPES, "float_generic_pkg": []}.get(package, NULL_SHAPES)
+        calls = []
+        decls = collections.OrderedDict()
+        kinds = collections.OrderedDict()
+        for index, sub in enumerate(p.subs):
+            if sub[0] != "F":
+                continue
+            result = self.base(p, sub[3])
+            scalar = result in SCALARS
+            if not scalar and not self.lib[result.split(".")[0]].types[result.split(".")[1]].startswith("T array"):
+                continue
+            for number, shape in enumerate(shapes):
+                actuals = []
+                arrays = []
+                sizes = []
+                for flags, formal, mark, _ in sub[4]:
+                    base = self.base(p, mark)
+                    owner, simple = base.split(".")
+                    if self.lib[owner].types[simple].startswith("T array"):
+                        rng = shape[len(arrays) % 2]
+                        if fixed and owner not in INSTANCES.values():  # No negative index
+                            rng = (rng[0] - rng[1] + 1 + number, 1 + number, False)
+                        arrays.append(rng)
+                        actuals.append((owner, simple))
+                        kinds[base] = 1
+                    elif self.literal(base) is None:
+                        if "?" in flags:
+                            break
+                        actuals = None
+                        break
+                    elif base == "standard.integer":
+                        if formal == "left_index":
+                            value = 9 + number
+                        elif formal == "right_index":
+                            value = -1 - 2 * number
+                        elif re.search("size|length", formal):
+                            value = 11 + 3 * number
+                            if any(null(x) for x in shape) and mark.endswith("natural") and number % 2:
+                                value = 0
+                        elif "width" in formal:
+                            value = 5 + number + (number % 3) * ("fraction" in formal)
+                        elif formal == "count" and number in (1, 5):
+                            value = 0
+                        else:
+                            value = 3 + (number % 4 if fixed else 0)
+                        sizes.append(value)
+                        actuals.append(str(value) if value >= 0 else "(%d)" % value)
+                    else:
+                        actuals.append(self.literal(base))
+                if actuals is None:
+                    continue
+                if any(null(x) for x in shape) and not (any(null(x) for x in arrays) or 0 in sizes):
+                    continue
+                if scalar and not any(null(x) for x in arrays):
+                    continue  # Has no bounds
+                if fixed and arrays and not any(null(x) for x in arrays) and sub[4][0][2] == "std_logic_1164.std_ulogic_vector":
+                    # The vector must have as many elements as the number
+                    length = arrays[0][0] - arrays[0][1]
+                    if len(arrays) > 1:
+                        length = arrays[1][0] - arrays[1][1]
+                    elif "width" in [x[1] for x in sub[4]]:
+                        length = sizes[0] - 1
+                    elif len(sizes) > 1:
+                        length = sizes[0] - sizes[1] if sizes[1] < 0 else sizes[0] + sizes[1]
+                    arrays[0] = (length + number, number, False)
+                for i, rng in zip([i for i, x in enumerate(actuals) if isinstance(x, tuple)], arrays):
+                    owner, simple = actuals[i]
+                    actuals[i] = "%s_%s_%d_%d_%d" % (owner, simple, *rng)
+                    actuals[i] = actuals[i].replace("-", "m")
+                    decls[actuals[i]] = (owner + "." + simple, rng)
+                called = sub[2] or sub[1]
+                kinds[result] = 1
+                # As a selected name these would mean the predefined function as well
+                prefix = "" if name == "standard" or called in ("maximum", "minimum",
+                                                                "to_string") else "ieee.%s." % name
+                if called in OPERATORS or not called[0].isalpha():
+                    called = '"%s"' % called
+                text = "%s%s(%s)" % (prefix, called, ", ".join(actuals))
+                if scalar and not sub[1][0].isalpha() and len(actuals) == 2:
+                    text = "%s %s %s" % (actuals[0], sub[1], actuals[1])  # The selected name is that of two
+                calls.append((index, arrays, sizes, result, text))
+        if not calls:
+            return {}
+        # In parts that run at the same time
+        parts = [calls[i:i + 250] for i in range(0, len(calls), 250)]
+        results = list(self.pool.map(lambda x: self.run(name, x, decls, kinds), parts))
+        found = collections.defaultdict(list)
+        for call, got in itertools.chain(*(zip(x * 2, y) for x, y in zip(parts, results))):
+            if got is not None:
+                found[call[0]].append((call[1], call[2], got))
+        if self.args.verbose:
+            for index, cases in found.items():
+                if self.formula(cases) is None:
+                    print("no formula:", package, p.subs[index][1], [x[2] for x in p.subs[index][4]],
+                          cases, file=sys.stderr)
+        return {index: self.formula(cases) for index, cases in found.items()}
+
+    def run(self, package, calls, decls, kinds):
+
+        def instance(name):
+            return {of: name for name, of in INSTANCES.items()}.get(name, name)
+
+        def full(kind):
+            owner, simple = kind.split(".")
+            return simple if owner == "standard" else "ieee.%s.%s" % (instance(owner), simple)
+
+        used = sorted({package} | {k.split(".")[0] for k in kinds})
+        src = "library ieee;\n"
+        if package != "standard":  # GHDL confuses two functions if this is visible
+            src += "use ieee.std_logic_1164.all;\n"
+        src += "".join("use ieee.%s.all;\n" % instance(u) for u in used
+                       if u != "standard")
+        src += "entity t is generic(first : integer := 0); end;\narchitecture a of t is\n"
+        for sig, (base, rng) in decls.items():
+            src += "  signal %s : %s(%d %s %d) := (others => '0');\n" % (
+                sig, full(base), rng[0], "to" if rng[2] else "downto", rng[1])
+        for kind in kinds:
+            if kind in SCALARS:
+                src += "  procedure p(k : integer; x : %s) is begin report \"R \" & integer'image(k) & \" \" & %s'image(x); end;\n" % (
+                    full(kind), full(kind))
+                continue
+            src += "  procedure p(k : integer; x : %s) is begin report \"R \" & integer'image(k) & \" \" & integer'image(x'left) & \" \" & integer'image(x'right) & \" \" & boolean'image(x'ascending); end;\n" % full(
+                kind)
+        src += "begin\n  process begin\n"
+        # Two sets of values, because the bounds must not depend on them. The first is not all zero,
+        # as a divisor must not be, and the strings of the second contain a point
+        number = 0
+        starts = []
+        for values in (0, 1):
+            for sig, (base, rng) in decls.items():
+                if null(rng):
+                    continue
+                if not values:
+                    src += "    %s(%s'right) <= '1';\n" % (sig, sig)
+                else:
+                    src += "    %s <= (others => '1');\n" % sig
+                    if base == "standard.string" and abs(rng[0] - rng[1]) > 2:
+                        src += "    %s(%d) <= '.';\n" % (sig, max(rng[:2]) - 2)
+            src += "    wait for 1 ns;\n"
+            starts.append(src.count("\n") + 1)
+            for call in calls:
+                src += "    if first <= %d then p(%d, %s'(%s)); end if;\n" % (number, number, full(
+                    call[3]), call[4])
+                number += 1
+        src += "    wait;\n  end process;\nend;\n"
+        out = [None] * 2 * len(calls)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(tmp + "/t.vhd", "w", encoding="latin-1") as fh:
+                fh.write(src)
+            flags = ["--std=08", "-fsynopsys"]
+            for cmd in (["ghdl", "-a", *flags, "t.vhd"], ["ghdl", "-a", *flags, "t.vhd"], ["ghdl", "-e", *flags, "t"]):
+                done = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, check=False)
+                bad = {int(x) for x in re.findall(r"^t.vhd:(\d+):\d+:error", done.stderr, re.M)}
+                if bad and all(any(0 <= x - start < len(calls) for start in starts) for x in bad):
+                    lines = src.split("\n")  # GHDL does not find these functions
+                    for x in bad:
+                        lines[x - 1] = ""
+                    src = "\n".join(lines)
+                    with open(tmp + "/t.vhd", "w", encoding="latin-1") as fh:
+                        fh.write(src)
+                    if self.args.verbose:
+                        print("not found:", len(bad), "calls of", package, file=sys.stderr)
+                elif done.returncode:
+                    sys.exit("%s: %s" % (package, "".join(x for x in done.stderr.splitlines(1) if ":error:" in x or "warning" not in x)[:2000]))
+            first = 0
+            while first < len(out):  # An error ends the run, so go on after that call
+                done = subprocess.run(
+                    ["ghdl", "-r", *flags, "t", "--ieee-asserts=disable", "--assert-level=none", "-gfirst=%d" % first],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    check=False)
+                text = done.stdout + done.stderr
+                last = first - 1
+                for m in re.finditer(r"R (\d+) (\S+)(?: (-?\d+) (\w+))?", text):
+                    last = int(m[1])
+                    out[last] = (int(m[2]), int(m[3]), m[4] == "true") if m[3] else m[2].lower()
+                if not done.returncode:
+                    break
+                if self.args.verbose:
+                    print("fails:", calls[(last + 1) % len(calls)][4], file=sys.stderr)
+                first = last + 2
+        return out
+
+    @staticmethod
+    def formula(cases):
+        """The first pair of formulas that gives the bounds in every case"""
+
+        def values(arrays, sizes):
+            val = {"0": 0, "1": 1}
+            for i, (left, right, up) in enumerate(arrays[:2]):
+                high, low = (right, left) if up else (left, right)
+                val["n%d" % (i + 1)] = high - low + 1
+                val["h%d" % (i + 1)] = high
+                val["l%d" % (i + 1)] = low
+                val["left%d" % (i + 1)] = left
+                val["right%d" % (i + 1)] = right
+            for i, size in enumerate(sizes[:3]):
+                val["s%d" % (i + 1)] = size
+                val["0-s%d" % (i + 1)] = -size
+            if len(arrays) > 1:
+                val["max(n1,n2)"] = max(val["n1"], val["n2"])
+                val["max(h1,h2)"] = max(val["h1"], val["h2"])
+                val["min(l1,l2)"] = min(val["l1"], val["l2"])
+                val["n1+n2"] = val["n1"] + val["n2"]
+                val["h1+h2"] = val["h1"] + val["h2"]
+                val["l1+l2"] = val["l1"] + val["l2"]
+                val["h1-l2"] = val["h1"] - val["l2"]
+                val["l1-h2"] = val["l1"] - val["h2"]
+                val["h2-l1"] = val["h2"] - val["l1"]
+                val["l2-h1"] = val["l2"] - val["h1"]
+                val["min(h1,h2)"] = min(val["h1"], val["h2"])
+                val["max(n1+1,n2)"] = max(val["n1"] + 1, val["n2"])
+                val["max(n1,n2+1)"] = max(val["n1"], val["n2"] + 1)
+            if arrays:
+                val["n1+n1"] = 2 * val["n1"]
+                val["h1+h1"] = 2 * val["h1"]
+                val["l1+l1"] = 2 * val["l1"]
+                val["h1-l1"] = val["h1"] - val["l1"]
+                val["l1-h1"] = val["l1"] - val["h1"]
+                val["max(h1,0)"] = max(val["h1"], 0)
+                val["min(l1,0)"] = min(val["l1"], 0)
+                val["n1*3"] = val["n1"] * 3
+                val["n1*4"] = val["n1"] * 4
+                val["n1/3"] = (val["n1"] + 2) // 3  # Rounded up
+                val["n1/4"] = (val["n1"] + 3) // 4
+                val["0-l1"] = -val["l1"]
+                val["0-h1"] = -val["h1"]
+            if len(sizes) > 1:
+                val["s1-s2"] = sizes[0] - sizes[1]
+            if arrays and sizes:
+                val["h1+s1"] = val["h1"] + val["s1"]
+                val["l1+s1"] = val["l1"] + val["s1"]
+            return {
+                **val,
+                **{k + "-1": v - 1
+                   for k, v in val.items() if k not in "01"},
+                **{k + "+1": v + 1
+                   for k, v in val.items() if k not in "01"}
+            }
+
+        # Whether a number in the formula can be trusted
+        constant = len({x[0][0] for x in cases if x[0]}) > 2 and not any(x[1] for x in cases)
+
+        def fit(chosen):
+            table = [values(arrays, sizes) for arrays, sizes, _ in chosen]
+            got = [x[2] for x in chosen]
+            for i in range(min(2, min(len(x[0]) for x in chosen))):
+                if all(tuple(x[0][i]) == x[2] for x in chosen):
+                    return "=%d" % (i + 1)
+            if len({x[2] for x in got}) > 1:
+                return None
+            sides = []
+            for side in (0, 1):
+                names = [k for k in table[0] if all(val.get(k) == g[side] for val, g in zip(table, got))]
+                if not names:
+                    if constant and len({g[side] for g in got}) == 1:
+                        names = [str(got[0][side])]
+                    else:
+                        return None
+                sides.append(min(names, key=lambda k: (len(k), "left" in k or "right" in k, k)))
+            return sides[0] + ("<" if got[0][2] else ">") + sides[1]
+
+        if not isinstance(cases[0][2], str) and len({str(x[:2]) for x in cases if not any(null(a) for a in x[0])}) < 3 and any(x[0] or x[1] for x in cases):
+            return None  # Too few shapes that the function accepts
+
+        def length(case, i):
+            return values(*case[:2]).get("n%d" % (i + 1), 1)
+
+        def size(case, i):
+            return case[1][i] if len(case[1]) > i else 1
+
+        # Some handle such an operand apart, and a null one
+        special = {
+            "": lambda x: False,
+            "s1=0": lambda x: size(x, 0) == 0,
+            "n1=1": lambda x: x[0] and length(x, 0) == 1,
+            "h1<0": lambda x: x[0] and values(*x[:2])["h1"] < 0
+        }
+        nulls = {
+            "": lambda x: False,
+            "s1=0": lambda x: size(x, 0) == 0,
+            "s2=0": lambda x: size(x, 1) == 0,
+            "n1=0": lambda x: length(x, 0) == 0,
+            "n2=0": lambda x: length(x, 1) == 0,
+            "min(n1,n2)=0": lambda x: 0 in (length(x, 0), length(x, 1)),
+            "max(n1,n2)=0": lambda x: length(x, 0) == length(x, 1) == 0
+        }
+        if isinstance(cases[0][2], str):  # A scalar
+            for other, is_null in nulls.items():
+                found = {x[2] for x in cases if is_null(x)}
+                if len(found) == 1 and all(is_null(x) for x in cases):
+                    return other + "~" + found.pop()
+            return None
+        pairs = [(one, is_one, "", special[""]) for one, is_one in special.items()]
+        pairs.append(("s1=0", special["s1=0"], "n1=1", special["n1=1"]))
+        for (one, is_one, two, is_two), (other, is_null) in itertools.product(pairs, nulls.items()):
+            groups = [[x for x in cases if not is_one(x) and not is_two(x) and not is_null(x)],
+                      [x for x in cases if is_one(x) and not is_two(x) and not is_null(x)],
+                      [x for x in cases if is_two(x) and not is_null(x)], [x for x in cases if is_null(x)]]
+            rules = [fit(x) if x else None for x in groups]
+            if not rules[0] or (one and not groups[1]) or (two and not groups[2]) or (other and not rules[3]):
+                continue
+            return rules[0] + "".join("~%s~%s" % (name, rule or "?")
+                                      for name, rule in ((one, rules[1]), (two, rules[2]), (other, rules[3])) if name)
+        return None
+
+
+######################################################################
+
+
+def quote(text):
+    text = text.replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + "".join(c if c < "\x7f" else "\\%03o" % ord(c) for c in text) + '"'
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--ghdl", default="/usr/lib/ghdl/src", help="directory of the sources of GHDL")
+    ap.add_argument("--check", metavar="FILE", help="compare with a table instead of writing one")
+    ap.add_argument("--statistics", action="store_true", help="report the size and the formulas")
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--verbose", action="store_true")
+    args = ap.parse_args()
+
+    library = collections.OrderedDict()
+    parsers = {}
+    for _, name, path in PACKAGES:
+        with open(os.path.join(args.ghdl, path), encoding="latin-1") as fh:
+            text = fh.read()
+        if name == "standard":
+            text = text.replace("attribute foreign", STANDARD_EXTRA + "attribute foreign")
+            text = re.sub(r"type UNIVERSAL_\w+ is[^;]*;", "", text)
+        if name == "env":
+            text = re.sub(r"(package Env is).*?(end package)", r"\1" + ENV_EXTRA + r"\2", text, flags=re.S)
+        library[name] = Package(name)
+        parsers[name] = Parser(tokenize(text), library[name], library)
+        parsers[name].parse()
+
+    bounds = Bounds(args, library, lambda p, mark: parsers[p.name].base(mark))
+    measured = {}
+    todo = [name for lib, name, _ in PACKAGES if lib == "ieee" or name == "standard"]
+    with concurrent.futures.ThreadPoolExecutor(len(todo)) as ex:
+        for name, result in zip(todo, ex.map(bounds.measure, todo)):
+            measured[name] = result
+
+    out = []
+    count = collections.Counter()
+    formulas = collections.defaultdict(collections.Counter)
+    for lib, name, _ in PACKAGES:
+        p = library[name]
+        entries = collections.defaultdict(list)
+        for type_name, decl in p.types.items():
+            entries[type_name].append(decl)
+        for lit, types in p.literals.items():
+            entries[lit] += ["L " + x for x in types]
+        for obj, decl in p.objects.items():
+            entries[obj].append(decl)
+        for index, (kind, sub, impl, result, formals) in enumerate(p.subs):
+            count[name] += 1
+            base = parsers[name].base(result) if result else ""
+            array = result and library[base.split(".")[0]].types[base.split(".")[1]].startswith("T array")
+            rule = measured.get(name, {}).get(index) or ("?" if array else "-")
+            if rule != "-":
+                formulas[rule][name] += 1
+            # A name is a name in either case, and an operator as well
+            entries[sub].append(" ".join([kind, impl or "-", result or "-", rule] +
+                                         ["%s%s:%s%s" % x for x in formals]))
+        types = [x for x, decl in p.types.items() if decl.startswith("T ")]
+        out.append("static const StdEntry s_%s[] = {" % name)
+        for key in sorted(entries, key=lambda k: k.encode("latin-1")):
+            line = quote(key) + ", "
+            text = "|".join(entries[key])
+            chunks = [text[i:i + 84] for i in range(0, len(text), 84)]
+            # No chunk may end in the middle of an escape
+            out.append("    {" + line + ("\n     ".join(quote(c) for c in chunks)) + "},")
+        out.append("};")
+        out.append("static const char s_%s_types[] = %s;" % (name, "\n    ".join(
+            quote(x) for x in re.findall(r".{1,80}(?: |$)", " ".join(types))) or '""'))
+    out.append("static const StdPackageTable s_packages[] = {")
+    for lib, name, _ in PACKAGES:
+        out.append('    {"%s", "%s", s_%s, sizeof(s_%s) / sizeof(s_%s[0]), s_%s_types},' %
+                   (lib, name, name, name, name, name))
+    for name, of in INSTANCES.items():
+        out.append('    {"ieee", "%s", s_%s, sizeof(s_%s) / sizeof(s_%s[0]), s_%s_types},' %
+                   (name, of, of, of, of))
+    out.append("};")
+    head = """// -*- mode: C++; c-file-style: "cc-mode" -*-
+//*************************************************************************
+// DESCRIPTION: Verilator: VHDL frontend: declarations of the standard packages
+//
+// Code available from: https://verilator.org
+//
+//*************************************************************************
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of either the GNU Lesser General Public License Version 3
+// or the Perl Artistic License Version 2.0.
+// SPDX-FileCopyrightText: 2026-2026 Wilson Snyder
+// SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
+//
+//*************************************************************************
+//
+// Generated by nodist/vhdl_std_table from the package declarations that come with GHDL.
+// Do not edit. V3VhdlNativeStd.h describes the format.
+//
+//*************************************************************************
+
+#ifndef VERILATOR_V3VHDLNATIVESTDTABLE_H_
+#define VERILATOR_V3VHDLNATIVESTDTABLE_H_
+
+#include "config_build.h"
+#include "verilatedos.h"
+
+#include "V3VhdlNativeStd.h"
+
+// clang-format off
+namespace vhdlnative {
+
+"""
+    result = head + "\n".join(out) + """
+
+}  // namespace vhdlnative
+// clang-format on
+
+#endif  // Guard
+"""
+    if args.statistics:
+        print(sum(count.values()), "subprograms", dict(count), file=sys.stderr)
+        for rule, by in sorted(formulas.items(), key=lambda x: -sum(x[1].values())):
+            print("  %-24s %4d  %s" % (rule, sum(by.values()), dict(by)), file=sys.stderr)
+        for name in library:
+            for index, sub in enumerate(library[name].subs):
+                if measured.get(name, {}).get(index, 0) is None:
+                    print("  no formula:", name, sub[1], [x[2] for x in sub[4]], file=sys.stderr)
+    if args.check:
+        with open(args.check, encoding="latin-1") as fh:
+            same = fh.read() == result
+        print("%s: %s" % (args.check, "same" if same else "DIFFERS"))
+        sys.exit(not same)
+    sys.stdout.reconfigure(encoding="latin-1")
+    sys.stdout.write(result)
+
+
+if __name__ == "__main__":
+    main()

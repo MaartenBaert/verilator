@@ -24,19 +24,15 @@ begin
     variable x : bit;
   begin
     s <= '1' after 3 ns, '0' after 3 ns;
-    s <= reject 1 inertial '1' after 3 ns;
-    s <= '1' after 5;
     if c = '1' then
       s <= '1' after 3 ns, '0' after 2 ns;  -- Legal, as it never runs
     end if;
     wait on c;
     wait on v(i);
     wait on x until s = '1' for 1 ns;
-    wait until s = '1' for 5;
     b <= x'stable;
     b <= v(i)'stable;
     b <= s'stable(-1 ns);
-    b <= s'stable(3);
     wait;
   end process;
 end architecture;

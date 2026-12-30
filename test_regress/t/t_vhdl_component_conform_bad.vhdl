@@ -64,5 +64,5 @@ architecture rtl of t is
   end component;
 begin
   u1 : leaf_rename port map (x => i, y => o);
-  u2 : leaf_type port map (a => i, b => o);
+  u2 : leaf_type port map (a => 1, b => o);
 end;

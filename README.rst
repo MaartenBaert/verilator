@@ -2,118 +2,135 @@
    SPDX-FileCopyrightText: 2003-2026 Wilson Snyder
    SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
-========================================================
-Verilator, experimental fork with a native VHDL frontend
-========================================================
+==========================================
+Attila: Verilator with a VHDL frontend
+==========================================
 
-**This is an experimental fork. For anything that matters, use upstream
-Verilator:** https://github.com/verilator/verilator (releases, packages and
-documentation at https://verilator.org).
-
-Verilator compiles synthesizable Verilog and SystemVerilog into a C++ model
-that is then built and run as a simulator. This fork adds a frontend that
-reads VHDL-2008 directly, so that
+Attila is an experimental fork of `Verilator <https://verilator.org>`_ that also
+reads VHDL-2008:
 
 .. code-block:: bash
 
    verilator --cc --exe --build -j 0 counter.vhdl sim_main.cpp
    ./obj_dir/Vcounter
 
-verilates a ``.vhd`` or ``.vhdl`` design with one command, one AST and one
-set of diagnostics, without GHDL or a VHDL-to-Verilog translation step.
-Everything after analysis is unchanged upstream Verilator: the same
-generated C++, the same runtime library and the same testbench idiom.
+It needs no GHDL and no translation to Verilog. After the frontend, a VHDL design
+goes through the same passes as a Verilog design, and gives the same kind of C++
+model.
+
+It is based on `hun/verilator <https://github.com/hun/verilator>`_, branch
+``vhdl-native-frontend``, whose author designed and wrote the native frontend.
+`CHANGES-FROM-HUN.md <CHANGES-FROM-HUN.md>`_ describes what is different here.
+
+**This is not the official Verilator, and its maintainers do not support it.** For
+Verilog alone, use https://github.com/verilator/verilator.
+
+Goal
+====
+
+A fast, free simulator for regression runs of VHDL and mixed-language designs, with
+a commercial simulator for signoff. That leads to these choices:
+
+- **VHDL behaves like the synthesized logic**, not like in a VHDL simulator. Delta
+  cycles do not matter: a clock that passes through an assignment is not late, and an
+  incomplete sensitivity list changes nothing. With ``-Wall``, the warnings
+  ``VHDLSENS``, ``VHDLCLOCK`` and ``VHDLAUDIT`` report where a VHDL simulator may
+  show something else.
+- **Right or refused.** VHDL without a clear meaning in hardware should get a message,
+  not a guess.
+- **Two states.** There is no ``'U'`` or ``'X'``; a signal without an initial value
+  starts at 0. ``'Z'``, ``'H'`` and ``'L'`` work for buses.
+- **Verilog is simulated as by the official Verilator**, with a few small fixes, and
+  more warnings about code on which tools disagree: ``SENSMISSING``, ``SENSINIT``,
+  ``BLKSEQRACE`` and ``MULTIDRIVENPROC`` are on by default. One difference is
+  deliberate: an ``always @(list)`` block that stays event-driven also runs at the
+  start, as with four states, unless everything in its list has a value from the
+  start.
 
 Status
 ======
 
-The fork is a working proposal, not a supported product. Treat it as
-follows:
+Experimental. Options, messages and the supported subset can change.
 
-- It is not released, versioned or packaged, and it is not endorsed by the
-  Verilator maintainers. Behavior, option names and the supported VHDL
-  subset can change or disappear.
-- Nearly all of the frontend, its tests and its documentation were written
-  with heavy assistance from an AI coding agent, under the direction of the
-  fork's author, who is responsible for the contribution and is reviewing
-  it. The provenance of generated code is also a licensing question that
-  has not had a legal review.
-- The runtime model is two-state. A VHDL design that depends on
-  ``'U'``/``'X'`` propagation or nine-state resolution simulates
-  differently here than in GHDL or a commercial simulator.
-- Constructs outside the supported subset are refused with a diagnostic,
-  but the refusal list is not complete, and a few legal constructs are
-  falsely rejected. Large memories and whole-core elaborations can exhaust
-  memory.
-- Mixed-language support is one-way: a SystemVerilog top can instantiate a
-  VHDL entity, not the reverse.
+- The outputs were compared with GHDL for 197 configurations of the entities of four
+  VHDL projects, for several thousand small generated cases, and for random
+  designs. No known difference is left in them that is an error of Attila. There will
+  be others: check a design against a VHDL simulator before you rely on it.
+- Nearly all code of the frontend, here as in the fork it is based on, was written by
+  AI coding agents under the direction of the authors of the forks. In this fork, each
+  change was reviewed by a second model and tested against GHDL.
 
-A design that must be correct should be checked against a reference VHDL
-simulator, or run through the ``ghdl --synth`` and Yosys flow, which covers
-more of VHDL-2008 than this frontend does.
+A clock has no edge at time zero, neither rising nor falling, whether it gets its first value
+from logic or from an ``initial`` block. A register with an asynchronous reset that is active
+from the start has its reset value from the start. Both hold for VHDL and Verilog, and
+differ from the official Verilator.
 
-Try it
+Known errors, which give **no message**:
+
+- The default ``'H'`` of an ``inout`` port is ignored if nothing in the entity drives
+  the port, and the default is an element of a constant vector.
+
+Other limits:
+
+- A Verilog module can instantiate a VHDL entity, but not the other way around.
+- There are no range checks at run time.
+- Large memories and some large designs take much memory to compile.
+
+`docs/vhdl/limitations.rst <docs/vhdl/limitations.rst>`_ has the supported subset and
+all known limits.
+
+Build
+=====
+
+As the official Verilator, with the same requirements
+(`docs/guide/install.rst <docs/guide/install.rst>`_):
+
+.. code-block:: bash
+
+   git clone --branch attila https://github.com/MaartenBaert/verilator.git
+   cd verilator
+   autoconf && ./configure && make -j8
+
+The program is still called ``verilator``; ``verilator --version`` ends with
+``(Attila)``. It can be used from this directory without installing it:
+
+.. code-block:: bash
+
+   export VERILATOR_ROOT=$PWD
+   $VERILATOR_ROOT/bin/verilator --version
+
+`docs/vhdl/usage.rst <docs/vhdl/usage.rst>`_ has complete examples, also with both
+languages. Files that end in ``.vhd`` or ``.vhdl`` are read as VHDL; for others there is
+``--language vhdl``.
+
+The tests of the frontend need only the built Verilator and a C++ compiler:
+
+.. code-block:: bash
+
+   test_regress/driver.py --vlt -j 0 test_regress/t/t_vhdl_*.py
+
+Source
 ======
 
-Build the fork like upstream Verilator, in the source tree. Configure with
-``--enable-ccwarn`` so a new compiler warning stops the build:
+The frontend is in ``src/V3Vhdl*``; `docs/vhdl/architecture.rst
+<docs/vhdl/architecture.rst>`_ describes it. It adds nothing to the AST or the runtime
+library of Verilator. Outside it there are two new files for Verilog,
+``src/V3LintRace.cpp`` (warnings) and ``src/V3FirstChange.cpp`` (blocks at the start),
+and changes of 387 lines in 31 files of Verilator, so that new versions of Verilator are
+easy to merge.
 
-.. code-block:: bash
+The branch ``attila`` holds this fork. Other branches of this repository are for the
+official project and have nothing to do with it. The README of the official project is in
+`README.upstream.rst <README.upstream.rst>`_, and ``rfc_native_vhdl_frontend.rst`` is the
+proposal that the author of hun/verilator wrote for the maintainers of Verilator; it
+describes that fork.
 
-   git clone https://github.com/hun/verilator.git
-   cd verilator
-   git checkout vhdl-native-frontend
-   autoconf && ./configure --enable-ccwarn && make -j8
+Report problems with VHDL here, not to the official project. A problem that the official
+Verilator shows with the same Verilog belongs `there
+<https://github.com/verilator/verilator/issues>`_.
 
-Then follow the worked counter and hierarchical-accumulator examples in
-``docs/vhdl/usage.rst``. The file extension selects the language, so no
-VHDL-specific option is needed; ``--language vhdl`` covers VHDL kept in
-files with other extensions.
+License
+=======
 
-Run the VHDL regression tests from the repository root. The suite needs
-only the built Verilator and a C++ compiler; it does not call GHDL:
-
-.. code-block:: bash
-
-   test_regress/t/t_vhdl_*.py
-
-Check what the frontend accepts
-===============================
-
-``docs/vhdl/limitations.rst`` lists the supported subset and each place
-where the model diverges from VHDL: the two-state value model, delta-cycle
-approximation, packed records and arrays, and how enumerations and records
-appear in waveforms (as plain vectors). Read it before porting a design.
-``docs/vhdl/architecture.rst`` describes how the frontend lowers VHDL into
-Verilator's AST, and the design adds no AST node, pass or runtime
-primitive.
-
-The branch has been run against a corpus of open-source VHDL projects (PoC,
-open-logic, hdl-modules, microwatt, neorv32, T80 and others). At the last
-count all 88 ported testcases simulate with every check passing. The corpus
-repository is not public yet, so this number cannot be reproduced from this
-checkout.
-
-Read the proposal
-=================
-
-``rfc_native_vhdl_frontend.rst`` is the request for comments written for
-the upstream maintainers: motivation, design, evidence, known limitations,
-a maintenance plan and a staged way to merge the work. Whether any of it
-goes upstream is the maintainers' decision.
-
-Relation to upstream
-====================
-
-The branch is based on upstream ``master`` and adds ``src/V3Vhdl*``, a
-small change in nine existing files, tests under ``test_regress/t/t_vhdl*``
-and the documentation named above. The original upstream README is kept as
-``README.upstream.rst``. Bugs that also occur with SystemVerilog input
-belong in the `upstream issue tracker
-<https://github.com/verilator/verilator/issues>`_; report VHDL frontend
-problems on this fork instead, and do not ask the upstream project to
-support it.
-
-Verilator is copyright Wilson Snyder and contributors, and is licensed
-under LGPL-3.0-only OR Artistic-2.0. The additions in this fork carry the
-same license.
+Verilator is copyright Wilson Snyder and contributors, and is licensed under
+LGPL-3.0-only OR Artistic-2.0. The additions in this fork have the same license.

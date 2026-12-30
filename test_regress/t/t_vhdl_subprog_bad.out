@@ -1,4 +1,4 @@
-%Error: t/t_vhdl_subprog_bad.vhdl:43:5: VHDL: unknown subprogram 'nosuch'.
+%Error: t/t_vhdl_subprog_bad.vhdl:43:5: VHDL: unknown identifier 'nosuch'.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_subprog_bad.vhdl:45:10: VHDL: ambiguous call to 'f'.
+%Error: t/t_vhdl_subprog_bad.vhdl:45:10: VHDL: ambiguous selector: integer or bit.
 %Error: Exiting due to

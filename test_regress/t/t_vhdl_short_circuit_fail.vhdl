@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: VHDL logical operators whose right operand may stop the simulation
+-- DESCRIPTION: Verilator: VHDL values that may stop the simulation, where nothing selects them
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3
@@ -12,6 +12,14 @@ end entity t;
 architecture sim of t is
   signal i : integer := 0;
   signal o : boolean := true;
+  signal p, q, r, s : integer;
+
+  function steps(v : integer) return integer is
+    variable z : integer := v;
+  begin
+    for k in 1 to 8 loop z := abs (z - k); end loop;
+    return z;
+  end function;
 
   function ratio(a, b : integer) return integer is
     variable r : integer := a / b;
@@ -34,6 +42,16 @@ architecture sim of t is
   function zero return bit is begin return '1'; end function;
 begin
   o <= i /= 0 and 100 / i > 10;
+  -- An operation that reads its operand more than once does not move the check out of the branch
+  p <= abs (abs (abs (abs (abs (abs (abs (abs (100 / i - 1) - 2) - 3) - 4) - 5) - 6) - 7) - 8)
+       when i /= 0 else -1;
+  with i select q <=
+    -1 when 0,
+    abs (abs (abs (abs (abs (abs (abs (abs (100 / i - 1) - 2) - 3) - 4) - 5) - 6) - 7) - 8)
+      when others;
+  -- Neither does a function
+  r <= ratio(100, i) when i /= 0 else -1;
+  with i select s <= -1 when 0, ratio(100, i) when others;
 
   process
     variable count : integer := 0;
@@ -52,6 +70,17 @@ begin
       assert (i = 0 nor 100 / i > 10) = (k > 1) severity failure;
       assert (i /= 0 nand ratio(100, i) > 20) = (k /= 1) severity failure;
       assert (i /= 0 and positive_only(i)) = (k > 1) severity failure;
+      if i = 0 then
+        assert p = -1 and q = -1 and r = -1 and s = -1 severity failure;
+      else
+        assert p = steps(100 / i) and q = p severity failure;
+        assert r = ratio(100, i) and s = r severity failure;
+      end if;
+      if i /= 0
+        and abs (abs (abs (abs (abs (abs (abs (abs (100 / i - 1) - 2) - 3) - 4) - 5) - 6) - 7) - 8)
+            /= p then
+        assert false severity failure;
+      end if;
       if k >= 0 and i /= 0 and (100 / i > 10 or 100 mod i = 10) then
         assert k = 1 or k = 3 severity failure;
       else

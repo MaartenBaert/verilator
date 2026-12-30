@@ -23,7 +23,7 @@ The driver is ``V3VhdlParseImp::finish()``, which calls
 
 .. code-block:: text
 
-   files --> parse --> DesignLibrary --> lowerPackages --> createModules
+   files --> parse --> DesignLibrary --> bind --> lowerPackages --> createModules
          --> per-entity lower --> V3 AST --> V3 passes
 
 ---------------
@@ -38,6 +38,9 @@ File                                                    Role
 ``src/V3VhdlNativeAst.h``                               The frontend's own syntax tree
 ``src/V3VhdlNativeLexer.cpp``                           Lexer: tokens, including VHDL literals
 ``src/V3VhdlNativeParse.cpp``                           Parser: design units to ``DesignLibrary``
+``src/V3VhdlNativeBind.h``, ``.cpp``                    Binder: the declaration of each name, base types
+``src/V3VhdlNativeStd.h``, ``.cpp``                     Declarations of the standard packages
+``src/V3VhdlNativeStdTable.h``                          Their table, made by ``nodist/vhdl_std_table``
 ``src/V3VhdlNativeLower.h``, ``.cpp``                   Public lowering entry point
 ``src/V3VhdlNativeLower*.cpp``                          Nine per-construct lowering units
 ``src/V3VhdlNativeLowerImpl.h``                         Shared declarations of the ``Lowering`` pass
@@ -74,10 +77,8 @@ carry an ``Expr`` tree. An expression is a tagged node: literals, names,
 ``PAREN``, ``UNARY``, ``BINARY``, ``INDEX``, ``CALL``, ``SLICE``, ``ATTR``,
 ``QUAL``, ``SELECTED``, and the three aggregate forms.
 
-One detail matters throughout the lowering: a name with arguments parses as an
-``INDEX`` whose prefix is a name, and only becomes a ``CALL`` once the prefix is
-known to name a subprogram. Code that looks for a call must therefore consult
-the prefix as well as a folded ``CALL`` name.
+A name with arguments parses as an ``INDEX`` whose prefix is a name. The binder makes it a ``CALL``
+or a ``CONVERSION`` if that is what the prefix denotes, so the lowering need not look at it again.
 
 ------------------
 Parse
@@ -114,24 +115,59 @@ lowered value:
   name); the element designator is its own sensitivity item, so the process
   runs on that element's events and not on another element's (11.3).
 
-``RuleChecker`` then walks the parsed units, as a subprogram that is never called is not
-lowered. It keeps the declarative regions, so that a name is known to be a signal, a
-variable, a constant or a subprogram, and checks what depends on that: the assignment
-operator (10.5.2.1, 10.6.2.1), the classes of actuals (4.2.2), pure functions and ``return``
-(4.3, 10.13), declarations against bodies (4.3, 4.10), that a procedure outside a process
-assigns only signal formals (10.5.2.2), and in subprograms duplicate case choices. A name
-declared in another package, and a predefined subprogram, is accepted. Elaboration does not
-run if it reports an error.
+-------
+Binding
+-------
 
-The parser also records the declarations, the uses of names and the bounds of the declarative
-regions as a list of ``ScopeEvent`` for each design unit, since the syntax tree keeps neither
-their order nor the names of what is skipped. Every
-declaration it parses has to be recorded with ``declare``, or its uses are reported as unknown.
-``NameCheck`` replays the lists after elaboration, if nothing else was reported: a name has to
-be declared in an enclosing region before its use, in the primary unit, or in a package of a use
-clause (12.3, 12.4), and once in its region unless it is overloadable. The names of the
-predefined packages are listed in ``predefinedNames``. Values are not looked at, so an index out
-of range in a generate that is not taken is no error.
+``bindDesign`` gives each name, operator, literal, aggregate and call of the source the one
+declaration that it denotes, by the rules for visibility and overloading (IEEE 1076-2008 12.3 to
+12.5), and one base type. It runs once, before elaboration, over all units, also those that no
+instance uses.
+
+- ``Declaration`` is anything with a name: an object, a type, a literal, a unit, a subprogram.
+  ``Expr::declp`` points to it. The operators that a type declares implicitly have one as well.
+- ``TypeDef`` is a base type, and ``Expr::basep`` points to it. A subtype or an alias has that of
+  its type.
+- ``Region`` is a declarative region with what is directly visible in it and through use clauses.
+- The declarations of the standard packages come from a table, which ``nodist/vhdl_std_table``
+  makes from the VHDL source. It also has a rule for the index range of each result, see
+  ``V3VhdlNativeStd.h``.
+
+An attribute specification declares a constant ``x'name`` for each name it lists. The binder checks
+their classes and expands ``all`` and ``others``. Values are not looked at, so an index out of range
+in a generate that is not taken is no error.
+
+``options`` finds the types that a part of an expression can have, from the leaves up, and
+``settle`` chooses one from the context, from the root down. No choice, or more than one, is an
+error that names what was found. ``rewriteCall`` puts the actuals in the order of the formals. Code
+that treats a function or an operator in a special way asks which declaration was bound, never for
+its name: ``callsStandard``, ``standardMark``. The lowering makes some expressions of its own,
+which have to have a declaration and a type too.
+
+The binder also notes where an index range matters, and not only the number of elements
+(``Declaration::rangeUsep``): it does not for elements taken by their place, such as ``x(i)`` for
+an ``i`` in ``x'range``.
+
+``Metavalues`` tells which objects, record fields and function results may hold ``'-'``, or
+``'U'``, ``'X'``, ``'W'`` or ``'Z'``. The binder tells it each value that an object, field or
+result gets (``give``, ``assign``, ``pass``) where it binds that value: ``bind`` does not accept a
+type that can hold a metavalue, and ``bindValue`` returns the expression to be reported.
+``makeCall`` reports the actuals of every call, also of one that no name in the source stands for.
+What a record holds and what its fields hold is kept apart, so a value given to a part of a formal
+goes to the name of that part, and ``give`` asserts that a value is no part of what gets it.
+``spread`` then follows the values from the literals until nothing changes, without looking at
+conditions or at which call or instance a value comes from. A kind of expression or target that
+the class does not know may hold anything, so it may say yes too often, but not no. All these
+values are x bits in an ``AstConst``, and a two-state signal has none of them, so the lowering
+asks this class before it matches (``lowerMatching``). For a constant with ``'-'`` it makes a mask
+of the bits to compare. An x bit that this class does not know of is refused.
+
+``RuleChecker`` then walks the bound units, as a subprogram that is never called is not lowered.
+It checks what depends on the class of a declaration: the target of an assignment (10.5.2.1,
+10.6.2.1), the classes of actuals (4.2.2), pure functions and ``return`` (4.3, 10.13),
+declarations against bodies (4.3, 4.10), that a procedure outside a process assigns only signal
+formals (10.5.2.2), and in subprograms duplicate case choices. Elaboration does not run if the
+binder or this class reports an error.
 
 -----------
 Elaboration
@@ -144,7 +180,10 @@ Elaboration
    and shared.
 2. **Elaborate packages.** ``lowerPackages`` fills a ``PackageTable``; a
    package body completes the constants its specification deferred, and a
-   generic package is instantiated per binding.
+   generic package is instantiated per binding. The table and ``SubprogramRef``
+   name a package by its region from the binder. An instance in an entity or an
+   architecture is elaborated with each module of that, by ``elaborateInner``,
+   as soon as something asks for one of its declarations.
 3. **Create one module per entity.** ``createModules`` makes the base module
    before any instance is seen, so an instance can bind to any entity.
 4. **Find unconstrained ports.** An entity with a port whose index ranges come
@@ -169,25 +208,21 @@ Its state is what makes VHDL's declarative parts work:
 ======================================================  ============================================
 Member                                                  Meaning
 ======================================================  ============================================
-``m_scope``                                             Objects visible now, by name
-``m_types``                                             Types visible now
-``m_consts``, ``m_preConsts``                           Integer constants, folded and pre-scanned
-``m_realConsts``, ``m_enumConsts``                      Real and enumeration constants
-``m_subprograms``                                       Subprograms visible now, by name and frame
+``m_objects``                                           Objects and literals, by declaration
+``m_types``                                             Types with their ranges, by declaration
+``m_subprograms``                                       Bodies of subprograms, by declaration
+``m_exprTypes``                                         Subtypes of the values that were lowered
 ``m_moduleScope``                                       The scope of the unit's declarative part
 ``m_localParts``                                        The scopes of the enclosing nested parts
 ``m_packageScopes``                                     What the bodies of each package see
 ``m_loops``                                             Active loops, for ``exit`` and ``next``
-``m_varVals``                                           Inline bindings of a called subprogram
+``m_inlinep``                                           Values of the formals of a called subprogram
 ======================================================  ============================================
 
-**Names.** ``lowerExpr`` resolves a ``NAME`` against the inline bindings, the
-integer, real and enumeration constants, and then ``m_scope``. Anything else is
-an alias, a subprogram call with no parentheses, or an unknown identifier. The
-same order is used by the type resolver, so a name means one thing everywhere.
-A selected name whose prefix is a package is looked up in that package alone.
-``lowerExpr`` returns null only with a diagnostic, as its caller then drops the
-statement: it reports the expression itself when nothing else was reported.
+**Names.** A name is looked up by its declaration, first in the values of the formals and locals of
+the call being lowered, and then in ``m_objects`` or in the package that declares it.
+``lowerExpr`` returns null only with a diagnostic, as its caller then drops the statement: it
+reports the expression itself when nothing else was reported.
 
 **Types.** ``registerTypes`` walks a declarative part and models each type as a
 ``VType``: ``LOGIC``, ``BIT``, ``BOOLEAN``, ``INT``, ``VECTOR``, ``ARRAY``,
@@ -196,16 +231,22 @@ range names a constant the part declares later, and retried when that constant
 is elaborated. ``resolveType`` retries a first use the same way, so a type is
 never resolved against a half-built part.
 
-**Type checks.** ``valueConforms`` decides whether a value has the base type its place needs:
-the target of an assignment, an element of an aggregate, a qualified operand, a choice, an
-attribute parameter, a message or a delay. ``operatorConforms`` does the same for the operands
-of an operator that no visible declaration defines, and ``rangeConforms`` for the bounds of a
-range. All three ask ``actualType`` for the type of an expression and accept one it cannot
-tell. A type declared by a range has a name of its own, so it does not mix with ``integer`` or
-``real``. ``VType::universal`` marks a literal, and any number whose type is not recorded, such
-as a loop parameter: it fits every type of its kind.
+**The type of a value.** The base type of an expression comes from the binder, and ``openType``
+gives the ``VType`` for it, without ranges. At the end of ``lowerExpr``, ``noteSubtype`` adds the
+index ranges and records the result for the node: those of the object for a name, those of the
+operand for a conversion to an unconstrained type, and for a standard function or operator what
+the rule of its declaration says (``BoundsRule``). A call of a function of the source has those of
+the value it returns, and an aggregate or a literal records its own when it is lowered.
+``typeOfLowered`` reads the record. A value without one is an internal error, so no code guesses
+a range from the width of a node. Each call has records of its own, as a recursive body lowers
+the same expressions again.
 
-``lowerValue`` lowers a value for a target and checks both type and length. The width of the
+By the source of ``std_logic_1164``, ``a and b`` has the range ``1 to n``, while a netlist gives it
+``n - 1 downto 0``, as it does for every standard function. The lowering follows the source.
+``VType::boundsOfp`` marks such a range, and ``noteRange`` reports it with ``VHDLAUDIT`` where an
+object takes it and the binder found that the code can tell.
+
+``lowerValue`` lowers a value for a target and checks its length. The width of the
 lowered value is its length, whatever expression gives it. A wrong length is an error only when
 the value is assigned, so ``maybeDead`` leaves out the branches that constants may keep from
 running, and the errors are collected in ``Design::lengthErrors`` until every instance is known:
@@ -228,13 +269,12 @@ declarations.
 **Scopes.** A ``ScopeSave`` holds every name table, so ``restoreScope`` changes
 what all names mean at once. A subprogram body, the types and defaults of its
 formals, and the designator of an alias see what is visible at their declaration,
-whoever uses them: ``declaredScope`` gives that scope for a visible subprogram. For
+whoever uses them: ``declaredScope`` gives that scope for a subprogram. For
 one of a package it is ``packageScope``, built from empty tables out of the
 package's own declarations and its ``use`` clauses, once for all calls. A
 ``SubprogramRef`` names the package or the package instance it came from, as the
 instances of a generic package share their declarations. ``PackageInfo`` keeps
 what only the body declares apart, so no ``use`` clause imports it.
-The interface of an instantiated entity is read in its ``entityScope`` likewise.
 
 **Attributes.** The parser turns ``attribute k : t`` into a subtype ``'k`` and ``attribute k of s :
 signal is v`` into a constant ``s'k`` of it, and reads ``s'k`` as a name, so evaluation, use
@@ -243,8 +283,7 @@ attributes that some expression reads. The others, such as those for a synthesis
 the type of their value checked.
 
 **Subprograms.** ``registerSubprograms`` records each declaration with the frame or the nested
-part it belongs to; ``visibleSubprograms`` leaves out a declaration that a homograph in an inner
-region hides. There are two ways to run a body, and ``lowerFunctionCall`` decides which one before
+part it belongs to, and ``calledRef`` finds the one that the binder chose for a call. There are two ways to run a body, and ``lowerFunctionCall`` decides which one before
 it tries. A call whose actuals are constants, or variables that ``knowsValue`` finds a value for, of
 a function that ``varies`` does not tell to depend on anything else, is static: ``evaluate``
 computes its value during elaboration. It holds each variable of the body as an ``EvalVar`` with a
@@ -274,8 +313,7 @@ body run in order, wherever the call is and whichever way it runs: ``orderOf`` d
 copied to a temporary where it is read, so that the pending statements have the order of the
 source, and ``lowerShortCircuit`` puts those of a right operand under an ``if``, as well as one that
 can stop the simulation or print something. ``skipsOperand``
-says which operators have one that may not run, from the types of the operands and the context, and
-one with an effect is refused where these do not tell. While a body is evaluated, the variables are
+says which operators have one that may not run, by the type of the declared operator. While a body is evaluated, the variables are
 constants and lowering an operand computes it. So each operand is lowered once and in order, and
 code that lowers one only for its type does so under a ``TypeProbe``, which undoes its effects in
 both ways. The value of a name is read after its indices have run, which ``findPlace`` does there.
@@ -285,10 +323,6 @@ is lowered without a use for its value, for the calls in it, goes through ``lowe
 ``--debug-check``, ``CallCheck`` counts how often each call that may have an effect is lowered on one
 path through a statement of the source, and any number but one is an internal error. Code that leaves
 out an operand because elaboration decides that it does not run says so with ``noteSkipped``.
-
-Selection among several declarations of the same name is by the types of the actuals and then by
-the type the context expects, and only to choose: a candidate is excluded only when more than one
-is visible, so a single candidate is never validated by the filter.
 
 **Real elements.** An array or record is a packed vector, so it holds a real element as the 64
 bits of its double. ``packedElementValue`` reads one through ``AstBitsToRealD``, also as a target,
@@ -350,8 +384,13 @@ difference and from what the same process records; whether it runs before or aft
 not matter. ``emitTransactions`` adds a toggle for ``'transaction`` beside every assignment, at the
 end of the module, when all of them are known.
 
-**Choice lists.** Only the alternative that a constant selector picks is lowered, as an ``if``
-lowers only the branch that can run. Every case and selected-assignment choice list is validated
+**Choice lists.** ``choiceRange`` gives the values that a choice holds, for each statement that has
+choices and for array aggregates; ``classifyChoices`` marks those that are null, with the ones that
+are never selected for another reason, and an alternative of only such choices is dropped
+(``deadArm``). Only ``others`` has an empty choice list. ``chosenArm`` picks the alternative where
+elaboration knows the selector: a ``case`` in a function that it evaluates, and a case generate.
+Only the alternative that a constant selector picks is lowered, as an ``if``
+lowers only the branch that can run. Every choice list is validated
 as it lowers: a value covered twice (an overlapping range is one), a second
 ``others`` arm, and a list without ``others`` that does not cover every value
 the selector can take are reported (IEEE 1076-2008 10.9, 10.5.4). Coverage is
@@ -360,15 +399,16 @@ a bit, or every combination of a bit vector up to 16 bits. A ``std_logic`` selec
 needs ``others`` unless all nine values are written or its subtype is ``'0'`` to
 ``'1'``, and an array of it always does. ``classifyChoices`` compares the
 ``std_logic`` literals as written for duplicates, then drops those two states never
-select. A ``'Z'`` choice of a statement in a process is tested apart from the case,
-with the comparison that ``s = 'Z'`` lowers to.
+select.
 
 **Concurrent statements.** ``emitConcurrent`` lowers each statement into the module. An
 instantiation either drives the entity's base module or, when it binds generics or fixes
 unconstrained ports, a specialization cloned per binding. Every other statement is lowered by
 ``emitAsProcess`` as the process it stands for (IEEE 1076-2008 11.3 to 11.6). Only an assignment
-that is a function of what it reads is emitted as a continuous assignment at once. An expression
-as the actual of an input port drives an implicit signal in the same way (IEEE 1076-2008 6.5.6.3).
+without ``select`` that is a function of what it reads is emitted as a continuous assignment at
+once, and one with alternatives only if no statement before it could stop the simulation or print
+something. An expression as the actual of an input port drives an implicit signal in the same way
+(IEEE 1076-2008 6.5.6.3).
 A conversion on the formal side of a port map drives a temporary
 that a concurrent assignment converts onto the actual. ``resolveFormalPart`` finds the bits that a
 formal such as ``p(1).f(3 downto 0)`` names; the actuals of the parts of an input are concatenated.
@@ -392,7 +432,8 @@ known to be absent or present, so that the way the source writes the tests does 
   emitted as an ``always`` on the edge of the clock and of the controls, in the form that V3
   implements as a register. Without controls it runs on the clock edge alone and has no ``if``.
 - *Logic*: the body tests no event. It is emitted on a change of what it reads, for
-  ``makeCombProcesses``. Its sensitivity list is always completed, unless it drives nothing. A
+  ``makeCombProcesses``. ``completeSensitivity`` always completes its list, unless it drives
+  nothing, for ``process (all)``, a written list and a concurrent statement alike. A
   process that feeds itself is then a combinational loop, which settles or stops the model.
 - Anything else runs on a change of what it reads, with each test computed from the value its
   signal had in the run before.
@@ -412,7 +453,9 @@ Verilog alike.
 
 The body runs at time zero if that can have an effect: through ``__Vstart``, a signal of
 ``$unit`` whose only event is then, or through the first evaluation of the logic. The initial
-value of a register is no part of that decision. ``Design::processes`` records what each
+value of a register is no part of that decision. An asynchronous control that is active from the
+start has no edge, so a register has the item ``1 iff control`` for each: ``V3SchedTrigger`` runs a
+block with a constant item once at the start, if the condition of the ``iff`` holds. ``Design::processes`` records what each
 ``always`` became, with what it reads and drives, for the passes on the whole design.
 
 **Combinational processes.** A change-sensitive always makes the scheduler keep the
@@ -422,8 +465,9 @@ every unit is lowered, ``makeCombProcesses`` therefore turns each process that i
 an ``ALWAYS_STAR`` or ``ALWAYS_LATCH`` block with blocking assignments. ``BodyVisitor`` checks the
 lowered body, where calls and aliases are already resolved:
 
-- the body only computes and assigns: no report, file, ``force``, external name or
-  ``'Z'``, and no variable that another process uses;
+- the body only computes and assigns: no report, file, ``force`` or external name, and no
+  variable that another process uses. A ``'Z'`` is allowed, as ``V3Tristate`` takes an
+  ``always @*`` for one driver like any other statement;
 - every variable is assigned before it is read. An element written at a run-time index counts
   as assigned only after a default for the whole; the body of a loop that is not unrolled may
   not run at all.
@@ -433,8 +477,16 @@ process reads as well as drives, also through other logic, is replaced as a targ
 which the end of the block copies to the signal, so that the process reads the value the signal
 settles at. V3 sees such a loop, or one through several processes, as any other: it reports
 ``UNOPTFLAT`` where it cannot order the logic. ``CombProcesses`` leaves a process as it is where a
-latch is on a combinational loop, as it could keep a value from before the loop settles, or where another statement drives the same bits or a clocked
-process other bits of the same signal.
+latch is on a combinational loop, as it could keep a value from before the loop settles, or where
+another statement drives the same bits, unless ``V3Tristate`` resolves the signal. Drivers of other
+bits do not matter.
+
+Logic that stays event-driven passes a clock on after the registers in front of it have changed, so
+that the registers behind it take the new data. ``checkClocks`` gives such processes to
+``TimingAudit``, whose ``findLate`` does one search from the bits of all clocks backward, per
+instance, and reports those that it meets as ``COMBDLY``, which is on by default. The rest of the
+audit does not see this: it compares VHDL with the synthesized logic, and takes the model for the
+latter.
 
 **Timing audit.** ``auditTiming`` looks for what a VHDL simulator may show differently from the
 synthesized logic, if ``VHDLCLOCK`` or ``VHDLAUDIT`` is enabled. It takes every block of the
@@ -459,22 +511,37 @@ lowering. What an association adds to the model is recorded as such in ``Design:
 top configuration only picks the architecture of its entity, and the module of that entity
 takes the configuration's name once everything is lowered.
 
-**Comparisons with 'Z'.** ``V3Tristate`` compares a signal with ``'Z'`` through its output
-enable, which it only drives for a signal that has a tristate driver in the module. Once every
-unit is lowered, ``foldHighZCompares`` finds the signals that may be ``'Z'``: the ones a
-``'Z'`` constant is assigned to, and what is assigned from or connected to them. A
-comparison of anything else with a ``'Z'`` constant folds to false.
+**Metavalues in expressions.** Constants keep an ``x`` or ``z``, variables and signals do not.
+``passesOn`` is the one place that says which operations hand the bits of an operand on to the
+result: a selection, concatenation, extension, shift or condition. ``maskOf``, ``clearBits``,
+``astHasZ`` and ``mayBeHighZ`` all use it. ``takeMetavalues`` makes of the masks of two operands
+an expression that tells whether the metavalues alone set them apart, for ``identical`` and
+``compareNumbers``. Where a ``'Z'`` decides, there is a warning, but not from a ``case`` or
+selected assignment that also names ``'U'``, ``'X'`` or ``'W'``.
 
 **Tristate drivers.** ``V3Tristate`` gives every statement that assigns a ``'Z'`` to a
-signal an output enable. These steps make that fit VHDL, and none touches the signals of a
-design without such a statement:
+signal an output enable. These steps make that fit VHDL:
 
 - A variable stores 0 for ``'Z'``. ``lowerHighZVariables`` follows the ``'Z'`` constants
-  through the variables; one whose value reaches a signal or a comparison with ``'Z'`` gets
-  a mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
-  assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask.
+  through the variables; one whose value reaches a signal gets a
+  mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
+  assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask. ``checkReads`` refuses
+  any use of such a bit that does not hand it on to a signal or variable.
+- ``findResolvedSignals`` finds the signals that ``V3Tristate`` resolves: those with a pull or a
+  driver with a ``'Z'``, ``inout`` ports, and what a port connects to such a port of an entity.
+  ``V3Tristate`` follows ports but no assignment from signal to signal, so a register that samples
+  a bus is not one of them. A copy of a released signal drives 0, unless ``V3Tristate`` resolves
+  both signals. It ORs the drivers, so only a pull shows the difference. ``refuseCopies`` therefore
+  refuses a copy to a resolved signal if a pull reaches the source, or if the target has one and
+  the source may be 0 instead of ``'Z'``, and to any other signal if something else drives the same
+  bits. For a resolved signal the search does not go through registers and latches, which store 0
+  or 1.
+- ``dropDefaults`` removes the default of a resolved signal that has a driver, which ``V3Tristate``
+  would take for one more driver, and refuses one that a register would have to start with. The
+  ``inout`` ports of a top, and of an entity that Verilog instantiates, have a driver outside.
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.
+  ``refuseWeak`` refuses one that is written in any other assignment of a signal.
 
 An ``inout`` port is a net, which has to be four-state, so ``makeInoutsFourState`` gives one of
 an integer or a bit type a logic data type of the same width.

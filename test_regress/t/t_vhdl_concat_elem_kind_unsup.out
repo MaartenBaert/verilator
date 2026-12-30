@@ -1,3 +1,4 @@
-%Error-UNSUPPORTED: t/t_vhdl_concat_elem_kind_unsup.vhdl:21:11: Unsupported: VHDL concatenation of mismatched element types.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_concat_elem_kind_unsup.vhdl:21:11: VHDL: no operator '&' for (integer, boolean) is visible here.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_concat_elem_kind_unsup.vhdl:21:21: VHDL: no operator '&' for (integer, boolean) is visible here.
 %Error: Exiting due to

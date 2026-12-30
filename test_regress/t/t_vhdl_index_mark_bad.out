@@ -1,4 +1,4 @@
-%Error: t/t_vhdl_index_mark_bad.vhdl:16:8: VHDL: array index type 'real' is not discrete (IEEE 1076-2008 5.3.2.1).
+%Error: t/t_vhdl_index_mark_bad.vhdl:16:8: VHDL: an index of real, which is not discrete.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_index_mark_bad.vhdl:17:8: VHDL: array index type 'time' is not discrete (IEEE 1076-2008 5.3.2.1).
+%Error: t/t_vhdl_index_mark_bad.vhdl:17:8: VHDL: an index of time, which is not discrete.
 %Error: Exiting due to

@@ -1,8 +1,8 @@
-%Error: t/t_vhdl_overload_result_bad.vhdl:29:10: VHDL: assignment value of type 'integer' does not have the target's base type 'unsigned'.
+%Error: t/t_vhdl_overload_result_bad.vhdl:29:10: VHDL: this has integer, where numeric_std.unresolved_unsigned is needed.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_overload_result_bad.vhdl:31:10: VHDL: ambiguous call to 'f'.
-%Error: t/t_vhdl_overload_result_bad.vhdl:35:19: VHDL: ambiguous call to 'f'.
-%Error: t/t_vhdl_overload_result_bad.vhdl:37:16: VHDL: ambiguous call to 'f'.
-%Error: t/t_vhdl_overload_result_bad.vhdl:38:12: VHDL: ambiguous call to 'f'.
-%Error: t/t_vhdl_overload_result_bad.vhdl:40:12: VHDL: ambiguous call to 'f'.
+%Error: t/t_vhdl_overload_result_bad.vhdl:31:10: VHDL: ambiguous selector: integer or numeric_std.unresolved_unsigned or numeric_std.unresolved_signed.
+%Error: t/t_vhdl_overload_result_bad.vhdl:35:19: VHDL: ambiguous: function f(integer) return integer, function f(integer) return unresolved_unsigned, function f(integer) return unresolved_signed.
+%Error: t/t_vhdl_overload_result_bad.vhdl:37:14: VHDL: ambiguous: function "="(unresolved_unsigned, unresolved_unsigned) return boolean, function "="(unresolved_unsigned, integer) return boolean.
+%Error: t/t_vhdl_overload_result_bad.vhdl:38:17: VHDL: ambiguous: function "="(unresolved_unsigned, unresolved_unsigned) return boolean, function "="(unresolved_signed, unresolved_signed) return boolean, function "="(integer, unresolved_unsigned) return boolean, function "="(integer, unresolved_signed) return boolean, function "="(unresolved_unsigned, integer) return boolean, function "="(unresolved_signed, integer) return boolean, function "="(integer, integer) return boolean.
+%Error: t/t_vhdl_overload_result_bad.vhdl:40:12: VHDL: the condition has integer or numeric_std.unresolved_unsigned or numeric_std.unresolved_signed, not boolean.
 %Error: Exiting due to

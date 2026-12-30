@@ -24,14 +24,16 @@ assignments, generate statements (``for``, ``if`` and ``case``), static loops,
 functions and procedures, ``std_logic_1164``, ``numeric_std``, the ``sfixed``
 and ``ufixed`` types of ``fixed_pkg`` and the standard attributes.
 
-``fixed_pkg`` supports ``sfixed`` and ``ufixed`` with descending ranges: ``+``, ``-``
-and ``*`` with the package's result bounds, the comparisons, unary ``-`` and ``abs``,
-``resize`` with saturate or wrap and round or truncate (the package defaults are
-``fixed_saturate`` and ``fixed_round``), ``to_sfixed``, ``to_ufixed``, ``to_slv``,
-``to_signed``, ``to_unsigned`` and ``to_integer``, and an integer or a real beside a
-fixed-point operand. Division, ``mod``, ``rem``, shifts, ``to_real`` and arrays of
-fixed-point elements are refused. The results of these operations were compared with
-GHDL on every operand pair of small ranges.
+``fixed_pkg`` supports ``sfixed`` and ``ufixed`` with static descending ranges, which need not
+contain the binary point: ``+``, ``-`` and ``*`` with the package's result bounds, the
+comparisons (of the matching ones only those of the order, such as ``?<``), ``maximum`` and
+``minimum``, unary ``-`` and ``abs``, ``resize`` with saturate or wrap and round or truncate (the
+package defaults are ``fixed_saturate`` and ``fixed_round``), ``to_sfixed``, ``to_ufixed``,
+``to_slv``, ``to_signed``, ``to_unsigned`` and ``to_integer``, ``shift_left`` and ``shift_right``,
+``find_leftmost`` and ``find_rightmost``, ``std_match``, and an integer or a real beside a
+fixed-point operand. Division, ``mod``, ``rem``, the logical and shift operators, ``to_real`` and
+the text of a fixed-point value are refused. The results and their index ranges were compared with
+GHDL for every function of the package.
 A real converts as the package body does, with its ``guard_bits`` (static, 3 by default),
 whether it is a constant or a run-time value.
 
@@ -118,23 +120,15 @@ or up out of this unit are refused.
 
 An operator may be called by its symbol, ``"+"(a, b)``, or by its expanded name,
 ``ieee.numeric_std."+"(a, b)``, which names the predefined operator whatever else is visible.
-Named association with a predefined operator, the expanded name of a predefined operator of
-a type of a user package, and an index of an operator's result, ``"not"(v)(7)``, are refused;
-the index range of such a result is not modelled.
-
-An alias of a predefined function, ``alias s is to_string [bit return string];``, may rename a
-type conversion function, a ``to_string`` function, a function of ``ieee.math_real`` or one of
-``numeric_std``. An alias of ``rising_edge``, ``falling_edge`` or a predefined procedure is
-refused where it is called.
+An index of the result, ``"not"(v)(7)``, is refused.
 
 An impure function may change the variables of the process or the subprogram that declares it. It
 runs once per call. The operands of an expression are evaluated from left to right, and the actuals
 in the order of the formals; VHDL leaves both open, and other tools may differ. The right operand
 of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and ``boolean`` is only evaluated if it decides
-the result. So ``i /= 0 and 100 / i > 10`` never divides by zero. If it has an effect and the type of the operands is not known, for example because the
-design has an operator of that name too, it is refused. The message and the severity of an assertion
-are only evaluated if it fails. A function that changes a signal or a shared variable is refused
-outside a process.
+the result. So ``i /= 0 and 100 / i > 10`` never divides by zero. The message
+and the severity of an assertion are only evaluated if it fails. A function that changes a signal
+or a shared variable is refused outside a process.
 
 An entity may instantiate itself, or two entities may instantiate each other, under a generate
 condition that stops the recursion. Each distinct set of generics is one specialized module, and
@@ -151,13 +145,15 @@ are refused, and so are a port map and ``use open``. ``--top-module`` may name a
 its entity and architecture are the top, and other configurations of that entity do not apply.
 Every other configuration of the design applies to the architecture it configures, used or not.
 
-The choices of a ``case`` statement or a selected assignment on an integer may be ranges or subtype
-names of any width, in a process, a function or a procedure: a range of a few values is expanded
-to one case item per value, and a wider one lowers the statement to comparisons. A
-sequential selected assignment, ``with sel select x <= ...`` or ``x := ...``, is a case
-statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4), and so is a
-concurrent one with ``select?`` or an aggregate target. An aggregate target may name the
-elements of a record; choices that are array indexes are refused.
+The choices of a ``case`` statement, a selected assignment or a case generate may be ranges, subtype
+names or ``'range`` attributes, of any width on an integer: a range of a few values is expanded
+to one case item per value, and a wider one lowers the statement to comparisons. A null range holds
+no value, so an alternative with nothing else is left out. A range as a choice of ``case?`` or on a
+``std_logic`` selector is refused. A selector that is a function call counts as one of the base
+type, so the choices for an enumeration subtype that it returns need an ``others``. A
+selected assignment, ``with sel select x <= ...`` or ``x := ...``, is a case statement with one
+assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4). An aggregate target may name the elements of a
+record; choices that are array indexes are refused.
 
 The selector may be a string. A choice that is not as long as a string selector is an error, also
 in a statement or a call that never runs; for an unconstrained formal, each call is checked with
@@ -170,8 +166,7 @@ left, so a wrong length is not detected.
 
 An ``unaffected`` waveform holds its target. A bare ``x <= unaffected;`` never assigns ``x``. An
 ``unaffected`` alternative of a concurrent selected assignment holds the target while that
-alternative is selected, as a latch; a selected assignment that also has a high-impedance value
-is refused, and so is an ``unaffected`` in a clocked conditional assignment.
+alternative is selected, as a latch.
 
 Library clauses, ``work`` as the default library, case-insensitive name lookup,
 source locations in diagnostics, and ``.vhd``/``.vhdl`` extension detection are
@@ -212,39 +207,82 @@ Value model
 ``'-'`` become X in constants but 0 or 1 at run time. A ``'Z'`` constant is
 preserved for a tristate driver and resolves to 0 elsewhere. There is no
 nine-state resolution: two enabled drivers with different values resolve to 1,
-where VHDL produces ``'X'``. A concurrent assignment of only ``'H'`` and ``'L'`` to a signal
-that another driver sets to ``'Z'`` is a pull, which any other value overrides. Beside drivers
-that are never ``'Z'``, or where a process or a conditional or selected assignment gives it, it
-counts as ``'1'`` or ``'0'``. A conditional one beside a process that waits is refused as
-``CONTASSINIT``.
+where VHDL produces ``'X'``. A concurrent assignment of only ``'H'`` and ``'L'`` is
+a pull, which any other driver overrides. Written in any other assignment of a signal, under a
+condition, in a process or beside other values, they are refused: assign ``'Z'`` there and add a
+pull. Everywhere else ``'H'`` is ``'1'`` and ``'L'`` is ``'0'``, as after ``to_x01``, which is
+wrong if such a value, of a constant or a variable, drives a signal along with another driver.
 
-A ``case`` choice of ``'U'``, ``'X'``, ``'W'`` or ``'-'`` is never selected, and neither is
-``'L'`` or ``'H'`` where the statement also names the ``'0'`` or ``'1'`` it reads as, so a
-signal driven ``'L'`` takes the ``'0'`` alternative. A selector fixed at elaboration that
-this would mislead, a metavalue or one of such a pair, is refused. A ``'Z'`` choice is
-compared as ``s = 'Z'`` is (see below); in the body of a function or a procedure it is
-refused.
+A ``'-'`` in an operand of ``std_match``, ``?=``, ``?/=`` or in a choice of ``case?`` matches
+anything if elaboration knows where it is: in a literal, a constant, a generic, an element, field or
+slice of one of these, also with an index that is only known at run time, a parameter that is given
+such a value, and a part of a concatenation or aggregate. This operand is the pattern, and the other
+one is data. A signal or variable cannot hold ``'-'``: one that is assigned to it is an ordinary
+don't-care, 0 or 1. So matching two operands is refused if neither is a pattern and one may be given
+a ``'-'`` somewhere, as a pattern would be lost there. So is comparing such an object with ``'-'`` by
+``=`` or ``/=``, or by a choice of a plain ``case``. The objects of one record type are not told
+apart in this, nor are the calls of a function. The same holds for the result of a function that
+depends on run-time values.
 
-A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit
-by bit, and compares with a ``'Z'`` literal as in VHDL. Its ``'Z'`` is lost, and the signal
-driven to 0, when the signal also has an initial value other than ``'Z'`` or a clocked
-process assigns it in an asynchronous reset, and when the value is rotated. ``to_string``,
-``'image`` and ``write`` print such a value as ``0``.
+``?<``, ``?<=``, ``?>`` and ``?>=`` with a ``'-'`` in a constant are refused. A ``'U'``, ``'X'``
+or ``'W'``, and a ``'Z'``, in an operand of ``std_match`` or in a choice of ``case?`` matches
+nothing but a ``'-'``; one in an operand of ``?=`` or ``?/=``, which give ``'X'`` for it, is
+refused. So is a pattern that may also have one of these: the frontend does not distinguish them
+from a ``'-'`` in a constant. An example is a function that makes a pattern from a string and
+returns ``'X'`` for a character that it does not know, even if no string has one, or a pattern
+that is read from a file.
 
-A comparison with ``'Z'`` is exact for a signal that a driver releases, directly or through
-the ports it is connected to, and false for everything that is never ``'Z'``. A signal or
-variable assigned from a released signal holds 0 for ``'Z'``, so it compares equal to
-``'Z'`` whenever it is 0, or never if it is a variable that is also assigned a ``'Z'``
-literal. Inside an entity an ``inout`` port that something outside releases
-compares by what the entity itself drives, and an ``in`` port whose actual may be ``'Z'``
-cannot be compared with ``'Z'``. A released signal reads as ``'0'``, so ``s = '0'`` is true
-of it too.
+A ``case`` choice of ``'U'``, ``'X'``, ``'W'``, ``'Z'`` or ``'-'`` is never selected (one with
+``'-'`` is refused for a selector that may be given it), and neither is ``'L'`` or ``'H'`` where
+the statement also names the ``'0'`` or ``'1'`` it reads as, so a signal driven ``'L'`` takes the
+``'0'`` alternative. A selector that is a constant with a metavalue or a ``'Z'``, or one of such a
+pair, is refused. A case generate and a function that elaboration evaluates take the alternative
+of such a value as written.
 
-A signal driven with ``'Z'`` keeps an initial value as one more driver, so one of ``'1'`` is
-never released. So does the value that a clocked process gives it at time zero, as in an
-asynchronous reset, or a process gives it before its only ``wait``. A process with a
-sensitivity list that drives such a signal runs once for its start and the events of the
-first delta cycle together, which a report or a counter in it can show.
+A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit by bit.
+Its ``'Z'`` is lost, and the signal driven to 0, when the value is rotated. A variable or a
+function result that may be ``'Z'`` can only be given to signals and other variables: any other use
+of the bits concerned, as in a condition, an operator or ``to_string``, is refused, as a variable
+has two states. The order of the assignments does not matter for this, so a second variable helps
+where one is used for two purposes.
+
+Nothing equals ``'Z'``, as in synthesized logic, which has no such value to compare with:
+``s = 'Z'`` is false, ``s /= 'Z'`` is true and a choice ``'Z'`` is never selected, also where
+``s`` is released. A simulator of nine values can give another result, so there is a warning,
+``CMPCONST``, except in a ``case`` or selected assignment that also names ``'U'``, ``'X'`` or
+``'W'``, as a conversion function does. Two values that elaboration knows are compared as written,
+except that a ``'U'``, ``'X'``, ``'W'`` and ``'-'`` are one value. If one is not known, a ``'Z'``
+that is known makes them different, and so does another metavalue that is known in only one of
+them. An ``unsigned`` or ``signed`` with a metavalue that is known is equal to nothing, and
+neither smaller nor larger, as in ``numeric_std``; one in a rotated value is not noticed. ``<``,
+``<=``, ``>`` and ``>=`` of a ``std_logic`` or ``std_logic_vector`` with a known metavalue are
+refused. A released signal reads as ``'0'``, or as its pull.
+
+A signal that copies one that may be ``'Z'``, as in ``bus <= a``, is ``'Z'`` in VHDL while that one
+is released. Here it may drive ``'0'`` then, which gives way to every other driver but not to a
+pull. If the signal has a driver with a ``'Z'`` of its own or a pull, or is an ``inout`` port or
+connected to one, such a copy is refused if the value of a pull may reach its source, and if the
+signal has a pull unless it copies a signal of the same kind directly, as in ``pad <= internal``. A
+register or latch stores ``'0'`` or ``'1'``, so what it drives is no such copy. A copy through
+``to_x01`` drives ``'0'`` or ``'1'`` like a buffer, and is accepted. Any other signal must have no
+second driver of the same bits. The search takes all instances of an entity together, and a pull on
+one bit counts for the whole signal. A pull in Verilog, above an ``inout`` port, is not seen.
+
+The default of a signal or port is the initial value of each of its drivers (IEEE 1076-2008
+14.7.3), not one more driver. For a signal that is driven with ``'Z'`` or has a pull, and for an
+``inout`` port, a driver without a clock replaces it at once, so it has no effect. A register, a
+latch or a process that waits would start with it. That is refused, except for ``'Z'``, and for
+``'0'`` if the signal has no pull, as a released signal reads as ``'0'``. A signal that nothing
+drives keeps its default, also behind a port, but a default other than ``'0'`` or ``'Z'`` is
+refused if only some of its bits have a driver. The ``inout`` ports of an entity that Verilog
+instantiates count as driven, like those of a top entity. An ``out`` or ``inout`` port with a
+default of ``'H'`` or ``'L'``, or of a constant with such a value, that nothing in its entity
+drives is a pull in VHDL. It is refused: assign the port ``'H'`` or ``'L'``. This is not noticed if
+the constant takes the value from an index or another expression. All of this is about such signals
+only: a register that samples a bus is an ordinary register with an ordinary default.
+A process with a sensitivity list that drives such a signal and is more than logic runs once for
+its start and the events of the first delta cycle together, which a report or a counter in it can
+show.
 
 An integer, enumeration or real object with no initializer starts at ``T'left`` (IEEE
 1076-2008 6.4.2.3 and 6.4.2.4): ``integer`` at -2147483648, ``integer range 3 to 9`` at 3. The
@@ -310,6 +348,9 @@ register, a latch or combinational logic if it can be synthesized as one:
   is a combinational loop, and stops the model with ``DIDNOTCONVERGE`` unless it settles. A test
   bench has to count events after a ``wait``. The list of a process that drives nothing and
   only reports is kept. What a process waits for is what its ``wait`` statements name.
+- What logic gives a clock at time zero is no edge, also if it differs from the declared initial
+  value, as in ``signal nclk : std_logic := '0'`` with ``nclk <= not clk`` and ``clk`` at ``'0'``. A VHDL
+  simulator has an edge there, synthesized logic does not. ``VHDLCLOCK`` reports it.
 - A signal with a constant driver has that value from the start, whatever its initial value, so
   a clock tied to a constant never has an edge. A ``wait`` on a vector is the exception: if it
   has a constant driver, the wait may resume once at time zero.
@@ -325,6 +366,14 @@ statement runs with the others, not at the end of the time step.
 
 The warnings :option:`VHDLSENS`, :option:`VHDLCLOCK` and :option:`VHDLAUDIT` report code whose
 VHDL simulation may differ from the synthesized logic. They are disabled by default.
+
+Logic has no delay, whatever it drives, so a register behind a gated clock samples what the
+registers in front had before the edge. A process that is more than logic, such as one with a
+report, a call of an impure function or a latch on a combinational loop, runs on events, and what
+it drives changes after the registers do. If a clock passes such a process, :option:`COMBDLY`
+reports it, by default: move the clock to a process or an assignment of its own. The search takes
+all that a statement reads for all that it drives, so it also reports data that an assignment of a
+whole vector or record copies along with a clock.
 
 ``wait for 0 ns`` is a delta cycle: the process resumes after the signal updates
 that are due (IEEE 1076-2008 14.7.5.3), so after ``s <= 7; wait for 0 ns;`` it
@@ -581,7 +630,7 @@ Known limitations
   on a string, a choice that is not locally static or, unless the selector of a ``case`` is a
   string, not as long as the selector, and an attribute of a scalar object such as ``count'high``
   (legal only since VHDL-2019). Of the choices only a generic written in one is known not to be
-  locally static. Also accepted: a ``case`` in a subprogram that leaves out values its constant
+  locally static. Also accepted: a choice outside the subtype of the selector, a ``case`` in a subprogram that leaves out values its constant
   selector does not take, an alias of a constrained subtype indication, a signal assignment in a
   function, a component with the name of a port of its entity, and a port default with the wrong
   number of elements. A slice against the direction of its array
@@ -589,19 +638,12 @@ Known limitations
   entity with a port or a generic whose index range is that of the actual: the direction may
   be another one there, with the slice in a branch that does not run. Code that is
   not elaborated, such as a generate that is not taken, a subprogram that is never called or
-  a branch of a function that no call reaches, is checked for its syntax, its
-  names and the targets of its signal assignments, but not for types: ``i <= true;`` with an
-  integer ``i`` is accepted there.
-- The name check accepts what it cannot decide: an element name in a record aggregate, the
-  name of a formal, an element selected from an object, and an enumeration literal that is
-  not visible when an alias or a use clause of a single name in the design might import it.
+  a branch of a function that no call reaches, is checked for its syntax, its names and its types,
+  but not for values, such as an index out of range, nor for what is not supported.
 - Which library a design unit is in is not modelled, as library names can come from a
   libmap even for a VHDL ``work`` file in a mixed run. A library clause of any name is
   accepted, and ``use lib.p.all`` finds the package ``p`` whatever library it was read into.
 - Some legal constructs are rejected as ``BLKANDNBLK`` or ``ASSIGNIN``.
-- A package of the design may not have the name of a predefined one, such as a
-  ``work.numeric_std``: the frontend looks up packages by their simple name, and reports the
-  predefined types of that name as not visible.
 - An external name whose path goes through a block label is not found: the frontend flattens
   blocks into their module and does not map such a path, so ``V3LinkDot`` finds no scope.
 - A subprogram generic of a package that is left to its ``is <>`` or named default is refused.
@@ -631,7 +673,6 @@ construct, or the model differs as said.
   the transaction that made it, so ``'transaction``, ``'active``, ``'quiet`` and ``'last_active``
   are refused for a signal that one of them drives.
 - ``V3Width`` takes no net of type ``real``, so an ``inout`` port of that type is refused.
-- ``CONTASSINIT`` refuses a conditional ``'H'`` or ``'L'`` beside a process that waits.
 - A concurrent ``x <= x;`` beside another driver of ``x`` is refused by ``V3Const``, which
   reports a wire that drives itself. Alone it is left out.
 - ``V3Delayed`` is quadratic in initial blocks that hold nonblocking assignments, which many

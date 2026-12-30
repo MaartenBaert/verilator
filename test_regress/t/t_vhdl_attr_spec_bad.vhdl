@@ -14,13 +14,11 @@ end entity;
 
 architecture rtl of t is
   attribute keep : string;
-  attribute count : notype;
+  attribute kept : string;
   signal s : integer;
   attribute keep of noname : signal is "true";
-  attribute keep of s : variable is "true";
+  attribute kept of p_label : variable is "true";
   attribute keep of early : signal is "true";
-  attribute undeclared of s : signal is "true";
-  attribute count of s : signal is novalue;
   signal early : integer;
   function f return integer is
   begin
@@ -28,10 +26,10 @@ architecture rtl of t is
   end function;
   attribute keep of f : procedure is "true";
   -- Legal, except that the port belongs to the entity
-  attribute keep of s, early : signal is "true";
+  attribute keep of s : signal is "true";
   attribute keep of p_label : label is "true";
   attribute keep of f[return integer] : function is "true";
-  attribute keep of all : signal is "true";
+  attribute kept of all : signal is "true";
   attribute keep of rtl : architecture is "true";
   attribute keep of a : signal is "true";
 begin

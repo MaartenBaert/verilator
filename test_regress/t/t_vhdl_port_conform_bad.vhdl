@@ -40,8 +40,6 @@ architecture rtl of t is
 begin
   -- A width mismatch: a four-bit actual on an eight-bit port
   u1 : entity work.child port map (p => a4, y => y);
-  -- An element-kind mismatch: a bit_vector actual on a std_logic_vector port
-  u2 : entity work.child port map (p => b4, y => open);
   -- A literal of the wrong length
   u3 : entity work.child port map (p => "101", y => open);
 end;

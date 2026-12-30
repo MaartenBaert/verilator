@@ -1,4 +1,4 @@
-%Error: t/t_vhdl_real_int_cmp_bad.vhdl:23:17: VHDL: relational operator compares a real with an integer.
+%Error: t/t_vhdl_real_int_cmp_bad.vhdl:23:19: VHDL: no operator '<' for (real, integer) is visible here.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_real_int_cmp_bad.vhdl:26:8: VHDL: relational operator compares a real with an integer.
+%Error: t/t_vhdl_real_int_cmp_bad.vhdl:26:10: VHDL: no operator '>' for (real, integer) is visible here.
 %Error: Exiting due to

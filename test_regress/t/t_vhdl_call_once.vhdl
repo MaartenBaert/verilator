@@ -80,6 +80,13 @@ begin
       3 when others;
     check("select?", 1);
     assert result = 2 severity failure;
+    case? (nv xor "00000001") is
+      when "0000001-" => result := 1;
+      when "0000000-" => result := 2;
+      when others => result := 3;
+    end case?;
+    check("case? with an operator", 1);
+    assert result = 2 severity failure;
 
     -- One target for all elements of a waveform
     waves(n) <= 5 after 1 ns, 6 after 2 ns, 7 after 3 ns;
