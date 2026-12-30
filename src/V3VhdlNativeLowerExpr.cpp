@@ -4173,7 +4173,7 @@ void Lowering::registerAlias(const AliasDecl& alias) {
     } else if (resolveOpenType(mark, known ? &object : nullptr, info.type)) {
         if (info.type.isConstrained()) {
             info.typed = true;
-            checkAlias(alias, info.type, known ? &object : nullptr);
+            if (known) checkAlias(alias, info.type, object);
         } else {
             unsupportedError(mark.flp, "unconstrained type '" + mark.mark + "'");
         }
@@ -4181,23 +4181,12 @@ void Lowering::registerAlias(const AliasDecl& alias) {
     declareObject(alias.declp, std::move(info));
 }
 
-//! Check that the name of an alias is right, and that its subtype has an element for each of its
-//! object. `objectp` is the type of the object, null if only its value tells the length.
-void Lowering::checkAlias(const AliasDecl& alias, const VType& type, const VType* objectp) {
-    UASSERT_OBJ(!objectp || type.basep == objectp->basep, alias.flp,
-                "Alias without the type of its object");
-    if (m_maybeDead) return;
-    bool same = !objectp || sameShape(type, *objectp);
-    if (alias.designator->kind != Expr::NAME) {
-        const TypeProbe probe{*this};
-        AstNodeExpr* const valuep = lowerExpr(*alias.designator, nullptr);
-        if (!valuep) return;  // Reported
-        if (!objectp && (type.isVector() || type.kind == VType::RECORD)) {
-            same = valueWidth(valuep) == type.width;
-        }
-        valuep->deleteTree();
-    }
-    if (same) return;
+//! Report an alias whose subtype does not have an element for each of its object. `object` is the
+//! type of that. Neither the declaration nor this looks at values: a constant may not have one
+//! yet.
+void Lowering::checkAlias(const AliasDecl& alias, const VType& type, const VType& object) {
+    UASSERT_OBJ(type.basep == object.basep, alias.flp, "Alias without the type of its object");
+    if (m_maybeDead || sameShape(type, object)) return;
     m_designp->lengthErrors.push_back(
         {m_modp, alias.flp,
          "VHDL: alias '" + alias.spelling
@@ -4221,7 +4210,15 @@ AstNodeExpr* Lowering::lowerAlias(const Object& alias, bool write) {
     const Object info = alias;  // The table may change
     const AliasScope scope{*this, info};
     AstNodeExpr* const resultp = lowerDesignator(*info.designatorp, write);
-    if (resultp && info.typed && info.type.dtp) resultp->dtypep(info.type.dtp);
+    if (!resultp || !info.typed || !info.type.dtp) return resultp;
+    VType object;
+    if (valueWidth(resultp) != info.type.width
+        && !(typeOfDesignator(*info.designatorp, object) && object.isConstrained())) {
+        // checkAlias did not know the length, as the object depends on a run-time value
+        info.designatorp->flp->v3error(
+            "VHDL: this does not have the length of the alias (IEEE 1076-2008 6.6.2).");
+    }
+    resultp->dtypep(info.type.dtp);
     return resultp;
 }
 

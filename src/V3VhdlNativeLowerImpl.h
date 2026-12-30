@@ -2224,7 +2224,7 @@ class Lowering final {
     bool typeOfPrefix(const Expr& prefix, VType& out) const;
     AstNodeExpr* lowerAlias(const Object& alias, bool write);
     void registerAlias(const AliasDecl& alias);
-    void checkAlias(const AliasDecl& alias, const VType& type, const VType* objectp);
+    void checkAlias(const AliasDecl& alias, const VType& type, const VType& object);
     bool registerAliasesBefore(const std::vector<AliasDecl>& aliases, std::size_t& next,
                                const FileLine* flp);
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);

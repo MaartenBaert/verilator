@@ -19,7 +19,7 @@ end package body;
 use work.p.all;
 
 entity t is
-  port (x : in bit_vector(7 downto 4); n : in integer; q : out integer);
+  port (x : in bit_vector(7 downto 4); n : in integer; q : out integer; b : out bit);
 end entity;
 
 architecture rtl of t is
@@ -36,6 +36,13 @@ architecture rtl of t is
   begin
     return part'length;
   end function;
+
+  function longer(a : bit_vector; i : natural) return bit is
+    alias part : bit_vector(2 downto 0) is a(i + 3 downto i);
+  begin
+    return part(1);
+  end function;
 begin
   q <= dynamic(v, n);
+  b <= longer(x, n);
 end architecture;
