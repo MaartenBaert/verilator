@@ -84,22 +84,6 @@ std::vector<std::string> splitLabels(const std::string& list) {
     return out;
 }
 
-//! The instance of the given label, searching a statement list and its nested bodies
-const vhdlnative::Concurrent*
-findInstance(const std::vector<std::unique_ptr<vhdlnative::Concurrent>>& stmts,
-             const std::string& label) {
-    for (const std::unique_ptr<vhdlnative::Concurrent>& statement : stmts) {
-        if (!statement) continue;
-        if (statement->kind == vhdlnative::Concurrent::INSTANCE
-            && statement->instanceLabel == label) {
-            return statement.get();
-        }
-        const vhdlnative::Concurrent* const foundp = findInstance(statement->body, label);
-        if (foundp) return foundp;
-    }
-    return nullptr;
-}
-
 //! The entity names an architecture instantiates, searching nested statement bodies
 void collectInstances(const std::vector<std::unique_ptr<vhdlnative::Concurrent>>& stmts,
                       std::set<std::string>& out) {
@@ -696,7 +680,7 @@ void finishElaboration(EmitContext& ctx) {
 vhdlnative::FormalDecl::Class formalClass(const vhdlnative::FormalDecl& formal) {
     using vhdlnative::FormalDecl;
     if (formal.cls != FormalDecl::CONSTANT) return formal.cls;
-    return formal.mode == vhdlnative::PortMode::IN ? FormalDecl::CONSTANT : FormalDecl::VARIABLE;
+    return formal.mode == vhdlnative::PortMode::INPUT ? FormalDecl::CONSTANT : FormalDecl::VARIABLE;
 }
 
 using FlatFormals = std::vector<std::pair<std::string, const vhdlnative::FormalDecl*>>;
@@ -778,7 +762,7 @@ class RuleChecker final {
         const Declaration* const objectp = objectOf(name);
         const auto it = m_formals.find(objectp);
         return it != m_formals.end() && objectp->cls == NameClass::SIGNAL
-               && it->second == PortMode::OUT;
+               && it->second == PortMode::OUTPUT;
     }
 
     bool waits(const SubprogramDecl& subp, std::set<const SubprogramDecl*>& seen) const {
@@ -968,7 +952,7 @@ class RuleChecker final {
             if (procedure && formalp) checkActual(*actualp, *formalp, declp->name);
             // An `out` signal parameter may be passed on to another `out` one
             const Expr* const basep = baseName(*actualp);
-            if (basep && isOutSignal(*basep) && (!formalp || formalp->mode != PortMode::IN)) {
+            if (basep && isOutSignal(*basep) && (!formalp || formalp->mode != PortMode::INPUT)) {
                 readIndexes(*actualp);
             } else {
                 read(*actualp);
@@ -1005,7 +989,7 @@ class RuleChecker final {
         const auto formalIt = m_formals.find(objectOf(*basep));
         const bool formal = formalIt != m_formals.end();
         if (cls == NameClass::FILE) return;
-        if (formal && formalIt->second == PortMode::IN && !force
+        if (formal && formalIt->second == PortMode::INPUT && !force
             && (cls == want || cls == NameClass::CONSTANT)) {
             basep->flp->v3error(std::string{"VHDL: cannot assign to "}
                                 + (expr.kind == Expr::NAME ? "" : "an element of ") + "'"
@@ -1167,7 +1151,7 @@ class RuleChecker final {
         m_pure = function && !subp.impure;
         for (const FormalDecl& formal : subp.formals) {
             // An impure function of VHDL-2019 may have any mode
-            if (m_pure && (formal.mode != PortMode::IN || formal.cls == FormalDecl::VARIABLE)) {
+            if (m_pure && (formal.mode != PortMode::INPUT || formal.cls == FormalDecl::VARIABLE)) {
                 formal.flp->v3error("VHDL: a parameter of pure function '" + subp.spelling
                                     + "' must be a constant, signal or file of mode in "
                                       "(IEEE 1076-2008 4.2.2.1).");

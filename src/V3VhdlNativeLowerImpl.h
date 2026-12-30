@@ -516,7 +516,7 @@ class Lowering final {
     std::set<const Declaration*> m_foldedLines;  // Line variables of evaluated bodies
     int m_recursiveCalls = 0;  // Recursive inlinings under the outermost call
     //! How a statement that `evaluate` runs ended
-    enum class EvalEnd : uint8_t { NORMAL, EXIT, NEXT, RETURN, ERROR };
+    enum class EvalEnd : uint8_t { NORMAL, EXIT, NEXT, RETURN, FAILED };
     int64_t m_evalIterations = 0;  // Loop iterations run under the outermost evaluated call
     std::string m_evalLabel;  // Loop label of the EXIT or NEXT being taken, empty for innermost
     AstConst* m_evalResultp = nullptr;  // Value of the RETURN being taken

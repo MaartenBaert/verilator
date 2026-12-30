@@ -1247,6 +1247,7 @@ class Binder final {
             }
             return one(nullptr);
         case Expr::SELECTED: return selectedOptions(expr);
+        case Expr::CONVERSION: return Options::unknown();  // Made of an INDEX once it is bound
         case Expr::EXTERNAL:
             return one(expr.typeSpec ? bindType(const_cast<TypeSpec&>(*expr.typeSpec)) : nullptr);
         }
@@ -1399,9 +1400,9 @@ class Binder final {
     }
     //! The value of an actual goes to its formal, or the other way round
     void associate(const Declaration::Formal& formal, const Expr& actual) {
-        const bool out = formal.mode != PortMode::IN;
+        const bool out = formal.mode != PortMode::INPUT;
         if (formal.objectp) {
-            if (formal.mode != PortMode::OUT) m_values.give(*formal.objectp, actual);
+            if (formal.mode != PortMode::OUTPUT) m_values.give(*formal.objectp, actual);
             if (out) m_values.assign(actual, *formal.objectp);
         } else if (out) {
             m_values.assignUnknown(actual);
@@ -2339,7 +2340,7 @@ class Binder final {
                     out.typep = typep;
                     out.flp = formal.flp;
                     out.cls = formal.cls;
-                    if (out.cls == FormalDecl::CONSTANT && formal.mode != PortMode::IN) {
+                    if (out.cls == FormalDecl::CONSTANT && formal.mode != PortMode::INPUT) {
                         out.cls = FormalDecl::VARIABLE;
                     }
                     out.mode = formal.mode;
@@ -2887,8 +2888,8 @@ class Binder final {
         if (!valuep) return;
         if (!assoc.formalPart && !assoc.conversion) return associate(formal, *valuep);
         const Expr& formalName = assoc.conversion ? *assoc.conversion : *assoc.formalPart;
-        if (formal.mode != PortMode::OUT) m_values.assign(formalName, *valuep);
-        if (formal.mode != PortMode::IN) m_values.assign(*valuep, formalName);
+        if (formal.mode != PortMode::OUTPUT) m_values.assign(formalName, *valuep);
+        if (formal.mode != PortMode::INPUT) m_values.assign(*valuep, formalName);
     }
     //! Bind the actuals of the generics of a unit, and take the types and subprograms among them
     void bindGenericMap(std::vector<PortAssoc>& map,

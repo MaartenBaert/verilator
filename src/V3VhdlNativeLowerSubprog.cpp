@@ -966,8 +966,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         const auto it = defaults.find(slot.second->declp);
         if (it == defaults.end()) continue;
         if (copiesp) {
-            copyActual(slot.second->first, it->second, PortMode::IN, nullptr, *copiesp);
-        } else if (!evalFormal(call, it->second, PortMode::IN, EvalPlace{}, *backsp)) {
+            copyActual(slot.second->first, it->second, PortMode::INPUT, nullptr, *copiesp);
+        } else if (!evalFormal(call, it->second, PortMode::INPUT, EvalPlace{}, *backsp)) {
             it->second.exprp = nullptr;
             deleteInlineEnv(defaults);
             return false;
@@ -980,14 +980,14 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         const auto& slot = slots.at(call.formalOf(i));
         const FormalDecl* const formalp = slot.first;
         const std::string& formalName = slot.second->first;
-        if (!lvalueFormals && formalp->mode != PortMode::IN) {
+        if (!lvalueFormals && formalp->mode != PortMode::INPUT) {
             unsupportedError(formalp->flp, "function formal not in mode in");
             return false;
         }
         // Out and inout parameters, and variables, bind the actual's location itself
         const bool asLvalue
             = lvalueFormals
-              && (formalp->mode != PortMode::IN || formalp->cls == FormalDecl::VARIABLE);
+              && (formalp->mode != PortMode::INPUT || formalp->cls == FormalDecl::VARIABLE);
         const Expr& actual = *call.args[i];
         if (formalp->cls == FormalDecl::SIGNAL
             && (actual.kind == Expr::BINARY || actual.kind == Expr::UNARY
@@ -1014,7 +1014,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         VL_RESTORER(m_order);
         if (copiesp) m_order = Order::UNKNOWN;
         EvalPlace place;  // Of a variable that is evaluated
-        AstNodeExpr* actualp = backsp && formalp->mode != PortMode::IN ? evalPlace(actual, place)
+        AstNodeExpr* actualp = backsp && formalp->mode != PortMode::INPUT ? evalPlace(actual, place)
                                : asLvalue && copiesp ? lowerDesignator(actual, true)
                                                      : lowerExpr(actual, ctxp);
         if (!actualp) return false;
@@ -1042,7 +1042,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         } else if (formalp->cls == FormalDecl::SIGNAL) {
             // The actual itself, so the elements the body leaves alone keep their values (IEEE
             // 1076-2008 4.2.2.3). Reading an out signal formal would see the actual's old value.
-            binding.readable = !asLvalue || formalp->mode != PortMode::OUT;
+            binding.readable = !asLvalue || formalp->mode != PortMode::OUTPUT;
         } else if (binding.type.kind != VType::FILE && binding.type.kind != VType::LINE) {
             copyActual(formalName, binding, formalp->mode, &actual, *copiesp);
         }
@@ -1564,7 +1564,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
     m_materializeLocals = false;
     // Those of the expression around the call stay
     AstNodeStmt* const outerPendingp = takePendingStmts();
-    EvalEnd end = EvalEnd::ERROR;
+    EvalEnd end = EvalEnd::FAILED;
     {
         const BodyScope body{*this, call.flp, ref, env, base};
         m_retFrames.emplace_back();
@@ -1579,7 +1579,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
     }
     discardPendingStmts();
     m_pendingStmtp = outerPendingp;
-    if (end == EvalEnd::ERROR) return nullptr;
+    if (end == EvalEnd::FAILED) return nullptr;
     if (end != EvalEnd::RETURN) {
         unsupportedError(subp.flp, "function does not return a value on all paths");
         return nullptr;
@@ -1623,11 +1623,11 @@ bool Lowering::evalFormal(const Expr& actual, InlineBinding& binding, PortMode m
     binding.exprp = constp;
     binding.lvalue = false;
     if (!constp) return false;
-    if (mode == PortMode::IN) return true;
+    if (mode == PortMode::INPUT) return true;
     binding.exprp = nullptr;
     binding.evalp = std::make_shared<EvalVar>(constp);
     // As copyActual does
-    if (mode == PortMode::OUT && !binding.type.isVector() && binding.type.kind != VType::RECORD) {
+    if (mode == PortMode::OUTPUT && !binding.type.isVector() && binding.type.kind != VType::RECORD) {
         AstConst* const startp
             = evalConst(actual.flp, resizeExpr(makeDefaultValue(actual.flp, binding.type),
                                                binding.type, actual.flp));
@@ -1781,7 +1781,7 @@ bool Lowering::evalProcedure(const Stmt& stmt, int depth) {
         deleteInlineEnv(env);
         return false;
     }
-    EvalEnd end = EvalEnd::ERROR;
+    EvalEnd end = EvalEnd::FAILED;
     {
         VL_RESTORER(m_callCheckp);
         m_callCheckp = nullptr;
@@ -1793,7 +1793,7 @@ bool Lowering::evalProcedure(const Stmt& stmt, int depth) {
         }
         m_retFrames.pop_back();
     }
-    if (end == EvalEnd::ERROR) return false;
+    if (end == EvalEnd::FAILED) return false;
     for (const auto& back : backs) evalStore(back.second, back.first->valuep->cloneTree(false));
     check.finish();
     return true;
@@ -1861,7 +1861,7 @@ Lowering::EvalEnd Lowering::evalReturn(const Stmt& stmt) {
     AstNodeExpr* const valuep = returnValue(stmt, type);
     AstConst* const constp
         = evalConst(stmt.flp, valuep ? resizeExpr(valuep, type, stmt.flp) : nullptr);
-    if (!constp) return EvalEnd::ERROR;
+    if (!constp) return EvalEnd::FAILED;
     check.finish();
     m_evalResultp = constp;
     m_evalResultType = type;
@@ -1912,17 +1912,17 @@ int Lowering::chosenArm(FileLine* flp, const Expr& selector,
 
 Lowering::EvalEnd Lowering::evalCase(const Stmt& stmt, int depth) {
     const int chosen = chosenArm(stmt.flp, *stmt.selector, armsOf(stmt.caseItems));
-    return chosen < 0 ? EvalEnd::ERROR : evalStmts(stmt.caseItems[chosen].second, depth);
+    return chosen < 0 ? EvalEnd::FAILED : evalStmts(stmt.caseItems[chosen].second, depth);
 }
 
 Lowering::EvalEnd Lowering::evalLoop(const Stmt& stmt, int depth) {
     FileLine* const flp = stmt.flp;
     const bool isFor = stmt.kind == Stmt::FOR;
     VType range;
-    if (isFor && !loopRange(stmt, range)) return EvalEnd::ERROR;
+    if (isFor && !loopRange(stmt, range)) return EvalEnd::FAILED;
     if (isFor && !range.hasStaticBounds()) {
         unsupportedError(flp, "loop range that is not static, where elaboration needs the value");
-        return EvalEnd::ERROR;
+        return EvalEnd::FAILED;
     }
     VType enumType;
     const VType* const enump = isFor && loopEnumType(stmt, enumType) ? &enumType : nullptr;
@@ -1935,13 +1935,13 @@ Lowering::EvalEnd Lowering::evalLoop(const Stmt& stmt, int depth) {
                      InlineBinding{loopValue(flp, range.indexAt(position), enump), false, true,
                                    enump ? *enump : intType(flp), nullptr});
         } else if (stmt.value && !evalTest(*stmt.value, holds)) {
-            end = EvalEnd::ERROR;
+            end = EvalEnd::FAILED;
         }
-        if (!holds || end == EvalEnd::ERROR) break;
+        if (!holds || end == EvalEnd::FAILED) break;
         // The cap is on all iterations under one call, so nested loops stay bounded too
         if (++m_evalIterations > MAX_EVAL_ITERATIONS) {
             unsupportedError(flp, tooManyIterations());
-            end = EvalEnd::ERROR;
+            end = EvalEnd::FAILED;
             break;
         }
         end = evalStmts(stmt.body, depth);
@@ -1964,7 +1964,7 @@ Lowering::EvalEnd Lowering::evalLoop(const Stmt& stmt, int depth) {
 Lowering::EvalEnd Lowering::evalStmts(const std::vector<StmtP>& stmts, int depth) {
     if (depth > 64) {
         unsupportedError(m_inlineFrames.back().declp->flp, "statement nesting is too deep");
-        return EvalEnd::ERROR;
+        return EvalEnd::FAILED;
     }
     for (const StmtP& stmtp : stmts) {
         const Stmt& stmt = *stmtp;
@@ -1972,21 +1972,21 @@ Lowering::EvalEnd Lowering::evalStmts(const std::vector<StmtP>& stmts, int depth
         bool holds = true;
         switch (stmt.kind) {
         case Stmt::VAR_ASSIGN:
-            if (!evalAssign(stmt)) end = EvalEnd::ERROR;
+            if (!evalAssign(stmt)) end = EvalEnd::FAILED;
             break;
         case Stmt::REPORT:
         case Stmt::ASSERT:
-            if (!evalReport(stmt)) end = EvalEnd::ERROR;
+            if (!evalReport(stmt)) end = EvalEnd::FAILED;
             break;
         case Stmt::CALL:
-            if (!evalProcedure(stmt, depth + 1)) end = EvalEnd::ERROR;
+            if (!evalProcedure(stmt, depth + 1)) end = EvalEnd::FAILED;
             break;
         case Stmt::RETURN: end = evalReturn(stmt); break;
         case Stmt::IF: {
             VL_RESTORER_CLEAR(m_shared);
-            if (!shareSelector(stmt)) return EvalEnd::ERROR;
+            if (!shareSelector(stmt)) return EvalEnd::FAILED;
             for (const auto& branch : stmt.branches) {
-                if (branch.first && !evalTest(*branch.first, holds)) return EvalEnd::ERROR;
+                if (branch.first && !evalTest(*branch.first, holds)) return EvalEnd::FAILED;
                 if (branch.first && !holds) continue;
                 end = evalStmts(branch.second, depth + 1);
                 break;
@@ -1999,14 +1999,14 @@ Lowering::EvalEnd Lowering::evalStmts(const std::vector<StmtP>& stmts, int depth
         case Stmt::LOOP: end = evalLoop(stmt, depth + 1); break;
         case Stmt::EXIT:
         case Stmt::NEXT:
-            if (stmt.value && !evalTest(*stmt.value, holds)) return EvalEnd::ERROR;
+            if (stmt.value && !evalTest(*stmt.value, holds)) return EvalEnd::FAILED;
             if (!holds) break;
             m_evalLabel = stmt.loopLabel;
             end = stmt.kind == Stmt::EXIT ? EvalEnd::EXIT : EvalEnd::NEXT;
             break;
         default:
             unsupportedError(stmt.flp, "this statement form, where elaboration needs the value");
-            end = EvalEnd::ERROR;
+            end = EvalEnd::FAILED;
         }
         if (end != EvalEnd::NORMAL) return end;
     }
@@ -2120,7 +2120,7 @@ void Lowering::copyActual(const std::string& name, InlineBinding& binding, PortM
     AstNodeExpr* valuep = binding.exprp;
     FileLine* const flp = valuep->fileline();
     const bool composite = binding.type.isVector() || binding.type.kind == VType::RECORD;
-    const bool back = mode != PortMode::IN;
+    const bool back = mode != PortMode::INPUT;
     valuep->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
     const auto define = [&](const std::string& what, AstNodeExpr* startp, const Expr* fromp) {
         AstVar* const varp = newInternalVar(
@@ -2183,7 +2183,7 @@ void Lowering::copyActual(const std::string& name, InlineBinding& binding, PortM
     // An out scalar starts at its default value (IEEE 1076-2008 4.2.2.2). An array or record may
     // be passed by reference, and both GHDL and NVC do: the elements the body leaves alone keep
     // the actual's values.
-    const bool fresh = mode == PortMode::OUT && !composite;
+    const bool fresh = mode == PortMode::OUTPUT && !composite;
     AstNodeExpr* const startp
         = fresh ? resizeExpr(makeDefaultValue(flp, binding.type), binding.type, flp)
                 : valuep->cloneTree(false);

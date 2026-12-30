@@ -336,6 +336,16 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     return true;
 }
 
+//! The product of two integers. False if it does not fit
+static bool multiply(int64_t lhs, int64_t rhs, int64_t& product) {
+    const int64_t max = std::numeric_limits<int64_t>::max();
+    const int64_t min = std::numeric_limits<int64_t>::min();
+    if (lhs > 0 && (rhs > 0 ? lhs > max / rhs : rhs < min / lhs)) return false;
+    if (lhs < 0 && (rhs > 0 ? lhs < min / rhs : rhs < max / lhs)) return false;
+    product = lhs * rhs;
+    return true;
+}
+
 //! Integer value of a binary operation on two constant operands
 bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     const std::string& op = expr.text;
@@ -377,10 +387,10 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
         int64_t exponent = rhs;
         while (exponent > 0) {
             if (exponent & 1) {
-                if (__builtin_mul_overflow(result, base, &result)) return false;
+                if (!multiply(result, base, result)) return false;
             }
             exponent >>= 1;
-            if (exponent && __builtin_mul_overflow(base, base, &base)) return false;
+            if (exponent && !multiply(base, base, base)) return false;
         }
         value = result;
     } else {
@@ -1883,8 +1893,8 @@ bool Lowering::registerViewType(const TypeDecl& decl, VType& type) {
             ViewInfo::Step step;
             step.name = name.first;
             if (!member.isView) {
-                const VDirection dir = member.mode == PortMode::IN    ? VDirection::INPUT
-                                       : member.mode == PortMode::OUT ? VDirection::OUTPUT
+                const VDirection dir = member.mode == PortMode::INPUT    ? VDirection::INPUT
+                                       : member.mode == PortMode::OUTPUT ? VDirection::OUTPUT
                                                                       : VDirection::INOUT;
                 info->leaves.push_back(
                     ViewInfo::Leaf{{step}, dir, fieldp->offset, fieldp->width, fieldp->type->dtp});

@@ -301,7 +301,7 @@ class BodyVisitor final : public VNVisitorConst {
         // The choices of a case cover every value of the selector (IEEE 1076-2008 10.9)
         if (stmtps.empty()) return;
         const std::unordered_set<AstVar*> before = m_heldps;
-        Meeting meeting{m_paths.size()};
+        Meeting meeting{m_paths.size(), false, {}, {}};
         for (AstNode* const stmtp : stmtps) {
             VL_RESTORER(m_ended);
             m_live = true;
@@ -314,7 +314,7 @@ class BodyVisitor final : public VNVisitorConst {
         join(std::move(meeting));
     }
     void startExits(const AstNode* nodep) {
-        m_exits.emplace(nodep, Meeting{m_paths.size()});
+        m_exits.emplace(nodep, Meeting{m_paths.size(), false, {}, {}});
         m_paths.emplace_back();
     }
     void joinExits(const AstNode* nodep) {
@@ -2125,7 +2125,7 @@ void Lowering::addStatementSignals(const Stmt& stmt, std::vector<AstNodeExpr*>& 
         const std::vector<Declaration::Formal>& formals = call.declp->targetp()->formals;
         for (std::size_t i = 0; i < formals.size(); ++i) {
             const Expr* const actualp = actualOf(call, i);
-            if (actualp && formals[i].mode != PortMode::OUT) addWaitSignals(*actualp, signalps);
+            if (actualp && formals[i].mode != PortMode::OUTPUT) addWaitSignals(*actualp, signalps);
         }
         return;
     }

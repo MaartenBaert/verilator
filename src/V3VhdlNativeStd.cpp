@@ -265,7 +265,7 @@ void Region::declareStandard(const std::string& entry) {
             for (; !std::isalpha(static_cast<unsigned char>(word[pos])); ++pos) {
                 switch (word[pos]) {
                 case '?': formal.hasDefault = true; break;
-                case '>': formal.mode = PortMode::OUT; break;
+                case '>': formal.mode = PortMode::OUTPUT; break;
                 case '*': formal.mode = PortMode::INOUT; break;
                 case '$': formal.cls = FormalDecl::SIGNAL; break;
                 case '#': formal.isFile = true; break;
@@ -277,7 +277,7 @@ void Region::declareStandard(const std::string& entry) {
             formal.name = word.substr(pos, colon - pos);
             formal.typep = standardTypep(word.substr(colon + 1, equal - colon - 1));
             if (equal != std::string::npos) formal.defaultValue = word.substr(equal + 1);
-            if (formal.cls == FormalDecl::CONSTANT && formal.mode != PortMode::IN) {
+            if (formal.cls == FormalDecl::CONSTANT && formal.mode != PortMode::INPUT) {
                 formal.cls = FormalDecl::VARIABLE;
             }
             declp->formals.push_back(std::move(formal));
@@ -485,7 +485,7 @@ void Region::declareImplicit(const std::string& op) {
             };
             const auto output = [](Declaration* const declp, const std::size_t position) {
                 declp->formals[position].cls = FormalDecl::VARIABLE;
-                declp->formals[position].mode = PortMode::OUT;
+                declp->formals[position].mode = PortMode::OUTPUT;
             };
             if (op == "file_open") {
                 file({typep, stringp, kindp}, nullptr, 0)->formals[2].hasDefault = true;

@@ -227,7 +227,7 @@ struct DeclPlace final {
 };
 
 //! Port mode as written in a port clause
-enum class PortMode : uint8_t { IN, OUT, INOUT };
+enum class PortMode : uint8_t { INPUT, OUTPUT, INOUT };
 
 struct Expr;
 struct TypeSpec;
@@ -554,7 +554,7 @@ struct TypeSpec final {
 struct PortDecl final {
     FileLine* flp = nullptr;  // Source location
     DeclaredNames names;  // (folded, spelling)
-    PortMode dir = PortMode::IN;  // Port mode
+    PortMode dir = PortMode::INPUT;  // Port mode
     TypeSpec type;  // Subtype indication; of a view port, the `of` record type if written
     ExprP init;  // Default value for an unassociated input
     bool isView = false;  // VHDL-2019 interface view port: `view V` replaces the mode
@@ -663,7 +663,7 @@ struct TypeDecl final {
         // Field names as (folded, spelling)
         DeclaredNames names;
         TypeSpec type;  // Field subtype indication; VIEW: the view a nested element names
-        PortMode mode = PortMode::IN;  // VIEW: mode of the element, unless it names a view
+        PortMode mode = PortMode::INPUT;  // VIEW: mode of the element, unless it names a view
         bool isView = false;  // VIEW: the element is itself a view named by type
         bool isArray = false;  // VIEW: `view (v)`, an array of views
         bool converse = false;  // VIEW: the nested view is written `v'converse`
@@ -691,7 +691,7 @@ struct FormalDecl final {
     FileLine* flp = nullptr;  // Source location
     // Declared names as (folded, spelling)
     DeclaredNames names;
-    PortMode mode = PortMode::IN;  // Parameter mode
+    PortMode mode = PortMode::INPUT;  // Parameter mode
     TypeSpec type;  // No range and no constraint mark: unconstrained
     ExprP init;  // Default actual
     bool isFile = false;  // Of class `file`, which `cls` does not tell

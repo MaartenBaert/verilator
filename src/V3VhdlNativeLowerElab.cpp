@@ -444,8 +444,8 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             const VVarType varType = port.dir == PortMode::INOUT ? VVarType::WIRE : VVarType::PORT;
             AstVar* const varp = new AstVar{port.flp, varType, name.first, type.dtp};
             traceDeclared(varp);
-            const VDirection direction = port.dir == PortMode::IN    ? VDirection::INPUT
-                                         : port.dir == PortMode::OUT ? VDirection::OUTPUT
+            const VDirection direction = port.dir == PortMode::INPUT    ? VDirection::INPUT
+                                         : port.dir == PortMode::OUTPUT ? VDirection::OUTPUT
                                                                      : VDirection::INOUT;
             varp->direction(direction);
             // V3Tristate distinguishes a converted tristate input from an input that was
@@ -461,7 +461,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             declareObject(name.declp, Object{varp, type});
             m_designp->signalTypes[varp] = std::make_shared<VType>(type);
             if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
-            if (port.dir == PortMode::OUT || (port.dir == PortMode::INOUT && port.init)) {
+            if (port.dir == PortMode::OUTPUT || (port.dir == PortMode::INOUT && port.init)) {
                 AstNodeStmt* const initp
                     = port.init ? makeInitialAssign(varp, type, *port.init) : nullptr;
                 if (port.init && findWeak(*port.init, true)) m_designp->weakDefaultps.insert(varp);
@@ -1147,7 +1147,6 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
 //! Bind every generic of the entity against the instance's generic associations
 bool Lowering::bindInstanceGenerics(const Concurrent& conc, const EntityUnit& entity,
                                     GenericBindings& bindings) {
-    FileLine* const flp = conc.flp;
     std::vector<InstanceGeneric> items;
     for (const GenericDecl& gen : entity.generics) {
         for (const auto& name : gen.names) items.push_back({&gen, name.first, name.second});
@@ -1541,7 +1540,7 @@ bool Lowering::checkComponentConformance(const Concurrent& conc, const EntityUni
         for (const auto& name : port.names) {
             // The default binding leaves the entity's other ports unassociated, which only
             // an input without a default value makes an error (IEEE 1076-2008 6.5.6.3)
-            if (componentPorts.count(name.first) || port.dir != PortMode::IN || port.init) {
+            if (componentPorts.count(name.first) || port.dir != PortMode::INPUT || port.init) {
                 continue;
             }
             port.flp->v3error("VHDL: entity '" + entity.spelling + "' has port '" + name.second
