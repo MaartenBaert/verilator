@@ -803,6 +803,7 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
         const AstVar* targetp;  // What it drives
         uint64_t lo;  // First bit it drives
         uint64_t hi;  // One past the last bit
+        bool stored;  // By a register, which stores '0' or '1'
     };
     std::vector<Copy> copies;
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> edges;  // Ports, then copies
@@ -819,7 +820,7 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
         return result;
     };
     const auto addWrites = [&](const AstNode* nodep, const AstNode* targetp,
-                               const std::vector<const AstVar*>& fromps) {
+                               const std::vector<const AstVar*>& fromps, bool stored) {
         targetp->foreach([&](const AstVarRef* refp) {
             if (!refp->access().isWriteOrRW()) return;
             int lsb = 0;
@@ -828,7 +829,7 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
             const uint64_t lo = lsb;
             const uint64_t hi = lo + std::max(width, 1);
             for (const AstVar* const fromp : fromps) {
-                copies.push_back({nodep, fromp, refp->varp(), lo, hi});
+                copies.push_back({nodep, fromp, refp->varp(), lo, hi, stored});
             }
             driven[refp->varp()].add({lo, hi});
         });
@@ -860,12 +861,15 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
                 // V3Tristate connects a port that it resolves, with its pull
                 std::vector<const AstVar*> fromps;
                 if (!design.resolvedps.count(portp)) fromps.push_back(portp);
-                addWrites(pinp, pinp->exprp(), fromps);
+                addWrites(pinp, pinp->exprp(), fromps, false);
                 endStatement();
             });
+            const auto it = design.processes.find(stmtp);
+            const bool stored
+                = it != design.processes.end() && it->second.kind == Design::ProcessInfo::REGISTER;
             stmtp->foreach([&](const AstNodeAssign* assignp) {
                 if (VN_IS(assignp, AssignForce) || design.startValueps.count(assignp)) return;
-                addWrites(assignp, assignp->lhsp(), sources(assignp->rhsp()));
+                addWrites(assignp, assignp->lhsp(), sources(assignp->rhsp()), stored);
             });
             endStatement();
         }
@@ -890,16 +894,23 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
     }
     spread(pulled);
     for (const auto& entry : design.delayedValueps) edges[entry.first].push_back(entry.second);
-    for (const Copy& copy : copies) edges[copy.fromp].push_back(copy.targetp);
+    const auto addCopies = [&](bool stored) {
+        for (const Copy& copy : copies) {
+            if (copy.stored == stored) edges[copy.fromp].push_back(copy.targetp);
+        }
+    };
+    addCopies(false);
     Vars weak = pulled;  // What may have the value of a pull
     spread(weak);
-    Vars uncertain = design.resolvedps;  // What may have that or be 'Z'
+    Vars uncertain = design.resolvedps;  // What may have that or be 'Z', first without registers
     spread(uncertain);
     Vars zeros;  // What may be '0' instead of 'Z', like all that copies it
     for (const AstVar* const varp : uncertain) {
         if (!design.resolvedps.count(varp)) zeros.insert(varp);
     }
     spread(zeros);
+    addCopies(true);
+    spread(uncertain);
     for (const Copy& copy : copies) {
         if (!uncertain.count(copy.fromp) || !design.signalTypes.count(copy.targetp)) continue;
         if (design.resolvedps.count(copy.targetp)) {

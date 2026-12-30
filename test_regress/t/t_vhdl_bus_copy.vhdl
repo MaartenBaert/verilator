@@ -44,6 +44,8 @@ architecture a of t is
   signal source, step, alone, joined, behind, through, sampled : std_logic;
   signal sda, pad, seen0, seen1 : std_logic;
   signal low0, low1, gate : std_logic := '0';
+  signal data, stored : std_logic;
+  signal put, get : std_logic := '0';
   signal first : std_logic := '0';
   signal last : std_logic_vector(1 downto 0) := "00";
 begin
@@ -67,6 +69,15 @@ begin
   sda <= 'H';
   pad <= source when gate = '1' else 'Z';
   pad <= 'H';
+
+  -- A register stores what the pull gives, and drives it like any other value
+  data <= d when put = '1' else 'Z';
+  data <= stored when get = '1' else 'Z';
+  data <= 'H';
+  process (clk)
+  begin
+    if rising_edge(clk) then stored <= data; end if;
+  end process;
 
   -- A register takes the value that the source has, or a '0'
   process (clk)
@@ -135,6 +146,20 @@ begin
     clk <= '1';
     check('1');
     assert first = '0' and last = "11" severity failure;
+
+    assert stored = '1' severity failure;
+    clk <= '0';
+    put <= '1';
+    wait for 1 ns;
+    assert to_x01(data) = '0' severity failure;
+    clk <= '1';
+    wait for 1 ns;
+    put <= '0';
+    wait for 1 ns;
+    assert stored = '0' and to_x01(data) = '1' severity failure;
+    get <= '1';
+    wait for 1 ns;
+    assert data = '0' severity failure;
     report "*-* All Finished *-*";
     std.env.finish;
   end process;
