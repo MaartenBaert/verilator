@@ -10,6 +10,10 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
+
+if test.have_dev_asan:
+    test.skip("Too slow with sanitizers")
+
 test.top_filename = test.obj_dir + "/t_vhdl_scale_expr_chain.vhdl"
 
 # Lowering a binary node infers the type of its whole left operand, so a chain of N

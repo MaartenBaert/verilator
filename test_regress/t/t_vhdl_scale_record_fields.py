@@ -12,6 +12,10 @@ import time
 import vltest_bootstrap
 
 test.scenarios('vlt')
+
+if test.have_dev_asan:
+    test.skip("Too slow with sanitizers")
+
 test.top_filename = test.obj_dir + "/t_vhdl_scale_record_fields.vhd"
 
 # One record with N elements, each driven once: every selected name resolves a field.

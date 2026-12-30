@@ -11,6 +11,10 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
+if test.have_dev_asan:
+    test.skip("Too slow with sanitizers")
+
+
 if test.have_dev_gcov:
     test.skip("Too slow with code coverage")
 
