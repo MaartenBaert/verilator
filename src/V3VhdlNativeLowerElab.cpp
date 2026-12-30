@@ -633,6 +633,11 @@ static ExprP selectLeaf(const Expr& actual, const ViewInfo::Leaf& leaf, size_t s
     return out;
 }
 
+//! Whether the default of a declaration is the value of what is left open. That of an output is
+//! the start value of its driver, and connects nothing (IEEE 1076-2008 6.5.6.3).
+static bool givesDefault(const GenericDecl& decl) { return decl.init != nullptr; }
+static bool givesDefault(const PortDecl& decl) { return decl.init && decl.dir == PortMode::INPUT; }
+
 //! Give what is left open the default that the component has, which comes before the entity's
 void Lowering::mapComponentAssocs(const Concurrent& conc) {
     m_genericAssocs.erase(&conc);
@@ -642,20 +647,17 @@ void Lowering::mapComponentAssocs(const Concurrent& conc) {
         std::vector<PortAssoc> out;
         for (const PortAssoc& assoc : assocs) out.push_back(copyPortAssoc(assoc));
         for (const auto& decl : decls) {
+            if (!givesDefault(decl)) continue;
             for (const auto& name : decl.names) {
                 for (PortAssoc& assoc : out) {
-                    if (decl.init && assoc.formal == name.first && assoc.formalPart
-                        && !assoc.actual) {
+                    if (assoc.formal == name.first && assoc.formalPart && !assoc.actual) {
                         assoc.partDefault = cloneExpr(*decl.init);
                     }
                 }
                 auto assocIt = std::find_if(out.begin(), out.end(), [&](const PortAssoc& assoc) {
                     return assoc.formal == name.first;
                 });
-                if (!decl.init
-                    || (assocIt != out.end() && (assocIt->actual || assocIt->formalPart))) {
-                    continue;
-                }
+                if (assocIt != out.end() && (assocIt->actual || assocIt->formalPart)) continue;
                 if (assocIt == out.end()) assocIt = out.emplace(out.end());
                 assocIt->flp = conc.flp;
                 assocIt->formal = name.first;
@@ -1983,6 +1985,13 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
             valuep = resizeExpr(valuep, type, flp);
         } else if (tempVarp) {
             continue;
+        } else if (drives) {
+            // Nothing else is connected to the open part of an inout
+            AstVar* const openp = new AstVar{
+                flp, VVarType::WIRE,
+                "__Vopen_" + std::to_string(++m_loopSeq) + "__" + portp->name(), type.dtp};
+            m_modp->addStmtsp(openp);
+            valuep = new AstVarRef{flp, openp, VAccess::WRITE};
         } else if (assoc.partDefault) {
             AstNodeExpr* const defp = lowerValue(*assoc.partDefault, portType, "port default");
             if (!defp) return fail();
