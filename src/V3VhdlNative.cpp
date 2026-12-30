@@ -152,7 +152,6 @@ struct EmitContext final {
     std::string topName;  // Folded entity of the requested top, empty when none is
     // Entities in elaboration order, instantiated entities first
     std::vector<const vhdlnative::EntityUnit*> order;
-    std::set<std::string> entityNames;  // Entity names elaborated so far
     std::set<std::string> deletedModules;  // Entity names whose base module is removed
     //! Those modules. The tables of `design` have pointers to what is in them, so that has to
     //! stay until the last use of these tables, or a new node could take its address.
@@ -517,7 +516,6 @@ void orderEntities(EmitContext& ctx) {
 void elaborateEntities(EmitContext& ctx) {
     for (const vhdlnative::EntityUnit* const entryp : ctx.order) {
         const vhdlnative::EntityUnit& entity = *entryp;
-        ctx.entityNames.insert(entity.name);
         const auto it = ctx.archByEntity.find(entity.name);
         if (it == ctx.archByEntity.end()) {
             entity.flp->v3error("Entity '" + entity.spelling
@@ -617,11 +615,6 @@ void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
 
 //! Report unelaborated entities and remove the base modules no instance binds to
 void finishElaboration(EmitContext& ctx) {
-    for (const vhdlnative::Architecture& arch : ctx.library.archs) {
-        if (!ctx.entityNames.count(arch.entityName)) {
-            arch.flp->v3error("VHDL architecture does not name a declared entity.");
-        }
-    }
     // An entity whose generics have no defaults elaborates only through instances, so it
     // cannot be the requested top
     const std::string& topName = ctx.topName;

@@ -1,3 +1,4 @@
-%Error-UNSUPPORTED: t/t_vhdl_range_attr_prefix_unsup.vhdl:19:8: Unsupported: VHDL 'range of a non-name prefix.
+%Error-UNSUPPORTED: t/t_vhdl_range_attr_prefix_unsup.vhdl:23:9: Unsupported: VHDL use of 'k' here.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_range_attr_prefix_unsup.vhdl:26:8: Unsupported: VHDL 'range of a non-name prefix.
 %Error: Exiting due to

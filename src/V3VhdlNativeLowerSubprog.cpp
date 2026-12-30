@@ -815,11 +815,6 @@ AstNodeExpr* Lowering::inlineBinding(const Expr& name, const InlineBinding& bind
         name.flp->v3error("VHDL: cannot assign to formal argument '" + name.text + "'.");
         return nullptr;
     }
-    if (!write && !binding.readable) {
-        name.flp->v3error("VHDL: out mode parameter '" + name.text
-                          + "' may not be read before the procedure returns.");
-        return nullptr;
-    }
     AstNodeExpr* const clonep = binding.nodep()->cloneTree(false);
     if (binding.lvalue || m_forcing) {
         // Only the designated object is read or written; an index or slice expression
@@ -929,7 +924,7 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
             AstNodeExpr* const initp
                 = lowerExpr(*formal.init, constrained ? &formalType : nullptr);
             if (!initp) return false;
-            InlineBinding binding{initp, false, true, VType{}, nullptr};
+            InlineBinding binding{initp, false, VType{}, nullptr};
             binding.type = typeOfLowered(*formal.init, initp);
             if (constrained || (resolved && formalType.isVector())) {
                 takeFormalType(formalType, false, binding.type);
@@ -1018,7 +1013,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
                                : asLvalue && copiesp ? lowerDesignator(actual, true)
                                                      : lowerExpr(actual, ctxp);
         if (!actualp) return false;
-        InlineBinding binding{actualp, asLvalue, true, VType{}, nullptr};
+        InlineBinding binding{actualp, asLvalue, VType{}, nullptr};
         const bool haveActualType = typeOfDesignator(actual, binding.type);
         if (!haveActualType) { binding.type = ctxp ? *ctxp : typeOfLowered(actual, actualp); }
         const bool ownBounds
@@ -1039,11 +1034,10 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             if (!evalFormal(actual, binding, formalp->mode, std::move(place), *backsp)) {
                 return false;
             }
-        } else if (formalp->cls == FormalDecl::SIGNAL) {
-            // The actual itself, so the elements the body leaves alone keep their values (IEEE
-            // 1076-2008 4.2.2.3). Reading an out signal formal would see the actual's old value.
-            binding.readable = !asLvalue || formalp->mode != PortMode::OUTPUT;
-        } else if (binding.type.kind != VType::FILE && binding.type.kind != VType::LINE) {
+        } else if (formalp->cls != FormalDecl::SIGNAL && binding.type.kind != VType::FILE
+                   && binding.type.kind != VType::LINE) {
+            // A signal is the actual itself, so the elements the body leaves alone keep their
+            // values (IEEE 1076-2008 4.2.2.3)
             copyActual(formalName, binding, formalp->mode, &actual, *copiesp);
         }
         bindName(env, slot.second->declp, std::move(binding));
@@ -1933,7 +1927,7 @@ Lowering::EvalEnd Lowering::evalLoop(const Stmt& stmt, int depth) {
         bool holds = true;
         if (isFor) {
             bindName(env, stmt.loopDeclp,
-                     InlineBinding{loopValue(flp, range.indexAt(position), enump), false, true,
+                     InlineBinding{loopValue(flp, range.indexAt(position), enump), false,
                                    enump ? *enump : intType(flp), nullptr});
         } else if (stmt.value && !evalTest(*stmt.value, holds)) {
             end = EvalEnd::FAILED;
@@ -2571,7 +2565,7 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
             AstConst* const constp = evalConst(decl.flp, valuep);
             if (!constp) return false;
             bindName(env, name.declp,
-                     InlineBinding{nullptr, false, true, type, std::make_shared<EvalVar>(constp)});
+                     InlineBinding{nullptr, false, type, std::make_shared<EvalVar>(constp)});
         }
     }
     // A type or alias no declaration follows still belongs to the part

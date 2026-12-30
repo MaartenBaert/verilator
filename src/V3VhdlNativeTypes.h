@@ -419,7 +419,8 @@ int controlCharacterCode(const std::string& name);
 //! The image of a character: its literal, or the name of a control character
 std::string characterImage(int code);
 bool literalIntegerExpr(const Expr& expr);
-bool discreteSelectorType(const VType& type);
+//! Of a type with positions, which can be an index or a selector
+bool isDiscrete(const VType& type);
 int scalarValue(const VType& type, int position);
 
 }  // namespace vhdlnative

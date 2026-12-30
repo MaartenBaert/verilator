@@ -946,7 +946,7 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
             deleteInlineEnv(env);
             return nullptr;
         }
-        bindName(env, slots[i].second->declp, InlineBinding{constp, false, true, type, nullptr});
+        bindName(env, slots[i].second->declp, InlineBinding{constp, false, type, nullptr});
     }
     const KnownScope scope{self};
     // The limits on these are for the code that is made
@@ -1983,9 +1983,10 @@ bool Lowering::resolveArrayElement(const TypeDecl& decl, VType& elem) {
     return true;
 }
 
-static bool isDiscrete(const VType& type) {
+bool isDiscrete(const VType& type) {
     return (type.kind == VType::INT && !type.isPhysical()) || type.kind == VType::ENUM
-           || type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter();
+           || type.kind == VType::BOOLEAN || type.kind == VType::LOGIC || type.kind == VType::BIT
+           || type.isCharacter();
 }
 
 //! Set the bounds of a discrete type to the positions of its values
@@ -2554,13 +2555,6 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
     FileLine* const flp = spec.flp;
     if (spec.hasRange
         && (type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter())) {
-        const auto numeric = [](const Expr* boundp) {
-            return boundp && (boundp->kind == Expr::INT_LIT || boundp->kind == Expr::REAL_LIT);
-        };
-        if (numeric(spec.left.get()) || numeric(spec.right.get())) {
-            flp->v3error("VHDL: range constraint on scalar type '" + spec.mark + "'.");
-            return false;
-        }
         VType range;
         if (!constraintBounds(spec, range, &type) || !range.hasStaticBounds()) {
             unsupportedError(flp, "non-static range constraint");
@@ -2830,10 +2824,7 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
         for (VField& f : outFields) {
             if (f.name == member.name) fieldp = &f;
         }
-        if (!fieldp) {
-            flp->v3error("VHDL: record '" + spec.mark + "' has no element '" + member.name + "'.");
-            return false;
-        }
+        UASSERT_OBJ(fieldp, flp, "Constraint on an element that the record does not have");
         if (fieldp->type && fieldp->type->kind == VType::RECORD) {
             if (member.nested.empty()) {
                 unsupportedError(flp, "range constraint on a record element");

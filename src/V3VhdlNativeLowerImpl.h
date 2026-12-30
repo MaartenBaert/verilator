@@ -57,10 +57,9 @@ static constexpr int MAX_FOLD_CONST_WIDTH = 1 << 20;
 //! Maximum width of one array object, so a size the model cannot hold fails at its declaration
 static constexpr int64_t MAX_TYPE_WIDTH = 1 << 28;
 //! Maximum number of values an integer choice range expands to; a wider one is a comparison,
-//! so a design with many wide ranges does not turn into that many case items
+//! so a design with many wide ranges does not turn into that many case items. A range of another
+//! type has at most the literals that the source writes out.
 static constexpr int64_t MAX_EXPANDED_RANGE_VALUES = 16;
-//! Maximum number of case items one choice range expands to on any other selector
-static constexpr int64_t MAX_CHOICE_RANGE_VALUES = 1 << 16;
 
 //! What the name of an object or an enumeration literal stands for
 struct Object final {
@@ -486,7 +485,6 @@ class Lowering final {
     struct InlineBinding final {
         AstNodeExpr* exprp = nullptr;  // Bound expression, cloned at each use; null for a variable
         bool lvalue = false;  // exprp denotes a writable location (an out/inout parameter)
-        bool readable = true;  // False for an out signal parameter, whose reads are rejected
         VType type;  // Resolved type of the bound value, for attributes of the name
         std::shared_ptr<EvalVar> evalp;  // Variable, which the bodies in its scope share
         AstNodeExpr* nodep() const { return evalp ? evalp->valuep : exprp; }

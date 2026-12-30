@@ -283,12 +283,7 @@ bool Lowering::bindPackage(const PackageInstance& inst, PackageParts& parts) {
             if (a.formal == item.folded) assocp = &a;
         }
         if (!assocp || !assocp->actual) {
-            if (!gen.init) {
-                inst.flp->v3error("VHDL: package generic '" + item.folded + "' of '"
-                                  + inst.baseName + "' is not bound in instance '" + inst.spelling
-                                  + "'.");
-                return false;
-            }
+            UASSERT_OBJ(gen.init, inst.flp, "Generic of a package without a value");
             continue;  // The generic keeps its own default value
         }
         GenericBinding binding;

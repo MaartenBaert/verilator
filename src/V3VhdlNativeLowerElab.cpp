@@ -1126,17 +1126,13 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
         bindings[item.folded].isSubprogram = true;
         return true;
     }
-    if (!assocp || (gen.init && !assocp->actual)) {
+    if (!assocp || !assocp->actual) {
         if (!gen.init) {
             conc.flp->v3error("VHDL: generic '" + item.spelling + "' of entity '" + entity.spelling
                               + "' has no default value and no association.");
             return false;
         }
         return true;
-    }
-    if (!assocp->actual) {
-        assocp->flp->v3error("VHDL: 'open' is not allowed on a generic association.");
-        return false;
     }
     if (gen.isType) return bindTypeGeneric(*assocp, item.folded, bindings);
     const std::string& mark = standardMark(gen.type);
@@ -1880,11 +1876,7 @@ bool Lowering::resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, co
     if (!resolveFormalPart(portp, assoc, *part.a, portType, type, lsb)) return false;
     if (part.kind == Expr::SELECTED) {
         const VField* const fieldp = findRecordField(type, part.text);
-        if (!fieldp) {
-            assoc.flp->v3error("VHDL: port " + portp->prettyNameQ() + " has no element '"
-                               + part.spelling + "'.");
-            return false;
-        }
+        UASSERT_OBJ(fieldp, portp, "Name of an element that the port does not have");
         lsb += fieldp->offset;
         const VTypeP fieldTypep = fieldp->type;
         type = *fieldTypep;
@@ -1894,11 +1886,8 @@ bool Lowering::resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, co
     for (size_t k = 0; k < (slice ? 1 : part.args.size()); ++k) {
         int64_t left = 0;
         int64_t right = 0;
-        if (!type.isVector() || (!slice && part.kind != Expr::INDEX)) {
-            assoc.flp->v3error("VHDL: index of an element of port " + portp->prettyNameQ()
-                               + " that is not an array.");
-            return false;
-        }
+        UASSERT_OBJ(type.isVector() && (slice || part.kind == Expr::INDEX), portp,
+                    "Index of an element of a port that is not an array");
         if (slice ? !staticIndexesFold(part.b, part.c, left, right)
                   : !staticIntFold(part.args[k], left)) {
             unsupportedError(assoc.flp, "non-static port association range");

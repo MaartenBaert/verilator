@@ -1,10 +1,11 @@
-%Error: t/t_vhdl_fixed_bad.vhdl:27:22: VHDL: a fixed-point type needs a descending range.
+%Error: t/t_vhdl_fixed_bad.vhdl:28:22: VHDL: a fixed-point type needs a descending range.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error-UNSUPPORTED: t/t_vhdl_fixed_bad.vhdl:30:8: Unsupported: VHDL 'resize' whose result range is not static.
+%Error-UNSUPPORTED: t/t_vhdl_fixed_bad.vhdl:31:8: Unsupported: VHDL 'resize' whose result range is not static.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: t/t_vhdl_fixed_bad.vhdl:31:8: VHDL: the result of 'resize' has a null range.
-%Error: t/t_vhdl_fixed_bad.vhdl:32:8: VHDL: the result of 'to_sfixed' has a null range.
-%Error: t/t_vhdl_fixed_bad.vhdl:33:8: VHDL: to_sfixed argument has 8 bits, but the result bounds name 6.
-%Error-UNSUPPORTED: t/t_vhdl_fixed_bad.vhdl:34:18: Unsupported: VHDL 'to_signed' whose result range is not static.
-%Error: t/t_vhdl_fixed_bad.vhdl:29:11: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_fixed_bad.vhdl:32:8: VHDL: the result of 'resize' has a null range.
+%Error: t/t_vhdl_fixed_bad.vhdl:33:8: VHDL: the result of 'to_sfixed' has a null range.
+%Error: t/t_vhdl_fixed_bad.vhdl:34:8: VHDL: to_sfixed argument has 8 bits, but the result bounds name 6.
+%Error-UNSUPPORTED: t/t_vhdl_fixed_bad.vhdl:35:18: Unsupported: VHDL 'to_signed' whose result range is not static.
+%Error: t/t_vhdl_fixed_bad.vhdl:37:11: VHDL: a fixed-point value needs a descending range.
+%Error: t/t_vhdl_fixed_bad.vhdl:30:11: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
 %Error: Exiting due to

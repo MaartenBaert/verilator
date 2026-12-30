@@ -782,8 +782,8 @@ bool Lowering::lowerSensitivity(const Process& process, std::vector<AstNodeExpr*
         }
         AstVar* const varp = lookupVar(*namep);
         if (!varp) {
-            process.flp->v3error("VHDL: '" + namep->spelling
-                                 + "' in a sensitivity list is not a signal.");
+            namep->flp->v3error("VHDL: '" + namep->spelling
+                                + "' in a sensitivity list is not a signal.");
             return false;
         }
         // A variable is not a signal, so it never becomes a sensitivity item
@@ -796,8 +796,8 @@ bool Lowering::lowerSensitivity(const Process& process, std::vector<AstNodeExpr*
         const Expr* namep = elemp.get();
         while (namep && namep->kind != Expr::NAME) namep = namep->a.get();
         if (namep && m_variables.count(lookupVar(*namep))) {
-            process.flp->v3error("VHDL: sensitivity element '" + elemp->spelling
-                                 + "' is not a signal.");
+            namep->flp->v3error("VHDL: '" + namep->spelling
+                                + "' in a sensitivity list is not a signal.");
             return false;
         }
         AstNodeExpr* const signalp = elemp->kind == Expr::ATTR ? lowerExpr(*elemp, nullptr)
@@ -2362,10 +2362,9 @@ class TimingAudit final {
             if (!block.writeps.empty()) module.blocks.push_back(std::move(block));
             return;
         }
+        UASSERT_OBJ(it != m_design.processes.end() || m_latepsp, alwaysp,
+                    "Block is not classified, so it is not part of the audit");
         if (it == m_design.processes.end() || it->second.kind == Design::ProcessInfo::OTHER) {
-            if (it == m_design.processes.end() && !m_latepsp && !isTimed(alwaysp)) {
-                alwaysp->v3warn(VHDLAUDIT, "Block is not classified, and not part of the audit");
-            }
             addOutside(module, alwaysp);
             return;
         }
