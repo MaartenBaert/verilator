@@ -414,27 +414,34 @@ bool Lowering::isPaddedString(const AstNodeExpr* valuep) const {
     return false;
 }
 
-//! Refuse an 'H' or 'L' that is written as the value of a signal, or as an element of it, where it
-//! is no pull. Everywhere else they read as '1' and '0'.
-bool refuseWeak(const Expr& value) {
-    if (!Metavalues::canHold(value.basep)) return false;
-    if (logicSpelling(value).find_first_of("HL") != std::string::npos) {
-        unsupportedError(value.flp, "'H' or 'L' in an assignment of a signal, other than a"
-                                    " concurrent one of nothing else, which is a pull; assign 'Z'"
-                                    " here and add a pull");
-        return true;
-    }
+//! Find an 'H' or 'L' that is written as a value, or as an element of it
+const Expr* findWeak(const Expr& value) {
+    if (!Metavalues::canHold(value.basep)) return nullptr;
+    if (logicSpelling(value).find_first_of("HL") != std::string::npos) return &value;
     const bool joins = value.kind == Expr::BINARY && value.text == "&";
+    const Expr* weakp = nullptr;
     if (value.a
         && (joins || value.kind == Expr::PAREN || value.kind == Expr::QUAL
-            || value.kind == Expr::AGG_OTHERS)
-        && refuseWeak(*value.a)) {
-        return true;
+            || value.kind == Expr::AGG_OTHERS)) {
+        weakp = findWeak(*value.a);
     }
-    if (joins) return refuseWeak(*value.b);
-    return (value.kind == Expr::AGG_POSITIONAL || value.kind == Expr::AGG_NAMED)
-           && std::any_of(value.args.begin(), value.args.end(),
-                          [](const ExprP& elementp) { return elementp && refuseWeak(*elementp); });
+    if (joins && !weakp) weakp = findWeak(*value.b);
+    if (value.kind != Expr::AGG_POSITIONAL && value.kind != Expr::AGG_NAMED) return weakp;
+    for (const ExprP& elementp : value.args) {
+        if (elementp && !weakp) weakp = findWeak(*elementp);
+    }
+    return weakp;
+}
+
+//! Refuse an 'H' or 'L' as the value of a signal where it is no pull. Everywhere else they read
+//! as '1' and '0'.
+bool refuseWeak(const Expr& value) {
+    const Expr* const weakp = findWeak(value);
+    if (!weakp) return false;
+    unsupportedError(weakp->flp, "'H' or 'L' in an assignment of a signal, other than a"
+                                 " concurrent one of nothing else, which is a pull; assign 'Z'"
+                                 " here and add a pull");
+    return true;
 }
 
 //! Assign a variable, which unlike a signal is no tristate driver (see HighZVariables)
@@ -771,50 +778,44 @@ void clearBits(AstNodeExpr* exprp, char value) {
     });
 }
 
-//! Whether an expression passes on a 'Z', of a constant or of one of the signals
-static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstVar*>& signalps) {
+//! Whether an expression passes on a 'Z', of a constant or of one of the variables
+static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstVar*>& variableps) {
     return passesOn(nodep, [&](const AstNode* partp) {
         if (const AstConst* const constp = VN_CAST(partp, Const)) return constp->num().hasZ();
-        if (const AstVarRef* const refp = VN_CAST(partp, VarRef)) {
-            return signalps.count(refp->varp()) != 0;
-        }
-        if (VN_IS(partp, BufIf1)) return true;
-        if (VN_IS(partp, NodeUniop) || VN_IS(partp, NodeBiop)) return false;
-        // An external name is not linked yet, so any signal of that name counts
-        return partp->exists([&](const AstParseRef* refp) {
-            return std::any_of(signalps.begin(), signalps.end(),
-                               [=](const AstVar* varp) { return varp->name() == refp->name(); });
-        });
+        const AstVarRef* const refp = VN_CAST(partp, VarRef);
+        return VN_IS(partp, BufIf1) || (refp && variableps.count(refp->varp()));
     });
 }
 
-//! Add to the signals that may be 'Z' the ones a 'Z' is assigned to, and what is assigned from
-//! or connected to them
-void addHighZSignals(AstNetlist* rootp, std::unordered_set<const AstVar*>& signalps) {
-    std::vector<AstPin*> pinps;
-    std::vector<AstNodeAssign*> assignps;
-    rootp->foreach([&](AstPin* pinp) {
-        if (pinp->modVarp() && pinp->exprp()) pinps.push_back(pinp);
-    });
-    rootp->foreach([&](AstNodeAssign* assignp) { assignps.push_back(assignp); });
-    const auto addWrites = [&](AstNode* nodep) {
+void findResolvedSignals(AstNetlist* rootp, Design& design) {
+    std::unordered_set<const AstVar*>& signalps = design.resolvedps;
+    const auto addWrites = [&](const AstNode* nodep) {
         nodep->foreach([&](const AstVarRef* refp) {
             if (refp->access().isWriteOrRW()) signalps.insert(refp->varp());
         });
     };
+    std::vector<const AstPin*> pinps;
+    for (const auto& pull : design.pulls) addWrites(pull.first);
+    rootp->foreach([&](const AstVar* varp) {
+        if (varp->isInout()) signalps.insert(varp);
+    });
+    rootp->foreach([&](const AstNodeAssign* assignp) {
+        if (mayBeHighZ(assignp->rhsp(), {})) addWrites(assignp->lhsp());
+    });
+    rootp->foreach([&](const AstPin* pinp) {
+        if (pinp->modVarp() && pinp->exprp() && pinp->modVarp()->isWritable()) {
+            pinps.push_back(pinp);
+        }
+    });
     for (std::size_t before = SIZE_MAX; before != signalps.size();) {
         before = signalps.size();
-        for (AstNodeAssign* const assignp : assignps) {
-            if (mayBeHighZ(assignp->rhsp(), signalps)) addWrites(assignp->lhsp());
+        for (const AstPin* const pinp : pinps) {
+            if (signalps.count(pinp->modVarp())) addWrites(pinp->exprp());
         }
-        // A port is connected to its actual, so both are 'Z' together
-        for (AstPin* const pinp : pinps) {
-            AstVar* const portp = pinp->modVarp();
-            if (portp->isWritable() && signalps.count(portp)) addWrites(pinp->exprp());
-            if (portp->isNonOutput() && mayBeHighZ(pinp->exprp(), signalps)) {
-                signalps.insert(portp);
-            }
-        }
+    }
+    // Several drivers are the purpose of such a signal
+    for (const AstVar* const varp : signalps) {
+        varp->fileline()->modifyWarnOff(V3ErrorCode::MULTIDRIVENPROC, true);
     }
 }
 
@@ -1094,11 +1095,9 @@ void makeInoutsFourState(AstNetlist* rootp) {
 void resolveHighZDrivers(AstNetlist* rootp, const Design& design) {
     // A process that waits is an initial block, which may drive such a signal along with a
     // continuous assignment
-    std::unordered_set<const AstVar*> signalps;
-    addHighZSignals(rootp, signalps);
     rootp->foreach([&](AstInitial* initialp) {
         initialp->foreach([&](AstVarRef* refp) {
-            if (!refp->access().isWriteOrRW() || !signalps.count(refp->varp())) return;
+            if (!refp->access().isWriteOrRW() || !design.resolvedps.count(refp->varp())) return;
             FileLine* const flp = new FileLine{refp->fileline()};
             flp->modifyWarnOff(V3ErrorCode::E_CONTASSINIT, true);
             refp->fileline(flp);

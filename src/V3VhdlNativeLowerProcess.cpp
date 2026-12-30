@@ -474,10 +474,9 @@ public:
     //! Whether what each run drives only depends on what other statements drive, and on the
     //! value it had if some path keeps that
     bool isLogic() const {
-        return isPure() && !storagep()
-               && std::none_of(m_signalps.begin(), m_signalps.end(), [this](AstVar* varp) {
-                      return varp->direction().isInout() || m_variableps.count(varp);
-                  });
+        return isFollowed() && !storagep()
+               && std::none_of(m_signalps.begin(), m_signalps.end(),
+                               [this](AstVar* varp) { return m_variableps.count(varp); });
     }
 
     // METHODS
@@ -3171,13 +3170,14 @@ class CombProcesses final {
         }
         return resultps;
     }
-    //! Whether something else than a combinational block drives a bit the block does
+    //! Whether something else drives a bit the block does. V3Tristate gives each process a
+    //! variable of its own for a signal that it resolves.
     bool hasOtherDriver(const Block& block) const {
         const std::size_t index = &block - m_blocks.data();
         for (AstVar* const varp : block.bodyp->signalps()) {
+            if (m_design.resolvedps.count(varp)) continue;
             for (const Write& write : m_writes.at(varp)) {
                 if (write.block == index) continue;
-                if (!m_blocks[write.block].isComb()) return true;
                 if (!(write.bits.minus(block.bodyp->written().at(varp)) == write.bits))
                     return true;
             }
@@ -3231,7 +3231,7 @@ class CombProcesses final {
         ++m_converted;
         AstAlways* const alwaysp = VN_AS(block.nodep, Always);
         for (AstVar* const varp : block.bodyp->signalps()) {
-            if (!loopps.count(varp)) continue;
+            if (!loopps.count(varp) || m_design.resolvedps.count(varp)) continue;
             separateTarget(alwaysp, varp, block.bodyp->written().at(varp));
         }
         std::vector<AstAssignDly*> assignps;
@@ -3252,6 +3252,52 @@ class CombProcesses final {
         }
         alwaysp->sentreep()->unlinkFrBack()->deleteTree();
     }
+    //! Report logic that stays event-driven on the way of a clock. The clock then arrives after
+    //! the registers in front of the logic have changed.
+    void checkClocks() const {
+        std::vector<const Block*> lateps;
+        for (const Block& block : m_blocks) {
+            const auto it = m_design.processes.find(block.nodep);
+            if (it != m_design.processes.end() && !block.isComb()
+                && it->second.kind == Design::ProcessInfo::LOGIC) {
+                lateps.push_back(&block);
+            }
+        }
+        if (lateps.empty()) return;
+        std::unordered_set<const AstVar*> clockps;
+        for (const auto& process : m_design.processes) {
+            if (process.second.kind != Design::ProcessInfo::REGISTER) continue;
+            clockps.insert(process.second.clockps.begin(), process.second.clockps.end());
+        }
+        std::unordered_map<const AstVar*, std::vector<const Block*>> readers;
+        for (const Block& block : m_blocks) {
+            if (!block.isComb() && !VN_IS(block.nodep, Pin)) continue;
+            for (const AstVar* const varp : block.readps) readers[varp].push_back(&block);
+        }
+        for (const Block* const latep : lateps) {
+            std::vector<const Block*> todo{latep};
+            std::unordered_set<const AstVar*> seenps;
+            for (; !todo.empty();) {
+                const Block* const blockp = todo.back();
+                todo.pop_back();
+                for (const AstVar* const varp : blockp->writeps) {
+                    if (!seenps.insert(varp).second) continue;
+                    const auto it = readers.find(varp);
+                    if (it != readers.end()) {
+                        todo.insert(todo.end(), it->second.begin(), it->second.end());
+                    }
+                    if (!clockps.count(varp)) continue;
+                    latep->nodep->v3warn(COMBDLY,
+                                         "Clock " << varp->prettyNameQ()
+                                                  << " passes a process that is no plain logic, so"
+                                                     " it may arrive after the data of the"
+                                                     " registers that it clocks");
+                    todo.clear();
+                    break;
+                }
+            }
+        }
+    }
 
 public:
     // CONSTRUCTORS
@@ -3260,6 +3306,7 @@ public:
         , m_design{design} {
         collect(rootp);
         while (dropCandidates()) {}
+        checkClocks();
         const std::unordered_set<const AstVar*> loopps = findLoops();
         for (const Block& block : m_blocks) {
             if (block.bodyp) convert(block, loopps);
@@ -3276,96 +3323,190 @@ void auditTiming(AstNetlist* rootp, const Design& design,
     TimingAudit{rootp, design, topps};
 }
 
-void dropDefaults(AstNetlist* rootp, const Design& design,
-                  const std::vector<AstNodeModule*>& topps) {
-    std::unordered_set<const AstVar*> pulledps;
-    for (const auto& pull : design.pulls) {
-        pull.first->foreach([&](const AstVarRef* refp) {
-            if (refp->access().isWriteOrRW()) pulledps.insert(refp->varp());
-        });
-    }
-    std::unordered_set<const AstVar*> signalps = pulledps;
-    rootp->foreach([&](const AstVar* varp) {
-        if (varp->isInout()) signalps.insert(varp);
-    });
-    addHighZSignals(rootp, signalps);
+namespace {
 
-    VarBits driven;  // Bits with a driver
-    VarBits held;  // Bits that a register, a latch or a process that waits drives
-    VarBits passed;  // Bits of a port with a default, which it drives if nothing else does
-    std::vector<AstAssign*> defaultps;
-    std::vector<AstPin*> pinps;
-    const auto add = [&](AstNode* nodep, VarBits& bits) {
-        nodep->foreach([&](AstVarRef* refp) {
+using BitSet = VIntervalSet<uint64_t>;
+
+BitSet common(const BitSet& a, const BitSet& b) { return a.minus(a.minus(b)); }
+
+//! See dropDefaults
+class DefaultDrops final {
+    // TYPES
+    //! An assignment that gives a resolved signal its default
+    struct Default final {
+        AstAssign* assignp;  // The assignment
+        AstVar* varp;  // The signal
+        BitSet bits;  // Bits it assigns
+        BitSet set;  // Bits it gives another value than 'Z', as far as is known
+        BitSet high;  // Bits it gives another value than 'Z' and '0'
+    };
+
+    // STATE
+    const Design& m_design;  // What the lowering found
+    std::vector<Default> m_defaults;  // The defaults, but for those that are all 'Z'
+    std::unordered_set<const AstVar*> m_defaultVarps;  // Signals that have one
+    VarBits m_driven;  // Bits with a driver
+    VarBits m_held;  // Bits that a register, a latch or a process that waits drives
+    VarBits m_pulled;  // Bits with a pull
+    VarBits m_passed;  // Bits that a port without a driver gives its default
+
+    // METHODS
+    static BitSet wholeOf(const AstVar* varp) {
+        return {0, static_cast<uint64_t>(std::max(varp->width(), 1))};
+    }
+    //! Visit what a statement or a pin writes of the resolved signals
+    void eachWrite(const AstNode* nodep, const std::function<void(AstVar*, BitSet)>& f) const {
+        const_cast<AstNode*>(nodep)->foreach([&](AstVarRef* refp) {
             bool exact = false;
-            if (refp->access().isWriteOrRW() && signalps.count(refp->varp())) {
-                bits[refp->varp()].add(refBits(refp, exact));
+            if (refp->access().isWriteOrRW() && m_design.resolvedps.count(refp->varp())) {
+                f(refp->varp(), refBits(refp, exact));
             }
         });
-    };
-    rootp->foreach([&](AstPin* pinp) {
-        if (pinp->modVarp() && pinp->exprp()) pinps.push_back(pinp);
-    });
-    rootp->foreach([&](AstNodeProcedure* procedurep) {
-        if (VN_IS(procedurep, InitialStatic)) {
-            procedurep->foreach([&](AstAssign* assignp) {
-                const AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
-                if (!refp || !design.signalTypes.count(refp->varp())) return;
-                if (!signalps.count(refp->varp())) return;
-                defaultps.push_back(assignp);
-                if (refp->varp()->isIO()) add(assignp, passed);
-            });
+    }
+    void add(const AstNode* nodep, VarBits& to) const {
+        eachWrite(nodep, [&](AstVar* varp, const BitSet& bits) { to[varp].add(bits); });
+    }
+    bool isIn(const AstNode* nodep, const VarBits& where) const {
+        bool found = false;
+        eachWrite(nodep, [&](AstVar* varp, const BitSet& bits) {
+            const auto it = where.find(varp);
+            if (it != where.end() && !common(bits, it->second).empty()) found = true;
+        });
+        return found;
+    }
+    void addDefault(AstAssign* assignp) {
+        AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
+        // A variable has no driver
+        if (!refp || !m_design.resolvedps.count(refp->varp())
+            || !m_design.signalTypes.count(refp->varp())) {
             return;
         }
-        add(procedurep, driven);
-        const auto it = design.processes.find(procedurep);
-        const bool logic = it == design.processes.end()
+        bool exact = false;
+        const BitSet bits = refBits(refp, exact);
+        Default entry{assignp, refp->varp(), bits, bits, bits};
+        AstConst* const constp = Lowering::foldStatic(assignp->rhsp());
+        if (constp && exact) {
+            BitSet released;
+            BitSet low;
+            bits.foreach([&](uint64_t lo, uint64_t hi) {
+                for (uint64_t bit = lo; bit < hi; ++bit) {
+                    const int from = static_cast<int>(bit - lo);
+                    if (constp->num().bitIsZ(from)) released.add({bit, bit + 1});
+                    if (constp->num().bitIs0(from)) low.add({bit, bit + 1});
+                }
+            });
+            entry.set = bits.minus(released);
+            entry.high = entry.set.minus(low);
+        }
+        if (constp) VL_DO_DANGLING(constp->deleteTree(), constp);
+        if (entry.set.empty()) return;
+        m_defaultVarps.insert(entry.varp);
+        m_defaults.push_back(std::move(entry));
+    }
+    void addProcess(const AstNodeProcedure* procedurep) {
+        if (VN_IS(procedurep, InitialStatic)) return;
+        add(procedurep, m_driven);
+        bool hasDefault = false;
+        eachWrite(procedurep, [&](const AstVar* varp, const BitSet&) {
+            if (m_defaultVarps.count(varp)) hasDefault = true;
+        });
+        if (!hasDefault) return;
+        const auto it = m_design.processes.find(procedurep);
+        const bool logic = it == m_design.processes.end()
                                ? VN_IS(procedurep, Always)
                                : it->second.kind == Design::ProcessInfo::ASSOCIATION
                                      || (it->second.kind == Design::ProcessInfo::LOGIC
                                          && !BodyVisitor{procedurep->stmtsp(), true}.latchp());
-        if (!logic) add(procedurep, held);
-    });
-    if (defaultps.empty()) return;
-    for (AstNodeModule* const modp : topps) {  // Driven from outside
-        modp->foreach([&](AstVar* varp) {
-            if (varp->isInout()) driven[varp].add({0, static_cast<uint64_t>(varp->width())});
-        });
+        if (!logic) add(procedurep, m_held);
     }
-    for (std::size_t before = SIZE_MAX; before != driven.size() + pulledps.size();) {
-        before = driven.size() + pulledps.size();
-        for (AstPin* const pinp : pinps) {
-            AstVar* const portp = pinp->modVarp();
-            if (driven.count(portp) || passed.count(portp)) add(pinp, driven);
-            const auto pulled
-                = [&](const AstVarRef* refp) { return pulledps.count(refp->varp()) != 0; };
-            if (!pulledps.count(portp) && !pinp->exprp()->exists(pulled)) continue;
-            pulledps.insert(portp);
-            pinp->exprp()->foreach([&](const AstVarRef* refp) { pulledps.insert(refp->varp()); });
+    //! Find what the ports connect
+    void addPorts(AstNetlist* rootp, const std::vector<AstNodeModule*>& topps) {
+        std::vector<AstPin*> pinps;
+        std::set<std::string> outsides;  // Modules with inout ports that something else may drive
+        for (const AstNodeModule* const modp : topps) outsides.insert(modp->name());
+        rootp->foreach([&](AstCell* cellp) {
+            for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                // Verilog is not linked yet
+                if (!pinp->modVarp()) outsides.insert(cellp->modName());
+                if (pinp->exprp() && m_design.resolvedps.count(pinp->modVarp())) {
+                    pinps.push_back(pinp);
+                }
+            }
+        });
+        for (AstNodeModule* const modp : rootp->modulespList()) {
+            if (!outsides.count(modp->name())) continue;
+            for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                AstVar* const varp = VN_CAST(nodep, Var);
+                if (varp && varp->isInout()) m_driven[varp].add(wholeOf(varp));
+            }
+        }
+        for (std::size_t before = SIZE_MAX; before != m_driven.size() + m_pulled.size();) {
+            before = m_driven.size() + m_pulled.size();
+            for (AstPin* const pinp : pinps) {
+                AstVar* const portp = pinp->modVarp();
+                if (m_driven.count(portp)) add(pinp, m_driven);
+                if (m_pulled.count(portp)) add(pinp, m_pulled);
+                if (isIn(pinp, m_pulled)) m_pulled[portp].add(wholeOf(portp));
+            }
+        }
+        for (std::size_t before = SIZE_MAX; before != m_passed.size();) {
+            before = m_passed.size();
+            for (AstPin* const pinp : pinps) {
+                AstVar* const portp = pinp->modVarp();
+                if (m_driven.count(portp)) continue;
+                if (!m_defaultVarps.count(portp) && !m_passed.count(portp)) continue;
+                add(pinp, m_passed);
+            }
+        }
+        for (const AstPin* const pinp : pinps) {
+            if (!m_design.weakDefaultps.count(pinp->modVarp()) || m_driven.count(pinp->modVarp())
+                || !isIn(pinp, m_driven)) {
+                continue;
+            }
+            unsupportedError(pinp->fileline(), "port with a default 'H' or 'L' that nothing in the"
+                                               " entity drives, on a signal with a driver; assign"
+                                               " it 'H' or 'L' for a pull");
         }
     }
 
-    for (AstAssign* const assignp : defaultps) {
-        AstVarRef* const refp = VN_AS(assignp->lhsp()->baseFromp(true), VarRef);
-        AstConst* const constp = Lowering::foldStatic(assignp->rhsp());
-        const bool released = constp && constp->num().isAllZ();
-        // A register starts released, and that reads as '0' too
-        const bool low = constp && constp->num().isEqZero() && !pulledps.count(refp->varp());
-        if (constp) VL_DO_DANGLING(constp->deleteTree(), constp);
-        bool exact = false;
-        const VIntervalSet<uint64_t> bits = refBits(refp, exact);
-        const VIntervalSet<uint64_t> undriven = bits.minus(driven[refp->varp()]);
-        if (undriven == bits || released) continue;
-        if (!low && !(bits.minus(held[refp->varp()]) == bits)) {
-            unsupportedError(assignp->fileline(),
-                             "default other than 'Z' of a register, a latch or a process that"
-                             " waits, for a signal that several may drive");
-        } else if (!low && !undriven.empty()) {
-            unsupportedError(assignp->fileline(),
-                             "default of a signal that several may drive, but not all of it");
+public:
+    // CONSTRUCTORS
+    DefaultDrops(AstNetlist* rootp, const Design& design, const std::vector<AstNodeModule*>& topps)
+        : m_design{design} {
+        rootp->foreach([&](AstInitialStatic* initialp) {
+            initialp->foreach([&](AstAssign* assignp) { addDefault(assignp); });
+        });
+        if (m_defaults.empty()) return;
+        for (const auto& pull : design.pulls) add(pull.first, m_pulled);
+        rootp->foreach([&](const AstNodeProcedure* procedurep) { addProcess(procedurep); });
+        addPorts(rootp, topps);
+        for (const Default& entry : m_defaults) {
+            BitSet driven = m_driven[entry.varp];
+            driven.add(m_passed[entry.varp]);
+            const BitSet undriven = entry.bits.minus(driven);
+            if (undriven == entry.bits) continue;
+            // A register starts released, and that reads as '0' too
+            BitSet lost = common(entry.set, m_pulled[entry.varp]);
+            lost.add(entry.high);
+            if (!common(lost, m_held[entry.varp]).empty()) {
+                unsupportedError(entry.assignp->fileline(),
+                                 "default other than 'Z' of a register, a latch or a process that"
+                                 " waits, for a signal that several may drive");
+            } else if (!common(lost, undriven).empty()) {
+                unsupportedError(entry.assignp->fileline(),
+                                 "default of a signal that several may drive, but not all of it");
+            }
+            entry.assignp->unlinkFrBack()->deleteTree();
         }
-        VL_DO_DANGLING(assignp->unlinkFrBack()->deleteTree(), assignp);
     }
+    ~DefaultDrops() = default;
+};
+
+}  // namespace
+
+void dropDefaults(AstNetlist* rootp, const Design& design,
+                  const std::vector<AstNodeModule*>& topps) {
+    DefaultDrops{rootp, design, topps};
 }
 
 void makeCombProcesses(AstNetlist* rootp, Design& design) { CombProcesses{rootp, design}; }

@@ -1285,8 +1285,9 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::checkDrivingValues(rootp, ctx.design);
     vhdlnative::removeSelfAssigns(rootp, vhdlModules);
     vhdlnative::auditTiming(rootp, ctx.design, ctx.topps);
-    vhdlnative::dropDefaults(rootp, ctx.design, ctx.topps);
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
+    vhdlnative::findResolvedSignals(rootp, ctx.design);
+    vhdlnative::dropDefaults(rootp, ctx.design, ctx.topps);
     vhdlnative::resolveHighZDrivers(rootp, ctx.design);
     vhdlnative::makeCombProcesses(rootp, ctx.design);
     vhdlnative::linkPackageSignalRefs(rootp, ctx.design);

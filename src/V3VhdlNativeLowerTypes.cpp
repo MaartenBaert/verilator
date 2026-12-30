@@ -1752,6 +1752,9 @@ void Lowering::emitDefaultValues(AstNodeModule* modp) {
         const auto it = drivers.find(varp);
         if (it == drivers.end()) continue;
         Drivers& driver = it->second;
+        const std::vector<bool>& bits = driver.continuous;
+        const bool whole = std::find(bits.begin(), bits.end(), false) == bits.end();
+        if (object.initp && !whole) driver.other = true;  // The rest keeps its default
         if (object.initp && driver.continuousOnly()) {
             std::shared_ptr<V3Number>& valuep = m_designp->droppedInitials[varp];
             AstNodeAssign* const assignp = VN_CAST(object.initp, NodeAssign);

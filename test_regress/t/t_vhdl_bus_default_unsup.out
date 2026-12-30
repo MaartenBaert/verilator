@@ -1,8 +1,9 @@
-%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:18:9: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
+%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:62:3: Unsupported: VHDL port with a default 'H' or 'L' that nothing in the entity drives, on a signal with a driver; assign it 'H' or 'L' for a pull.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:42:10: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
-%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:44:10: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
-%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:46:10: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
-%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:47:10: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
-%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:49:10: Unsupported: VHDL default of a signal that several may drive, but not all of it.
+%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:18:9: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
+%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:53:10: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
+%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:55:10: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
+%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:57:10: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
+%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:58:10: Unsupported: VHDL default other than 'Z' of a register, a latch or a process that waits, for a signal that several may drive.
+%Error-UNSUPPORTED: t/t_vhdl_bus_default_unsup.vhdl:60:10: Unsupported: VHDL default of a signal that several may drive, but not all of it.
 %Error: Exiting due to

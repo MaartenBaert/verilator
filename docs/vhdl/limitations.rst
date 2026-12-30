@@ -264,9 +264,13 @@ The default of a signal or port is the initial value of each of its drivers (IEE
 latch or a process that waits would start with it. That is refused, except for ``'Z'``, and for
 ``'0'`` if the signal has no pull, as a released signal reads as ``'0'``. A signal that nothing
 drives keeps its default, also behind a port, but a default other than ``'0'`` or ``'Z'`` is
-refused if only some of its bits have a driver. A process with a sensitivity list that drives such
-a signal runs once for its start and the events of the first delta cycle together, which a report
-or a counter in it can show.
+refused if only some of its bits have a driver. The ``inout`` ports of an entity that Verilog
+instantiates count as driven, like those of a top entity. A port with a default of ``'H'`` or
+``'L'`` that nothing in its entity drives is a pull in VHDL; on a signal with a driver it is
+refused, and an assignment of ``'H'`` or ``'L'`` makes the pull. All of this is about such signals
+only: a register that samples a bus is an ordinary register with an ordinary default. A process
+with a sensitivity list that drives such a signal and is more than logic runs once for its start
+and the events of the first delta cycle together, which a report or a counter in it can show.
 
 An integer, enumeration or real object with no initializer starts at ``T'left`` (IEEE
 1076-2008 6.4.2.3 and 6.4.2.4): ``integer`` at -2147483648, ``integer range 3 to 9`` at 3. The
@@ -347,6 +351,12 @@ statement runs with the others, not at the end of the time step.
 
 The warnings :option:`VHDLSENS`, :option:`VHDLCLOCK` and :option:`VHDLAUDIT` report code whose
 VHDL simulation may differ from the synthesized logic. They are disabled by default.
+
+Logic has no delay, whatever it drives, so a register behind a gated clock samples what the
+registers in front had before the edge. A process that is more than logic, such as one with a
+report, a call of an impure function or a latch on a combinational loop, runs on events, and what
+it drives changes after the registers do. If a clock passes such a process, :option:`COMBDLY`
+reports it, by default: move the clock to a process or an assignment of its own.
 
 ``wait for 0 ns`` is a delta cycle: the process resumes after the signal updates
 that are due (IEEE 1076-2008 14.7.5.3), so after ``s <= 7; wait for 0 ns;`` it

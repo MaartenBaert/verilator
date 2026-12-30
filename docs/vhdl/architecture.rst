@@ -463,8 +463,9 @@ every unit is lowered, ``makeCombProcesses`` therefore turns each process that i
 an ``ALWAYS_STAR`` or ``ALWAYS_LATCH`` block with blocking assignments. ``BodyVisitor`` checks the
 lowered body, where calls and aliases are already resolved:
 
-- the body only computes and assigns: no report, file, ``force``, external name or
-  ``'Z'``, and no variable that another process uses;
+- the body only computes and assigns: no report, file, ``force`` or external name, and no
+  variable that another process uses. A ``'Z'`` is allowed, as ``V3Tristate`` takes an
+  ``always @*`` for one driver like any other statement;
 - every variable is assigned before it is read. An element written at a run-time index counts
   as assigned only after a default for the whole; the body of a loop that is not unrolled may
   not run at all.
@@ -474,8 +475,15 @@ process reads as well as drives, also through other logic, is replaced as a targ
 which the end of the block copies to the signal, so that the process reads the value the signal
 settles at. V3 sees such a loop, or one through several processes, as any other: it reports
 ``UNOPTFLAT`` where it cannot order the logic. ``CombProcesses`` leaves a process as it is where a
-latch is on a combinational loop, as it could keep a value from before the loop settles, or where another statement drives the same bits or a clocked
-process other bits of the same signal.
+latch is on a combinational loop, as it could keep a value from before the loop settles, or where
+another statement drives the same bits, unless ``V3Tristate`` resolves the signal. Drivers of other
+bits do not matter.
+
+Logic that stays event-driven passes a clock on after the registers in front of it have changed, so
+that the registers behind it take the new data. ``checkClocks`` follows the outputs of such a
+process to the clocks of registers and reports it as ``COMBDLY``, which is on by default. The
+timing audit does not see this: it compares VHDL with the synthesized logic, and takes the model
+for the latter.
 
 **Timing audit.** ``auditTiming`` looks for what a VHDL simulator may show differently from the
 synthesized logic, if ``VHDLCLOCK`` or ``VHDLAUDIT`` is enabled. It takes every block of the
@@ -516,8 +524,13 @@ signal an output enable. These steps make that fit VHDL:
   mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
   assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask. ``checkReads`` refuses
   any use of such a bit that does not hand it on to a signal or variable.
-- ``dropDefaults`` removes the default of a signal that has a driver, which ``V3Tristate`` would
-  take for one more driver, and refuses one that a register would have to start with.
+- ``findResolvedSignals`` finds the signals that ``V3Tristate`` resolves: those with a pull or a
+  driver with a ``'Z'``, ``inout`` ports, and what a port connects to such a port of an entity.
+  ``V3Tristate`` follows ports but no assignment from signal to signal, so a register that samples
+  a bus is not one of them.
+- ``dropDefaults`` removes the default of a resolved signal that has a driver, which ``V3Tristate``
+  would take for one more driver, and refuses one that a register would have to start with. The
+  ``inout`` ports of a top, and of an entity that Verilog instantiates, have a driver outside.
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.
   ``refuseWeak`` refuses one that is written in any other assignment of a signal.

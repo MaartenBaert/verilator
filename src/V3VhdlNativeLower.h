@@ -189,6 +189,8 @@ struct Design final {
     // Concurrent assignments of only 'H' and 'L', which are pulls -> their levels, one for all or
     // one a bit
     std::unordered_map<const AstNode*, std::string> pulls;
+    std::unordered_set<const AstVar*> resolvedps;  // Set by findResolvedSignals
+    std::unordered_set<const AstVar*> weakDefaultps;  // Ports with an 'H' or 'L' in the default
     // Targets of variable assignments, which are no drivers as those of a signal are
     std::unordered_set<const AstVar*> variableps;
     // Subprograms that are declared in another one: the body, or the declaration if it has none
@@ -238,6 +240,10 @@ void checkDrivingValues(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Assign the bits of a double where the target is a real element of an array or record
 void packRealTargets(AstNode* rootp, const Design& design) VL_MT_DISABLED;
+
+//! Find the signals that V3Tristate resolves: each inout port, what a statement may release or
+//! pull, and what is connected to such a port. An assignment from one is an ordinary driver.
+void findResolvedSignals(AstNetlist* rootp, Design& design) VL_MT_DISABLED;
 
 //! Leave out the default of a signal that V3Tristate resolves, which would take it for a driver.
 //! It is the initial value of each driver (IEEE 1076-2008 14.7.3), and logic replaces that at
