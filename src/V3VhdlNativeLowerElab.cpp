@@ -1530,7 +1530,8 @@ AstModule* Lowering::newForeignModule(const Concurrent& conc) {
         const std::string typeName = "port of type '" + port.type.mark + "'";
         if (leavesRangeOpen(port.type)) return refuse(typeName + " without a range");
         if (!resolveType(port.type, type)) return nullptr;
-        if (type.kind != VType::LOGIC && type.kind != VType::BIT && type.kind != VType::VECTOR) {
+        if ((type.kind != VType::LOGIC && type.kind != VType::BIT && type.kind != VType::VECTOR)
+            || type.isBoolean()) {
             return refuse(typeName);
         }
         if (type.isNull()) return refuse(typeName + " without elements");
