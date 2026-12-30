@@ -1146,6 +1146,15 @@ class Lowering final {
         constp->num().isSigned(constp->dtypep()->isSigned());
         return constp;
     }
+    //! A number of any width with this value: a negative one has its sign in all upper bits
+    static V3Number wideNumber(FileLine* flp, int width, int64_t value) {
+        V3Number num{flp, width, static_cast<uint32_t>(value)};
+        const int last = value < 0 ? width : std::min(width, 64);
+        for (int i = 32; i < last; ++i) {
+            if ((value >> std::min(i, 63)) & 1) num.setBit(i, '1');
+        }
+        return num;
+    }
     AstConst* makeIntConst(FileLine* flp, int64_t value) const {
         const VType type = intType(flp);
         V3Number num{flp, type.width, static_cast<uint32_t>(value)};
@@ -1180,9 +1189,7 @@ class Lowering final {
     }
     AstConst* makeTimeConst(FileLine* flp, int64_t value) const {
         const VType type = timeType(flp);
-        V3Number num{flp, type.width, static_cast<uint32_t>(value)};
-        num.setQuad(static_cast<uint64_t>(value));
-        AstConst* const constp = new AstConst{flp, num};
+        AstConst* const constp = new AstConst{flp, wideNumber(flp, type.width, value)};
         constp->dtypep(type.dtp);
         return signedConst(constp);
     }
@@ -1212,8 +1219,7 @@ class Lowering final {
     }
     AstNodeExpr* makeVectorConst(FileLine* flp, const VType& type, int64_t value) const {
         if (isNullDType(type.dtp)) return makeNullArray(flp, type.dtp);
-        V3Number num{flp, type.width, static_cast<uint32_t>(value)};
-        AstConst* const constp = new AstConst{flp, num};
+        AstConst* const constp = new AstConst{flp, wideNumber(flp, type.width, value)};
         constp->dtypep(type.dtp);
         return signedConst(constp);
     }
