@@ -240,12 +240,11 @@ pair, is refused. A case generate and a function that elaboration evaluates take
 of such a value as written.
 
 A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit by bit.
-Its ``'Z'`` is lost, and the signal driven to 0, when the signal also has an initial value other
-than ``'Z'`` or a clocked process assigns it in an asynchronous reset, and when the value is
-rotated. A variable or a function result that may be ``'Z'`` can only be given to signals and
-other variables: any other use of the bits concerned, as in a condition, an operator or
-``to_string``, is refused, as a variable has two states. The order of the assignments does not
-matter for this, so a second variable helps where one is used for two purposes.
+Its ``'Z'`` is lost, and the signal driven to 0, when the value is rotated. A variable or a
+function result that may be ``'Z'`` can only be given to signals and other variables: any other use
+of the bits concerned, as in a condition, an operator or ``to_string``, is refused, as a variable
+has two states. The order of the assignments does not matter for this, so a second variable helps
+where one is used for two purposes.
 
 Nothing equals ``'Z'``, as in synthesized logic, which has no such value to compare with:
 ``s = 'Z'`` is false, ``s /= 'Z'`` is true and a choice ``'Z'`` is never selected, also where
@@ -259,11 +258,15 @@ neither smaller nor larger, as in ``numeric_std``; one in a rotated value is not
 ``<=``, ``>`` and ``>=`` of a ``std_logic`` or ``std_logic_vector`` with a known metavalue are
 refused. A released signal reads as ``'0'``, or as its pull.
 
-A signal driven with ``'Z'`` keeps an initial value as one more driver, so one of ``'1'`` is
-never released. So does the value that a clocked process gives it at time zero, as in an
-asynchronous reset, or a process gives it before its only ``wait``. A process with a
-sensitivity list that drives such a signal runs once for its start and the events of the
-first delta cycle together, which a report or a counter in it can show.
+The default of a signal or port is the initial value of each of its drivers (IEEE 1076-2008
+14.7.3), not one more driver. For a signal that is driven with ``'Z'`` or has a pull, and for an
+``inout`` port, a driver without a clock replaces it at once, so it has no effect. A register, a
+latch or a process that waits would start with it. That is refused, except for ``'Z'``, and for
+``'0'`` if the signal has no pull, as a released signal reads as ``'0'``. A signal that nothing
+drives keeps its default, also behind a port, but a default other than ``'0'`` or ``'Z'`` is
+refused if only some of its bits have a driver. A process with a sensitivity list that drives such
+a signal runs once for its start and the events of the first delta cycle together, which a report
+or a counter in it can show.
 
 An integer, enumeration or real object with no initializer starts at ``T'left`` (IEEE
 1076-2008 6.4.2.3 and 6.4.2.4): ``integer`` at -2147483648, ``integer range 3 to 9`` at 3. The

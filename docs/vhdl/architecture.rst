@@ -516,6 +516,8 @@ signal an output enable. These steps make that fit VHDL:
   mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
   assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask. ``checkReads`` refuses
   any use of such a bit that does not hand it on to a signal or variable.
+- ``dropDefaults`` removes the default of a signal that has a driver, which ``V3Tristate`` would
+  take for one more driver, and refuses one that a register would have to start with.
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.
   ``refuseWeak`` refuses one that is written in any other assignment of a signal.

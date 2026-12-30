@@ -790,7 +790,7 @@ static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstV
 
 //! Add to the signals that may be 'Z' the ones a 'Z' is assigned to, and what is assigned from
 //! or connected to them
-static void addHighZSignals(AstNetlist* rootp, std::unordered_set<const AstVar*>& signalps) {
+void addHighZSignals(AstNetlist* rootp, std::unordered_set<const AstVar*>& signalps) {
     std::vector<AstPin*> pinps;
     std::vector<AstNodeAssign*> assignps;
     rootp->foreach([&](AstPin* pinp) {
@@ -1010,18 +1010,9 @@ class HighZVariables final {
         });
     }
     void lowerVariables() {
-        // What an initial value drives is a second driver, which a release
-        // would leave alone on the signal. Such a signal stays driven with '0'.
-        std::unordered_set<const AstVar*> presetps;
-        m_rootp->foreach([&](AstInitialStatic* initialp) {
-            initialp->foreach([&](const AstNodeAssign* assignp) {
-                if (!mayBeHighZ(assignp->rhsp(), {})) presetps.insert(targetp(assignp));
-            });
-        });
         std::vector<AstNodeAssign*> driverps;
         for (AstNodeAssign* const assignp : m_signalAssigns) {
-            const AstVar* const varp = targetp(assignp);
-            if (varp && !presetps.count(varp)) driverps.push_back(assignp);
+            if (targetp(assignp)) driverps.push_back(assignp);
         }
         // Only the variables that matter get a mask
         for (const AstNodeAssign* const assignp : driverps) addMasks(assignp->rhsp());

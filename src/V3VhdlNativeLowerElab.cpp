@@ -461,7 +461,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             declareObject(name.declp, Object{varp, type});
             m_designp->signalTypes[varp] = std::make_shared<VType>(type);
             if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
-            if (port.dir == PortMode::OUT) {
+            if (port.dir == PortMode::OUT || (port.dir == PortMode::INOUT && port.init)) {
                 AstNodeStmt* const initp
                     = port.init ? makeInitialAssign(varp, type, *port.init) : nullptr;
                 if (initp || !port.init) m_defaultObjects.push_back({varp, type, initp});

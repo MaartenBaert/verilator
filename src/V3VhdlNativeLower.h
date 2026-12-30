@@ -239,6 +239,12 @@ void checkDrivingValues(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 //! Assign the bits of a double where the target is a real element of an array or record
 void packRealTargets(AstNode* rootp, const Design& design) VL_MT_DISABLED;
 
+//! Leave out the default of a signal that V3Tristate resolves, which would take it for a driver.
+//! It is the initial value of each driver (IEEE 1076-2008 14.7.3), and logic replaces that at
+//! once.
+void dropDefaults(AstNetlist* rootp, const Design& design,
+                  const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
+
 //! Let a variable pass on a 'Z' to a signal
 void lowerHighZVariables(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 

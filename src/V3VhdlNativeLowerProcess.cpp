@@ -3276,6 +3276,98 @@ void auditTiming(AstNetlist* rootp, const Design& design,
     TimingAudit{rootp, design, topps};
 }
 
+void dropDefaults(AstNetlist* rootp, const Design& design,
+                  const std::vector<AstNodeModule*>& topps) {
+    std::unordered_set<const AstVar*> pulledps;
+    for (const auto& pull : design.pulls) {
+        pull.first->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) pulledps.insert(refp->varp());
+        });
+    }
+    std::unordered_set<const AstVar*> signalps = pulledps;
+    rootp->foreach([&](const AstVar* varp) {
+        if (varp->isInout()) signalps.insert(varp);
+    });
+    addHighZSignals(rootp, signalps);
+
+    VarBits driven;  // Bits with a driver
+    VarBits held;  // Bits that a register, a latch or a process that waits drives
+    VarBits passed;  // Bits of a port with a default, which it drives if nothing else does
+    std::vector<AstAssign*> defaultps;
+    std::vector<AstPin*> pinps;
+    const auto add = [&](AstNode* nodep, VarBits& bits) {
+        nodep->foreach([&](AstVarRef* refp) {
+            bool exact = false;
+            if (refp->access().isWriteOrRW() && signalps.count(refp->varp())) {
+                bits[refp->varp()].add(refBits(refp, exact));
+            }
+        });
+    };
+    rootp->foreach([&](AstPin* pinp) {
+        if (pinp->modVarp() && pinp->exprp()) pinps.push_back(pinp);
+    });
+    rootp->foreach([&](AstNodeProcedure* procedurep) {
+        if (VN_IS(procedurep, InitialStatic)) {
+            procedurep->foreach([&](AstAssign* assignp) {
+                const AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
+                if (!refp || !design.signalTypes.count(refp->varp())) return;
+                if (!signalps.count(refp->varp())) return;
+                defaultps.push_back(assignp);
+                if (refp->varp()->isIO()) add(assignp, passed);
+            });
+            return;
+        }
+        add(procedurep, driven);
+        const auto it = design.processes.find(procedurep);
+        const bool logic = it == design.processes.end()
+                               ? VN_IS(procedurep, Always)
+                               : it->second.kind == Design::ProcessInfo::ASSOCIATION
+                                     || (it->second.kind == Design::ProcessInfo::LOGIC
+                                         && !BodyVisitor{procedurep->stmtsp(), true}.latchp());
+        if (!logic) add(procedurep, held);
+    });
+    if (defaultps.empty()) return;
+    for (AstNodeModule* const modp : topps) {  // Driven from outside
+        modp->foreach([&](AstVar* varp) {
+            if (varp->isInout()) driven[varp].add({0, static_cast<uint64_t>(varp->width())});
+        });
+    }
+    for (std::size_t before = SIZE_MAX; before != driven.size() + pulledps.size();) {
+        before = driven.size() + pulledps.size();
+        for (AstPin* const pinp : pinps) {
+            AstVar* const portp = pinp->modVarp();
+            if (driven.count(portp) || passed.count(portp)) add(pinp, driven);
+            const auto pulled
+                = [&](const AstVarRef* refp) { return pulledps.count(refp->varp()) != 0; };
+            if (!pulledps.count(portp) && !pinp->exprp()->exists(pulled)) continue;
+            pulledps.insert(portp);
+            pinp->exprp()->foreach([&](const AstVarRef* refp) { pulledps.insert(refp->varp()); });
+        }
+    }
+
+    for (AstAssign* const assignp : defaultps) {
+        AstVarRef* const refp = VN_AS(assignp->lhsp()->baseFromp(true), VarRef);
+        AstConst* const constp = Lowering::foldStatic(assignp->rhsp());
+        const bool released = constp && constp->num().isAllZ();
+        // A register starts released, and that reads as '0' too
+        const bool low = constp && constp->num().isEqZero() && !pulledps.count(refp->varp());
+        if (constp) VL_DO_DANGLING(constp->deleteTree(), constp);
+        bool exact = false;
+        const VIntervalSet<uint64_t> bits = refBits(refp, exact);
+        const VIntervalSet<uint64_t> undriven = bits.minus(driven[refp->varp()]);
+        if (undriven == bits || released) continue;
+        if (!low && !(bits.minus(held[refp->varp()]) == bits)) {
+            unsupportedError(assignp->fileline(),
+                             "default other than 'Z' of a register, a latch or a process that"
+                             " waits, for a signal that several may drive");
+        } else if (!low && !undriven.empty()) {
+            unsupportedError(assignp->fileline(),
+                             "default of a signal that several may drive, but not all of it");
+        }
+        VL_DO_DANGLING(assignp->unlinkFrBack()->deleteTree(), assignp);
+    }
+}
+
 void makeCombProcesses(AstNetlist* rootp, Design& design) { CombProcesses{rootp, design}; }
 
 }  // namespace vhdlnative
