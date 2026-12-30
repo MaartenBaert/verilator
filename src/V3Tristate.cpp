@@ -2179,7 +2179,10 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     void addToAssignmentList(AstAssignW* nodep) {
         if (AstVarRef* const varRefp = VN_CAST(nodep->lhsp(), VarRef)) {
-            if (varRefp->varp()->isNet()) {
+            if (!varRefp->varp()->isWiredNet() && VN_IS(nodep->rhsp(), VarRef)
+                && nodep->rhsp()->user1p()) {
+                // The __out of an inout pin, whose __en says when it drives
+            } else if (varRefp->varp()->isNet()) {
                 m_assigns[varRefp->varp()].push_back(nodep);
             } else if (nodep->strengthSpecp()) {
                 nodep->strengthSpecp()->unlinkFrBack()->deleteTree();
