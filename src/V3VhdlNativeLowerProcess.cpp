@@ -3220,7 +3220,6 @@ class CombProcesses final {
     };
 
     // STATE
-    AstNetlist* const m_rootp;  // The design
     Design& m_design;  // What the lowering found
     std::vector<Block> m_blocks;  // Statements of the design
     std::unordered_map<AstVar*, std::vector<Write>> m_writes;  // Writes of each variable
@@ -3409,8 +3408,7 @@ class CombProcesses final {
 public:
     // CONSTRUCTORS
     CombProcesses(AstNetlist* rootp, Design& design, const std::vector<AstNodeModule*>& topps)
-        : m_rootp{rootp}
-        , m_design{design} {
+        : m_design{design} {
         collect(rootp);
         while (dropCandidates()) {}
         checkClocks(topps);
