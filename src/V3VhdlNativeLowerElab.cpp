@@ -82,16 +82,6 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                 unbound = true;
                 continue;
             }
-            if (standardMark(gen.type) == "real" && !(bindingsp && bindingsp->count(name.first))) {
-                double realDefault = 0.0;
-                if (gen.init && evalReal(*gen.init, realDefault)) {
-                    if (!probe) declareReal(name.declp, realDefault);
-                } else if (!probe) {
-                    ok = false;  // No default, so only a binding can elaborate the base
-                    unbound = true;
-                }
-                continue;
-            }
             if (bindingsp) {
                 const auto it = bindingsp->find(name.first);
                 if (it != bindingsp->end()) {
@@ -116,7 +106,12 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
             }
             if (probe) {
                 int64_t value = 0;
-                if (staticIntFold(gen.init, value)) { declareInteger(name.declp, value, nullptr); }
+                double real = 0.0;
+                if (staticIntFold(gen.init, value)) {
+                    declareInteger(name.declp, value, nullptr);
+                } else if (staticRealFold(*gen.init, real)) {
+                    declareReal(name.declp, real);
+                }
                 continue;
             }
             emitConstant({name}, gen.type, gen.init.get(), gen.flp, false);
@@ -1004,21 +999,7 @@ bool Lowering::bindGenericSubprograms(FileLine* flp, const GenericDecl& gen,
     return true;
 }
 
-bool Lowering::bindRealGeneric(const PortAssoc& assoc, const std::string& folded,
-                               const VType& type, GenericBindings& bindings) {
-    // A real generic is an elaboration-time value, like a real constant
-    GenericBinding binding;
-    binding.valueType = type;
-    if (!evalReal(*assoc.actual, binding.realValue)) {
-        unsupportedError(assoc.flp, "real generic actual");
-        return false;
-    }
-    binding.isReal = true;
-    bindings[folded] = binding;
-    return true;
-}
-
-//! Bind a generic whose value is an integer or a typed static expression
+//! Bind a generic that is an object to a static value
 bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& item,
                                 const PortAssoc& assoc, GenericBindings& bindings) {
     FileLine* const flp = map.flp;
@@ -1060,9 +1041,6 @@ bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& it
         unsupportedError(assoc.flp, "generic of type '" + gen.type.mark + "'");
         return false;
     }
-    if (declared.kind == VType::REAL) {
-        return bindRealGeneric(assoc, item.folded, declared, bindings);
-    }
     if (!lengthConforms(declared, *assoc.actual, "generic actual")) return false;
     GenericBinding binding;
     binding.valueType = declared;
@@ -1070,6 +1048,9 @@ bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& it
     if (declared.isInt()) {
         bound = evalInt(*assoc.actual, binding.intValue);
         binding.isInt = bound;
+    } else if (declared.kind == VType::REAL) {
+        bound = staticRealFold(*assoc.actual, binding.realValue);
+        binding.isReal = bound;
     }
     if (!bound) {
         AstNodeExpr* const valuep = lowerExpr(*assoc.actual, &declared);

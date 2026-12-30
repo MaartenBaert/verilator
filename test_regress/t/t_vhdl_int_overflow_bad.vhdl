@@ -9,12 +9,12 @@
 -- IEEE 1076-2008 5.2.3.1: the integer type is 32 bits.
 
 entity t is
-  port (y : out integer);
+  port (y, z, w : out integer);
 end;
 
 architecture rtl of t is
 begin
   y <= integer'high + 1;
-  y <= 2 ** 31;
-  y <= 2 ** 40;
+  z <= 2 ** 31;
+  w <= 2 ** 40;
 end;

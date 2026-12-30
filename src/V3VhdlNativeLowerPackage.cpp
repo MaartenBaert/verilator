@@ -95,11 +95,7 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     }
     // The folders and real comparisons use the value of a real constant that is static
     double realVal = 0.0;
-    const bool staticReal = info.realConstant && evalReal(*initp, realVal);
-    if (info.realConstant && !staticReal && !runtimeOut) {
-        unsupportedError(flp, "real constant value that is not static");
-        return;
-    }
+    const bool staticReal = info.realConstant && staticRealFold(*initp, realVal);
     if (staticReal) {
         for (const DeclaredName& name : names) declareReal(name.declp, realVal, &constType);
         return;
@@ -241,10 +237,6 @@ bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type
         flp->v3error("VHDL: constant value is out of the range of subtype '" + type.mark
                      + "' (IEEE 1076-2008 5.2.1).");
         return true;  // The diagnostic ends this declaration
-    }
-    if (!constType.isPhysical() && !fitsInteger(value)) {
-        flp->v3error("VHDL: constant value does not fit the 32-bit integer type.");
-        return true;
     }
     for (const DeclaredName& name : names) declareInteger(name.declp, value, &constType);
     return true;

@@ -234,7 +234,7 @@ AstNodeExpr* Lowering::lowerFixedBinary(const Expr& expr, const Expr& lhs, const
     };
     bool nullOperand = false;
     for (Operand* const operandp : {&l, &r}) {
-        if (operandp->typep->isReal() && evalReal(operandp->expr, operandp->real)) continue;
+        if (operandp->typep->isReal() && staticRealFold(operandp->expr, operandp->real)) continue;
         operandp->nodep = lowerExpr(operandp->expr, nullptr);
         if (!operandp->nodep) return drop();
         if (expr.text[0] == '?' && !orderKnown(operandp->expr, operandp->nodep)) return drop();
@@ -480,7 +480,7 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
     const bool realArg = formals[0].typep->isReal();
     AstNodeExpr* valuep = nullptr;
     VType type;
-    if (!realArg || !evalReal(*argsp[0], real)) {
+    if (!realArg || !staticRealFold(*argsp[0], real)) {
         valuep = lowerExpr(*argsp[0], nullptr);
         if (!valuep) return nullptr;
         type = typeOfLowered(*argsp[0], valuep);
