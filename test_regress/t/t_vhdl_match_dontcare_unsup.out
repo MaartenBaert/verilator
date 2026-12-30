@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_match_dontcare_unsup.vhdl:23:13: Unsupported: VHDL matching relational operator with a don't-care operand.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_match_dontcare_unsup.vhdl:23:13: VHDL: no operator '?<' for (string literal, std_logic_1164.std_ulogic_vector) is visible here.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

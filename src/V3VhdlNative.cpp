@@ -34,6 +34,7 @@
 #include "V3FileLine.h"
 #include "V3Global.h"
 #include "V3VhdlNativeAst.h"
+#include "V3VhdlNativeBind.h"
 #include "V3VhdlNativeLower.h"
 
 #include <algorithm>
@@ -149,68 +150,6 @@ void orderVisit(const std::string& name,
     if (entityIt != byName.end()) order.push_back(entityIt->second);
 }
 
-//! The packages the IEEE library's predefined contexts make visible (IEEE 1076-2008 16.8)
-std::vector<vhdlnative::UseClause> ieeeContextUses(const std::string& name) {
-    std::vector<vhdlnative::UseClause> uses;
-    const auto add = [&uses](const char* pkg) {
-        vhdlnative::UseClause use;
-        use.lib = "ieee";
-        use.pkg = pkg;
-        uses.push_back(std::move(use));
-    };
-    if (name == "ieee_std_context") {
-        add("std_logic_1164");
-        add("numeric_std");
-    } else if (name == "ieee_bit_context") {
-        add("numeric_bit");
-    }
-    return uses;
-}
-
-//! Append the uses of a context declaration, following nested context references
-void appendContextUses(const std::string& name,
-                       const std::map<std::string, const vhdlnative::ContextUnit*>& contexts,
-                       std::set<std::string>& visiting, std::vector<vhdlnative::UseClause>& uses) {
-    const auto it = contexts.find(name);
-    if (it == contexts.end()) {
-        // The IEEE library's contexts are predefined, so a unit names them without
-        // declaring them; any other unknown context is left for the unit to report
-        for (vhdlnative::UseClause& use : ieeeContextUses(name)) {
-            uses.push_back(std::move(use));
-        }
-        return;
-    }
-    if (!visiting.insert(name).second) return;  // VHDL forbids a context cycle
-    for (const auto& use : it->second->uses) uses.push_back(use);
-    for (const std::string& nested : it->second->contextNames) {
-        appendContextUses(nested, contexts, visiting, uses);
-    }
-    visiting.erase(name);
-}
-
-//! Make every referenced context's packages visible to the referencing design unit
-void expandContexts(vhdlnative::DesignLibrary& library) {
-    std::map<std::string, const vhdlnative::ContextUnit*> byName;
-    for (const vhdlnative::ContextUnit& context : library.contexts) {
-        byName[context.name] = &context;
-    }
-    const auto expand
-        = [&](const std::vector<std::string>& names, std::vector<vhdlnative::UseClause>& uses) {
-              std::set<std::string> visiting;
-              for (const std::string& name : names) {
-                  appendContextUses(name, byName, visiting, uses);
-              }
-          };
-    for (vhdlnative::EntityUnit& entity : library.entities) {
-        expand(entity.contextNames, entity.uses);
-    }
-    for (vhdlnative::Architecture& arch : library.archs) expand(arch.contextNames, arch.uses);
-    for (vhdlnative::PackageUnit& pkg : library.packages) expand(pkg.contextNames, pkg.uses);
-    for (vhdlnative::PackageInstance& inst : library.packageInstances) {
-        expand(inst.contextNames, inst.uses);
-    }
-}
-
 //! Entity name -> the last analyzed architecture implementing it
 using ArchByEntity = std::map<std::string, const vhdlnative::Architecture*>;
 
@@ -229,7 +168,7 @@ struct EmitContext final {
     std::string topName;  // Folded entity of the requested top, empty when none is
     // Entities in elaboration order, instantiated entities first
     std::vector<const vhdlnative::EntityUnit*> order;
-    std::set<std::string> entityNames;  // Entity names elaborated so far, to reject duplicates
+    std::set<std::string> entityNames;  // Entity names elaborated so far
     std::set<std::string> deletedModules;  // Entity names whose base module is removed
     //! Those modules. The tables of `design` have pointers to what is in them, so that has to
     //! stay until the last use of these tables, or a new node could take its address.
@@ -253,11 +192,50 @@ void collectInstanceStmts(const std::vector<std::unique_ptr<vhdlnative::Concurre
     }
 }
 
+//! The value of each generic of the component that an instance names
+using ComponentValues = std::map<const vhdlnative::Declaration*, const vhdlnative::Expr*>;
+ComponentValues componentValues(const vhdlnative::Concurrent& instance) {
+    ComponentValues out;
+    if (!instance.componentp) return out;
+    for (const vhdlnative::GenericDecl& generic : instance.componentp->generics) {
+        for (const vhdlnative::DeclaredName& name : generic.names) {
+            const vhdlnative::Expr*& valuep = out[name.declp];
+            valuep = generic.init.get();
+            for (const vhdlnative::PortAssoc& given : instance.genericAssociations) {
+                if (given.formal == name.first && given.actual) valuep = given.actual.get();
+            }
+        }
+    }
+    return out;
+}
+
+//! Put the values of the generics of a component in the place of their names
+void replaceGenerics(vhdlnative::ExprP& exprp, const ComponentValues& values) {
+    if (!exprp) return;
+    const auto it = values.find(exprp->declp);
+    if (exprp->kind == vhdlnative::Expr::NAME && it != values.end() && it->second) {
+        exprp = vhdlnative::cloneExpr(*it->second);
+        return;
+    }
+    for (vhdlnative::ExprP* const partp : {&exprp->a, &exprp->b, &exprp->c}) {
+        replaceGenerics(*partp, values);
+    }
+    for (vhdlnative::ExprP& argp : exprp->args) replaceGenerics(argp, values);
+    for (std::vector<vhdlnative::ExprP>& choices : exprp->choices) {
+        for (vhdlnative::ExprP& choicep : choices) replaceGenerics(choicep, values);
+    }
+}
+
 //! The generic map of a binding indication gives the entity's generics a value of their own,
-//! over the one the instance's generic map gave. A name in it that is a generic of the
-//! component takes the actual the instance maps to it.
-void applyBindingGenericMap(const vhdlnative::ConfigBinding& binding,
+//! over the one the instance's generic map gave
+void applyBindingGenericMap(const vhdlnative::ConfigurationUnit& config,
+                            const vhdlnative::ConfigBinding& binding,
                             vhdlnative::Concurrent& instance) {
+    instance.subprogramActuals.insert(instance.subprogramActuals.end(),
+                                      binding.subprogramActuals.begin(),
+                                      binding.subprogramActuals.end());
+    const ComponentValues values = componentValues(instance);
+    std::vector<vhdlnative::PortAssoc> assocs;
     for (const vhdlnative::PortAssoc& bound : binding.genericMap) {
         vhdlnative::PortAssoc assoc;
         assoc.flp = bound.flp;
@@ -265,15 +243,11 @@ void applyBindingGenericMap(const vhdlnative::ConfigBinding& binding,
         assoc.formalSpelling = bound.formalSpelling;
         if (bound.actual) {
             assoc.actual = vhdlnative::cloneExpr(*bound.actual);
-            if (assoc.actual->kind == vhdlnative::Expr::NAME) {
-                for (const vhdlnative::PortAssoc& given : instance.genericAssociations) {
-                    if (given.formal == assoc.actual->text && given.actual) {
-                        assoc.actual = vhdlnative::cloneExpr(*given.actual);
-                        break;
-                    }
-                }
-            }
+            replaceGenerics(assoc.actual, values);
         }
+        assocs.push_back(std::move(assoc));
+    }
+    for (vhdlnative::PortAssoc& assoc : assocs) {
         const auto sameFormal
             = [&](const vhdlnative::PortAssoc& other) { return other.formal == assoc.formal; };
         const auto it = std::find_if(instance.genericAssociations.begin(),
@@ -306,7 +280,7 @@ void applyConfigBinding(const vhdlnative::ConfigurationUnit& config,
             // The component is bound to an entity of another name; its ports and generics
             // pair with the entity's by name, as for a default binding
             instp->instanceName = binding.entity;
-            applyBindingGenericMap(binding, *instp);
+            applyBindingGenericMap(config, binding, *instp);
             if (!binding.architecture.empty()) instp->architectureName = binding.architecture;
             configured.insert(instp);
         } else if (instp->entityInstantiation && instp->instanceName != binding.entity) {
@@ -314,7 +288,7 @@ void applyConfigBinding(const vhdlnative::ConfigurationUnit& config,
                                  + instp->instanceLabel + "' to entity '" + binding.entity
                                  + "', not to the '" + instp->instanceName + "' it instantiates.");
         } else if (binding.architecture.empty()) {
-            applyBindingGenericMap(binding, *instp);
+            applyBindingGenericMap(config, binding, *instp);
             continue;
         } else if (configured.count(instp) && instp->architectureName != binding.architecture) {
             vhdlnative::unsupportedError(binding.flp,
@@ -324,7 +298,7 @@ void applyConfigBinding(const vhdlnative::ConfigurationUnit& config,
         } else {
             // A configuration declaration overrides a specification or an instance's own choice
             instp->architectureName = binding.architecture;
-            applyBindingGenericMap(binding, *instp);
+            applyBindingGenericMap(config, binding, *instp);
             configured.insert(instp);
         }
     }
@@ -395,7 +369,6 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
             instp->architectureName = configIt->archName;
         }
     }
-    resolveUsedConfigurations(library);
     std::set<const vhdlnative::Concurrent*> configured;  // Instances a configuration selected
     // A configuration selects the architecture of the instances it binds. A binding that
     // names no architecture leaves the instance as written.
@@ -434,13 +407,6 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
             continue;
         }
         if (&config == topConfigp) archByEntity[config.entityName] = configuredp;
-        // A generic map is written in the configuration, whose context names what it uses
-        if (std::any_of(
-                config.bindings.begin(), config.bindings.end(),
-                [](const vhdlnative::ConfigBinding& b) { return !b.genericMap.empty(); })) {
-            configuredp->uses.insert(configuredp->uses.end(), config.uses.begin(),
-                                     config.uses.end());
-        }
         std::vector<vhdlnative::Concurrent*> instances;
         collectInstanceStmts(configuredp->stmts, instances);
         std::set<std::string> namedLabels;
@@ -464,9 +430,9 @@ ArchByEntity resolveArchitectures(vhdlnative::DesignLibrary& library,
 //! Lower the declarative parts and create the module of every entity first, so instances
 //! can bind to any of them
 void prepareModules(EmitContext& ctx) {
-    // A physical literal names its unit but not its type, and a generic default lowers
-    // before the declarations around it, so the unit names are read from the library first
-    vhdlnative::collectPhysicalUnits(ctx.library, ctx.design);
+    ctx.design.declarations = ctx.library.declarations;
+    ctx.design.metavalues = ctx.library.metavalues;
+    ctx.design.standard.reset(new vhdlnative::StandardTypes{*ctx.design.declarations});
     ctx.design.externalConstants = ctx.library.externalConstants;
     ctx.design.readAttributes = ctx.library.readAttributes;
     ctx.design.timedUpdates = ctx.library.timedUpdates;
@@ -567,10 +533,7 @@ void orderEntities(EmitContext& ctx) {
 void elaborateEntities(EmitContext& ctx) {
     for (const vhdlnative::EntityUnit* const entryp : ctx.order) {
         const vhdlnative::EntityUnit& entity = *entryp;
-        if (!ctx.entityNames.insert(entity.name).second) {
-            entity.flp->v3error("Duplicate VHDL entity: '" + entity.spelling + "'.");
-            continue;
-        }
+        ctx.entityNames.insert(entity.name);
         const auto it = ctx.archByEntity.find(entity.name);
         if (it == ctx.archByEntity.end()) {
             entity.flp->v3error("Entity '" + entity.spelling
@@ -726,195 +689,8 @@ void finishElaboration(EmitContext& ctx) {
 }
 
 //######################################################################
-//! The names each package of libraries STD and IEEE declares, over all editions of the standard;
-//! of STANDARD also the implicit file and conversion subprograms. No names: not listed here.
-const std::map<std::string, std::string>& predefinedNames() {
-    static const std::map<std::string, std::string> names = {
-        {"env", "call_path_element call_path_vector call_path_vector_ptr clearpslstate "
-                "clearvhdlassert dayofweek dir_close dir_create_status dir_createdir "
-                "dir_delete_status dir_deletedir dir_deletefile dir_itemexists dir_itemisdir "
-                "dir_itemisfile dir_open dir_open_status dir_separator dir_workingdir directory "
-                "directory_items epoch file_delete_status file_line file_name file_path finish "
-                "friday get_call_path getenv getpslcoverassert getvhdlassertcount "
-                "getvhdlassertenable getvhdlassertformat getvhdlreadseverity gmtime "
-                "isvhdlassertfailed localtime monday pslassertfailed pslisassertcovered "
-                "psliscovered resolution_limit saturday seconds_to_time setpslcoverassert "
-                "setvhdlassertenable setvhdlassertformat setvhdlreadseverity "
-                "status_access_denied status_error status_item_exists status_no_directory "
-                "status_no_file status_not_empty status_not_found status_ok stop sunday "
-                "thursday time_record time_to_seconds to_string tool_edition tool_name "
-                "tool_type tool_vendor tool_version tuesday vhdl_version wednesday"},
-        {"fixed_float_types",
-         "fixed_overflow_style_type fixed_round fixed_round_style_type fixed_saturate "
-         "fixed_truncate fixed_wrap round_inf round_nearest round_neginf round_type "
-         "round_zero"},
-        {"fixed_generic_pkg",
-         "add_carry binary_read binary_write boolean bread bwrite divide find_leftmost "
-         "find_rightmost fixed_guard_bits fixed_overflow_style fixed_overflow_style_type "
-         "fixed_round_style fixed_round_style_type from_binary_string from_bstring "
-         "from_hex_string from_hstring from_octal_string from_ostring from_string "
-         "hex_read hex_write hread hwrite is_negative is_x maximum minimum modulo "
-         "natural no_warning octal_read octal_write oread owrite read reciprocal "
-         "remainder resize saturate scalb sfix_high sfix_low sfixed sfixed_high "
-         "sfixed_low shift_left shift_right std_match to_01 to_binary_string to_bstring "
-         "to_hex_string to_hstring to_integer to_octal_string to_ostring to_real to_sfix "
-         "to_sfixed to_signed to_slv to_std_logic_vector to_std_ulogic_vector "
-         "to_stdlogicvector to_stdulogicvector to_string to_sulv to_ufix to_ufixed "
-         "to_unsigned to_ux01 to_x01 to_x01z u_sfixed u_ufixed ufix_high ufix_low ufixed "
-         "ufixed_high ufixed_low unresolved_sfixed unresolved_ufixed write"},
-        {"fixed_pkg",
-         "add_carry binary_read binary_write boolean bread bwrite divide find_leftmost "
-         "find_rightmost fixed_guard_bits fixed_overflow_style fixed_overflow_style_type "
-         "fixed_round_style fixed_round_style_type from_binary_string from_bstring "
-         "from_hex_string from_hstring from_octal_string from_ostring from_string "
-         "hex_read hex_write hread hwrite is_negative is_x maximum minimum modulo "
-         "natural no_warning octal_read octal_write oread owrite read reciprocal "
-         "remainder resize saturate scalb sfix_high sfix_low sfixed sfixed_high "
-         "sfixed_low shift_left shift_right std_match to_01 to_binary_string to_bstring "
-         "to_hex_string to_hstring to_integer to_octal_string to_ostring to_real to_sfix "
-         "to_sfixed to_signed to_slv to_std_logic_vector to_std_ulogic_vector "
-         "to_stdlogicvector to_stdulogicvector to_string to_sulv to_ufix to_ufixed "
-         "to_unsigned to_ux01 to_x01 to_x01z u_sfixed u_ufixed ufix_high ufix_low ufixed "
-         "ufixed_high ufixed_low unresolved_sfixed unresolved_ufixed write"},
-        {"float_generic_pkg",
-         "add binary_read binary_write bitstoreal boolean bread break_number bwrite "
-         "classfp copysign divide dividebyp2 eq find_leftmost find_rightmost finite "
-         "float float128 float32 float64 float_check_error float_denormalize "
-         "float_exponent_width float_fraction_width float_guard_bits float_round_style "
-         "fphdlsynth_or_real from_binary_string from_bstring from_hex_string "
-         "from_hstring from_octal_string from_ostring from_string ge gt hex_read "
-         "hex_write hread hwrite is_negative is_x isnan isx le logb lt mac maximum "
-         "minimum modulo multiply nan nanfp natural ne neg_denormal neg_inf neg_inffp "
-         "neg_normal neg_zero neg_zerofp nextafter no_warning normalize octal_read "
-         "octal_write oread owrite pos_denormal pos_inf pos_inffp pos_normal pos_zero "
-         "qnanfp quiet_nan read realtobits reciprocal remainder resize round_type scalb "
-         "sqrt std_match subtract to_01 to_binary_string to_bstring to_float to_float128 "
-         "to_float32 to_float64 to_hex_string to_hstring to_integer to_octal_string "
-         "to_ostring to_real to_sfixed to_signed to_slv to_std_logic_vector "
-         "to_std_ulogic_vector to_stdlogicvector to_stdulogicvector to_string to_sulv "
-         "to_ufixed to_unsigned to_ux01 to_x01 to_x01z u_float u_float128 u_float32 "
-         "u_float64 unordered unresolved_float unresolved_float128 unresolved_float32 "
-         "unresolved_float64 valid_fpstate write zerofp"},
-        {"float_pkg",
-         "add binary_read binary_write bitstoreal boolean bread break_number bwrite "
-         "classfp copysign divide dividebyp2 eq find_leftmost find_rightmost finite "
-         "float float128 float32 float64 float_check_error float_denormalize "
-         "float_exponent_width float_fraction_width float_guard_bits float_round_style "
-         "fphdlsynth_or_real from_binary_string from_bstring from_hex_string "
-         "from_hstring from_octal_string from_ostring from_string ge gt hex_read "
-         "hex_write hread hwrite is_negative is_x isnan isx le logb lt mac maximum "
-         "minimum modulo multiply nan nanfp natural ne neg_denormal neg_inf neg_inffp "
-         "neg_normal neg_zero neg_zerofp nextafter no_warning normalize octal_read "
-         "octal_write oread owrite pos_denormal pos_inf pos_inffp pos_normal pos_zero "
-         "qnanfp quiet_nan read realtobits reciprocal remainder resize round_type scalb "
-         "sqrt std_match subtract to_01 to_binary_string to_bstring to_float to_float128 "
-         "to_float32 to_float64 to_hex_string to_hstring to_integer to_octal_string "
-         "to_ostring to_real to_sfixed to_signed to_slv to_std_logic_vector "
-         "to_std_ulogic_vector to_stdlogicvector to_stdulogicvector to_string to_sulv "
-         "to_ufixed to_unsigned to_ux01 to_x01 to_x01z u_float u_float128 u_float32 "
-         "u_float64 unordered unresolved_float unresolved_float128 unresolved_float32 "
-         "unresolved_float64 valid_fpstate write zerofp"},
-        {"math_complex", "arg cmplx complex complex_polar complex_to_polar conj cos cosh exp "
-                         "get_principal_value log log10 log2 math_cbase_1 math_cbase_j math_czero "
-                         "polar_to_complex positive_real principal_value sin sinh sqrt"},
-        {"math_real",
-         "arccos arccosh arcsin arcsinh arctan arctanh cbrt ceil cos cosh exp floor log "
-         "log10 log2 math_1_over_e math_1_over_pi math_1_over_sqrt_2 math_2_pi "
-         "math_3_pi_over_2 math_deg_to_rad math_e math_log10_of_e math_log2_of_e "
-         "math_log_of_10 math_log_of_2 math_pi math_pi_over_2 math_pi_over_3 "
-         "math_pi_over_4 math_rad_to_deg math_sqrt_2 math_sqrt_pi realmax realmin round "
-         "sign sin sinh sqrt tan tanh trunc uniform"},
-        {"numeric_bit",
-         "binary_read binary_write bread bwrite falling_edge find_leftmost "
-         "find_rightmost hex_read hex_write hread hwrite maximum minimum octal_read "
-         "octal_write oread owrite read resize rising_edge rotate_left rotate_right "
-         "shift_left shift_right signed to_binary_string to_bstring to_hex_string "
-         "to_hstring to_integer to_octal_string to_ostring to_signed to_unsigned "
-         "unsigned write"},
-        {"numeric_bit_unsigned",
-         "find_leftmost find_rightmost maximum minimum resize rotate_left rotate_right "
-         "shift_left shift_right to_bit_vector to_bitvector to_bv to_integer"},
-        {"numeric_std",
-         "binary_read binary_write bread bwrite find_leftmost find_rightmost hex_read "
-         "hex_write hread hwrite is_x maximum minimum octal_read octal_write oread "
-         "owrite read resize rotate_left rotate_right shift_left shift_right signed "
-         "std_match to_01 to_binary_string to_bstring to_hex_string to_hstring "
-         "to_integer to_octal_string to_ostring to_signed to_unsigned to_ux01 to_x01 "
-         "to_x01z u_signed u_unsigned unresolved_signed unresolved_unsigned unsigned "
-         "write"},
-        {"numeric_std_unsigned",
-         "find_leftmost find_rightmost maximum minimum resize rotate_left rotate_right "
-         "shift_left shift_right to_integer to_slv to_std_logic_vector "
-         "to_std_ulogic_vector to_stdlogicvector to_stdulogicvector to_sulv"},
-        {"reflection", ""},
-        {"standard",
-         "ack append_mode ascending bel bit bit_vector boolean boolean_vector bs c128 "
-         "c129 c130 c131 c132 c133 c134 c135 c136 c137 c138 c139 c140 c141 c142 c143 "
-         "c144 c145 c146 c147 c148 c149 c150 c151 c152 c153 c154 c155 c156 c157 c158 "
-         "c159 can character cr dc1 dc2 dc3 dc4 deallocate del delay_length descending "
-         "dle em endfile enq eot error esc etb etx failure falling_edge false ff "
-         "file_canseek file_close file_logical_name file_mode file_open file_open_kind "
-         "file_open_state file_open_status file_origin_begin file_origin_current "
-         "file_origin_end file_origin_kind file_position file_rewind file_seek file_size "
-         "file_state file_truncate flush foreign fs fsp gsp hr ht integer integer_vector "
-         "lf maximum min minimum mode_error ms nak name_error natural note now ns nul "
-         "open_ok positive ps range_direction read read_mode read_write_mode real "
-         "real_vector rising_edge rsp sec severity_level si so soh state_closed "
-         "state_open status_error string stx sub syn time time_vector to_binary_string "
-         "to_bstring to_hex_string to_hstring to_octal_string to_ostring to_string true "
-         "us usp vt warning write write_mode"},
-        {"std_logic_1164",
-         "binary_read binary_write bread bwrite falling_edge hex_read hex_write hread "
-         "hwrite is_x octal_read octal_write oread owrite read resolved rising_edge "
-         "std_logic std_logic_vector std_ulogic std_ulogic_vector to_01 to_binary_string "
-         "to_bit to_bit_vector to_bitvector to_bstring to_bv to_hex_string to_hstring "
-         "to_octal_string to_ostring to_slv to_std_logic_vector to_std_ulogic_vector "
-         "to_stdlogicvector to_stdulogic to_stdulogicvector to_sulv to_ux01 to_x01 "
-         "to_x01z ux01 ux01z write x01 x01z"},
-        {"std_logic_arith",
-         "conv_integer conv_signed conv_std_logic_vector conv_unsigned eq ext ge gt le "
-         "lt ne shl shr sign_extend signed small_int std_ulogic_wired_and "
-         "std_ulogic_wired_or sxt to_integer to_signed to_stdlogic to_stdlogicvector "
-         "to_stdulogicvector to_unsigned unsigned zero_extend"},
-        {"std_logic_misc",
-         "and_reduce drive fun_buf3s fun_buf3sl fun_maj23 fun_mux2x1 fun_wiredx minomax "
-         "nand_reduce nor_reduce or_reduce sense std_logic_vectortobit_vector "
-         "std_ulogic_vectortobit_vector std_ulogictobit strength strength_map "
-         "strength_map_z strn_w0h strn_wl1 strn_wlh strn_wlz strn_wzh strn_x01 strn_x0h "
-         "strn_x0z strn_xl1 strn_xz1 xnor_reduce xor_reduce"},
-        {"std_logic_signed", "conv_integer shl shr"},
-        {"std_logic_textio", "hread hwrite oread owrite read write"},
-        {"std_logic_unsigned", "conv_integer shl shr"},
-        {"textio",
-         "binary_read binary_write bread bwrite hex_read hex_write hread hwrite input "
-         "justify left line line_vector never_waits octal_read octal_write oread output "
-         "owrite read readline right side sread string_read string_write swrite tee text "
-         "width write writeline"},
-        {"vital_memory", ""},
-        {"vital_primitives", ""},
-        {"vital_timing", ""}};
-    return names;
-}
-
-// Rules on names and statements, checked on the syntax tree as a body that is not called is
-// not lowered. A name not declared here, or one the frontend provides, is accepted.
-
-//! What a name denotes where it is used
-struct NamedObject final {
-    enum Class : uint8_t { OTHER, SIGNAL, VARIABLE, CONSTANT };
-    Class cls = OTHER;
-    bool formal = false;  // A subprogram parameter
-    bool generic = false;  // A generic, whose value is not locally static
-    vhdlnative::PortMode mode = vhdlnative::PortMode::IN;  // Of a formal
-    std::size_t depth = 0;  // Declarative region that declares it
-};
-
-//! One declarative region
-struct NameRegion final {
-    const vhdlnative::SubprogramDecl* subp = nullptr;  // The subprogram it is the region of
-    std::map<std::string, NamedObject> objects;
-    std::multimap<std::string, const vhdlnative::SubprogramDecl*> subps;
-};
+// Rules on declarations and statements that depend on what the names denote, which the binder has
+// found. They are checked on the syntax tree, as a body that is not called is not lowered.
 
 //! A formal's class, with the default the mode gives it (IEEE 1076-2008 4.2.2.1)
 vhdlnative::FormalDecl::Class formalClass(const vhdlnative::FormalDecl& formal) {
@@ -948,159 +724,63 @@ bool conforms(const vhdlnative::SubprogramDecl& decl, const vhdlnative::Subprogr
               });
 }
 
-//! Check that a declarative part, continued by `bodyp` for a package, has a body for each
-//! subprogram it declares. Counting them by name finds a missing one whatever the profiles.
-//! A name with one declaration and one body must have the two conform.
-void checkBodies(const std::vector<vhdlnative::SubprogramDecl>& subps,
-                 const std::vector<vhdlnative::SubprogramDecl>* bodyp) {
-    std::map<std::string, std::vector<const vhdlnative::SubprogramDecl*>> byName;
-    for (const vhdlnative::SubprogramDecl& subp : subps) byName[subp.name].push_back(&subp);
-    if (bodyp) {
-        for (const vhdlnative::SubprogramDecl& subp : *bodyp) byName[subp.name].push_back(&subp);
-    }
-    for (const auto& entry : byName) {
-        const auto& all = entry.second;
-        const auto bodies = std::count_if(all.begin(), all.end(),
-                                          [](const auto* subp) { return subp->hasBody; });
-        if (2 * bodies < static_cast<std::ptrdiff_t>(all.size())) {
-            all.front()->flp->v3error("VHDL: a declaration of subprogram '" + all.front()->spelling
-                                      + "' has no body (IEEE 1076-2008 4.3).");
-        } else if (all.size() == 2 && bodies == 1) {
-            const auto& decl = *all[all[0]->hasBody];
-            const auto& body = *all[!all[0]->hasBody];
-            if (!conforms(decl, body)) {
-                body.flp->v3error(
-                    "VHDL: the body of subprogram '" + body.spelling
-                    + "' does not conform to its declaration (IEEE 1076-2008 4.10).");
-            }
-        }
-    }
-}
-
+//! Checks what depends on the class of a name, in all units, as a subprogram that is never called
+//! is not lowered. It uses the bindings, and runs also after an error of the binder: a name
+//! without a declaration has no rule to break.
 class RuleChecker final {
     using Expr = vhdlnative::Expr;
     using Stmt = vhdlnative::Stmt;
     using Concurrent = vhdlnative::Concurrent;
+    using Declaration = vhdlnative::Declaration;
     using SubprogramDecl = vhdlnative::SubprogramDecl;
     using FormalDecl = vhdlnative::FormalDecl;
+    using NameClass = vhdlnative::NameClass;
     using PortMode = vhdlnative::PortMode;
 
     // What an actual is, as far as the class of a formal asks
     enum class Actual : uint8_t { UNKNOWN, SIGNAL, VARIABLE, NEITHER };
 
-    std::vector<NameRegion> m_regions;  // Visible declarative regions, innermost last
-    std::multimap<std::string, const SubprogramDecl*> m_packageSubps;  // Of all packages
     const SubprogramDecl* m_subp = nullptr;  // Innermost subprogram being checked
-    std::size_t m_pureDepth = 0;  // Region of the pure function being checked, 0 for none
+    bool m_pure = false;  // It is a pure function
+    std::unordered_set<const Declaration*> m_own;  // The objects that it declares
+    std::unordered_map<const Declaration*, PortMode> m_formals;  // All parameters
+    std::unordered_set<const Declaration*> m_generics;  // Those that are constants
     bool m_inProcess = false;  // Within a process, however deeply
+    const bool m_bound;  // All names have a declaration, so also the types of all parameters
 
-    void push() { m_regions.emplace_back(); }
-    void pop() { m_regions.pop_back(); }
-
-    void declare(const std::string& name, NamedObject object) {
-        m_regions.back().objects.emplace(name, object);
-    }
-    void declare(const std::string& name, NamedObject::Class cls) {
-        NamedObject object;
-        object.cls = cls;
-        object.depth = m_regions.size() - 1;
-        declare(name, object);
-    }
-    void declareTypes(const std::vector<vhdlnative::TypeDecl>& types) {
-        NameRegion& region = m_regions.back();
-        NamedObject other;
-        for (const vhdlnative::TypeDecl& type : types) {
-            region.objects.emplace(type.name, other);
-            for (const auto& literal : type.literals) region.objects.emplace(literal.first, other);
-            for (const auto& unit : type.units) region.objects.emplace(unit.name, other);
-        }
-    }
-    void declareDecls(const std::vector<vhdlnative::Decl>& decls) {
-        using vhdlnative::Decl;
-        for (const Decl& decl : decls) {
-            if (decl.init) read(*decl.init);
-            const NamedObject::Class cls = decl.kind == Decl::SIGNAL     ? NamedObject::SIGNAL
-                                           : decl.kind == Decl::VARIABLE ? NamedObject::VARIABLE
-                                           : decl.kind == Decl::CONSTANT ? NamedObject::CONSTANT
-                                                                         : NamedObject::OTHER;
-            for (const auto& name : decl.names) declare(name.first, cls);
-        }
-    }
-    void declareGenerics(const std::vector<vhdlnative::GenericDecl>& generics) {
-        for (const vhdlnative::GenericDecl& gen : generics) {
-            for (const auto& name : gen.names) {
-                NamedObject object;
-                if (!gen.isType && !gen.isSubprogram) object.cls = NamedObject::CONSTANT;
-                object.generic = true;
-                object.depth = m_regions.size() - 1;
-                declare(name.first, object);
-            }
-        }
-    }
-    void declarePorts(const std::vector<vhdlnative::PortDecl>& ports) {
-        for (const vhdlnative::PortDecl& port : ports) {
-            for (const auto& name : port.names) { declare(name.first, NamedObject::SIGNAL); }
-        }
-    }
-    void declareAliases(const std::vector<vhdlnative::AliasDecl>& aliases) {
-        for (const vhdlnative::AliasDecl& alias : aliases) {
-            NamedObject object;  // An alias is what it renames
-            const Expr* const basep
-                = alias.hasSignature ? nullptr : baseName(alias.designator.get());
-            if (const NamedObject* const targetp = basep ? lookup(basep->text) : nullptr) {
-                object = *targetp;
-            }
-            if (!alias.hasSignature) declare(alias.name, object);
-        }
-    }
-    void declareSubprograms(const std::vector<SubprogramDecl>& subps) {
-        for (const SubprogramDecl& subp : subps) m_regions.back().subps.emplace(subp.name, &subp);
-    }
-    //! Check the bodies of the subprograms of the innermost region
-    void subprograms(const std::vector<SubprogramDecl>& subps) {
-        declareSubprograms(subps);
-        for (const SubprogramDecl& subp : subps) subprogram(subp);
-    }
-
-    static const Expr* baseName(const Expr* exprp) {
-        while (exprp
-               && (exprp->kind == Expr::INDEX || exprp->kind == Expr::SLICE
-                   || exprp->kind == Expr::SELECTED)) {
+    //! The name of an object that a name starts with, or null
+    static const Expr* baseName(const Expr& expr) {
+        const Expr* exprp = &expr;
+        while (exprp->kind == Expr::INDEX || exprp->kind == Expr::SLICE
+               || exprp->kind == Expr::SELECTED) {
             exprp = exprp->a.get();
         }
-        return exprp && exprp->kind == Expr::NAME ? exprp : nullptr;
+        return exprp->kind == Expr::NAME && exprp->declp && exprp->declp->isObject() ? exprp
+                                                                                     : nullptr;
     }
-    //! The object a name denotes, null for a subprogram or a name not declared here
-    const NamedObject* lookup(const std::string& name) const {
-        for (auto it = m_regions.rbegin(); it != m_regions.rend(); ++it) {
-            const auto found = it->objects.find(name);
-            if (found != it->objects.end()) return &found->second;
-            if (it->subps.count(name)) break;
-        }
-        return nullptr;
+    //! The object that a name denotes, for an alias the one that it renames or is a part of
+    static const Declaration* objectOf(const Expr& name) {
+        const Declaration* declp = name.declp;
+        while (declp->partOfp) declp = declp->partOfp;
+        return declp;
     }
-    //! The subprograms a call of this name may be of
-    std::vector<const SubprogramDecl*> candidates(const std::string& name) const {
-        std::vector<const SubprogramDecl*> out;
-        // Predefined subprograms have no declaration here, so a user's overload of one
-        // of these says nothing about a call
-        static const std::unordered_set<std::string> predefined = []() {
-            std::unordered_set<std::string> names;
-            for (const auto& package : predefinedNames()) {
-                std::istringstream words{package.second};
-                names.insert(std::istream_iterator<std::string>{words}, {});
-            }
-            return names;
-        }();
-        if (predefined.count(name) || lookup(name)) return out;
-        const auto add = [&](const std::multimap<std::string, const SubprogramDecl*>& subps) {
-            const auto range = subps.equal_range(name);
-            for (auto it = range.first; it != range.second; ++it) out.push_back(it->second);
-        };
-        for (const NameRegion& region : m_regions) add(region.subps);
-        add(m_packageSubps);
-        return out;
+    static bool isVariable(const NameClass cls) {
+        return cls == NameClass::SIGNAL || cls == NameClass::VARIABLE;
     }
+    //! The subprogram that a call calls, if the source declares it. That of an instance of a
+    //! package is the one of the generic package.
+    static const SubprogramDecl* calleeOf(const Expr& call) {
+        if (call.role != Expr::ROLE_CALL || !call.declp) return nullptr;
+        const Declaration* const declp = call.declp->targetp();
+        return (declp->templatep ? declp->templatep : declp)->subprogramp;
+    }
+    bool isOutSignal(const Expr& name) const {
+        const Declaration* const objectp = objectOf(name);
+        const auto it = m_formals.find(objectp);
+        return it != m_formals.end() && objectp->cls == NameClass::SIGNAL
+               && it->second == PortMode::OUT;
+    }
+
     bool waits(const SubprogramDecl& subp, std::set<const SubprogramDecl*>& seen) const {
         return seen.insert(&subp).second && waits(subp.body, seen);
     }
@@ -1110,15 +790,8 @@ class RuleChecker final {
             if (!stmtp) continue;
             if (stmtp->kind == Stmt::WAIT) return true;
             if (stmtp->kind == Stmt::CALL) {
-                const Expr& call = *stmtp->value;
-                const std::string& name = call.a ? call.a->text : call.text;
-                const auto cands = candidates(name);
-                if (!cands.empty()
-                    && std::all_of(cands.begin(), cands.end(), [&](const SubprogramDecl* subp) {
-                           return waits(*subp, seen);
-                       })) {
-                    return true;
-                }
+                const SubprogramDecl* const subp = calleeOf(*stmtp->value);
+                if (subp && waits(*subp, seen)) return true;
             }
             if (waits(stmtp->body, seen)) return true;
             for (const auto& branch : stmtp->branches) {
@@ -1132,30 +805,25 @@ class RuleChecker final {
     }
 
     //! A pure function references nothing variable declared outside it (IEEE 1076-2008 4.3)
-    void checkPureReference(const Expr& name, const NamedObject& object) {
-        if (object.depth >= m_pureDepth) return;
-        if (object.cls != NamedObject::SIGNAL && object.cls != NamedObject::VARIABLE) return;
+    void checkPureReference(const Expr& name) const {
+        const Declaration* const objectp = objectOf(name);
+        if (!m_pure || !isVariable(objectp->cls) || m_own.count(objectp)) return;
         name.flp->v3error(std::string{"VHDL: a pure function references "}
-                          + (object.cls == NamedObject::SIGNAL ? "signal" : "variable") + " '"
+                          + (objectp->cls == NameClass::SIGNAL ? "signal" : "variable") + " '"
                           + name.spelling
                           + "', which is declared outside it (IEEE 1076-2008 4.3).");
     }
-    static bool isOutSignal(const NamedObject* objectp) {
-        return objectp && objectp->formal && objectp->cls == NamedObject::SIGNAL
-               && objectp->mode == PortMode::OUT;
-    }
     //! A name whose value is used
-    void readName(const Expr& name) {
-        const NamedObject* const objectp = lookup(name.text);
-        if (!objectp) return;
-        checkPureReference(name, *objectp);
-        if (isOutSignal(objectp)) {
+    void readName(const Expr& name) const {
+        if (!name.declp || !name.declp->isObject()) return;
+        checkPureReference(name);
+        if (isOutSignal(name)) {
             name.flp->v3error("VHDL: signal parameter '" + name.spelling
                               + "' of mode out cannot be read (IEEE 1076-2008 6.5.2).");
         }
     }
     //! The indexes and slice bounds of a designator, whose object itself is not read
-    void readIndexes(const Expr& expr) {
+    void readIndexes(const Expr& expr) const {
         if (expr.kind == Expr::INDEX) {
             for (const auto& argp : expr.args) read(*argp);
         } else if (expr.kind == Expr::SLICE) {
@@ -1167,42 +835,26 @@ class RuleChecker final {
         readIndexes(*expr.a);
     }
     //! Check an attribute that is a signal itself
-    void signalAttribute(const Expr& expr) {
-        const Expr* const basep = baseName(expr.a.get());
-        const NamedObject* const objectp = basep ? lookup(basep->text) : nullptr;
-        if (objectp && objectp->formal && objectp->cls == NamedObject::SIGNAL) {
+    void signalAttribute(const Expr& expr) const {
+        const Expr* const basep = baseName(*expr.a);
+        if (basep && basep->declp->cls == NameClass::SIGNAL && m_formals.count(objectOf(*basep))) {
             expr.flp->v3error("VHDL: attribute '" + expr.text
                               + "' of a signal parameter (IEEE 1076-2008 6.5.2).");
         }
-        const std::function<bool(const Expr&)> isStatic = [&](const Expr& part) {
-            if (part.kind == Expr::NAME) {
-                const NamedObject* const namep = lookup(part.text);
-                return !namep
-                       || (!namep->formal && namep->cls != NamedObject::SIGNAL
-                           && namep->cls != NamedObject::VARIABLE);
-            }
-            return (!part.a || isStatic(*part.a)) && (!part.b || isStatic(*part.b));
+        const auto isDynamic = [&](const Expr& part) {
+            return part.kind == Expr::NAME && part.declp && part.declp->isObject()
+                   && (isVariable(part.declp->cls) || m_formals.count(objectOf(part)));
         };
-        if (!expr.args.empty() && !isStatic(*expr.args[0])) {
+        if (!expr.args.empty() && anyValue(*expr.args[0], isDynamic)) {
             expr.flp->v3error("VHDL: parameter of attribute '" + expr.text
                               + "' is not static (IEEE 1076-2008 16.2.4).");
         }
     }
-    void read(const Expr& expr) {
+    void read(const Expr& expr) const {
         switch (expr.kind) {
         case Expr::EXTERNAL: return;
-        case Expr::NAME:
-            readName(expr);
-            call(expr, false);
-            return;
+        case Expr::NAME: readName(expr); return;
         case Expr::CALL: call(expr, false); return;
-        case Expr::INDEX:
-            // Only purity asks more of a function call than reading its parts
-            if (m_pureDepth && expr.a->kind == Expr::NAME && !candidates(expr.a->text).empty()) {
-                call(expr, false);
-                return;
-            }
-            break;
         case Expr::ATTR: {
             // Only these use the value of their prefix
             static const std::set<std::string> values{"active",        "delayed",    "driving",
@@ -1215,9 +867,9 @@ class RuleChecker final {
             }
             if (values.count(expr.text)) {
                 // An `out` signal parameter has a driver to ask about (IEEE 1076-2008 6.5.2)
-                const Expr* const basep = baseName(expr.a.get());
+                const Expr* const basep = baseName(*expr.a);
                 if ((expr.text == "driving" || expr.text == "driving_value") && basep
-                    && isOutSignal(lookup(basep->text))) {
+                    && isOutSignal(*basep)) {
                     readIndexes(*expr.a);
                 } else {
                     read(*expr.a);
@@ -1238,7 +890,7 @@ class RuleChecker final {
         }
     }
 
-    Actual classOf(const Expr& expr) const {
+    static Actual classOf(const Expr& expr) {
         switch (expr.kind) {
         case Expr::NAME:
         case Expr::INDEX:
@@ -1246,132 +898,77 @@ class RuleChecker final {
         case Expr::SELECTED: break;
         case Expr::ATTR:
         case Expr::CALL:
+        case Expr::CONVERSION:
         case Expr::EXTERNAL:
         case Expr::UNAFFECTED: return Actual::UNKNOWN;
         default: return Actual::NEITHER;
         }
-        const Expr* const basep = baseName(&expr);
-        const NamedObject* const objectp = basep ? lookup(basep->text) : nullptr;
-        if (!objectp) return Actual::UNKNOWN;
-        switch (objectp->cls) {
-        case NamedObject::SIGNAL: return Actual::SIGNAL;
-        case NamedObject::VARIABLE: return Actual::VARIABLE;
-        case NamedObject::CONSTANT: return Actual::NEITHER;
+        const Expr* const basep = baseName(expr);
+        if (!basep) return Actual::UNKNOWN;
+        switch (basep->declp->cls) {
+        case NameClass::SIGNAL: return Actual::SIGNAL;
+        case NameClass::VARIABLE: return Actual::VARIABLE;
+        case NameClass::CONSTANT: return Actual::NEITHER;
         default: return Actual::UNKNOWN;
         }
     }
-    //! Whether an expression depends on a signal or a variable, so is not static
-    bool usesObject(const Expr& expr) const {
-        if (expr.kind == Expr::NAME) {
-            const NamedObject* const objectp = lookup(expr.text);
-            return objectp
-                   && (objectp->cls == NamedObject::SIGNAL
-                       || objectp->cls == NamedObject::VARIABLE);
-        }
-        if (expr.kind != Expr::ATTR && expr.a && usesObject(*expr.a)) return true;
-        if ((expr.b && usesObject(*expr.b)) || (expr.c && usesObject(*expr.c))) return true;
-        return std::any_of(expr.args.begin(), expr.args.end(),
-                           [&](const auto& argp) { return argp && usesObject(*argp); });
-    }
-    bool staticName(const Expr& expr) const {
+    //! Whether no index or slice bound of a name depends on a signal or a variable
+    static bool staticName(const Expr& expr) {
+        const auto isDynamic = [](const Expr& part) {
+            return part.kind == Expr::NAME && part.declp && isVariable(part.declp->cls);
+        };
         if (expr.kind == Expr::INDEX) {
             for (const auto& argp : expr.args) {
-                if (usesObject(*argp)) return false;
+                if (anyValue(*argp, isDynamic)) return false;
             }
         } else if (expr.kind == Expr::SLICE) {
-            if (usesObject(*expr.b) || usesObject(*expr.c)) return false;
+            if (anyValue(*expr.b, isDynamic) || anyValue(*expr.c, isDynamic)) return false;
         } else if (expr.kind != Expr::SELECTED) {
             return true;
         }
         return staticName(*expr.a);
     }
 
-    //! A call, or a name that may be a call without parameters
-    void call(const Expr& expr, bool procedure) {
-        const Expr* const prefixp = expr.kind == Expr::NAME ? &expr : expr.a.get();
-        const std::string& name
-            = prefixp && prefixp->kind == Expr::NAME ? prefixp->text : expr.text;
-        std::vector<const Expr*> actuals;
-        if (expr.kind != Expr::NAME) {
-            for (std::size_t i = 0; i < expr.actualCount(); ++i) {
-                actuals.push_back(expr.actualp(i));
+    static void checkActual(const Expr& actual, const Declaration::Formal& formal,
+                            const std::string& name) {
+        const Actual cls = classOf(actual);
+        if (formal.cls == FormalDecl::SIGNAL) {
+            if (cls == Actual::VARIABLE || cls == Actual::NEITHER) {
+                actual.flp->v3error("VHDL: the actual of a signal parameter of '" + name
+                                    + "' is not a signal (IEEE 1076-2008 4.2.2.1).");
+            } else if (cls == Actual::SIGNAL && !staticName(actual)) {
+                actual.flp->v3error("VHDL: the actual of a signal parameter of '" + name
+                                    + "' is not a static name (IEEE 1076-2008 4.2.2.3).");
+            }
+        } else if (formal.cls == FormalDecl::VARIABLE && !formal.isFile
+                   && (cls == Actual::SIGNAL || cls == Actual::NEITHER)) {
+            actual.flp->v3error("VHDL: the actual of a variable parameter of '" + name
+                                + "' is not a variable (IEEE 1076-2008 4.2.2.1).");
+        }
+    }
+    void call(const Expr& expr, const bool procedure) const {
+        const Declaration* const declp = expr.role == Expr::ROLE_CALL ? expr.declp : nullptr;
+        if (const SubprogramDecl* const subp = calleeOf(expr)) {
+            if (m_pure && subp->impure) {
+                expr.flp->v3error("VHDL: a pure function calls impure function '" + declp->name
+                                  + "' (IEEE 1076-2008 4.3).");
+            }
+            std::set<const SubprogramDecl*> seen;
+            if (procedure && m_subp && m_subp->kind == SubprogramDecl::FUNCTION
+                && waits(*subp, seen)) {
+                expr.flp->v3error("VHDL: a function calls procedure '" + declp->name
+                                  + "', which has a wait statement (IEEE 1076-2008 10.2).");
             }
         }
-        if (prefixp && prefixp->kind != Expr::NAME) read(*prefixp);
-        // Outside a pure function a function call only reads; skip matching its overloads
-        if (!procedure && !m_pureDepth) {
-            for (const Expr* const actualp : actuals) {
-                if (actualp) read(*actualp);
-            }
-            return;
-        }
-        const auto formalName = [&](std::size_t i) {
-            return i < expr.formalNames.size() ? expr.formalNames[i] : std::string{};
-        };
-        // The candidates these actuals fit, and the formal each gives each actual
-        std::vector<const SubprogramDecl*> subps;
-        std::vector<std::vector<const FormalDecl*>> formals;
-        for (const SubprogramDecl* const subp : candidates(name)) {
-            const FlatFormals flat = flatFormals(*subp);
-            std::vector<const FormalDecl*> matched;
-            for (std::size_t i = 0; i < actuals.size(); ++i) {
-                const std::string formal = formalName(i);
-                for (std::size_t f = 0; f < flat.size(); ++f) {
-                    if (formal.empty() ? f != i : flat[f].first != formal) continue;
-                    matched.push_back(flat[f].second);
-                    break;
-                }
-            }
-            if (matched.size() != actuals.size()) continue;
-            subps.push_back(subp);
-            formals.push_back(std::move(matched));
-        }
-        const auto all = [&](auto pred) {
-            return !subps.empty() && std::all_of(subps.begin(), subps.end(), pred);
-        };
-        if (m_pureDepth && all([](const SubprogramDecl* subp) { return subp->impure; })) {
-            expr.flp->v3error("VHDL: a pure function calls impure function '" + name
-                              + "' (IEEE 1076-2008 4.3).");
-        }
-        const bool inFunction = m_subp && m_subp->kind == SubprogramDecl::FUNCTION;
-        if (procedure && inFunction && all([&](const SubprogramDecl* subp) {
-                std::set<const SubprogramDecl*> seen;
-                return waits(*subp, seen);
-            })) {
-            expr.flp->v3error("VHDL: a function calls procedure '" + name
-                              + "', which has a wait statement (IEEE 1076-2008 10.2).");
-        }
-        for (std::size_t i = 0; i < actuals.size(); ++i) {
-            const Expr* const actualp = actuals[i];
+        for (std::size_t i = 0; i < expr.args.size(); ++i) {
+            const Expr* const actualp = expr.args[i].get();
             if (!actualp) continue;
-            const auto allFormals = [&](FormalDecl::Class cls) {
-                return procedure && !formals.empty()
-                       && std::all_of(formals.begin(), formals.end(), [&](const auto& matched) {
-                              return formalClass(*matched[i]) == cls;
-                          });
-            };
-            const Actual actual = classOf(*actualp);
-            if (allFormals(FormalDecl::SIGNAL)) {
-                if (actual == Actual::VARIABLE || actual == Actual::NEITHER) {
-                    actualp->flp->v3error("VHDL: the actual of a signal parameter of '" + name
-                                          + "' is not a signal (IEEE 1076-2008 4.2.2.1).");
-                } else if (actual == Actual::SIGNAL && !staticName(*actualp)) {
-                    actualp->flp->v3error("VHDL: the actual of a signal parameter of '" + name
-                                          + "' is not a static name (IEEE 1076-2008 4.2.2.3).");
-                }
-            } else if (allFormals(FormalDecl::VARIABLE)
-                       && (actual == Actual::SIGNAL || actual == Actual::NEITHER)) {
-                actualp->flp->v3error("VHDL: the actual of a variable parameter of '" + name
-                                      + "' is not a variable (IEEE 1076-2008 4.2.2.1).");
-            }
+            const Declaration::Formal* const formalp
+                = declp ? &declp->formals[expr.formalOf(i)] : nullptr;
+            if (procedure && formalp) checkActual(*actualp, *formalp, declp->name);
             // An `out` signal parameter may be passed on to another `out` one
-            const Expr* const basep = baseName(actualp);
-            const bool mayBeOut
-                = formals.empty()
-                  || std::any_of(formals.begin(), formals.end(), [&](const auto& matched) {
-                         return matched[i]->mode != PortMode::IN;
-                     });
-            if (mayBeOut && basep && isOutSignal(lookup(basep->text))) {
+            const Expr* const basep = baseName(*actualp);
+            if (basep && isOutSignal(*basep) && (!formalp || formalp->mode != PortMode::IN)) {
                 readIndexes(*actualp);
             } else {
                 read(*actualp);
@@ -1380,10 +977,10 @@ class RuleChecker final {
     }
 
     //! An assignment target; `seen` collects the names of an aggregate one
-    void target(const Expr& expr, NamedObject::Class want, bool force,
-                std::set<std::string>* seenp = nullptr) {
+    void target(const Expr& expr, const NameClass want, const bool force,
+                std::set<const Declaration*>* seenp = nullptr) const {
         if (expr.kind == Expr::AGG_POSITIONAL || expr.kind == Expr::AGG_NAMED) {
-            std::set<std::string> seen;
+            std::set<const Declaration*> seen;
             for (const auto& argp : expr.args) {
                 target(*argp, want, force, seenp ? seenp : &seen);
             }
@@ -1394,60 +991,47 @@ class RuleChecker final {
             return;
         }
         readIndexes(expr);
-        const Expr* const basep = baseName(&expr);
+        const Expr* const basep = baseName(expr);
         if (!basep) return;
-        const bool signal = want == NamedObject::SIGNAL;
+        const bool signal = want == NameClass::SIGNAL;
         const std::string clause = signal ? "10.5.2.1" : "10.6.2.1";
-        if (seenp && expr.kind == Expr::NAME && !seenp->insert(expr.text).second) {
+        if (seenp && expr.kind == Expr::NAME && !seenp->insert(expr.declp).second) {
             expr.flp->v3error("VHDL: '" + expr.spelling
-                              + "' is assigned twice in one aggregate "
-                                "target (IEEE 1076-2008 "
+                              + "' is assigned twice in one aggregate target (IEEE 1076-2008 "
                               + clause + ").");
         }
-        const NamedObject* const objectp = lookup(basep->text);
-        if (!objectp) {
-            // An expanded name of a formal starts with its subprogram's name
-            for (const NameRegion& region : m_regions) {
-                if (region.subp && region.subp->name == basep->text) return;
-            }
-        } else {
-            checkPureReference(*basep, *objectp);
-            const NamedObject::Class cls = objectp->cls;
-            if (cls == NamedObject::OTHER) return;
-            // Outside a subprogram the lowering reports an assignment to a constant, but not
-            // to a generic of an entity that is not elaborated
-            if (cls == NamedObject::CONSTANT && !m_subp && !objectp->generic) return;
-            if (objectp->formal && objectp->mode == PortMode::IN && !force
-                && (cls == want || cls == NamedObject::CONSTANT)) {
-                basep->flp->v3error(std::string{"VHDL: cannot assign to "}
-                                    + (expr.kind == Expr::NAME ? "" : "an element of ") + "'"
-                                    + basep->spelling + "', an in parameter (IEEE 1076-2008 "
-                                    + clause + ").");
-                return;
-            }
-            if (cls != want) {
-                basep->flp->v3error("VHDL: target '" + basep->spelling + "' of a "
-                                    + (signal ? "signal" : "variable") + " assignment is not a "
-                                    + (signal ? "signal" : "variable") + " (IEEE 1076-2008 "
-                                    + clause + ").");
-                return;
-            }
-            if (objectp->formal) return;
+        checkPureReference(*basep);
+        const NameClass cls = basep->declp->cls;
+        const auto formalIt = m_formals.find(objectOf(*basep));
+        const bool formal = formalIt != m_formals.end();
+        if (cls == NameClass::FILE) return;
+        if (formal && formalIt->second == PortMode::IN && !force
+            && (cls == want || cls == NameClass::CONSTANT)) {
+            basep->flp->v3error(std::string{"VHDL: cannot assign to "}
+                                + (expr.kind == Expr::NAME ? "" : "an element of ") + "'"
+                                + basep->spelling + "', an in parameter (IEEE 1076-2008 " + clause
+                                + ").");
+        } else if (cls == NameClass::CONSTANT) {
+            basep->flp->v3error("VHDL: cannot assign to constant '" + basep->spelling
+                                + "' (IEEE 1076-2008 " + clause + ").");
+        } else if (cls != want) {
+            basep->flp->v3error("VHDL: target '" + basep->spelling + "' of a "
+                                + (signal ? "signal" : "variable") + " assignment is not a "
+                                + (signal ? "signal" : "variable") + " (IEEE 1076-2008 " + clause
+                                + ").");
+        } else if (signal && !formal && !force && !m_inProcess && m_subp
+                   && m_subp->kind == SubprogramDecl::PROCEDURE) {
+            basep->flp->v3error(
+                "VHDL: procedure '" + m_subp->spelling + "' outside a process assigns '"
+                + basep->spelling
+                + "', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).");
         }
-        if (!signal || force || m_inProcess || !m_subp
-            || m_subp->kind != SubprogramDecl::PROCEDURE) {
-            return;
-        }
-        basep->flp->v3error("VHDL: procedure '" + m_subp->spelling
-                            + "' outside a process assigns '" + basep->spelling
-                            + "', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).");
     }
 
     //! A generic as a choice, alone or in an operation, is not locally static
     void checkStaticChoice(const Expr& expr) const {
         if (expr.kind == Expr::NAME) {
-            const NamedObject* const objectp = lookup(expr.text);
-            if (objectp && objectp->generic) {
+            if (m_generics.count(expr.declp)) {
                 expr.flp->v3error("VHDL: choice '" + expr.spelling
                                   + "' is not locally static (IEEE 1076-2008 10.9).");
             }
@@ -1478,8 +1062,8 @@ class RuleChecker final {
                     key = "s" + choice.spelling;
                 }
                 if (!key.empty() && !seen.insert(key).second) {
-                    choice.flp->v3error(
-                        "VHDL: duplicate choice in a case statement (IEEE 1076-2008 10.9).");
+                    choice.flp->v3error(std::string{"VHDL: duplicate choice in a "}
+                                        + stmt.caseName() + " (IEEE 1076-2008 10.9).");
                 }
             }
         }
@@ -1493,8 +1077,8 @@ class RuleChecker final {
     void statement(const Stmt& stmt) {
         const bool force = stmt.force != Stmt::FORCE_NONE;
         switch (stmt.kind) {
-        case Stmt::ASSIGN: target(*stmt.target, NamedObject::SIGNAL, force); break;
-        case Stmt::VAR_ASSIGN: target(*stmt.target, NamedObject::VARIABLE, force); break;
+        case Stmt::ASSIGN: target(*stmt.target, NameClass::SIGNAL, force); break;
+        case Stmt::VAR_ASSIGN: target(*stmt.target, NameClass::VARIABLE, force); break;
         case Stmt::CALL: call(*stmt.value, true); return;
         case Stmt::WAIT:
             // In a procedure that a function calls, the call is what gets reported
@@ -1541,66 +1125,65 @@ class RuleChecker final {
             statements(branch.second);
         }
         for (const auto& item : stmt.caseItems) statements(item.second);
-        if (stmt.kind == Stmt::FOR) {
-            push();
-            declare(stmt.loopVar, NamedObject::CONSTANT);
-            statements(stmt.body);
-            pop();
-        } else {
-            statements(stmt.body);
-        }
+        statements(stmt.body);
     }
 
+    //! Check that a subprogram declaration has a body, which repeats it
+    static void checkBody(const SubprogramDecl& subp) {
+        if (subp.hasBody) return;
+        const SubprogramDecl& body = *subp.declp->subprogramp;
+        if (!body.hasBody) {
+            subp.flp->v3error("VHDL: a declaration of subprogram '" + subp.spelling
+                              + "' has no body (IEEE 1076-2008 4.3).");
+        } else if (!conforms(subp, body)) {
+            body.flp->v3error("VHDL: the body of subprogram '" + body.spelling
+                              + "' does not conform to its declaration (IEEE 1076-2008 4.10).");
+        }
+    }
+    void generics(const std::vector<vhdlnative::GenericDecl>& decls) {
+        for (const vhdlnative::GenericDecl& decl : decls) {
+            for (const vhdlnative::DeclaredName& name : decl.names) m_generics.insert(name.declp);
+        }
+    }
+    //! The declarations of a region and their bodies. Those of an entity may be in its
+    //! architecture, and those of a package are in its body.
+    template <typename T_Part>
+    void declarations(const T_Part& part, const bool complete = true) {
+        for (const vhdlnative::Decl& decl : part.decls) {
+            if (decl.init) read(*decl.init);
+        }
+        for (const SubprogramDecl& subp : part.subprograms) {
+            if (complete && m_bound) checkBody(subp);
+            subprogram(subp);
+        }
+    }
     void subprogram(const SubprogramDecl& subp) {
-        const SubprogramDecl* const outerp = m_subp;
-        const std::size_t outerPure = m_pureDepth;
+        VL_RESTORER(m_subp);
+        VL_RESTORER(m_pure);
+        VL_RESTORER_CLEAR(m_own);
         const bool function = subp.kind == SubprogramDecl::FUNCTION;
-        push();
-        m_regions.back().subp = &subp;
         m_subp = &subp;
         // A procedure nested in a pure function counts only once it is called, so let it be
-        m_pureDepth = function && !subp.impure ? m_regions.size() - 1 : 0;
+        m_pure = function && !subp.impure;
         for (const FormalDecl& formal : subp.formals) {
             // An impure function of VHDL-2019 may have any mode
-            if (function && !subp.impure
-                && (formal.mode != PortMode::IN || formal.cls == FormalDecl::VARIABLE)) {
+            if (m_pure && (formal.mode != PortMode::IN || formal.cls == FormalDecl::VARIABLE)) {
                 formal.flp->v3error("VHDL: a parameter of pure function '" + subp.spelling
                                     + "' must be a constant, signal or file of mode in "
                                       "(IEEE 1076-2008 4.2.2.1).");
             }
-            const FormalDecl::Class cls = formalClass(formal);
-            NamedObject object;
-            object.cls = cls == FormalDecl::SIGNAL     ? NamedObject::SIGNAL
-                         : cls == FormalDecl::VARIABLE ? NamedObject::VARIABLE
-                                                       : NamedObject::CONSTANT;
-            object.formal = true;
-            object.mode = formal.mode;
-            object.depth = m_regions.size() - 1;
-            for (const auto& name : formal.names) declare(name.first, object);
+            for (const vhdlnative::DeclaredName& name : formal.names) {
+                m_formals.emplace(name.declp, formal.mode);
+                m_own.insert(name.declp);
+            }
         }
-        declareTypes(subp.types);
-        declareDecls(subp.decls);
-        declareAliases(subp.aliases);
-        checkBodies(subp.subprograms, nullptr);
-        subprograms(subp.subprograms);
+        for (const vhdlnative::Decl& decl : subp.decls) {
+            for (const vhdlnative::DeclaredName& name : decl.names) m_own.insert(name.declp);
+        }
+        declarations(subp);
         statements(subp.body);
-        pop();
-        m_subp = outerp;
-        m_pureDepth = outerPure;
     }
 
-    void process(const vhdlnative::Process& proc) {
-        push();
-        m_inProcess = true;
-        declareTypes(proc.types);
-        declareDecls(proc.decls);
-        declareAliases(proc.aliases);
-        checkBodies(proc.subprograms, nullptr);
-        subprograms(proc.subprograms);
-        statements(proc.body);
-        m_inProcess = false;
-        pop();
-    }
     void concurrents(const std::vector<std::unique_ptr<Concurrent>>& stmts) {
         for (const std::unique_ptr<Concurrent>& stmtp : stmts) {
             if (stmtp) concurrent(*stmtp);
@@ -1608,466 +1191,52 @@ class RuleChecker final {
     }
     void concurrent(const Concurrent& stmt) {
         switch (stmt.kind) {
-        case Concurrent::PROCESS: process(*stmt.process); return;
+        case Concurrent::PROCESS: {
+            VL_RESTORER(m_inProcess);
+            m_inProcess = true;
+            declarations(*stmt.process);
+            statements(stmt.process->body);
+            return;
+        }
         case Concurrent::CALL: call(*stmt.value, true); return;
         case Concurrent::ASSIGN:
-        case Concurrent::COND_ASSIGN:
-        case Concurrent::SEL_ASSIGN: target(*stmt.target, NamedObject::SIGNAL, false); return;
+        case Concurrent::COND_ASSIGN: target(*stmt.target, NameClass::SIGNAL, false); return;
         case Concurrent::GEN_FOR:
         case Concurrent::BLOCK:
-            push();
-            if (stmt.kind == Concurrent::GEN_FOR) { declare(stmt.loopVar, NamedObject::CONSTANT); }
-            declareGenerics(stmt.generics);
-            declarePorts(stmt.ports);
-            declareTypes(stmt.types);
-            declareDecls(stmt.decls);
-            declareAliases(stmt.aliases);
-            checkBodies(stmt.subprograms, nullptr);
-            subprograms(stmt.subprograms);
+            generics(stmt.generics);
+            declarations(stmt);
             concurrents(stmt.body);
-            pop();
             return;
         case Concurrent::GEN_IF:
             for (const vhdlnative::GenBranch& branch : stmt.branches) {
-                push();
-                declareTypes(branch.types);
-                declareDecls(branch.decls);
-                declareAliases(branch.aliases);
-                checkBodies(branch.subprograms, nullptr);
-                subprograms(branch.subprograms);
+                declarations(branch);
                 concurrents(branch.stmts);
-                pop();
             }
             return;
         default: return;
         }
     }
 
-    void entityRegion(const vhdlnative::EntityUnit& entity) {
-        push();
-        declareGenerics(entity.generics);
-        declarePorts(entity.ports);
-        declareTypes(entity.types);
-        declareDecls(entity.decls);
-        declareAliases(entity.aliases);
-        declareSubprograms(entity.subprograms);
-    }
-
 public:
+    explicit RuleChecker(const bool bound)
+        : m_bound{bound} {}
     void check(const vhdlnative::DesignLibrary& library) {
-        push();  // Region 0: nothing, so that no function has depth 0
-        std::map<std::string, const vhdlnative::PackageUnit*> specs;
+        std::set<std::string> withBody;
         for (const vhdlnative::PackageUnit& pkg : library.packages) {
-            if (!pkg.isBody) specs.emplace(pkg.name, &pkg);
-            for (const SubprogramDecl& subp : pkg.subprograms) {
-                m_packageSubps.emplace(subp.name, &subp);
-            }
+            generics(pkg.generics);
+            if (pkg.isBody) withBody.insert(pkg.name);
         }
+        for (const vhdlnative::EntityUnit& entity : library.entities) generics(entity.generics);
         for (const vhdlnative::PackageUnit& pkg : library.packages) {
-            const auto it = specs.find(pkg.name);
-            const vhdlnative::PackageUnit* const specp
-                = pkg.isBody && it != specs.end() ? it->second : nullptr;
-            push();
-            if (specp) {
-                checkBodies(specp->subprograms, &pkg.subprograms);
-                declareGenerics(specp->generics);
-                declareTypes(specp->types);
-                declareDecls(specp->decls);
-                declareAliases(specp->aliases);
-            }
-            declareGenerics(pkg.generics);
-            declareTypes(pkg.types);
-            declareDecls(pkg.decls);
-            declareAliases(pkg.aliases);
-            subprograms(pkg.subprograms);
-            pop();
+            declarations(pkg, withBody.count(pkg.name));
         }
-        // The body of a subprogram that an entity declares may be in its architecture
-        std::map<std::string, const vhdlnative::EntityUnit*> entities;
         for (const vhdlnative::EntityUnit& entity : library.entities) {
-            entities.emplace(entity.name, &entity);
-            entityRegion(entity);
-            for (const SubprogramDecl& subp : entity.subprograms) subprogram(subp);
+            declarations(entity, false);
             concurrents(entity.stmts);
-            pop();
         }
         for (const vhdlnative::Architecture& arch : library.archs) {
-            const auto it = entities.find(arch.entityName);
-            if (it != entities.end()) entityRegion(*it->second);
-            push();
-            declareTypes(arch.types);
-            declareDecls(arch.decls);
-            declareAliases(arch.aliases);
-            checkBodies(arch.subprograms, nullptr);
-            subprograms(arch.subprograms);
+            declarations(arch);
             concurrents(arch.stmts);
-            pop();
-            if (it != entities.end()) pop();
-        }
-        pop();
-    }
-};
-
-//######################################################################
-// Names, checked on the events of the parser as they cover code that is never elaborated
-
-//! Checks that each name is declared, before its use and once in its declarative region
-//! (IEEE 1076-2008 12.3). A name that may be visible in a way not modelled here is accepted.
-class NameCheck final {
-    using NameClass = vhdlnative::NameClass;
-    using ScopeEvent = vhdlnative::ScopeEvent;
-    using ScopeUnit = vhdlnative::ScopeUnit;
-    using NameList = std::vector<std::string>;
-
-    // TYPES
-    struct Entry final {
-        uint32_t classes;  // Bit of each NameClass declared with the name
-        std::size_t at;  // Event of the first declaration
-        std::string typeName;  // Type of the last enumeration literal
-    };
-    using Names = std::unordered_map<std::string, Entry>;
-    //! The declarations that a package makes visible
-    struct Package final {
-        std::vector<const Names*> declared;  // Of each analyzed package of the name
-        std::unordered_set<std::string> predefined;  // Of a predefined one
-        bool known = false;  // Its declarations are known
-        bool has(const std::string& name) const {
-            return !known || predefined.count(name)
-                   || std::any_of(declared.begin(), declared.end(),
-                                  [&](const Names* namesp) { return namesp->count(name); });
-        }
-    };
-    struct Use final {
-        const Package* packagep;  // Null for the units of a library
-        std::string item;  // Or "all"
-    };
-    struct Region final {
-        const ScopeUnit* unitp;  // Unit it is in
-        Region* parentp;  // Enclosing region
-        bool loop;  // Loop statement, whose labels are declared outside of it
-        Names names;
-        std::vector<Use> uses;  // Use clauses passed so far
-        bool opaque = false;  // A use clause here is not understood, so any name may be visible
-    };
-
-    // STATE
-    const vhdlnative::DesignLibrary& m_library;
-    std::deque<Region> m_regions;
-    // The regions of each unit in source order; the first holds its context clause
-    std::map<const ScopeUnit*, std::vector<Region*>> m_unitRegions;
-    std::map<std::string, Region*> m_entities;  // Region of each entity
-    std::map<std::string, Region*> m_packageRegions;  // Region of each package
-    std::map<std::string, const ScopeUnit*> m_contexts;
-    std::unordered_map<std::string, NameClass> m_units;  // All design units: PACKAGE or NONE
-    std::map<std::string, Package> m_packages;  // By name, see package()
-    const Package& m_standard = package("standard");  // Visible in every unit
-    std::unordered_set<std::string> m_literals;  // Every enumeration literal and physical unit
-    bool m_importsOne = false;  // An alias or a use clause may import the literals of a type
-    const ScopeUnit* m_unitp = nullptr;  // Unit being checked
-    std::size_t m_at = 0;  // Its current event
-
-    // METHODS
-    static constexpr uint32_t bit(NameClass cls) { return 1U << static_cast<uint32_t>(cls); }
-    static constexpr uint32_t OVERLOADABLE
-        = 1U << static_cast<uint32_t>(NameClass::FUNCTION)
-          | 1U << static_cast<uint32_t>(NameClass::PROCEDURE)
-          | 1U << static_cast<uint32_t>(NameClass::LITERAL)
-          | 1U << static_cast<uint32_t>(NameClass::OVERLOAD_ALIAS);
-
-    void declare(Region* regionp, const ScopeEvent& event, std::size_t at) {
-        if (event.cls == NameClass::LABEL) {
-            while (regionp->loop) regionp = regionp->parentp;
-        }
-        const bool literal = event.cls == NameClass::LITERAL;
-        if (literal || event.cls == NameClass::UNIT) m_literals.insert(event.names[0]);
-        if (event.cls == NameClass::ALIAS) m_importsOne = true;
-        const std::string typeName = literal ? event.names[1] : "";
-        const auto pair
-            = regionp->names.emplace(event.names[0], Entry{bit(event.cls), at, typeName});
-        if (pair.second) return;
-        Entry& entry = pair.first->second;
-        if (event.cls == NameClass::LIBRARY) {  // May repeat, or have the name of the unit
-            entry.classes |= bit(event.cls);
-            return;
-        }
-        if (!((entry.classes | bit(event.cls)) & ~OVERLOADABLE)
-            && !(literal && entry.typeName == typeName)) {
-            entry.classes |= bit(event.cls);
-            entry.typeName = typeName;
-            return;
-        }
-        event.flp->v3error("VHDL: '" + event.names[0]
-                           + "' is already declared in this region (IEEE 1076-2008 12.3).");
-    }
-
-    //! Collect the declarations of a unit into its regions
-    void collect(const ScopeUnit& unit) {
-        std::vector<Region*>& regions = m_unitRegions[&unit];
-        const auto open = [&](Region* parentp, bool loop) {
-            m_regions.push_back(Region{&unit, parentp, loop, {}, {}});
-            regions.push_back(&m_regions.back());
-            return regions.back();
-        };
-        Region* regionp = open(nullptr, false);
-        const bool package = unit.kind == ScopeUnit::PACKAGE
-                             || unit.kind == ScopeUnit::PACKAGE_BODY
-                             || unit.kind == ScopeUnit::PACKAGE_INSTANCE;
-        const NameClass cls = package ? NameClass::PACKAGE : NameClass::NONE;
-        regionp->names.emplace(unit.name, Entry{bit(cls), 0, ""});
-        for (std::size_t at = 0; at < unit.events.size(); ++at) {
-            const ScopeEvent& event = unit.events[at];
-            if (event.kind == ScopeEvent::OPEN) {
-                regionp = open(regionp, event.cls == NameClass::LABEL);
-            } else if (event.kind == ScopeEvent::CLOSE) {
-                regionp = regionp->parentp;
-            } else if (event.kind == ScopeEvent::DECLARE) {
-                declare(regionp, event, at);
-            } else if (event.kind == ScopeEvent::USE && event.names.back() != "all") {
-                m_importsOne = true;
-            }
-        }
-        if (unit.kind == ScopeUnit::CONTEXT) m_contexts.emplace(unit.name, &unit);
-        if (unit.kind == ScopeUnit::ENTITY) m_entities.emplace(unit.name, regions.at(1));
-        if (unit.kind == ScopeUnit::PACKAGE) m_packageRegions.emplace(unit.name, regions.at(1));
-        if (unit.primary.empty()) m_units.emplace(unit.name, cls);
-    }
-
-    //! The declarations of a package, which may be an instance of another one
-    const Package& package(const std::string& name) {
-        const auto known = m_packages.find(name);
-        if (known != m_packages.end()) return known->second;
-        Package& package = m_packages[name];
-        std::set<std::string> done;
-        NameList work{name};
-        while (!work.empty()) {
-            const std::string base = work.back();
-            work.pop_back();
-            if (!done.insert(base).second) continue;
-            for (const vhdlnative::PackageInstance& inst : m_library.packageInstances) {
-                if (inst.name == base) work.push_back(inst.baseName);
-            }
-            const auto regionIt = m_packageRegions.find(base);
-            if (regionIt != m_packageRegions.end()) {
-                package.declared.push_back(&regionIt->second->names);
-                package.known = true;
-            }
-            const auto& predefined = predefinedNames();
-            const auto it = predefined.find(base);
-            if (it == predefined.end()) continue;
-            std::istringstream words{it->second};
-            std::string word;
-            while (words >> word) package.predefined.insert(word);
-            package.known |= !package.predefined.empty();
-        }
-        return package;
-    }
-
-    //! The classes a name may have at the current event, zero if it is not visible
-    uint32_t find(const Region* regionp, const std::string& name) {
-        for (const Region* rp = regionp; rp; rp = rp->parentp) {
-            const auto it = rp->names.find(name);
-            if (it != rp->names.end() && visible(*rp, it->second)) return it->second.classes;
-        }
-        if (name == "std" || name == "work") return bit(NameClass::LIBRARY);
-        if (m_standard.has(name)) return bit(NameClass::NONE);
-        for (const Region* rp = regionp; rp; rp = rp->parentp) {
-            if (rp->opaque) return bit(NameClass::NONE);
-            for (const Use& use : rp->uses) {
-                if (use.item != "all" && use.item != name) continue;
-                if (use.packagep) {
-                    if (use.packagep->has(name)) return bit(NameClass::NONE);
-                } else {
-                    const auto it = m_units.find(name);
-                    if (it != m_units.end()) return bit(it->second);
-                }
-            }
-        }
-        return 0;
-    }
-    //! A declaration is visible from its end on, a label in the whole region
-    bool visible(const Region& region, const Entry& entry) const {
-        return entry.classes != bit(NameClass::FIELD)
-               && (region.unitp != m_unitp || entry.at < m_at
-                   || (entry.classes & bit(NameClass::LABEL)));
-    }
-
-    void unknown(const Region* regionp, const ScopeEvent& event) {
-        const std::string& name = event.names[0];
-        if (vhdlnative::isReservedWord(name)) return;  // `open` or `others` as an operand
-        for (const Region* rp = regionp; rp; rp = rp->parentp) {
-            const auto it = rp->names.find(name);
-            if (it != rp->names.end() && it->second.classes != bit(NameClass::FIELD)) {
-                event.flp->v3error("VHDL: '" + event.spelling
-                                   + "' is used before its declaration (IEEE 1076-2008 12.3).");
-                return;
-            }
-        }
-        if (m_importsOne && m_literals.count(name)) return;
-        event.flp->v3error("VHDL: unknown identifier '" + event.spelling + "'.");
-    }
-
-    //! Whether a name is no operator symbol, which a type may declare implicitly
-    static bool isIdentifier(const std::string& name) {
-        return name[0] == '\\'
-               || (std::isalpha(static_cast<unsigned char>(name[0]))
-                   && !vhdlnative::isReservedWord(name));
-    }
-
-    //! Check that a package declares a name selected from it
-    void checkMember(const ScopeEvent& event, const std::string& name, const std::string& member) {
-        // A type declares operators, and subprograms such as to_string, implicitly
-        if (!isIdentifier(member) || member == "all" || m_standard.has(member)
-            || m_literals.count(member) || package(name).has(member)) {
-            return;
-        }
-        event.flp->v3error("VHDL: package '" + name + "' does not declare '" + member
-                           + "' (IEEE 1076-2008 12.3).");
-    }
-
-    //! Check a name whose prefix may be a library or a package
-    void refer(const Region* regionp, const ScopeEvent& event) {
-        const NameList& names = event.names;
-        if (!isIdentifier(names[0])) return;
-        const uint32_t classes = find(regionp, names[0]);
-        if (!classes) {
-            unknown(regionp, event);
-        } else if (names.size() > 1 && classes == bit(NameClass::PACKAGE)) {
-            checkMember(event, names[0], names[1]);
-        } else if (names.size() > 1 && classes == bit(NameClass::LIBRARY)) {
-            const auto it = m_units.find(names[1]);
-            if (it == m_units.end()
-                || (event.kind == ScopeEvent::ENTITY && !m_entities.count(names[1]))) {
-                event.flp->v3error("VHDL: design unit '" + names[1]
-                                   + "' was not analyzed (IEEE 1076-2008 13.5).");
-            } else if (names.size() > 2 && it->second == NameClass::PACKAGE) {
-                checkMember(event, names[1], names[2]);
-            }
-        }
-    }
-
-    //! Add a use clause to a region, and report what it does not find if the clause is written
-    //! there
-    void use(Region* regionp, const ScopeEvent& event, bool report) {
-        const NameList& names = event.names;
-        uint32_t classes = find(regionp, names[0]);
-        if (!classes) {
-            // The clauses of a context declaration have no scope (IEEE 1076-2008 13.4)
-            if (report && m_unitp->kind != ScopeUnit::CONTEXT) {
-                event.flp->v3error("VHDL: '" + names[0] + "' is not a visible library or package"
-                                   + "; a library clause may be missing (IEEE 1076-2008 13.2).");
-                regionp->names.emplace(names[0], Entry{bit(NameClass::LIBRARY), 0, ""});
-            }
-            classes = bit(NameClass::LIBRARY);
-        }
-        std::size_t item = 1;
-        if (classes & bit(NameClass::LIBRARY)) {
-            if (names[1] != "all" && !m_units.count(names[1])) {
-                if (report) {
-                    event.flp->v3error("VHDL: design unit '" + names[1]
-                                       + "' was not analyzed (IEEE 1076-2008 13.5).");
-                }
-                regionp->opaque = true;
-                return;
-            }
-            if (names.size() == 2) {
-                regionp->uses.push_back(Use{nullptr, names[1]});
-                return;
-            }
-            item = 2;
-        } else if (classes != bit(NameClass::PACKAGE)) {
-            regionp->opaque = true;  // Hidden by another declaration, or from an unknown package
-            return;
-        }
-        const std::string& name = names[item - 1];
-        if (report) checkMember(event, name, names[item]);
-        regionp->uses.push_back(Use{&package(name), names[item]});
-    }
-
-    //! Add the clauses of a context declaration to the region of a unit's context clause
-    void expandContext(Region* regionp, const std::string& name, std::set<std::string>& done) {
-        if (!done.insert(name).second) return;
-        const auto it = m_contexts.find(name);
-        if (it == m_contexts.end()) {
-            const std::vector<vhdlnative::UseClause> uses = ieeeContextUses(name);
-            regionp->opaque |= uses.empty();
-            for (const vhdlnative::UseClause& clause : uses) {
-                regionp->names.emplace(clause.lib, Entry{bit(NameClass::LIBRARY), 0, ""});
-                regionp->uses.push_back(Use{&package(clause.pkg), "all"});
-            }
-            return;
-        }
-        for (const ScopeEvent& event : it->second->events) {
-            if (event.kind == ScopeEvent::DECLARE) {
-                declare(regionp, event, 0);
-            } else if (event.kind == ScopeEvent::USE) {
-                use(regionp, event, false);
-            } else if (event.kind == ScopeEvent::CONTEXT) {
-                expandContext(regionp, event.names.back(), done);
-            }
-        }
-    }
-
-    //! Check an attribute specification of a name
-    void decorate(const Region* regionp, const ScopeEvent& event) {
-        const auto it = regionp->names.find(event.names[0]);
-        if (it == regionp->names.end() || !visible(*regionp, it->second)) {
-            // A port named in the architecture is common, though it belongs to the entity
-            if (!find(regionp, event.names[0])) unknown(regionp, event);
-        } else if (!(it->second.classes
-                     & (bit(event.cls) | bit(NameClass::ALIAS)
-                        | bit(NameClass::OVERLOAD_ALIAS)))) {
-            event.flp->v3error("VHDL: '" + event.spelling + "' is not of the class '"
-                               + event.names[1] + "' (IEEE 1076-2008 7.2).");
-        }
-    }
-
-    void check(const ScopeUnit& unit) {
-        m_unitp = &unit;
-        const std::vector<Region*>& regions = m_unitRegions[&unit];
-        std::size_t opened = 0;
-        Region* regionp = regions[opened];
-        if (!unit.primary.empty()) {
-            const auto& primaries
-                = unit.kind == ScopeUnit::ARCHITECTURE ? m_entities : m_packageRegions;
-            const auto it = primaries.find(unit.primary);
-            if (it != primaries.end()) regionp->parentp = it->second;
-        }
-        for (m_at = 0; m_at < unit.events.size(); ++m_at) {
-            const ScopeEvent& event = unit.events[m_at];
-            switch (event.kind) {
-            case ScopeEvent::OPEN: regionp = regions[++opened]; break;
-            case ScopeEvent::CLOSE: regionp = regionp->parentp; break;
-            case ScopeEvent::CONTEXT: {
-                const std::string& name = event.names.back();
-                if (!m_contexts.count(name) && ieeeContextUses(name).empty()) {
-                    event.flp->v3error("VHDL: context '" + name
-                                       + "' was not analyzed (IEEE 1076-2008 13.4).");
-                }
-                std::set<std::string> done;
-                expandContext(regionp, name, done);
-                break;
-            }
-            case ScopeEvent::DECLARE: break;
-            case ScopeEvent::DECORATE: decorate(regionp, event); break;
-            case ScopeEvent::ENTITY:
-            case ScopeEvent::REFER: refer(regionp, event); break;
-            case ScopeEvent::USE: use(regionp, event, true); break;
-            }
-        }
-    }
-
-public:
-    explicit NameCheck(const vhdlnative::DesignLibrary& library)
-        : m_library{library} {
-        for (const auto& entry : predefinedNames()) {
-            m_units.emplace(entry.first, NameClass::PACKAGE);
-        }
-        for (const ScopeUnit& unit : library.scopes) collect(unit);
-        // A secondary unit sees the use clauses of its primary unit
-        for (const bool secondary : {false, true}) {
-            for (const ScopeUnit& unit : library.scopes) {
-                if (unit.primary.empty() != secondary) check(unit);
-            }
         }
     }
 };
@@ -2085,9 +1254,10 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     // A parse error may have dropped design units, so elaboration would report spurious
     // missing-architecture and unknown-entity errors on top of the real diagnostic
     if (V3Error::errorCount() != errorsBefore) return;
-    RuleChecker{}.check(ctx.library);
+    resolveUsedConfigurations(ctx.library);
+    vhdlnative::bindDesign(ctx.library);
+    RuleChecker{V3Error::errorCount() == errorsBefore}.check(ctx.library);
     if (V3Error::errorCount() != errorsBefore) return;
-    expandContexts(ctx.library);
 
     ctx.topConfigp = findTopConfiguration(ctx.library);
     ctx.topName = ctx.topConfigp ? ctx.topConfigp->entityName
@@ -2116,10 +1286,11 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::removeSelfAssigns(rootp, vhdlModules);
     vhdlnative::auditTiming(rootp, ctx.design, ctx.topps);
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
-    vhdlnative::foldHighZCompares(rootp);
+    vhdlnative::findResolvedSignals(rootp, ctx.design);
+    vhdlnative::dropDefaults(rootp, ctx.design, ctx.topps);
     vhdlnative::resolveHighZDrivers(rootp, ctx.design);
-    vhdlnative::makeCombProcesses(rootp, ctx.design);
-    vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);
+    vhdlnative::makeCombProcesses(rootp, ctx.design, ctx.topps);
+    vhdlnative::linkPackageSignalRefs(rootp, ctx.design);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
     for (AstModule* const modp : ctx.removedps) modp->deleteTree();
@@ -2127,6 +1298,4 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     if (ctx.topConfigp && ctx.modules[ctx.topName]) {
         ctx.modules[ctx.topName]->name(ctx.topConfigp->name);
     }
-    // Elaboration reports the names of the code it reaches itself, with what they are used for
-    if (V3Error::errorCount() == errorsBefore) NameCheck{ctx.library};
 }

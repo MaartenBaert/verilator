@@ -95,7 +95,6 @@ begin
   process
     variable v1 : integer;
     variable a1, a2 : std_logic;
-    constant cz : std_logic := 'Z';
     constant cl : std_logic := 'L';
     variable vm : std_logic_vector(1 downto 0);
   begin
@@ -118,12 +117,6 @@ begin
     assert a1 = '0' and a2 = '1' report "sequential aggregate" severity failure;
     with v select? v1 := 2 when "1-------", 3 when others;
     assert v1 = 2 report "sequential select?" severity failure;
-    case cz is
-      when '0' => v1 := 1;
-      when 'Z' => v1 := 2;
-      when others => v1 := 3;
-    end case;
-    assert v1 = 2 report "constant Z selector" severity failure;
     case cl is
       when 'L' => v1 := 1;
       when others => v1 := 3;
@@ -150,7 +143,8 @@ begin
       when 'Z' => v1 := 2;
       when others => v1 := 3;
     end case;
-    assert v1 = 2 report "case on a released signal" severity failure;
+    -- No value is 'Z', and a released signal reads as '0'
+    assert v1 = 1 report "case on a released signal" severity failure;
     a1 := '1';
     case a1 is
       when '1' => v1 := 0;

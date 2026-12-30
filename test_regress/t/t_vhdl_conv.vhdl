@@ -58,6 +58,7 @@ end;
 
 architecture rtl of t is
   constant HI : integer := 7;
+  constant WEAK : std_logic_vector(3 downto 0) := "L1H0";
   signal u : unsigned(3 downto 0);
   signal us : std_ulogic_vector(3 downto 0);
 
@@ -75,7 +76,7 @@ begin
   -- a literal wider than 32 bits must not be truncated
   wide <= x"123456789A";
   -- weak and strong logic values map to their resolved levels
-  lh <= "L1H0";
+  lh <= WEAK;
   xz <= "01X-";
   ch <= 'H';
   -- an aggregate assignment target splits the value left to right

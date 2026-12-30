@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_view_part_unsup.vhdl:50:33: Unsupported: VHDL part of an interface view port.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_view_part_unsup.vhdl:50:33: VHDL: the prefix of a slice is not a one-dimensional array.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

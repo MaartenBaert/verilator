@@ -1,11 +1,11 @@
-%Error: t/t_vhdl_name_dup_bad.vhdl:15:31: VHDL: 'red' is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_dup_bad.vhdl:15:8: VHDL: literal red of enum_t is already declared in this region (IEEE 1076-2008 12.3).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_name_dup_bad.vhdl:18:9: VHDL: 'f' is already declared in this region (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_dup_bad.vhdl:21:13: VHDL: 's_comp' is already declared in this region (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_dup_bad.vhdl:23:12: VHDL: 's_func' is already declared in this region (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_dup_bad.vhdl:27:11: VHDL: 'green' is already declared in this region (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_dup_bad.vhdl:28:9: VHDL: 's_alias' is already declared in this region (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_dup_bad.vhdl:32:7: VHDL: 'p' is already declared in this region (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_dup_bad.vhdl:42:3: VHDL: 's_label' is already declared in this region (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_dup_bad.vhdl:50:14: VHDL: 'x' is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_dup_bad.vhdl:16:8: VHDL: the record has two elements 'f'.
+%Error: t/t_vhdl_name_dup_bad.vhdl:20:10: VHDL: s_label is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_dup_bad.vhdl:21:13: VHDL: component s_comp is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_dup_bad.vhdl:23:12: VHDL: function s_func return integer is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_dup_bad.vhdl:27:11: VHDL: type green is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_dup_bad.vhdl:28:9: VHDL: s_alias is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_dup_bad.vhdl:32:7: VHDL: p is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_name_dup_bad.vhdl:50:14: VHDL: x is already declared in this region (IEEE 1076-2008 12.3).
 %Error: Exiting due to

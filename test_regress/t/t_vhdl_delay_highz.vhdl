@@ -6,7 +6,8 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- A bus that a memory and a test bench drive and release after a delay, whole and in parts
+-- A bus that a memory and a test bench drive and release after a delay, whole and in parts. A pull
+-- shows what is released.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -57,6 +58,9 @@ begin
   clk <= not clk after 5 ns when now < 100 ns;  -- Rises at 5, 15, 25, ...
   line_o <= '0' after 2 ns when en = '1' else 'Z' after 1 ns;
   half_o <= 'Z', '1' after 4 ns, 'Z' after 8 ns;
+  dq <= "HHHH";
+  line_o <= 'H';
+  half_o <= 'L';
 
   bench : process
   begin
@@ -66,36 +70,36 @@ begin
     dq <= "ZZZZ" after 2 ns;
     we <= '0' after 2 ns;
     wait for 1 ns;
-    assert dq = "1010" severity failure;
-    assert half_o = '1' severity failure;
+    assert to_x01(dq) = "1010" severity failure;
+    assert to_x01(half_o) = '1' severity failure;
     wait for 1 ns;
-    assert dq = "ZZZZ" severity failure;
+    assert to_x01(dq) = "1111" severity failure;
     oe <= '1';
     wait for 2 ns;
-    assert half_o = 'Z' severity failure;
+    assert to_x01(half_o) = '0' severity failure;
     wait until rising_edge(clk);  -- 15 ns
     wait for 2999 ps;
-    assert dq = "ZZZZ" severity failure;
+    assert to_x01(dq) = "1111" severity failure;
     wait for 1 ps;
-    assert dq = "1010" severity failure;
+    assert to_x01(dq) = "1010" severity failure;
     oe <= '0';
     en <= '1';
     wait for 1 ns;
-    assert line_o = 'Z' severity failure;
+    assert to_x01(line_o) = '1' severity failure;
     wait for 1 ns;
-    assert line_o = '0' severity failure;
+    assert to_x01(line_o) = '0' severity failure;
     en <= '0';
     wait until rising_edge(clk);  -- 25 ns
-    assert dq = "1010" and line_o = 'Z' severity failure;
+    assert to_x01(dq) = "1010" and to_x01(line_o) = '1' severity failure;
     wait for 1 ns;
-    assert dq = "ZZZZ" severity failure;
+    assert to_x01(dq) = "1111" severity failure;
     -- One element released apart from the others
     dq(3 downto 1) <= "011";
-    dq(0) <= '1' after 1 ns, 'Z' after 2 ns;
+    dq(0) <= '0' after 1 ns, 'Z' after 2 ns;
     wait for 1 ns;
-    assert dq = "0111" severity failure;
+    assert to_x01(dq) = "0110" severity failure;
     wait for 1 ns;
-    assert dq(3 downto 1) = "011" and dq(0) = 'Z' severity failure;
+    assert to_x01(dq) = "0111" severity failure;
     report "*-* All Finished *-*";
     wait;
   end process;

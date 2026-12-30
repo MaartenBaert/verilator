@@ -1,5 +1,5 @@
-%Error: t/t_vhdl_rel_array_bad.vhdl:31:18: VHDL: relational operator operands do not have the same base type.
+%Error: t/t_vhdl_rel_array_bad.vhdl:31:22: VHDL: no operator '=' for (std_logic_1164.std_ulogic_vector, numeric_std.unresolved_unsigned) is visible here.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_rel_array_bad.vhdl:32:18: VHDL: relational operator operands do not have the same base type.
-%Error: t/t_vhdl_rel_array_bad.vhdl:33:18: VHDL: relational operator operands do not have the same base type.
+%Error: t/t_vhdl_rel_array_bad.vhdl:32:20: VHDL: no operator '=' for (numeric_std.unresolved_unsigned, numeric_std.unresolved_signed) is visible here.
+%Error: t/t_vhdl_rel_array_bad.vhdl:33:21: VHDL: no operator '=' for (bit_vector, std_logic_1164.std_ulogic_vector) is visible here.
 %Error: Exiting due to

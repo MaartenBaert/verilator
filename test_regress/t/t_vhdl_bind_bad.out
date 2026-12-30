@@ -1,0 +1,51 @@
+%Error: t/t_vhdl_bind_bad.vhdl:20:1: VHDL: no actual for the generic 'g'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_bind_bad.vhdl:22:66: VHDL: no generic 'h'.
+%Error: t/t_vhdl_bind_bad.vhdl:21:1: VHDL: no actual for the generic type 't'.
+%Error: t/t_vhdl_bind_bad.vhdl:31:1: VHDL: entity 'nosuch' was not analyzed (IEEE 1076-2008 13.5).
+%Error: t/t_vhdl_bind_bad.vhdl:42:21: VHDL: unknown identifier 'notype'.
+%Error: t/t_vhdl_bind_bad.vhdl:43:13: VHDL: unknown attribute 'undeclared'.
+%Error: t/t_vhdl_bind_bad.vhdl:45:36: VHDL: string literal where integer is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:46:31: VHDL: p.rec_t has no element 'c'.
+%Error: t/t_vhdl_bind_bad.vhdl:48:12: VHDL: twice is already declared in this region (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_bind_bad.vhdl:49:38: VHDL: p.rec_t has no element 'c'.
+%Error: t/t_vhdl_bind_bad.vhdl:50:27: VHDL: the aggregate gives no value for 'b'.
+%Error: t/t_vhdl_bind_bad.vhdl:51:27: VHDL: a choice for p.rec_t is not the name of an element (IEEE 1076-2008 9.3.3.2).
+%Error: t/t_vhdl_bind_bad.vhdl:52:28: VHDL: 'p' does not declare 'nosuch' (IEEE 1076-2008 12.3).
+%Error: t/t_vhdl_bind_bad.vhdl:53:30: VHDL: 'self' is not visible within its own declaration.
+%Error: t/t_vhdl_bind_bad.vhdl:54:20: VHDL: 'a' is not visible within its own declaration.
+%Error: t/t_vhdl_bind_bad.vhdl:65:14: VHDL: no operator '<' for (rtl.words_t, aggregate) is visible here.
+%Error: t/t_vhdl_bind_bad.vhdl:66:10: VHDL: no operator 'and' for (integer, integer) is visible here.
+%Error: t/t_vhdl_bind_bad.vhdl:67:8: VHDL: no operator 'not' for (integer) is visible here.
+%Error: t/t_vhdl_bind_bad.vhdl:68:8: VHDL: 'v' has no attribute 'width' (IEEE 1076-2008 8.6).
+%Error: t/t_vhdl_bind_bad.vhdl:69:8: VHDL: this has integer, where bit is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:70:8: VHDL: 'v' cannot be indexed with (bit).
+%Error: t/t_vhdl_bind_bad.vhdl:71:8: VHDL: 'v' cannot be indexed with (universal_integer, universal_integer).
+%Error: t/t_vhdl_bind_bad.vhdl:72:8: VHDL: 'n' cannot be indexed with (universal_integer).
+%Error: t/t_vhdl_bind_bad.vhdl:73:8: VHDL: bit has no element 'a'.
+%Error: t/t_vhdl_bind_bad.vhdl:74:8: VHDL: this has bit_vector, where bit is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:75:8: VHDL: 'proc' cannot be indexed with (universal_integer).
+%Error: t/t_vhdl_bind_bad.vhdl:76:8: VHDL: no conversion from integer to bit.
+%Error: t/t_vhdl_bind_bad.vhdl:77:3: VHDL: no procedure 'f' for (universal_integer) is visible here.
+%Error: t/t_vhdl_bind_bad.vhdl:78:3: VHDL: no procedure 'proc' for (bit) is visible here.
+%Error: t/t_vhdl_bind_bad.vhdl:79:3: VHDL: no actual for the generic 'n'.
+%Error: t/t_vhdl_bind_bad.vhdl:80:55: VHDL: p.rec_t has no element 'c'.
+%Error: t/t_vhdl_bind_bad.vhdl:81:62: VHDL: more actuals than ports.
+%Error: t/t_vhdl_bind_bad.vhdl:82:37: VHDL: no generic 'm'.
+%Error: t/t_vhdl_bind_bad.vhdl:82:3: VHDL: no actual for the generic 'n'.
+%Error: t/t_vhdl_bind_bad.vhdl:82:64: VHDL: no port 'w'.
+%Error: t/t_vhdl_bind_bad.vhdl:83:55: VHDL: 'b' cannot be indexed with (universal_integer).
+%Error: t/t_vhdl_bind_bad.vhdl:83:73: VHDL: this has integer, where bit_vector is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:84:3: VHDL: unknown identifier 'nocomponent'.
+%Error: t/t_vhdl_bind_bad.vhdl:85:3: VHDL: 'words' is not a component.
+%Error: t/t_vhdl_bind_bad.vhdl:87:12: VHDL: unknown identifier 'nosignal'.
+%Error: t/t_vhdl_bind_bad.vhdl:89:8: VHDL: the condition has bit_vector, not boolean.
+%Error: t/t_vhdl_bind_bad.vhdl:90:19: VHDL: this has universal_integer, where time is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:90:40: VHDL: this has universal_integer, where time is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:92:10: VHDL: a selector of p.rec_t, which is neither discrete nor an array of characters.
+%Error: t/t_vhdl_bind_bad.vhdl:95:14: VHDL: a range is needed here.
+%Error: t/t_vhdl_bind_bad.vhdl:96:30: VHDL: this has universal_integer, where time is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:98:19: VHDL: this has universal_integer, where time is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:100:12: VHDL: this has integer, where string is needed.
+%Error: t/t_vhdl_bind_bad.vhdl:100:23: VHDL: this has universal_integer, where severity_level is needed.
+%Error: Exiting due to

@@ -1,4 +1,4 @@
-%Error: t/t_vhdl_shift_count_bad.vhdl:22:10: VHDL: shift count is not an integer.
+%Error: t/t_vhdl_shift_count_bad.vhdl:22:10: VHDL: no operator 'sll' for (std_logic_1164.std_ulogic_vector, std_logic_1164.std_ulogic or bit or character) is visible here.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_shift_count_bad.vhdl:23:10: VHDL: shift count is not an integer.
+%Error: t/t_vhdl_shift_count_bad.vhdl:23:10: VHDL: no operator 'srl' for (std_logic_1164.std_ulogic_vector, boolean) is visible here.
 %Error: Exiting due to

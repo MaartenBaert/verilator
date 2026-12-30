@@ -24,6 +24,7 @@
 #include "V3FileLine.h"
 #include "V3VhdlNativeLower.h"
 #include "V3VhdlNativeLowerImpl.h"
+#include "V3VhdlNativeStd.h"
 
 #include <algorithm>
 #include <cctype>
@@ -81,66 +82,88 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
     return restp;
 }
 
-//! Index range an aggregate covers, for a vector mark with no constraint: the
-//! lowest index becomes the left bound and the range is ascending
-bool Lowering::aggregateBounds(const Expr& agg, const VType* indexp, int64_t& low, int64_t& high) {
-    bool any = false;
-    bool null = false;
-    const auto include = [&](int64_t first, int64_t last) {
-        low = any ? std::min(low, first) : first;
-        high = any ? std::max(high, last) : last;
-        any = true;
-    };
+//! The index range that an aggregate gives an array type without one (IEEE 1076-2008 9.3.3.3).
+//! False if a choice is not static, or an `others` leaves it open.
+bool Lowering::aggregateRange(const Expr& agg, const VType& type, VType& range) {
     if (agg.kind == Expr::AGG_POSITIONAL) {
-        // Positional associations take consecutive indices from zero
-        for (size_t i = 0; i < agg.args.size(); ++i) {
+        int64_t total = 0;
+        for (std::size_t i = 0; i < agg.args.size(); ++i) {
             if (i < agg.choices.size() && !agg.choices[i].empty()) return false;
-            include(0, static_cast<int64_t>(i));
+            int64_t length = 0;
+            if (!associatedLength(*agg.args[i], length)) return false;
+            total += length;
         }
-        return any;
+        range.setBounds(type.indexLeft, type.indexAscending, total);
+        return true;
     }
-    for (size_t i = 0; i < agg.args.size() && i < agg.choices.size(); ++i) {
+    const VType* const indexp = type.indexp.get();
+    int64_t low = 0;
+    int64_t high = -1;
+    VType first;  // The bounds count from its origin
+    VType null;
+    bool counted = false;
+    bool ascending = type.indexAscending;
+    bool directed = false;
+    for (std::size_t i = 0; i < agg.args.size() && i < agg.choices.size(); ++i) {
         for (const ExprP& choicep : agg.choices[i]) {
-            if (!choicep) continue;
             if (choicep->kind == Expr::NAME && choicep->text == "others") return false;
-            if (choicep->kind == Expr::SLICE) {
-                int64_t left = 0;
-                int64_t right = 0;
-                if (!indexBounds(choicep->b, choicep->c, indexp, left, right)) return false;
-                if (choicep->text == "downto") std::swap(left, right);
-                if (left <= right) {
-                    include(left, right);
-                } else if (!any) {
-                    low = left;  // A null range, the bounds unless another choice has elements
-                    high = right;
-                    null = true;
-                }
+            VType choice;
+            if (!choiceRange(*choicep, indexp, choice)) return false;
+            if (!counted) first.takeBounds(choice);
+            counted = true;
+            if (!rebaseRange(first, choice)) return false;
+            // The range of a part of the array gives the direction
+            if (!directed && isArrayPart(*agg.args[i])) {
+                directed = true;
+                ascending = choice.ascending;
+            }
+            if (!choice.rangeLength()) {
+                null.takeBounds(choice);
                 continue;
             }
-            int64_t index = 0;
-            if (!indexPosition(*choicep, indexp, index)) return false;
-            include(index, index);
+            const bool any = low <= high;
+            low = any ? std::min(low, choice.low().offset()) : choice.low().offset();
+            high = any ? std::max(high, choice.high().offset()) : choice.high().offset();
         }
     }
-    return any || null;
+    if (!counted) return false;
+    if (low > high) {
+        range.takeBounds(null);
+    } else {
+        range.setBounds(ascending ? low : high, ascending ? high : low, ascending,
+                        first.originp());
+    }
+    return true;
 }
 
+//! The number of elements that a value in an array aggregate gives: more than one if it is a part
+//! of the array itself (IEEE 1076-2008 9.3.3.3)
+bool Lowering::associatedLength(const Expr& value, int64_t& length) {
+    VType part;
+    length = 1;
+    if (!isArrayPart(value)) return true;
+    if (!typeAhead(value, part)) return false;
+    length = part.length();
+    return true;
+}
+
+//! Give an array type without bounds those of an aggregate
 void Lowering::constrainAggregateType(const Expr& agg, VType& type) {
     if (agg.kind != Expr::AGG_POSITIONAL && agg.kind != Expr::AGG_NAMED) return;
-    if (type.kind != VType::ARRAY || type.width > 0 || !type.elemp) return;
-    int64_t low = 0;
-    int64_t high = 0;
-    // An `others` association or a non-static choice leaves the length to the context
-    if (!aggregateBounds(agg, type.indexp.get(), low, high)) return;
-    const bool up = type.indexAscending;
-    if (agg.kind == Expr::AGG_POSITIONAL) {
-        // Positional associations start at the left bound of the index subtype
-        type.setBounds(type.indexLeft, up, high + 1);
-    } else {
-        type.setBounds(up ? low : high, up ? high : low, up);
-    }
+    if (!type.isVector() || type.dtp || type.width > 0) return;
+    VType range;
+    if (!aggregateRange(agg, type, range)) return;
+    type.takeBounds(range);
     type.width = type.elemWidth * type.length();
-    type.dtp = findVectorWidth(agg.flp, type.kwd, type.signing, type.width);
+    type.dtp = rangeDType(agg.flp, type);
+}
+
+//! Whether a value is a constant with a metavalue or a 'Z', which elaboration compares exactly
+bool Lowering::isUnknownConst(AstNodeExpr* valuep) {
+    AstConst* const constp = foldStatic(valuep);
+    const bool unknown = constp && constp->num().isFourState();
+    if (constp) constp->deleteTree();
+    return unknown;
 }
 
 //! Whether every unknown bit of a value is 'Z'
@@ -158,27 +181,54 @@ bool Lowering::deadArm(const std::vector<ExprP>& choices) const {
               });
 }
 
-//! Two states never hold 'U', 'X', 'W' or '-', and 'L' and 'H' read as '0' and '1', so where
-//! a case also names that '0' or '1' the weak choice is never selected. Duplicates and
+//! The values of a choice that is a range, as positions in the type of the selector
+bool Lowering::selectedRange(const Expr& choice, const VType& selType, VType& range) {
+    return isRange(choice)
+           && choiceRange(choice, selType.kind == VType::INT ? nullptr : &selType, range)
+           && range.hasStaticBounds();
+}
+
+//! A null range holds no value.
+//! Synthesized logic never has 'U', 'X', 'W', 'Z' or '-', and 'L' and 'H' read as '0' and '1', so
+//! where a case also names that '0' or '1' the weak choice is never selected. Duplicates and
 //! coverage are judged on the nine values as written (IEEE 1076-2008 10.9)
 bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arms,
-                               AstNodeExpr* selectorp, const VType& selType,
+                               const Expr& selector, AstNodeExpr* selectorp, const VType& selType,
                                ChoiceCover& covered) {
     for (const std::vector<ExprP>* const armp : arms) {
-        for (const ExprP& choicep : *armp) m_deadChoices.erase(choicep->serial);
+        for (const ExprP& choicep : *armp) {
+            VType range;
+            if (selectedRange(*choicep, selType, range) && !range.rangeLength()) {
+                m_deadChoices.insert(choicep->serial);
+            } else {
+                m_deadChoices.erase(choicep->serial);
+            }
+        }
     }
     if (!hasMetavalues(selType)) return true;
-    const auto spelling = [](const Expr& expr) {
-        std::string text;
-        if (expr.kind == Expr::CHAR_LIT) text = std::string(1, expr.charValue);
-        if (expr.kind == Expr::BITS_LIT || expr.kind == Expr::STRING_LIT) text = expr.spelling;
-        for (char& c : text) c = std::toupper(static_cast<unsigned char>(c));
+    const auto spelling = [this](const Expr& expr) {
+        std::string text = logicSpelling(expr);
+        if (text.empty() && !isRange(expr)) {
+            // A constant with a 'Z' is that choice
+            AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
+            AstConst* const constp = foldStatic(valuep);
+            if (constp && constp->num().hasZ() && onlyHighZ(constp->num())) {
+                text = logicTextOfConst(constp);
+            }
+            if (constp) constp->deleteTree();
+            if (valuep) valuep->deleteTree();
+        }
         return text;
     };
     std::map<std::string, std::size_t> written;  // Spelled choice -> its alternative
     for (std::size_t arm = 0; arm < arms.size(); ++arm) {
         for (const ExprP& choicep : *arms[arm]) {
             const std::string text = spelling(*choicep);
+            // The 'L' and 'H' of a constant are lost, so only one of 'Z' alone is as written
+            if (logicSpelling(*choicep).empty()
+                && text.find_first_not_of('Z') != std::string::npos) {
+                continue;
+            }
             if (!text.empty() && !written.emplace(text, arm).second) {
                 choicep->flp->v3error("VHDL: duplicate choice in a case or selected "
                                       "assignment (IEEE 1076-2008 10.9).");
@@ -196,13 +246,28 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
     AstConst* const selConstp = foldStatic(selectorp);
     const bool fixed = selConstp;
     const bool fixedUnknown = fixed && !onlyHighZ(selConstp->num());
+    const bool fixedHighZ = fixed && selConstp->num().hasZ();
     if (selConstp) VL_DO_DANGLING(selConstp->deleteTree(), selConstp);
+    // A list with other metavalues is a table of the nine values, such as in a conversion
+    const bool table = std::any_of(written.begin(), written.end(), [](const auto& entry) {
+        return entry.first.find_first_of("UXW") != std::string::npos;
+    });
     for (std::size_t arm = 0; arm < arms.size(); ++arm) {
         for (const ExprP& choicep : *arms[arm]) {
             const std::string text = spelling(*choicep);
-            if (text.find_first_of("UXW-") != std::string::npos) {
-                if (!fixedUnknown) m_deadChoices.insert(choicep->serial);
-                continue;
+            if (text.find('-') != std::string::npos
+                && (m_designp->metavalues->of(selector) & Metavalues::DONT_CARE)) {
+                unsupportedError(choicep->flp, "choice with '-' for a value that may hold it");
+                return false;
+            }
+            const bool highZ = text.find('Z') != std::string::npos;
+            const bool unknown = text.find_first_of("UXW-") != std::string::npos;
+            if (highZ || unknown) {
+                if (highZ && !fixed && !table) warnNeverHighZ(choicep->flp);
+                if ((highZ && !fixedHighZ) || (unknown && !fixedUnknown)) {
+                    m_deadChoices.insert(choicep->serial);
+                    continue;
+                }
             }
             std::string strong = text;
             std::replace(strong.begin(), strong.end(), 'L', '0');
@@ -222,8 +287,7 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
 
 bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNodeExpr* selectorp,
                                  const VType& selType, std::vector<AstConst*>& cops,
-                                 WideRanges* wideOut, bool highZ) {
-    if (!choicesConform(selType, choices)) return false;
+                                 WideRanges* wideOut) {
     AstNodeDType* const dtp = selectorp->dtypep();
     const bool stringSelector = isCharacterArray(selType);
     if (stringSelector && !choices.empty() && isPaddedString(selectorp)) {
@@ -231,68 +295,28 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
                          "choice for a string whose length is only known at run time");
         return false;
     }
-    VType choiceType;
-    const bool choiceEnum = enumTypeOfDType(dtp, choiceType);
-    if (!choiceEnum) {
-        choiceType = stringSelector ? stringType(selectorp->fileline(), dtp->width() / 8)
-                     : isEnumArray(&selType) || selType.kind == VType::ENUM ? selType
-                                                                            : typeOfDType(dtp);
-    }
+    VType choiceType = selType;
+    if (!choiceType.dtp) choiceType.dtp = dtp;
     // A source spelling for the choices of one item, so a value shared by two different
     // literals can be told apart from a choice written twice
     const auto choiceText = [](const Expr& expr) -> std::string {
         if (expr.kind == Expr::CHAR_LIT) return std::string{"'"} + expr.charValue + "'";
-        if (expr.kind == Expr::NAME) return expr.text;
         if (expr.kind == Expr::INT_LIT) return std::to_string(expr.intValue);
         return std::string{};
     };
     std::map<int64_t, std::string> seenValues;  // Value -> the text that named it
     for (const ExprP& choicep : choices) {
         if (m_deadChoices.count(choicep->serial)) continue;
-        // A subtype name stands for all the values of the subtype
-        const auto subtypeIt
-            = choicep->kind == Expr::NAME ? m_types.find(choicep->text) : m_types.end();
-        const bool subtypeChoice
-            = subtypeIt != m_types.end()
-              && (subtypeIt->second.kind == VType::INT || subtypeIt->second.kind == VType::ENUM);
-        // A slice of an object has a prefix and is a value; a range has none
-        const bool rangeChoice = choicep->kind == Expr::SLICE && !choicep->a;
-        if (rangeChoice || subtypeChoice) {
+        if (isRange(*choicep)) {
             // A choice range expands to one case item per value
-            int64_t left = 0;
-            int64_t right = 0;
-            int64_t step = 1;
-            if (subtypeChoice) {
-                const VType& subtype = subtypeIt->second;
-                const bool isInt = subtype.kind == VType::INT;
-                if (!subtype.hasStaticBounds()) {
-                    unsupportedError(choicep->flp, "non-static choice range");
-                    return false;
-                }
-                left = isInt ? subtype.intLow : subtype.staticLow();
-                right = isInt ? subtype.intHigh : subtype.staticHigh();
-            } else {
-                // A character literal bound is its position in the selector's type
-                const auto bound = [&](const ExprP& exprp, int64_t& value) {
-                    if (!choiceEnum || exprp->kind != Expr::CHAR_LIT) {
-                        return staticInt(exprp, value);
-                    }
-                    value = choiceType.indexOf(std::string{"'"} + exprp->charValue + "'");
-                    return value >= 0;
-                };
-                if (!bound(choicep->b, left) || !bound(choicep->c, right)) {
-                    unsupportedError(choicep->flp, "non-static choice range");
-                    return false;
-                }
-                step = choicep->text == "to" ? 1 : -1;
-            }
-            if ((right - left) * step < 0) {
-                choicep->flp->v3error("VHDL: empty choice range.");
+            VType range;
+            if (!selectedRange(*choicep, selType, range) || hasMetavalues(selType)) {
+                unsupportedError(choicep->flp, "non-static choice range");
                 return false;
             }
-            const int64_t count = (right - left) * step + 1;
+            const int64_t count = range.rangeLength();
             if (count > MAX_EXPANDED_RANGE_VALUES && wideOut && choiceType.kind == VType::INT) {
-                wideOut->emplace_back(std::min(left, right), std::max(left, right));
+                wideOut->emplace_back(range.staticLow(), range.staticHigh());
                 continue;
             }
             if (count > MAX_CHOICE_RANGE_VALUES) {
@@ -302,18 +326,18 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
                                       + " values needs a selector of an integer type.");
                 return false;
             }
-            for (int64_t value = left;; value += step) {
-                AstNodeExpr* const exprp = makeVectorConst(choicep->flp, choiceType, value);
+            for (int64_t i = 0; i < count; ++i) {
+                AstNodeExpr* const exprp
+                    = makeVectorConst(choicep->flp, choiceType, range.indexAt(i).offset());
                 AstConst* const constp = VN_CAST(exprp, Const);
                 // A signed choice type reads each expanded value back as signed, as a
                 // folded choice does; otherwise a negative value covers no subtype value
                 constp->num().isSigned(constp->dtypep()->isSigned());
                 cops.push_back(constp);
-                if (value == right) break;
             }
             continue;
         }
-        AstNodeExpr* const exprp = lowerExpr(*choicep, &choiceType);
+        AstNodeExpr* const exprp = lowerExpr(*choicep, nullptr);
         if (!exprp) return false;
         AstConst* constp = VN_CAST(exprp, Const);
         if (!constp) {
@@ -337,9 +361,9 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
             constp->dtypep(dtp);
         }
         // A metavalue choice has no two-state ordinal and cannot be matched by a signal
-        // in the cycle model; report it instead of asserting in toUInt()
-        // 'Z' is compared for where a caller tests it apart from the other choices
-        if (constp->num().isFourState() && !(highZ && onlyHighZ(constp->num()))) {
+        // in the cycle model; report it instead of asserting in toUInt(). A 'Z' is only left where
+        // the selector is a constant.
+        if (constp->num().isFourState() && !onlyHighZ(constp->num())) {
             unsupportedError(choicep->flp, "metavalue in a case or selected choice");
             constp->deleteTree();
             return false;
@@ -365,13 +389,12 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
     return true;
 }
 
-//! Whether a lowered value contains a high-impedance constant.
-bool astHasZ(AstNode* nodep) {
-    bool found = false;
-    nodep->foreach([&](AstConst* constp) {
-        if (constp->num().hasZ()) found = true;
+//! Whether a lowered value passes on a 'Z' of a constant
+bool astHasZ(const AstNode* nodep) {
+    return passesOn(nodep, [](const AstNode* partp) {
+        const AstConst* const constp = VN_CAST(partp, Const);
+        return constp && constp->num().hasZ();
     });
-    return found;
 }
 
 //! Whether a string may be shorter than its packed value: joining strings of different
@@ -391,6 +414,40 @@ bool Lowering::isPaddedString(const AstNodeExpr* valuep) const {
     return false;
 }
 
+//! Find an 'H' or 'L' that is written as a value, or as an element of it. With `named`, also in
+//! the value of a constant.
+const Expr* findWeak(const Expr& value, bool named) {
+    if (!Metavalues::canHold(value.basep)) return nullptr;
+    if (logicSpelling(value).find_first_of("HL") != std::string::npos) return &value;
+    if (named && value.kind == Expr::NAME && value.declp && value.declp->initp) {
+        return findWeak(*value.declp->initp, named);
+    }
+    const bool joins = value.kind == Expr::BINARY && value.text == "&";
+    const Expr* weakp = nullptr;
+    if (value.a
+        && (joins || value.kind == Expr::PAREN || value.kind == Expr::QUAL
+            || value.kind == Expr::AGG_OTHERS)) {
+        weakp = findWeak(*value.a, named);
+    }
+    if (joins && !weakp) weakp = findWeak(*value.b, named);
+    if (value.kind != Expr::AGG_POSITIONAL && value.kind != Expr::AGG_NAMED) return weakp;
+    for (const ExprP& elementp : value.args) {
+        if (elementp && !weakp) weakp = findWeak(*elementp, named);
+    }
+    return weakp;
+}
+
+//! Refuse an 'H' or 'L' as the value of a signal where it is no pull. Everywhere else they read
+//! as '1' and '0'.
+bool refuseWeak(const Expr& value) {
+    const Expr* const weakp = findWeak(value);
+    if (!weakp) return false;
+    unsupportedError(weakp->flp, "'H' or 'L' in an assignment of a signal, other than a"
+                                 " concurrent one of nothing else, which is a pull; assign 'Z'"
+                                 " here and add a pull");
+    return true;
+}
+
 //! Assign a variable, which unlike a signal is no tristate driver (see HighZVariables)
 AstAssign* Lowering::newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
     const bool padded = isPaddedString(rhsp);
@@ -402,16 +459,12 @@ AstAssign* Lowering::newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNode
     return new AstAssign{flp, lhsp, rhsp};
 }
 
-bool Lowering::choiceListWide(const std::vector<ExprP>& choices) {
-    for (const ExprP& choicep : choices) {
-        int64_t low = 0;
-        int64_t high = 0;
-        if (choicep && choiceRangeBounds(*choicep, low, high)
-            && high - low >= MAX_EXPANDED_RANGE_VALUES) {
-            return true;
-        }
-    }
-    return false;
+bool Lowering::choiceListWide(const std::vector<ExprP>& choices, const VType& selType) {
+    return std::any_of(choices.begin(), choices.end(), [&](const ExprP& choicep) {
+        VType range;
+        return selType.kind == VType::INT && selectedRange(*choicep, selType, range)
+               && range.rangeLength() > MAX_EXPANDED_RANGE_VALUES;
+    });
 }
 
 AstNodeExpr* Lowering::choiceCond(FileLine* flp, const AstNodeExpr* selectorp,
@@ -429,15 +482,15 @@ AstNodeExpr* Lowering::choiceCond(FileLine* flp, const AstNodeExpr* selectorp,
     };
     for (AstConst* const cop : cops) {
         AstNodeExpr* const readp = const_cast<AstNodeExpr*>(selectorp)->cloneTree(false);
-        // As `= 'Z'` lowers, which V3Tristate and foldHighZCompares read
-        if (cop->num().hasZ()) {
-            orIn(new AstEqCase{flp, readp, cop});
-        } else {
-            orIn(new AstEq{flp, readp, cop});
-        }
+        orIn(new AstEq{flp, readp, cop});
     }
     cops.clear();
     for (const auto& range : wide) {
+        if (range.first == range.second) {
+            orIn(new AstEq{flp, const_cast<AstNodeExpr*>(selectorp)->cloneTree(false),
+                           makeIntConst(flp, range.first)});
+            continue;
+        }
         AstNodeExpr* const gep
             = new AstGteS{flp, const_cast<AstNodeExpr*>(selectorp)->cloneTree(false),
                           makeIntConst(flp, range.first)};
@@ -452,7 +505,7 @@ AstNodeExpr* Lowering::choiceCond(FileLine* flp, const AstNodeExpr* selectorp,
 }
 
 bool Lowering::wideContains(const WideRanges& wide, const AstConst* valuep) {
-    if (valuep->width() > 32) return false;
+    if (wide.empty() || valuep->width() > 32) return false;
     // Wide ranges belong to integer selectors, which are 32-bit signed
     const int64_t value = valuep->width() == 32 || valuep->num().isSigned()
                               ? static_cast<int64_t>(valuep->num().toSInt())
@@ -487,8 +540,7 @@ bool Lowering::addChoiceValues(const std::vector<AstConst*>& cops, ChoiceCover& 
                                const char* what) {
     bool ok = true;
     for (AstConst* const cop : cops) {
-        if (cop->num().isFourState()) continue;  // 'Z', which classifyChoices compares
-        if (cop->width() > 32) {
+        if (cop->width() > 32 || cop->num().isFourState()) {
             if (covered.longValues.insert(cop->num().ascii()).second) continue;
         } else {
             const int64_t value = cop->num().isSigned()
@@ -510,45 +562,25 @@ bool Lowering::addChoiceValues(const std::vector<AstConst*>& cops, ChoiceCover& 
 //! Whether a type is std_logic or an array of it. Its values other than '0' and '1' are not
 //! modelled, so only `others` can cover them in a choice list.
 bool hasMetavalues(const VType& type) {
-    if (type.typeName == "character" || type.typeName == "string") return false;
+    if (type.isCharacter() || type.isString()) return false;
     if (type.kind == VType::ARRAY) return type.elemp && hasMetavalues(*type.elemp);
-    if (type.typeName.empty()) return false;  // Only the packed form is known
+    if (!type.basep) return false;  // Only the packed form is known
     if (type.kind == VType::VECTOR) return type.width > 0 && type.kwd == VBasicDTypeKwd::LOGIC;
     // A range from '0' to '1' leaves no other value
-    const auto binary = [](int position) { return position == 2 || position == 3; };
-    if (binary(type.scalarLeft) && binary(type.scalarRight)) return false;
-    return type.kind == VType::LOGIC && type.typeName != "boolean";
+    const auto binary = [](int64_t position) { return position == 2 || position == 3; };
+    if (type.scalarRange && binary(type.staticLeft()) && binary(type.staticRight())) return false;
+    return type.kind == VType::LOGIC && !type.isBoolean();
 }
 
-//! The type of a case or selected assignment's selector, without a name when only its packed
-//! form is known, which does not tell a Boolean from std_logic
-VType Lowering::selectorType(const Expr& selector, AstNodeDType* dtp) {
-    VType type;
-    if (!actualType(selector, type)) {
-        type = typeOfDType(dtp);
-        type.typeName.clear();
-    } else if (type.isVector() && selector.kind == Expr::QUAL) {
-        type.width = dtp->width();  // An unconstrained mark leaves the width to the operand
-    }
-    return type;
-}
-
-void errorCaseCoverage(FileLine* flp) {
-    flp->v3error("VHDL: case statement does not cover every value of its selector "
-                 "(IEEE 1076-2008 10.9).");
+void errorCaseCoverage(FileLine* flp, const char* what) {
+    flp->v3error(std::string{"VHDL: "} + what
+                 + " does not cover every value of its selector "
+                   "(IEEE 1076-2008 10.9).");
 }
 
 bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
                                const ChoiceCover& covered) const {
     if (covered.allSpelled) return true;
-    VType enumType;
-    if (enumTypeOfDType(selDtp, enumType)) {
-        for (size_t i = 0; i < enumType.literals.size(); ++i) {
-            if (!covered.count(static_cast<int64_t>(i))) return false;
-        }
-        return true;
-    }
-    VType type = typeOfDType(selDtp);
     if (selType.kind == VType::INT) {
         // An integer selector's choices must cover its subtype, not the base 32-bit
         // type (IEEE 1076-2008 10.9); a range too wide to enumerate needs `others`
@@ -564,19 +596,18 @@ bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
         return next > selType.intHigh;
     }
     if (hasMetavalues(selType)) return false;
-    if (selType.isVector() && selType.width > 0) type = selType;
-    if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
-        if (selType.scalarLeft >= 0) {
-            const int low = std::min(selType.scalarLeft, selType.scalarRight);
-            const int high = std::max(selType.scalarLeft, selType.scalarRight);
-            for (int position = low; position <= high; ++position) {
-                if (!covered.count(scalarValue(selType, position))) return false;
-            }
-            return true;
+    if (selType.scalarRange || selType.kind == VType::ENUM) {
+        for (int64_t i = 0; i < selType.rangeLength(); ++i) {
+            const int position = static_cast<int>(selType.indexAt(i).offset());
+            if (!covered.count(scalarValue(selType, position))) return false;
         }
+        return true;
+    }
+    const VType type = selType.isVector() ? selType : typeOfDType(selDtp);
+    if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
         return covered.count(0) && covered.count(1);
     }
-    if (type.isVector() && type.width > 0 && type.width <= 16) {
+    if (type.isVector() && type.width <= 16) {
         return covered.size() == (size_t{1} << type.width);
     }
     return false;
@@ -589,18 +620,13 @@ AstNodeStmt* Lowering::makeRuntimeErrorStmt(FileLine* flp, AstNodeExpr* condp,
     return new AstIf{flp, condp, bodyp, nullptr};
 }
 
-void Lowering::addRuntimeError(FileLine* flp, AstNodeExpr* condp, const std::string& message) {
-    m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::ALWAYS_COMB, nullptr,
-                                    makeRuntimeErrorStmt(flp, condp, message)});
-}
-
 //! The bits of its variable a reference selects, composing the selects around it. False if an
 //! index is not static, and the bits then cover everything it may select
-bool selectedBits(AstVarRef* refp, int& lsb, int& width) {
+bool selectedBits(const AstVarRef* refp, int& lsb, int& width) {
     lsb = 0;
     width = refp->varp()->width();
-    AstNode* nodep = refp;
-    while (AstSel* const selp = VN_CAST(nodep->backp(), Sel)) {
+    const AstNode* nodep = refp;
+    while (const AstSel* const selp = VN_CAST(nodep->backp(), Sel)) {
         if (selp->fromp() != nodep) break;
         AstConst* const lsbp = Lowering::foldStatic(selp->lsbp());
         if (!lsbp) return false;
@@ -740,174 +766,258 @@ void packRealTargets(AstNode* rootp, const Design& design) {
     }
 }
 
-//! Make each 'Z' of a value '0', except one that the value compares with
-void clearHighZ(AstNodeExpr* exprp) {
-    if (VN_IS(exprp, EqCase) || VN_IS(exprp, NeqCase)) return;
-    if (AstConst* const constp = VN_CAST(exprp, Const)) {
-        for (int bit = 0; bit < constp->width(); ++bit) {
-            if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, '0');
-        }
-    }
-    for (AstNode* const operandp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
-        if (AstNodeExpr* const nodep = VN_CAST(operandp, NodeExpr)) clearHighZ(nodep);
-    }
+//! Whether a bit of a constant is 'z', or for an 'x' whether it is either
+static bool isUnknown(const V3Number& num, int bit, char value) {
+    return value == 'z' ? num.bitIsZ(bit) : num.bitIsXZ(bit);
 }
 
-//! Whether an expression passes on a 'Z', of a constant or of one of the signals. A logical
-//! operator or a comparison never gives one.
-static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstVar*>& signalps) {
-    if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->num().hasZ();
-    if (VN_IS(nodep, BufIf1)) return true;
-    if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) return signalps.count(refp->varp());
-    if (VN_IS(nodep, ParseRef)) {
-        // An external name is not linked yet, so any signal of that name counts
-        return std::any_of(signalps.begin(), signalps.end(),
-                           [=](const AstVar* varp) { return varp->name() == nodep->name(); });
-    }
-    if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
-        return mayBeHighZ(condp->thenp(), signalps) || mayBeHighZ(condp->elsep(), signalps);
-    }
-    if (const AstSel* const selp = VN_CAST(nodep, Sel)) return mayBeHighZ(selp->fromp(), signalps);
-    if (VN_IS(nodep, Concat) || VN_IS(nodep, Replicate) || VN_IS(nodep, Extend)
-        || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed) || VN_IS(nodep, Unsigned)
-        || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)
-        || !(VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop))) {
-        for (const AstNode* const operandp :
-             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
-            if (operandp && mayBeHighZ(operandp, signalps)) return true;
+//! Make each 'z' that reaches a value '0', or for an 'x' each of either
+void clearBits(AstNodeExpr* exprp, char value) {
+    passesOn(exprp, [&](AstNode* partp) {
+        AstConst* const constp = VN_CAST(partp, Const);
+        for (int bit = 0; constp && bit < constp->width(); ++bit) {
+            if (isUnknown(constp->num(), bit, value)) constp->num().setBit(bit, '0');
         }
-    }
-    return false;
-}
-
-//! Add to the signals that may be 'Z' the ones a 'Z' is assigned to, and what is assigned from
-//! or connected to them
-static void addHighZSignals(AstNetlist* rootp, std::unordered_set<const AstVar*>& signalps) {
-    std::vector<AstPin*> pinps;
-    std::vector<AstNodeAssign*> assignps;
-    rootp->foreach([&](AstPin* pinp) {
-        if (pinp->modVarp() && pinp->exprp()) pinps.push_back(pinp);
+        return false;
     });
-    rootp->foreach([&](AstNodeAssign* assignp) { assignps.push_back(assignp); });
-    const auto addWrites = [&](AstNode* nodep) {
+}
+
+//! Whether an expression passes on a 'Z', of a constant or of one of the variables
+static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstVar*>& variableps) {
+    return passesOn(nodep, [&](const AstNode* partp) {
+        if (const AstConst* const constp = VN_CAST(partp, Const)) return constp->num().hasZ();
+        const AstVarRef* const refp = VN_CAST(partp, VarRef);
+        return VN_IS(partp, BufIf1) || (refp && variableps.count(refp->varp()));
+    });
+}
+
+//! Refuse a copy of a signal that may be 'Z' or have the value of a pull where it may give another
+//! value than VHDL. A copy that is not released drives '0', which V3Tristate ORs with the other
+//! drivers, so only a pull shows the difference. Without V3Tristate nothing else may drive it.
+static void refuseCopies(AstNetlist* rootp, const Design& design) {
+    if (design.resolvedps.empty()) return;
+    using Vars = std::unordered_set<const AstVar*>;
+    struct Copy final {
+        const AstNode* nodep;  // The assignment or pin
+        const AstVar* fromp;  // What it reads
+        const AstVar* targetp;  // What it drives
+        uint64_t lo;  // First bit it drives
+        uint64_t hi;  // One past the last bit
+        bool stored;  // By a register or latch, which stores '0' or '1'
+    };
+    std::vector<Copy> copies;
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> edges;  // Ports, then copies
+    // By signal, the first bit of each range that equally many statements drive, and how many
+    std::unordered_map<const AstVar*, std::map<uint64_t, int>> drivers;
+    std::unordered_map<const AstVar*, VIntervalSet<uint64_t>> driven;  // By one statement
+    const auto sources = [](const AstNode* valuep) {
+        std::vector<const AstVar*> result;
+        passesOn(valuep, [&](const AstNode* partp) {
+            const AstVarRef* const refp = VN_CAST(partp, VarRef);
+            if (refp) result.push_back(refp->varp());
+            return false;
+        });
+        return result;
+    };
+    const auto addWrites = [&](const AstNode* nodep, const AstNode* targetp,
+                               const std::vector<const AstVar*>& fromps,
+                               const std::function<bool(const AstVar*)>& isStored) {
+        targetp->foreach([&](const AstVarRef* refp) {
+            if (!refp->access().isWriteOrRW()) return;
+            int lsb = 0;
+            int width = 0;
+            selectedBits(refp, lsb, width);
+            const uint64_t lo = lsb;
+            const uint64_t hi = lo + std::max(width, 1);
+            for (const AstVar* const fromp : fromps) {
+                copies.push_back({nodep, fromp, refp->varp(), lo, hi, isStored(refp->varp())});
+            }
+            driven[refp->varp()].add({lo, hi});
+        });
+    };
+    const auto endStatement = [&]() {
+        for (const auto& entry : driven) {
+            entry.second.foreach([&](uint64_t lo, uint64_t hi) {
+                ++drivers[entry.first][lo];
+                --drivers[entry.first][hi];
+            });
+        }
+        driven.clear();
+    };
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (VN_IS(stmtp, Var) || VN_IS(stmtp, InitialStatic)) continue;
+            stmtp->foreach([&](const AstPin* pinp) {
+                const AstVar* const portp = pinp->modVarp();
+                if (!portp || !pinp->exprp()) return;
+                if (portp->isNonOutput()) {
+                    for (const AstVar* const varp : sources(pinp->exprp())) {
+                        edges[varp].push_back(portp);
+                    }
+                }
+                if (!portp->isWritable()) return;
+                pinp->exprp()->foreach([&](const AstVarRef* refp) {
+                    if (refp->access().isWriteOrRW()) edges[portp].push_back(refp->varp());
+                });
+                // V3Tristate connects a port that it resolves, with its pull
+                std::vector<const AstVar*> fromps;
+                if (!design.resolvedps.count(portp)) fromps.push_back(portp);
+                addWrites(pinp, pinp->exprp(), fromps, [](const AstVar*) { return false; });
+                endStatement();
+            });
+            const auto it = design.processes.find(stmtp);
+            const bool known = it != design.processes.end();
+            const bool clocked = known && it->second.kind == Design::ProcessInfo::REGISTER;
+            Vars latchedps;
+            if (known && it->second.kind == Design::ProcessInfo::LOGIC) {
+                latchedps = latchedSignals(VN_AS(stmtp, NodeProcedure));
+            }
+            const auto isStored
+                = [&](const AstVar* varp) { return clocked || latchedps.count(varp); };
+            stmtp->foreach([&](const AstNodeAssign* assignp) {
+                if (VN_IS(assignp, AssignForce) || design.startValueps.count(assignp)) return;
+                addWrites(assignp, assignp->lhsp(), sources(assignp->rhsp()), isStored);
+            });
+            endStatement();
+        }
+    }
+    for (auto& entry : drivers) {
+        int count = 0;
+        for (auto& change : entry.second) change.second = count += change.second;
+    }
+    const auto spread = [&](Vars& varps) {
+        std::vector<const AstVar*> todo{varps.begin(), varps.end()};
+        while (!todo.empty()) {
+            const std::vector<const AstVar*>& nextps = edges[todo.back()];
+            todo.pop_back();
+            for (const AstVar* const varp : nextps) {
+                if (varps.insert(varp).second) todo.push_back(varp);
+            }
+        }
+    };
+    Vars pulled;  // Signals with a pull
+    for (const auto& pull : design.pulls) {
+        pull.first->foreach([&](const AstVarRef* refp) { pulled.insert(refp->varp()); });
+    }
+    spread(pulled);
+    for (const auto& entry : design.delayedValueps) edges[entry.first].push_back(entry.second);
+    const auto addCopies = [&](bool stored) {
+        for (const Copy& copy : copies) {
+            if (copy.stored == stored) edges[copy.fromp].push_back(copy.targetp);
+        }
+    };
+    addCopies(false);
+    Vars weak = pulled;  // What may have the value of a pull
+    spread(weak);
+    Vars uncertain = design.resolvedps;  // What may have that or be 'Z', first without registers
+    spread(uncertain);
+    Vars zeros;  // What may be '0' instead of 'Z', like all that copies it
+    for (const AstVar* const varp : uncertain) {
+        if (!design.resolvedps.count(varp)) zeros.insert(varp);
+    }
+    spread(zeros);
+    addCopies(true);
+    spread(uncertain);
+    for (const Copy& copy : copies) {
+        if (!uncertain.count(copy.fromp) || !design.signalTypes.count(copy.targetp)) continue;
+        if (design.resolvedps.count(copy.targetp)) {
+            const bool hidesPull = pulled.count(copy.targetp) && zeros.count(copy.fromp);
+            if (!weak.count(copy.fromp) && !hidesPull) continue;
+        } else {
+            const std::map<uint64_t, int>& counts = drivers.at(copy.targetp);
+            if (std::none_of(
+                    std::prev(counts.upper_bound(copy.lo)), counts.lower_bound(copy.hi),
+                    [](const std::pair<const uint64_t, int>& range) { return range.second > 1; }))
+                continue;
+        }
+        unsupportedError(
+            copy.nodep->fileline(),
+            "copy of a signal that may be 'Z' or has a pull to one that several may"
+            " drive; assign that one the 'Z' and the pull itself, or to_x01(...) of the"
+            " copied one to drive it like a buffer");
+    }
+}
+
+void findResolvedSignals(AstNetlist* rootp, Design& design) {
+    std::unordered_set<const AstVar*>& signalps = design.resolvedps;
+    const auto addWrites = [&](const AstNode* nodep) {
         nodep->foreach([&](const AstVarRef* refp) {
             if (refp->access().isWriteOrRW()) signalps.insert(refp->varp());
         });
     };
+    std::vector<const AstPin*> pinps;
+    for (const auto& pull : design.pulls) addWrites(pull.first);
+    rootp->foreach([&](const AstVar* varp) {
+        if (varp->isInout()) signalps.insert(varp);
+    });
+    rootp->foreach([&](const AstNodeAssign* assignp) {
+        if (mayBeHighZ(assignp->rhsp(), {})) addWrites(assignp->lhsp());
+    });
+    rootp->foreach([&](const AstPin* pinp) {
+        if (pinp->modVarp() && pinp->exprp() && pinp->modVarp()->isWritable()) {
+            pinps.push_back(pinp);
+        }
+    });
     for (std::size_t before = SIZE_MAX; before != signalps.size();) {
         before = signalps.size();
-        for (AstNodeAssign* const assignp : assignps) {
-            if (mayBeHighZ(assignp->rhsp(), signalps)) addWrites(assignp->lhsp());
-        }
-        // A port is connected to its actual, so both are 'Z' together
-        for (AstPin* const pinp : pinps) {
-            AstVar* const portp = pinp->modVarp();
-            if (portp->isWritable() && signalps.count(portp)) addWrites(pinp->exprp());
-            if (portp->isNonOutput() && mayBeHighZ(pinp->exprp(), signalps)) {
-                signalps.insert(portp);
-            }
+        for (const AstPin* const pinp : pinps) {
+            if (signalps.count(pinp->modVarp())) addWrites(pinp->exprp());
         }
     }
-}
-
-//! Fold the comparisons with a 'Z' constant whose other operand is never 'Z'. V3Tristate
-//! compares the output enable of a signal, which is only driven for one that has a tristate
-//! driver; any other signal, variable or value would read as 'Z' whenever it is 0.
-void foldHighZCompares(AstNetlist* rootp) {
-    std::set<std::string> unlinked;  // Entities that a SystemVerilog module instantiates
-    rootp->foreach([&](const AstCell* cellp) {
-        for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
-            if (!pinp->modVarp()) unlinked.insert(cellp->modName());
-        }
-    });
-    std::unordered_set<const AstVar*> signalps;
-    for (AstNodeModule* const modp : rootp->modulespList()) {
-        if (!unlinked.count(modp->name())) continue;
-        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
-            const AstVar* const varp = VN_CAST(nodep, Var);
-            if (varp && varp->isIO()) signalps.insert(varp);
-        }
-    }
-    addHighZSignals(rootp, signalps);
-    std::vector<AstNodeBiop*> comparisonps;
-    rootp->foreach([&](AstNodeBiop* nodep) {
-        // SystemVerilog has no data types yet
-        if ((VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) && nodep->dtypep()
-            && astHasZ(nodep->lhsp()) != astHasZ(nodep->rhsp())) {
-            comparisonps.push_back(nodep);
-        }
-    });
-    for (AstNodeBiop* const nodep : comparisonps) {
-        const bool zLeft = astHasZ(nodep->lhsp());
-        AstConst* const constp = Lowering::foldStatic(zLeft ? nodep->lhsp() : nodep->rhsp());
-        if (constp && constp->num().hasZ()
-            && !mayBeHighZ(zLeft ? nodep->rhsp() : nodep->lhsp(), signalps)) {
-            AstConst* const resultp
-                = new AstConst{nodep->fileline(),
-                               V3Number{nodep, 1, static_cast<uint32_t>(VN_IS(nodep, NeqCase))}};
-            resultp->dtypeFrom(nodep);
-            nodep->replaceWith(resultp);
-            VL_DO_DANGLING(nodep->deleteTree(), nodep);
-        }
-        if (constp) VL_DO_DANGLING(constp->deleteTree(), constp);
+    refuseCopies(rootp, design);
+    // Several drivers are the purpose of such a signal
+    for (const AstVar* const varp : signalps) {
+        varp->fileline()->modifyWarnOff(V3ErrorCode::MULTIDRIVENPROC, true);
     }
 }
 
 //######################################################################
 // Tristate drivers of processes
 
-static AstConst* newBits(AstNodeExpr* nodep, bool highZ) {
+//! Which bits of a constant are 'z', or for an 'x' either. None of any other expression.
+static AstConst* newBits(AstNodeExpr* nodep, char value) {
     const AstConst* const constp = VN_CAST(nodep, Const);
     V3Number num{nodep, nodep->width(), 0};
-    for (int bit = 0; highZ && constp && bit < nodep->width(); ++bit) {
-        if (constp->num().bitIsZ(bit)) num.setBit(bit, 1);
+    for (int bit = 0; constp && bit < nodep->width(); ++bit) {
+        if (isUnknown(constp->num(), bit, value)) num.setBit(bit, 1);
     }
     return new AstConst{nodep->fileline(), num};
 }
 
-//! Which bits of a value are 'Z', given the mask of each variable that has one. Only an
-//! operation that selects, joins or moves bits passes them on.
-AstNodeExpr* highZMask(AstNodeExpr* nodep,
-                       const std::unordered_map<const AstVar*, AstVar*>& maskps) {
-    FileLine* const flp = nodep->fileline();
-    const auto newMask = [&](AstNodeExpr* operandp) { return highZMask(operandp, maskps); };
-    AstNodeExpr* maskp = nullptr;
-    if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-        const auto it = maskps.find(refp->varp());
-        if (it != maskps.end()) maskp = new AstVarRef{flp, it->second, VAccess::READ};
-    } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
-        maskp = new AstSel{flp, newMask(selp->fromp()), selp->lsbp()->cloneTree(false),
-                           selp->widthConst()};
-    } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
-        maskp = new AstCond{flp, condp->condp()->cloneTree(false), newMask(condp->thenp()),
-                            newMask(condp->elsep())};
-    } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
-        maskp = new AstConcat{flp, newMask(concatp->lhsp()), newMask(concatp->rhsp())};
-    } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
-        maskp = new AstReplicate{flp, newMask(repp->srcp()), repp->countp()->cloneTree(false)};
-    } else if (VN_IS(nodep, Extend) || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed)
-               || VN_IS(nodep, Unsigned)) {
-        maskp = nodep->cloneTree(false);
-        AstNodeUniop* const unaryp = VN_AS(maskp, NodeUniop);
-        unaryp->lhsp()->unlinkFrBack()->deleteTree();
-        unaryp->lhsp(newMask(VN_AS(nodep, NodeUniop)->lhsp()));
-    } else if (VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)) {
-        maskp = nodep->cloneTree(false);
-        AstNodeBiop* const shiftp = VN_AS(maskp, NodeBiop);
-        shiftp->lhsp()->unlinkFrBack()->deleteTree();
-        shiftp->lhsp(newMask(VN_AS(nodep, NodeBiop)->lhsp()));
+//! Which bits of a value are 'z', or for an 'x' either, given the mask of each variable that has
+//! one
+AstNodeExpr* maskOf(const AstNodeExpr* nodep, char value,
+                    const std::unordered_map<const AstVar*, AstVar*>& maskps) {
+    AstNodeExpr* maskp = const_cast<AstNodeExpr*>(nodep)->cloneTree(false);
+    std::vector<AstNodeExpr*> partps;
+    passesOn(maskp, [&](AstNode* partp) {
+        partps.push_back(VN_AS(partp, NodeExpr));
+        return false;
+    });
+    for (AstNodeExpr* const partp : partps) {
+        const AstVarRef* const refp = VN_CAST(partp, VarRef);
+        const auto it = refp ? maskps.find(refp->varp()) : maskps.end();
+        AstNodeExpr* const bitsp
+            = it != maskps.end() ? static_cast<AstNodeExpr*>(
+                                       new AstVarRef{partp->fileline(), it->second, VAccess::READ})
+                                 : newBits(partp, value);
+        bitsp->dtypeFrom(partp);
+        if (partp == maskp) {
+            maskp = bitsp;
+        } else {
+            partp->replaceWith(bitsp);
+        }
+        VL_DO_DANGLING(partp->deleteTree(), partp);
     }
-    if (!maskp) maskp = newBits(nodep, true);
-    maskp->dtypeFrom(nodep);
     return maskp;
 }
 
 namespace {
 
 //! V3Tristate gives an output enable to each statement that assigns a 'Z' to a signal. A
-//! variable has no driver, so it stores '0' for 'Z'. Where its value reaches a signal or a
-//! comparison with 'Z', a mask variable records which bits are 'Z'. The mask is assigned along
-//! with the variable, and is the inverse of the output enable of the signal.
+//! variable has no driver, so it stores '0' for 'Z'. Where its value reaches a signal, a mask
+//! variable records which bits are 'Z'. The mask is assigned along with the variable, and is the
+//! inverse of the output enable of the signal.
 class HighZVariables final {
     // STATE
     AstNetlist* const m_rootp;  // The design
@@ -916,6 +1026,7 @@ class HighZVariables final {
     std::vector<AstNodeAssign*> m_signalAssigns;  // Assignments of signals
     std::unordered_set<const AstVar*> m_highZps;  // Variables that may hold 'Z'
     std::unordered_map<const AstVar*, AstVar*> m_maskps;  // Mask of each variable that has one
+    std::unordered_map<const AstVar*, std::vector<bool>> m_highZBits;  // Which bits may hold it
 
     // METHODS
     static AstVar* targetp(const AstNodeAssign* assignp) {
@@ -934,7 +1045,7 @@ class HighZVariables final {
             AstVar* const maskp
                 = new AstVar{flp, VVarType::VAR, "__Vhighz_" + varp->name(), varp->dtypep()};
             AstVarRef* const lhsp = new AstVarRef{flp, maskp, VAccess::WRITE};
-            AstConst* const zerop = newBits(lhsp, false);
+            AstConst* const zerop = newBits(lhsp, 'z');
             zerop->dtypeFrom(lhsp);
             varp->addNextHere(new AstInitialStatic{flp, new AstAssign{flp, lhsp, zerop}});
             varp->addNextHere(maskp);
@@ -969,62 +1080,102 @@ class HighZVariables final {
             }
         }
     }
-    void lowerVariables() {
-        // What an initial value drives is a second driver, which a release
-        // would leave alone on the signal. Such a signal stays driven with '0'.
-        std::unordered_set<const AstVar*> presetps;
-        m_rootp->foreach([&](AstInitialStatic* initialp) {
-            initialp->foreach([&](const AstNodeAssign* assignp) {
-                if (!mayBeHighZ(assignp->rhsp(), {})) presetps.insert(targetp(assignp));
+    //! Which bits of a value may be 'Z'
+    std::vector<bool> highZBits(const AstNodeExpr* nodep) {
+        const int width = nodep->width();
+        std::vector<bool> bits(width);
+        const auto add = [&](const AstNodeExpr* partp, int from, int to) {
+            const std::vector<bool> part = highZBits(partp);
+            for (int bit = to; bit < width && from < static_cast<int>(part.size()); ++bit) {
+                if (part[from++]) bits[bit] = true;
+            }
+        };
+        const AstSel* const selp = VN_CAST(nodep, Sel);
+        if (!mayBeHighZ(nodep, m_highZps)) return bits;
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) {
+            for (int bit = 0; bit < width; ++bit) bits[bit] = constp->num().bitIsZ(bit);
+        } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            return m_highZBits[refp->varp()];
+        } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            add(condp->thenp(), 0, 0);
+            add(condp->elsep(), 0, 0);
+        } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            add(concatp->rhsp(), 0, 0);
+            add(concatp->lhsp(), 0, concatp->rhsp()->width());
+        } else if (selp && VN_IS(selp->lsbp(), Const)) {
+            add(selp->fromp(), selp->lsbConst(), 0);
+        } else if ((VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR)) && VN_IS(nodep->op2p(), Const)) {
+            const int count = VN_AS(nodep->op2p(), Const)->toSInt();
+            const bool left = VN_IS(nodep, ShiftL);
+            add(VN_AS(nodep->op1p(), NodeExpr), left ? 0 : count, left ? count : 0);
+        } else {
+            bits.assign(width, true);
+        }
+        return bits;
+    }
+    //! A variable stores '0' for a 'Z', which only something that passes it on to a signal or
+    //! another variable knows
+    void checkReads() {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const AstAssign* const assignp : m_variableAssigns) {
+                AstVar* const varp = targetp(assignp);
+                if (!m_highZps.count(varp)) continue;
+                std::vector<bool>& held = m_highZBits[varp];
+                held.resize(varp->width());
+                const std::vector<bool> bits = highZBits(assignp->rhsp());
+                AstVarRef* const refp = VN_AS(assignp->lhsp()->baseFromp(true), VarRef);
+                int lsb;
+                int width;
+                const bool known = selectedBits(refp, lsb, width);
+                for (int bit = 0; bit < varp->width(); ++bit) {
+                    const bool highZ = !known ? std::count(bits.begin(), bits.end(), true) != 0
+                                              : bit >= lsb && bit < lsb + width && bits[bit - lsb];
+                    if (!highZ || held[bit]) continue;
+                    held[bit] = true;
+                    changed = true;
+                }
+            }
+        }
+        std::unordered_set<const AstNode*> passedps;
+        m_rootp->foreach([&](const AstNodeAssign* assignp) {
+            passesOn(assignp->rhsp(), [&](const AstNode* partp) {
+                passedps.insert(partp);
+                return false;
             });
         });
+        m_rootp->foreach([&](AstVarRef* refp) {
+            const auto it = m_highZBits.find(refp->varp());
+            if (it == m_highZBits.end() || refp->access().isWriteOrRW() || passedps.count(refp)) {
+                return;
+            }
+            int lsb;
+            int width;
+            if (!selectedBits(refp, lsb, width)) {
+                lsb = 0;
+                width = refp->varp()->width();
+            }
+            const auto firstIt = it->second.begin() + lsb;
+            if (std::find(firstIt, firstIt + width, true) == firstIt + width) return;
+            unsupportedError(refp->fileline(),
+                             "use of a variable or function result where it may be 'Z', other"
+                             " than to drive a signal");
+        });
+    }
+    void lowerVariables() {
         std::vector<AstNodeAssign*> driverps;
         for (AstNodeAssign* const assignp : m_signalAssigns) {
-            const AstVar* const varp = targetp(assignp);
-            if (varp && !presetps.count(varp)) driverps.push_back(assignp);
+            if (targetp(assignp)) driverps.push_back(assignp);
         }
         // Only the variables that matter get a mask
         for (const AstNodeAssign* const assignp : driverps) addMasks(assignp->rhsp());
-        std::vector<AstNodeBiop*> compareps;  // An inner one after the outer one
-        m_rootp->foreach([&](AstNodeBiop* nodep) {
-            // SystemVerilog has no data types yet
-            if (!(VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) || !nodep->dtypep()) return;
-            if (astHasZ(nodep->lhsp()) != astHasZ(nodep->rhsp())) {
-                addMasks(nodep->lhsp());
-                addMasks(nodep->rhsp());
-            } else if (!nodep->forall([&](const AstVarRef* refp) {
-                           return m_design.variableps.count(refp->varp()) != 0;
-                       })) {
-                return;  // Whether the signal is 'Z' has no mask to compare with
-            }
-            compareps.push_back(nodep);
-        });
         for (std::size_t before = SIZE_MAX; before != m_maskps.size();) {
             before = m_maskps.size();
             for (const AstAssign* const assignp : m_variableAssigns) {
                 if (m_maskps.count(targetp(assignp))) addMasks(assignp->rhsp());
             }
-            for (const AstNodeBiop* const nodep : compareps) {
-                if (!readsMask(nodep)) continue;
-                addMasks(nodep->lhsp());
-                addMasks(nodep->rhsp());
-            }
         }
 
-        // The conditions of a mask are copies, so what they compare is lowered first
-        for (auto it = compareps.rbegin(); it != compareps.rend(); ++it) {
-            if (!readsMask(*it)) continue;
-            for (AstNodeExpr* const sidep : {(*it)->lhsp(), (*it)->rhsp()}) {
-                AstNodeExpr* const maskp = highZMask(sidep, m_maskps);
-                clearHighZ(sidep);
-                VNRelinker relinker;
-                sidep->unlinkFrBack(&relinker);
-                AstNodeExpr* const bothp = new AstConcat{sidep->fileline(), maskp, sidep};
-                bothp->dtypeSetLogicUnsized(2 * sidep->width(), 2 * sidep->width(),
-                                            VSigning::UNSIGNED);
-                relinker.relink(bothp);
-            }
-        }
         for (AstAssign* const assignp : m_variableAssigns) {
             const auto it = m_maskps.find(targetp(assignp));
             if (it == m_maskps.end()) continue;
@@ -1034,15 +1185,15 @@ class HighZVariables final {
             });
             // Before the variable changes, as the mask may depend on its value
             assignp->addHereThisAsNext(
-                new AstAssign{assignp->fileline(), lhsp, highZMask(assignp->rhsp(), m_maskps)});
+                new AstAssign{assignp->fileline(), lhsp, maskOf(assignp->rhsp(), 'z', m_maskps)});
         }
         for (AstNodeAssign* const assignp : driverps) {
             AstNodeExpr* const valuep = assignp->rhsp();
             if (!mayBeHighZ(valuep, m_highZps) || !readsMask(valuep)) continue;
             FileLine* const flp = valuep->fileline();
-            AstNodeExpr* const enablep = new AstNot{flp, highZMask(valuep, m_maskps)};
+            AstNodeExpr* const enablep = new AstNot{flp, maskOf(valuep, 'z', m_maskps)};
             enablep->dtypeFrom(valuep);
-            clearHighZ(valuep);
+            clearBits(valuep, 'z');
             valuep->unlinkFrBack();
             assignp->rhsp(new AstBufIf1{flp, enablep, valuep});
         }
@@ -1054,8 +1205,11 @@ public:
         : m_rootp{rootp}
         , m_design{design} {
         collect();
-        if (!m_highZps.empty()) lowerVariables();
-        for (const AstAssign* const assignp : m_variableAssigns) clearHighZ(assignp->rhsp());
+        if (!m_highZps.empty()) {
+            checkReads();
+            lowerVariables();
+        }
+        for (const AstAssign* const assignp : m_variableAssigns) clearBits(assignp->rhsp(), 'z');
     }
     ~HighZVariables() = default;
 };
@@ -1089,286 +1243,53 @@ void makeInoutsFourState(AstNetlist* rootp) {
     });
 }
 
-//! Fit the drivers of a signal that may be 'Z' to V3Tristate, which resolves them
+//! Fit the drivers of a signal that several may drive to V3Tristate, which resolves them
 void resolveHighZDrivers(AstNetlist* rootp, const Design& design) {
-    std::unordered_set<const AstVar*> signalps;
-    addHighZSignals(rootp, signalps);
-    std::unordered_set<const AstVar*> strongps;  // With a weak driver that is modelled as strong
-    std::vector<AstAssignW*> weakps;
-    rootp->foreach([&](AstAssignW* assignp) {
-        const auto it = design.weakDrivers.find(assignp);
-        if (it == design.weakDrivers.end()) return;
-        assignp->lhsp()->foreach([&](const AstVarRef* refp) {
-            if (!refp->access().isWriteOrRW() || !signalps.count(refp->varp())) return;
-            const AstSel* const selp = VN_CAST(assignp->lhsp(), Sel);
-            const bool whole = refp == assignp->lhsp();
-            if (!it->second.empty()
-                && (whole || (selp && refp == selp->fromp() && VN_IS(selp->lsbp(), Const)))) {
-                weakps.push_back(assignp);
-            } else {
-                strongps.insert(refp->varp());
-            }
-        });
-    });
     // A process that waits is an initial block, which may drive such a signal along with a
-    // continuous assignment, unless that one is weak without being a pull
+    // continuous assignment
     rootp->foreach([&](AstInitial* initialp) {
         initialp->foreach([&](AstVarRef* refp) {
-            if (!refp->access().isWriteOrRW() || !signalps.count(refp->varp())
-                || strongps.count(refp->varp())) {
-                return;
-            }
+            if (!refp->access().isWriteOrRW() || !design.resolvedps.count(refp->varp())) return;
             FileLine* const flp = new FileLine{refp->fileline()};
             flp->modifyWarnOff(V3ErrorCode::E_CONTASSINIT, true);
             refp->fileline(flp);
         });
     });
-    // Any other driver overrides a concurrent 'H' or 'L', so a pull takes the place of one
-    for (AstAssignW* const assignp : weakps) {
+    // Any other driver overrides a concurrent 'H' or 'L', also one that is never 'Z'
+    std::vector<AstAssignW*> assignps;
+    rootp->foreach([&](AstAssignW* assignp) {
+        if (design.pulls.count(assignp)) assignps.push_back(assignp);
+    });
+    for (AstAssignW* const assignp : assignps) {
         AstNode* const alwaysp = assignp->backp();
-        const std::string& levels = design.weakDrivers.at(assignp);  // Leftmost element first
+        const std::string& levels = design.pulls.at(assignp);  // Leftmost element first
         FileLine* const flp = assignp->fileline();
-        AstNodeExpr* basep = assignp->lhsp();
+        AstVarRef* const refp = VN_AS(assignp->lhsp()->baseFromp(true), VarRef);
         int lsb = 0;
-        if (const AstSel* const selp = VN_CAST(basep, Sel)) {
-            basep = selp->fromp();
-            lsb = selp->lsbConst();
-        }
-        for (int bit = 0; bit < assignp->width(); ++bit) {
+        int width = 0;
+        const bool fixed = selectedBits(refp, lsb, width);
+        UASSERT_OBJ(fixed, assignp, "Pull of an element that is only known at run time");
+        for (int bit = 0; bit < width; ++bit) {
             const char level = levels[levels.size() == 1 ? 0 : levels.size() - 1 - bit];
-            AstNodeExpr* lhsp = basep->cloneTree(false);
-            if (basep->width() > 1) lhsp = new AstSel{flp, lhsp, lsb + bit, 1};
+            AstNodeExpr* lhsp = refp->cloneTree(false);
+            if (refp->width() > 1) lhsp = new AstSel{flp, lhsp, lsb + bit, 1};
             alwaysp->addNextHere(new AstPull{flp, lhsp, level == 'H'});
         }
         alwaysp->unlinkFrBack()->deleteTree();
     }
 }
 
+//! Whether choices that cover a type can leave out a value that its bits can have in the base type
+static bool isPartOfBase(const VType& type) {
+    return type.scalarRange || type.isNull()
+           || (type.kind == VType::ENUM
+               && type.rangeLength() < static_cast<int64_t>(type.literals.size()));
+}
+
 //! Turn the last item into the default
 static void makeDefault(AstCaseItem* itemsp) {
     while (itemsp->nextp()) itemsp = VN_AS(itemsp->nextp(), CaseItem);
     itemsp->condsp()->unlinkFrBackWithNext()->deleteTree();
-}
-
-static bool isHighZChoice(const ExprP& choicep) {
-    const std::string text
-        = choicep->kind == Expr::CHAR_LIT ? std::string(1, choicep->charValue) : choicep->spelling;
-    return (choicep->kind == Expr::CHAR_LIT || choicep->kind == Expr::BITS_LIT)
-           && text.find_first_of("Zz") != std::string::npos;
-}
-
-AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
-    FileLine* const flp = conc.flp;
-    SelectedLowering ctx;
-    ctx.flp = flp;
-    ctx.concp = &conc;
-    ctx.selectorp = lowerExpr(*conc.selector, nullptr);
-    if (!ctx.selectorp) return nullptr;
-    ctx.lhsp = lowerDesignator(*conc.target, true);
-    if (!ctx.lhsp) {
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    ctx.targetType = typeOfTarget(*conc.target, ctx.lhsp);
-    ctx.selDtp = ctx.selectorp->dtypep();
-    ctx.selectorType = selectorType(*conc.selector, ctx.selDtp);
-    for (const auto& choice : conc.choices) {
-        for (const ExprP& choicep : choice.first) {
-            if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
-                checkLiteralElements(choicep->flp, *choicep, &ctx.selectorType);
-            }
-        }
-    }
-    if (!discreteSelectorType(ctx.selectorType)) {
-        flp->v3error("VHDL: selected assignment selector is not discrete "
-                     "(IEEE 1076-2008 10.9).");
-        ctx.lhsp->deleteTree();
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    ChoiceCover spelled;
-    if (!classifyArms(conc.choices, ctx.selectorp, ctx.selectorType, spelled)) {
-        ctx.lhsp->deleteTree();
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    ctx.allSpelled = spelled.allSpelled;
-    if (!lowerSelectedValues(ctx)) return nullptr;
-    // A 'Z' choice is a test of its own, which the conditional form holds
-    for (const auto& choice : conc.choices) {
-        if (hasMetavalues(ctx.selectorType)
-            && std::any_of(choice.first.begin(), choice.first.end(), isHighZChoice)) {
-            ctx.tristate = true;
-        }
-    }
-    return ctx.tristate ? lowerSelectedTristate(ctx) : lowerSelectedCase(ctx);
-}
-
-//! Lower each alternative's value once, checking it against the target's type
-bool Lowering::lowerSelectedValues(SelectedLowering& ctx) {
-    const Concurrent& conc = *ctx.concp;
-    // Lower every value once. Checking the lowered value also catches a high-impedance
-    // constant produced by a folded call, not only a literal in the source.
-    ctx.values.reserve(conc.choices.size());
-    const bool constantSelector = !namesObject(*conc.selector);
-    for (const auto& alternative : conc.choices) {
-        AstNodeExpr* const valuep = lowerValue(*alternative.second, ctx.targetType,
-                                               "selected assignment value", constantSelector);
-        if (!valuep) {
-            ctx.deleteValues(0);
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return false;
-        }
-        if (astHasZ(valuep)) ctx.tristate = true;
-        ctx.values.push_back(valuep);
-    }
-    return true;
-}
-
-//! Lower a selected assignment with a high-impedance value as a conditional expression
-AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
-    FileLine* const flp = ctx.flp;
-    const Concurrent& conc = *ctx.concp;
-    std::vector<AstNodeExpr*>& values = ctx.values;
-    // V3Tristate derives the output enable from a conditional expression, not from a
-    // case item, so a selected assignment that releases the driver is lowered to the
-    // equivalent if/elsif chain.
-    AstNodeExpr* restp = nullptr;
-    ChoiceCover covered;
-    covered.allSpelled = ctx.allSpelled;
-    bool bad = false;
-    // Built from the inside out, so the alternatives with a 'Z' choice are tested first
-    std::vector<std::size_t> order;
-    for (std::size_t i = conc.choices.size(); i-- > 0;) order.push_back(i);
-    std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
-        const std::vector<ExprP>& choices = conc.choices[i].first;
-        return std::none_of(choices.begin(), choices.end(), isHighZChoice);
-    });
-    for (const std::size_t i : order) {
-        AstNodeExpr* const valuep = values[i];
-        values[i] = nullptr;
-        if (deadArm(conc.choices[i].first)) {
-            valuep->deleteTree();
-            continue;
-        }
-        std::vector<AstConst*> cops;
-        WideRanges wide;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops, &wide,
-                               true)) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-            valuep->deleteTree();
-            ctx.deleteValues(0);
-            if (restp) restp->deleteTree();
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return nullptr;
-        }
-        if (cops.empty() && wide.empty()) {  // The `others` alternative is the fall-through
-            if (restp) {
-                // A second `others` can never be selected (IEEE 1076-2008 10.5.4, 10.9)
-                flp->v3error("VHDL: more than one 'others' choice in a selected "
-                             "assignment.");
-                bad = true;
-                valuep->deleteTree();
-            } else {
-                restp = valuep;
-            }
-            continue;
-        }
-        if (!addChoiceValues(cops, covered, "selected assignment")) bad = true;
-        if (!addWideChoices(flp, wide, covered, "selected assignment")) bad = true;
-        AstNodeExpr* const condp = choiceCond(flp, ctx.selectorp, cops, wide);
-        AstCond* const condexprp = new AstCond{flp, condp, valuep, restp};
-        condexprp->dtypep(ctx.targetType.dtp);
-        restp = condexprp;
-    }
-    ctx.selectorp->deleteTree();
-    if (!restp) {
-        // A selected assignment without `others` must be exhaustive; the
-        // fall-through is then unreachable, but a conditional expression needs one.
-        if (bad || !choicesComplete(ctx.selDtp, ctx.selectorType, covered)) {
-            flp->v3error("VHDL: selected assignment does not cover every value of "
-                         "its selector (IEEE 1076-2008 10.5.4, 10.9).");
-            ctx.lhsp->deleteTree();
-            return nullptr;
-        }
-        restp = makeRepeatedConst(flp, ctx.targetType, '0');
-    } else if (bad) {
-        restp->deleteTree();
-        ctx.lhsp->deleteTree();
-        return nullptr;
-    }
-    // The caller wraps this in the conditional-assignment always
-    return new AstAssignW{flp, ctx.lhsp, restp};
-}
-
-//! Lower a selected assignment without high-impedance values as a case statement
-AstNodeStmt* Lowering::lowerSelectedCase(SelectedLowering& ctx) {
-    FileLine* const flp = ctx.flp;
-    const Concurrent& conc = *ctx.concp;
-    // A choice range too wide to expand is a comparison, which the conditional-expression
-    // form of a selected assignment holds
-    if (ctx.selectorType.kind == VType::INT
-        && std::any_of(conc.choices.begin(), conc.choices.end(),
-                       [this](const auto& choice) { return choiceListWide(choice.first); })) {
-        return lowerSelectedTristate(ctx);
-    }
-    std::vector<AstNodeExpr*>& values = ctx.values;
-    AstCaseItem* itemsp = nullptr;
-    AstCaseItem* currentp = nullptr;
-    ChoiceCover covered;
-    covered.allSpelled = ctx.allSpelled;
-    bool bad = false;
-    for (std::size_t i = 0; i < conc.choices.size(); ++i) {
-        AstNodeExpr* const valuep = values[i];
-        values[i] = nullptr;
-        if (deadArm(conc.choices[i].first)) {
-            valuep->deleteTree();
-            continue;
-        }
-        AstNodeStmt* const assignp = new AstAssignW{flp, ctx.lhsp->cloneTree(false), valuep};
-        std::vector<AstConst*> cops;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops)) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-            assignp->deleteTree();
-            ctx.deleteValues(i + 1);
-            if (itemsp) itemsp->deleteTree();
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return nullptr;
-        }
-        if (cops.empty() && currentp) {
-            // A second "others" alternative can never be selected (IEEE 1076-2008 10.5.4, 10.9)
-            flp->v3error("VHDL: more than one 'others' choice in a selected assignment.");
-            bad = true;
-            assignp->deleteTree();
-            continue;
-        }
-        if (!addChoiceValues(cops, covered, "selected assignment")) bad = true;
-        AstCaseItem* const itemp = cops.empty() ? new AstCaseItem{flp, nullptr, assignp}
-                                                : new AstCaseItem{flp, cops.front(), assignp};
-        for (size_t j = 1; j < cops.size(); ++j) itemp->addCondsp(cops[j]);
-        if (cops.empty()) currentp = itemp;
-        itemsp = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, itemp) : itemp;
-    }
-    ctx.lhsp->deleteTree();
-    if (!itemsp) {
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    if (!bad && !currentp && !choicesComplete(ctx.selDtp, ctx.selectorType, covered)) {
-        flp->v3error("VHDL: selected assignment does not cover every value of its selector "
-                     "(IEEE 1076-2008 10.5.4, 10.9).");
-        bad = true;
-    }
-    if (bad) {
-        itemsp->deleteTree();
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    if (!currentp && ctx.selectorType.scalarLeft >= 0) makeDefault(itemsp);
-    return makeCase(flp, ctx.selectorp, itemsp);
 }
 
 //! The elements of an aggregate target, leftmost of the value first. A record element named
@@ -1496,6 +1417,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
         stmt.flp->v3error("VHDL: assignment in the entity statement part.");
         return nullptr;
     }
+    if (!variable && stmt.value && refuseWeak(*stmt.value)) return nullptr;
     // A delay of zero is a delta, which every signal assignment has
     if (isDelayed(stmt.delays)) return lowerDelayedAssign(stmt);
     if (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED) {
@@ -1521,8 +1443,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     // lowered into a zero-width expression
     {
         VType targetType;
-        if (actualType(*stmt.target, targetType) && targetType.isVector()
-            && targetType.width == 0) {
+        if (actualType(*stmt.target, targetType) && targetType.isNull()) {
             return lowerNullAssign(stmt);
         }
     }
@@ -1540,7 +1461,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
     if (!sized) return lowerDynamicSliceAssign(stmt, variable);
     AstNodeExpr* lhsp = lowerDesignator(*stmt.target, true);
     if (!lhsp) return nullptr;
-    const VType ltype = typeOfTarget(*stmt.target, lhsp);
+    const VType ltype = typeOfLowered(*stmt.target, lhsp);
     AstNodeExpr* rhsp = nullptr;
     if (ltype.isVector() && isRunWidthSlice(*stmt.value)) {
         // It has the target's length whenever the statement runs
@@ -1573,13 +1494,9 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
             refp->varp()->isContinuously(true);
         } else {
             const Expr* basep = stmt.target.get();
-            std::set<std::string> seen;
-            while (basep->kind != Expr::EXTERNAL) {
-                const auto aliasIt = basep->kind == Expr::NAME && seen.insert(basep->text).second
-                                         ? m_aliases.find(basep->text)
-                                         : m_aliases.end();
-                basep = aliasIt != m_aliases.end() ? aliasIt->second.designatorp : basep->a.get();
-                if (!basep) break;
+            while (basep && basep->kind != Expr::EXTERNAL) {
+                const Object* const aliasp = localAlias(*basep);
+                basep = aliasp ? aliasp->designatorp : basep->a.get();
             }
             if (basep) m_designp->forcedExternals.insert(basep->a->text);
         }
@@ -1593,9 +1510,11 @@ bool Lowering::namesObject(const Expr& expr) const {
     if (expr.kind == Expr::NAME) {
         int64_t value = 0;
         if (m_readsKnown && evalIntName(expr, value)) return false;
-        const InlineEnv& bindings = activeEnv();
-        const auto it = bindings.find(expr.text);
-        return it != bindings.end() ? !VN_IS(it->second.nodep(), Const) : m_scope.count(expr.text);
+        if (const InlineBinding* const bindingp = findBinding(expr)) {
+            return !VN_IS(bindingp->nodep(), Const);
+        }
+        const Object* const objectp = findObject(expr);
+        return objectp && objectp->isVariable();
     }
     const auto names = [&](const ExprP& exprp) { return exprp && namesObject(*exprp); };
     return names(expr.a) || names(expr.b) || names(expr.c)
@@ -1616,11 +1535,8 @@ bool Lowering::maybeFixed(const Expr& cond, bool value) const {
     bool folded = false;
     if (evalCond(cond, folded)) return folded == value;
     if (cond.kind == Expr::PAREN) return maybeFixed(*cond.a, value);
-    if (cond.kind == Expr::UNARY && cond.text == "not" && isPredefinedOperation(cond)) {
-        return maybeFixed(*cond.a, !value);
-    }
-    if (cond.kind == Expr::BINARY && (cond.text == "and" || cond.text == "or")
-        && isPredefinedOperation(cond)) {
+    if (cond.kind == Expr::UNARY && cond.text == "not") { return maybeFixed(*cond.a, !value); }
+    if (cond.kind == Expr::BINARY && (cond.text == "and" || cond.text == "or")) {
         const bool lhs = maybeFixed(*cond.a, value);
         const bool rhs = maybeFixed(*cond.b, value);
         return (cond.text == "and") == value ? lhs && rhs : lhs || rhs;
@@ -1722,16 +1638,12 @@ AstNodeStmt* Lowering::lowerStmt(const Stmt& stmt) {
     if (stmt.kind == Stmt::CALL) {
         // `finish` and `stop` of std.env both end the simulation, with or without a
         // status, and there is no interactive mode to stop into (IEEE 1076-2008 16.5)
-        const Expr& callee
-            = stmt.value->kind == Expr::INDEX && stmt.value->a ? *stmt.value->a : *stmt.value;
-        if ((callee.text == "finish" || callee.text == "stop")
-            && !m_subprograms.count(callee.text)) {
-            return new AstFinish{stmt.flp};
+        const Expr& call = instantiated(*stmt.value);
+        if (callsStandard(call)) {
+            if (call.text == "finish" || call.text == "stop") return new AstFinish{stmt.flp};
+            if (isTextioProcedure(call.text)) return lowerTextioCall(stmt, call);
         }
-        if (isTextioProcedure(callee.text) && !m_subprograms.count(callee.text)) {
-            return lowerTextioCall(stmt, callee.text);
-        }
-        return lowerProcedureCall(*stmt.value);
+        return lowerProcedureCall(call);
     }
     if (stmt.kind == Stmt::RETURN) return lowerReturn(stmt);
     if (stmt.kind == Stmt::FOR) return lowerFor(stmt);
@@ -1768,25 +1680,6 @@ AstNodeStmt* Lowering::lowerExit(const Stmt& stmt) {
     return condp ? new AstIf{stmt.flp, condp, new AstJumpGo{stmt.flp, targetp}} : nullptr;
 }
 
-bool Lowering::choiceRangeBounds(const Expr& choice, int64_t& low, int64_t& high) {
-    if (choice.kind == Expr::SLICE) {
-        int64_t first = 0;
-        int64_t last = 0;
-        if (!staticInt(choice.b, first) || !staticInt(choice.c, last)) return false;
-        low = std::min(first, last);
-        high = std::max(first, last);
-        return true;
-    }
-    const auto subtypeIt = choice.kind == Expr::NAME ? m_types.find(choice.text) : m_types.end();
-    if (subtypeIt == m_types.end() || subtypeIt->second.kind != VType::INT
-        || !subtypeIt->second.hasStaticBounds()) {
-        return false;
-    }
-    low = subtypeIt->second.intLow;
-    high = subtypeIt->second.intHigh;
-    return true;
-}
-
 AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
                                        const VType& selType) {
     FileLine* const flp = stmt.flp;
@@ -1795,107 +1688,64 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
         AstNodeStmt* bodyp = nullptr;
     };
     std::vector<Alternative> alternatives;
-    std::vector<std::pair<int64_t, int64_t>> intervals;
+    ChoiceCover covered;
     bool hasOthers = false;
     bool bad = false;
-    const auto logic = [this, flp] { return findBasic(flp, VBasicDTypeKwd::LOGIC); };
     AstConst* const selConstp = foldStatic(selectorp);
     VL_RESTORER(m_maybeDead);
     m_maybeDead += !selConstp && !namesObject(*stmt.selector);
     bool found = false;
     for (const auto& item : stmt.caseItems) {
-        Alternative alt;
-        bool runs = !selConstp;
-        const bool others
-            = item.first.empty()
-              || std::any_of(item.first.begin(), item.first.end(), [](const ExprP& c) {
-                     return c && c->kind == Expr::NAME && c->text == "others";
-                 });
-        if (others) {
-            if (hasOthers) {
-                flp->v3error("VHDL: more than one 'others' choice in a case statement.");
-                bad = true;
-            }
-            hasOthers = true;
+        if (deadArm(item.first)) continue;
+        const bool others = item.first.empty();
+        if (others && hasOthers) {
+            flp->v3error(std::string{"VHDL: more than one 'others' choice in a "} + stmt.caseName()
+                         + '.');
+            bad = true;
         }
-        if (!choicesConform(selType, item.first)) bad = true;
+        hasOthers = hasOthers || others;
+        WideRanges ranges;
         for (const ExprP& choicep : item.first) {
-            if (!choicep || (choicep->kind == Expr::NAME && choicep->text == "others")) continue;
-            int64_t low = 0;
-            int64_t high = 0;
-            AstNodeExpr* condp = nullptr;
-            if (choiceRangeBounds(*choicep, low, high)) {
-                AstNodeExpr* const gep
-                    = new AstGteS{flp, selectorp->cloneTree(false), makeIntConst(flp, low)};
-                gep->dtypep(logic());
-                AstNodeExpr* const lep
-                    = new AstLteS{flp, selectorp->cloneTree(false), makeIntConst(flp, high)};
-                lep->dtypep(logic());
-                condp = new AstAnd{flp, gep, lep};
-                condp->dtypep(logic());
-            } else if (staticIntFold(choicep, low)) {
-                high = low;
-                condp = new AstEq{flp, selectorp->cloneTree(false), makeIntConst(flp, low)};
-                condp->dtypep(logic());
-            } else {
+            if (m_deadChoices.count(choicep->serial)) continue;
+            VType range;
+            if (!choiceRange(*choicep, nullptr, range) || !range.hasStaticBounds()) {
                 unsupportedError(choicep->flp, "non-static case choice");
                 bad = true;
                 continue;
             }
-            intervals.emplace_back(low, high);
-            if (selConstp && selConstp->num().toSInt() >= low
-                && selConstp->num().toSInt() <= high) {
-                runs = true;
-            }
-            if (alt.condp) {
-                AstNodeExpr* const orp = new AstOr{flp, alt.condp, condp};
-                orp->dtypep(logic());
-                condp = orp;
-            }
-            alt.condp = condp;
+            ranges.emplace_back(range.staticLow(), range.staticHigh());
         }
+        if (!addWideChoices(flp, ranges, covered, stmt.caseName())) bad = true;
+        const bool runs = !selConstp || wideContains(ranges, selConstp);
         found = found || runs;
+        std::vector<AstConst*> noConsts;
+        Alternative alt;
+        alt.condp = choiceCond(flp, selectorp, noConsts, ranges);
         // As in an if, an alternative that cannot run may hold what has no model form
         if (runs || (others && !found)) alt.bodyp = lowerStmtList(item.second);
         alternatives.push_back(alt);
     }
-    if (selConstp) selConstp->deleteTree();
-    // Choices must neither overlap nor, without others, leave a value of the selector out
-    std::sort(intervals.begin(), intervals.end());
-    for (size_t i = 1; i < intervals.size(); ++i) {
-        if (intervals[i].first <= intervals[i - 1].second) {
-            flp->v3error("VHDL: duplicate choice in a case statement (IEEE 1076-2008 10.9).");
-            bad = true;
-            break;
-        }
-    }
-    if (!bad && !hasOthers) {
-        int64_t next = selType.intLow;
-        for (const auto& interval : intervals) {
-            if (interval.first > next) break;
-            next = std::max(next, interval.second + 1);
-        }
-        if (next <= selType.intHigh) {
-            errorCaseCoverage(flp);
-            bad = true;
-        }
+    const bool fixed = selConstp;
+    if (fixed) selConstp->deleteTree();
+    if (!bad && !hasOthers && !choicesComplete(selectorp->dtypep(), selType, covered)) {
+        errorCaseCoverage(flp, stmt.caseName());
+        bad = true;
     }
     selectorp->deleteTree();
     AstNodeStmt* chainp = nullptr;
     for (size_t i = alternatives.size(); i-- > 0;) {
         Alternative& alt = alternatives[i];
-        if (bad) {
+        if (bad || fixed) {
             if (alt.condp) alt.condp->deleteTree();
-            if (alt.bodyp) alt.bodyp->deleteTree();
+            if (alt.bodyp && bad) alt.bodyp->deleteTree();
+            if (alt.bodyp && !bad) chainp = alt.bodyp;  // Only the one that runs has a body
         } else if (!alt.condp) {
-            // The others alternative ends the chain
-            if (chainp) chainp->deleteTree();
-            chainp = alt.bodyp;
+            chainp = alt.bodyp;  // The others alternative ends the chain
         } else {
             chainp = new AstIf{flp, alt.condp, alt.bodyp, chainp};
         }
     }
-    return bad ? nullptr : chainp;
+    return chainp;
 }
 
 AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
@@ -1903,7 +1753,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     if (!selectorp) return nullptr;
     AstNodeDType* const selDtp = selectorp->dtypep();
-    const VType selType = selectorType(*stmt.selector, selDtp);
+    const VType selType = typeOfLowered(*stmt.selector, selectorp);
     if (!discreteSelectorType(selType)) {
         flp->v3error("VHDL: case selector is not discrete (IEEE 1076-2008 10.9).");
         selectorp->deleteTree();
@@ -1914,46 +1764,39 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         selectorp->deleteTree();
         return nullptr;
     }
-    // A choice range wider than can be expanded to one case item per value is a comparison
-    if (selType.kind == VType::INT) {
-        bool wide = false;
-        for (const auto& item : stmt.caseItems) {
-            for (const ExprP& choicep : item.first) {
-                int64_t low = 0;
-                int64_t high = 0;
-                if (choicep && choiceRangeBounds(*choicep, low, high)
-                    && high - low >= MAX_EXPANDED_RANGE_VALUES) {
-                    wide = true;
-                }
-            }
-        }
-        if (wide) return lowerCaseRanges(stmt, selectorp, selType);
+    if (isUnknownConst(selectorp)) {
+        unsupportedError(stmt.selector->flp,
+                         std::string{stmt.caseName()}
+                             + " on a constant with 'U', 'X', 'W', 'Z' or '-'");
+        selectorp->deleteTree();
+        return nullptr;
     }
     AstCaseItem* itemsp = nullptr;
     AstCaseItem* currentp = nullptr;  // The "others" alternative, if seen
     ChoiceCover covered;
-    if (!classifyArms(stmt.caseItems, selectorp, selType, covered)) {
+    if (!classifyChoices(armsOf(stmt.caseItems), *stmt.selector, selectorp, selType, covered)) {
         selectorp->deleteTree();
         return nullptr;
     }
-    std::vector<std::pair<AstNodeExpr*, AstNodeStmt*>> highZArms;  // Tested before the case
+    // A choice range wider than can be expanded to one case item per value is a comparison
+    if (std::any_of(stmt.caseItems.begin(), stmt.caseItems.end(),
+                    [&](const auto& item) { return choiceListWide(item.first, selType); })) {
+        return lowerCaseRanges(stmt, selectorp, selType);
+    }
     bool bad = false;
     AstConst* const selConstp = foldStatic(selectorp);
     VL_RESTORER(m_maybeDead);
     m_maybeDead += !selConstp && !namesObject(*stmt.selector);
     bool found = false;
+    AstNodeStmt* takenp = nullptr;  // The only body that runs, for a selector that is known
     for (const auto& item : stmt.caseItems) {
         if (deadArm(item.first)) continue;
-        for (const ExprP& choicep : item.first) {
-            if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
-                checkLiteralElements(choicep->flp, *choicep, &selType);
-            }
-        }
         std::vector<AstConst*> cops;
-        if (!lowerChoiceConsts(item.first, selectorp, selType, cops, nullptr, true)) {
+        if (!lowerChoiceConsts(item.first, selectorp, selType, cops)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             if (selConstp) selConstp->deleteTree();
             if (itemsp) itemsp->deleteTree();
+            if (takenp) takenp->deleteTree();
             selectorp->deleteTree();
             return nullptr;
         }
@@ -1965,24 +1808,15 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         // As in an if, an alternative that cannot run may hold what has no model form
         AstNodeStmt* bodyp
             = runs || (item.first.empty() && !found) ? lowerStmtList(item.second) : nullptr;
-        const auto highZ = std::stable_partition(
-            cops.begin(), cops.end(), [](const AstConst* cop) { return !cop->num().hasZ(); });
-        if (highZ != cops.end()) {
-            std::vector<AstConst*> highZCops{highZ, cops.end()};
-            cops.erase(highZ, cops.end());
-            AstNodeStmt* const armp = !bodyp         ? nullptr
-                                      : cops.empty() ? bodyp
-                                                     : bodyp->cloneTree(true);
-            highZArms.emplace_back(choiceCond(flp, selectorp, highZCops, {}), armp);
-            if (cops.empty()) continue;
-        }
+        if (selConstp) takenp = AstNode::addNextNull(takenp, std::exchange(bodyp, nullptr));
         if (cops.empty() && currentp) {
             // A second "others" alternative can never be selected (IEEE 1076-2008 10.9)
-            flp->v3error("VHDL: more than one 'others' choice in a case statement.");
+            flp->v3error(std::string{"VHDL: more than one 'others' choice in a "} + stmt.caseName()
+                         + '.');
             bad = true;
             continue;
         }
-        if (!addChoiceValues(cops, covered, "case statement")) bad = true;
+        if (!addChoiceValues(cops, covered, stmt.caseName())) bad = true;
         AstCaseItem* const caseItemp = cops.empty() ? new AstCaseItem{flp, nullptr, bodyp}
                                                     : new AstCaseItem{flp, cops.front(), bodyp};
         for (size_t i = 1; i < cops.size(); ++i) caseItemp->addCondsp(cops[i]);
@@ -1990,38 +1824,21 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         itemsp
             = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, caseItemp) : caseItemp;
     }
-    if (selConstp) selConstp->deleteTree();
-    if (!itemsp) {
-        selectorp->deleteTree();
-        return nullptr;
-    }
+    const bool fixed = selConstp;
+    if (fixed) selConstp->deleteTree();
     if (!bad && !currentp && !choicesComplete(selDtp, selType, covered)) {
-        errorCaseCoverage(flp);
+        errorCaseCoverage(flp, stmt.caseName());
         bad = true;
     }
-    if (bad) {
-        itemsp->deleteTree();
+    if (bad || fixed || !itemsp) {
+        if (itemsp) itemsp->deleteTree();
+        if (bad && takenp) VL_DO_CLEAR(takenp->deleteTree(), takenp = nullptr);
         selectorp->deleteTree();
-        return nullptr;
+        return takenp;
     }
-    AstNodeStmt* casep = nullptr;
-    AstConst* const fixedp = highZArms.empty() ? nullptr : foldStatic(selectorp);
-    if (fixedp && fixedp->num().hasZ()) {
-        // V3Tristate takes no case on a constant 'Z', and only `others` is left of it here
-        if (currentp && currentp->stmtsp()) { casep = currentp->stmtsp()->unlinkFrBackWithNext(); }
-        itemsp->deleteTree();
-        selectorp->deleteTree();
-    } else {
-        // A scalar subrange may cover its choices without covering both bit values; the
-        // value it cannot hold takes any arm
-        if (!currentp && selType.scalarLeft >= 0) makeDefault(itemsp);
-        casep = makeCase(flp, selectorp, itemsp);
-    }
-    if (fixedp) fixedp->deleteTree();
-    for (std::size_t i = highZArms.size(); i-- > 0;) {
-        casep = new AstIf{flp, highZArms[i].first, highZArms[i].second, casep};
-    }
-    return casep;
+    // A value that the subtype cannot hold takes any arm
+    if (!currentp && isPartOfBase(selType)) makeDefault(itemsp);
+    return makeCase(flp, selectorp, itemsp);
 }
 
 AstNodeStmt* Lowering::lowerStmtList(const std::vector<StmtP>& stmts) {
@@ -2095,29 +1912,9 @@ Lowering::CallCheck::Counts Lowering::CallCheck::countCalls(const AstNode* nodes
 //! Add the calls in `expr` that a run evaluates exactly once, unless an operator skips them
 void Lowering::CallCheck::expect(const Expr& expr) {
     if (expr.shared && m_lowering.m_shared.count(expr.source)) return;
-    // An operator on operands without a known type may also be the predefined one
-    VType type;
-    const bool symbol = expr.kind == Expr::UNARY || expr.kind == Expr::BINARY;
-    const bool known = !symbol
-                       || (m_lowering.actualType(*expr.a, type)
-                           && (!expr.b || m_lowering.actualType(*expr.b, type)));
-    if (expr.kind != Expr::INDEX && known) {
-        const std::vector<const SubprogramRef*> refs = m_lowering.namedSubprograms(expr);
-        const bool certain
-            = !refs.empty() && std::all_of(refs.begin(), refs.end(), [&](const auto* refp) {
-                  return refp->declp->kind == SubprogramDecl::FUNCTION
-                         && m_lowering.behaviourOf(*refp) >= m_lowering.leastToRun();
-              });
-        // The context may choose the predefined operator if that gives another type
-        const auto contextChooses = [&] {
-            VType own;
-            VType predefined;
-            return symbol && m_lowering.formalType(refs[0]->declp->returnType, own)
-                   && (expr.b ? m_lowering.predefinedBinaryType(expr, predefined)
-                              : m_lowering.actualType(*expr.a, predefined))
-                   && !sameBaseType(own, predefined);
-        };
-        if (certain && !contextChooses()) m_calls.emplace(expr.source, &expr);
+    if (expr.kind == Expr::CALL && expr.declp->targetp()->cls == NameClass::FUNCTION
+        && m_lowering.behaviourOf(m_lowering.calledRef(expr)) >= m_lowering.leastToRun()) {
+        m_calls.emplace(expr.source, &expr);
     }
     if (expr.kind == Expr::AGG_OTHERS) return;  // Once for each element
     if (expr.a && expr.kind != Expr::ATTR) expect(*expr.a);  // It may only need the type
@@ -2179,21 +1976,15 @@ void Lowering::CallCheck::finish() const {
     }
 }
 
-//! Where the source has a call
-static uint64_t sourceOfCall(const Expr& call) {
-    const bool prefixed = call.a && (call.kind == Expr::INDEX || call.a->kind == Expr::SELECTED);
-    return prefixed ? call.a->source : call.source;
-}
-
 //! Note that elaboration has the value of a call, which prints nothing
 void Lowering::noteSilent(const Expr& call) {
-    if (m_callCheckp) m_callCheckp->m_skipped.insert(sourceOfCall(call));
+    if (m_callCheckp) m_callCheckp->m_skipped.insert(call.source);
 }
 
 //! Add a call that has to run, once its statements are pending or it is evaluated
 void Lowering::noteCall(const Expr& call, const SubprogramRef& ref) {
     if (!m_callCheckp || behaviourOf(ref) < leastToRun()) return;
-    const uint64_t source = sourceOfCall(call);
+    const uint64_t source = call.source;
     if (!m_materializeLocals && behaviourOf(ref) == SubprogramDecl::REPORTS) {
         if (m_evalReports) noteSilent(call);
         return;
@@ -2366,12 +2157,13 @@ AstNodeStmt* Lowering::closeBlock(AstJumpBlock* blockp, AstNodeStmt* stmtsp) {
     return restp;
 }
 
-//! Collect the names an expression mentions
-void Lowering::collectExprNames(const Expr& expr, std::set<std::string>& names) {
+//! Collect what the names in an expression denote, and what it calls
+void Lowering::collectExprNames(const Expr& expr, DeclSet& names) {
     if (expr.kind == Expr::NAME) {
-        names.insert(expr.text);
+        names.insert(expr.declp);
         return;
     }
+    if (expr.kind == Expr::CALL) names.insert(expr.declp->targetp());
     for (const ExprP& childp : expr.args) {
         if (childp) collectExprNames(*childp, names);
     }
@@ -2589,23 +2381,17 @@ bool Lowering::findTrailingWait(const Process& process, WaitProcessLowering& ctx
 //! Whether an assignment drives its target later than after a delta. `foundp` is set while its
 //! names may mean something else than here: then a time that is not known counts as a delay.
 bool Lowering::isDelayed(const DelayClause& delays, const TimedStmts* foundp) const {
-    return std::any_of(
-        delays.waveforms.begin(), delays.waveforms.end(), [&](const Waveform& waveform) {
-            if (!waveform.more.empty()) return true;
-            if (!waveform.after) return false;
-            if (foundp && waveform.after->kind != Expr::PHYS_LIT) {
-                std::set<std::string> names;
-                collectExprNames(*waveform.after, names);
-                if (foundp->calls
-                    || std::any_of(names.begin(), names.end(), [&](const std::string& name) {
-                           return foundp->loopVars.count(name) != 0;
-                       })) {
-                    return true;
-                }
-            }
-            int64_t fs = 0;
-            return !evalInt(*waveform.after, fs) || fs != 0;
-        });
+    return std::any_of(delays.waveforms.begin(), delays.waveforms.end(),
+                       [&](const Waveform& waveform) {
+                           if (!waveform.more.empty()) return true;
+                           if (!waveform.after) return false;
+                           if (foundp && waveform.after->kind != Expr::PHYS_LIT) {
+                               if (foundp->calls || dependsOn(*waveform.after, foundp->loopVars))
+                                   return true;
+                           }
+                           int64_t fs = 0;
+                           return !evalInt(*waveform.after, fs) || fs != 0;
+                       });
 }
 
 void Lowering::findTimedStmts(const std::vector<StmtP>& stmts, TimedStmts& found) const {
@@ -2618,20 +2404,15 @@ void Lowering::findTimedStmts(const std::vector<StmtP>& stmts, TimedStmts& found
                 ++found.waits;
             }
         }
-        if (stmtp->kind == Stmt::FOR) found.loopVars.insert(stmtp->loopVar);
+        if (stmtp->kind == Stmt::FOR) found.loopVars.insert(stmtp->loopDeclp);
         if (isDelayed(stmtp->delays, &found)) found.delays = true;
         if (stmtp->kind == Stmt::CALL) {
-            const Expr& callExpr = *stmtp->value;
-            const std::string name
-                = callExpr.kind == Expr::INDEX && callExpr.a ? callExpr.a->text : callExpr.text;
-            const auto it = m_subprograms.find(name);
-            if (it == m_subprograms.end()) continue;
-            ++found.calls;
-            for (const SubprogramRef& ref : it->second) {
-                if (ref.declp && ref.declp->hasBody && found.seen.insert(ref.declp).second)
-                    findTimedStmts(ref.declp->body, found);
+            const SubprogramDecl* const subp = calledDecl(*stmtp->value);
+            if (subp && subp->hasBody && found.seen.insert(subp).second) {
+                ++found.calls;
+                findTimedStmts(subp->body, found);
+                --found.calls;
             }
-            --found.calls;
         }
         for (const auto& branch : stmtp->branches) findTimedStmts(branch.second, found);
         for (const auto& item : stmtp->caseItems) findTimedStmts(item.second, found);
@@ -2870,6 +2651,7 @@ AstVar* Lowering::newProcessVar(FileLine* flp, const std::string& name, AstNodeD
     AstVar* const varp = new AstVar{flp, VVarType::VAR, name, dtp};
     m_modp->addStmtsp(varp);
     m_variables.insert(varp);
+    forgetVar(varp);
     return varp;
 }
 
@@ -3061,60 +2843,40 @@ AstSenItem* Lowering::makeWaitSensitivity(const Expr& waitValue) {
     return itemsp;
 }
 
-bool Lowering::isPartAlias(const std::string& name) {
-    Expr nameExpr{Expr::NAME};
-    nameExpr.text = name;
-    return m_aliases.count(name) && !lookupVar(nameExpr);
-}
+bool Lowering::isPartAlias(const Expr& name) { return localAlias(name) && !lookupVar(name); }
 
-AstNodeExpr* Lowering::lowerSignalName(FileLine* flp, const std::string& name) {
-    if (AstVar* const varp = visibleVar(name)) return new AstVarRef{flp, varp, VAccess::READ};
-    // Only an alias of a signal: one of a constant or a literal has no events
-    std::string base = name;
-    std::set<std::string> seen;
-    for (auto it = m_aliases.find(base); it != m_aliases.end() && seen.insert(base).second;
-         it = m_aliases.find(base)) {
-        const Expr* exprp = it->second.designatorp;
-        while (exprp->a && exprp->kind != Expr::EXTERNAL) exprp = exprp->a.get();
-        base = exprp->text;
+AstNodeExpr* Lowering::lowerSignalName(const Expr& name) {
+    if (AstVar* const varp = visibleVar(name)) {
+        return new AstVarRef{name.flp, varp, VAccess::READ};
     }
-    AstVar* const basep = visibleVar(base);
-    if (seen.empty() || !basep || m_variables.count(basep)) return nullptr;
-    Expr nameExpr{Expr::NAME};
-    nameExpr.flp = flp;
-    nameExpr.text = name;
-    nameExpr.spelling = name;
-    return lowerDesignator(nameExpr, false);
+    // Only an alias of a signal: one of a constant or a literal has no events
+    const Expr* basep = &name;
+    while (const Object* const aliasp = localAlias(*basep)) {
+        basep = aliasp->designatorp;
+        while (basep->a && basep->kind != Expr::EXTERNAL) basep = basep->a.get();
+    }
+    AstVar* const varp = visibleVar(*basep);
+    if (!varp || m_variables.count(varp)) return nullptr;
+    return lowerDesignator(name, false);
 }
 
 //! The signals a wait statement without a sensitivity clause is sensitive to: the longest
 //! static prefix of every signal name in its condition (IEEE 1076-2008 10.2)
 void Lowering::addWaitSignals(const Expr& expr, std::vector<AstNodeExpr*>& signalps) {
-    const auto isObject = [this](const Expr& name) {
-        std::string pkgName;
-        if (name.kind == Expr::SELECTED && packageNameOf(*name.a, pkgName)) {
-            return m_packagesp->packages.at(pkgName).signals.count(name.text) != 0;
-        }
-        return name.kind == Expr::NAME
-               && (activeEnv().count(name.text) || m_scope.count(name.text)
-                   || m_aliases.count(name.text));
-    };
     const auto isExternal = [](const Expr* exprp) {
         while (exprp->a && exprp->kind != Expr::EXTERNAL) exprp = exprp->a.get();
         return exprp->kind == Expr::EXTERNAL;
     };
     const auto addName = [&](const Expr& name) {
         // One of a constant or a literal has no events, and need not have a designator
-        const bool alias = name.kind == Expr::NAME && !activeEnv().count(name.text)
-                           && !m_scope.count(name.text);
-        if (alias && isExternal(m_aliases.find(name.text)->second.designatorp)) {
+        const Object* const aliasp = localAlias(name);
+        if (aliasp && isExternal(aliasp->designatorp)) {
             if (AstNodeExpr* const signalp = lowerDesignator(name, false)) {
                 signalps.push_back(signalp);
             }
             return;
         }
-        AstNodeExpr* const signalp
-            = alias ? lowerSignalName(name.flp, name.text) : lowerDesignator(name, false);
+        AstNodeExpr* const signalp = aliasp ? lowerSignalName(name) : lowerDesignator(name, false);
         if (!signalp) return;
         // The value of a constant or a variable has no events
         const bool signal = signalp->exists([](const AstVarRef*) { return true; })
@@ -3182,28 +2944,26 @@ AstSenItem* Lowering::makeSensitivityItem(const Expr& name) {
     return nullptr;
 }
 
-AstVar* Lowering::visibleVar(const std::string& name) const {
-    const InlineEnv& env = activeEnv();
-    const auto bindingIt = env.find(name);
-    if (bindingIt != env.end()) {
-        const AstVarRef* const refp = VN_CAST(bindingIt->second.nodep(), VarRef);
+AstVar* Lowering::visibleVar(const Expr& name) const {
+    if (const InlineBinding* const bindingp = findBinding(name)) {
+        const AstVarRef* const refp = VN_CAST(bindingp->nodep(), VarRef);
         return refp ? refp->varp() : nullptr;
     }
-    const auto it = m_scope.find(name);
-    return it == m_scope.end() ? nullptr : it->second.varp;
+    const Object* const objectp = findObject(name);
+    return objectp && objectp->isVariable() ? objectp->varp : nullptr;
 }
 
-//! Whether an expression mentions one of the names
-bool Lowering::dependsOn(const Expr& expr, const std::set<std::string>& names) {
-    std::set<std::string> used;
+//! Whether an expression mentions or calls one of these
+bool Lowering::dependsOn(const Expr& expr, const DeclSet& names) {
+    DeclSet used;
     collectExprNames(expr, used);
     return std::any_of(used.begin(), used.end(),
-                       [&](const std::string& name) { return names.count(name) != 0; });
+                       [&](const Declaration* const declp) { return names.count(declp) != 0; });
 }
 
 //! Whether an expression can only be lowered with static values of `names`. A form that is not
 //! known to work with run-time values counts as one.
-bool Lowering::needsStatic(const Expr& expr, const std::set<std::string>& names, bool inReport,
+bool Lowering::needsStatic(const Expr& expr, const DeclSet& names, bool inReport,
                            std::set<const SubprogramDecl*>& seen) const {
     if (!dependsOn(expr, names)) return false;
     const auto needs = [&](const Expr& sub) { return needsStatic(sub, names, inReport, seen); };
@@ -3220,28 +2980,31 @@ bool Lowering::needsStatic(const Expr& expr, const std::set<std::string>& names,
     case Expr::SLICE:  // Its length has to be static
         return dependsOn(*expr.b, names) || dependsOn(*expr.c, names) || needs(*expr.a);
     case Expr::INDEX:
+        return needs(*expr.a)
+               || std::any_of(expr.args.begin(), expr.args.end(),
+                              [&](const ExprP& argp) { return needs(*argp); });
+    case Expr::CONVERSION: {
+        static const std::set<std::string> s_runTime{
+            "integer", "natural",          "positive",          "real",
+            "signed",  "std_logic_vector", "std_ulogic_vector", "unsigned"};
+        return !s_runTime.count(standardMark(expr.declp)) || needs(*expr.a);
+    }
     case Expr::CALL: break;
     default: return true;
     }
-    for (std::size_t i = 0; i < expr.actualCount(); ++i) {
-        if (expr.actualp(i) && needs(*expr.actualp(i))) return true;
+    if (std::any_of(expr.args.begin(), expr.args.end(),
+                    [&](const ExprP& argp) { return needs(*argp); })) {
+        return true;
     }
-    if (expr.kind == Expr::INDEX && expr.a->kind != Expr::NAME) return needs(*expr.a);
-    const std::string& name = expr.kind == Expr::INDEX ? expr.a->text : expr.text;
-    const auto it = m_subprograms.find(name);
-    if (it != m_subprograms.end()) {
-        return std::any_of(it->second.begin(), it->second.end(), [&](const SubprogramRef& ref) {
-            return !ref.declp || needsStatic(*ref.declp, seen);
-        });
-    }
-    if (expr.kind == Expr::INDEX && typeOfName(*expr.a)) return false;  // An element
+    const Expr& call = instantiated(expr);
+    if (&call != &expr) return needs(call);
+    if (!callsStandard(call)) return needsStatic(*calledDecl(call), seen);
+    const std::string& name = call.text;
     if (name == "to_unsigned" || name == "to_signed" || name == "resize") {
-        return expr.actualCount() != 2 || dependsOn(*expr.actualp(1), names);
+        return call.args.size() != 2 || dependsOn(*call.args[1], names);
     }
     if (name == "to_string") return !inReport;
-    static const std::set<std::string> s_runTime{
-        "integer",           "natural",    "positive",   "real",     "signed", "std_logic_vector",
-        "std_ulogic_vector", "to_hstring", "to_integer", "unsigned", "write",  "writeline"};
+    static const std::set<std::string> s_runTime{"to_hstring", "to_integer", "write", "writeline"};
     return !s_runTime.count(name);
 }
 
@@ -3250,21 +3013,22 @@ bool Lowering::needsStatic(const SubprogramDecl& decl,
                            std::set<const SubprogramDecl*>& seen) const {
     if (!decl.hasBody || !seen.insert(&decl).second) return true;
     // Any formal may take the value, which spares matching named actuals
-    std::set<std::string> inner;
+    DeclSet inner;
     for (const FormalDecl& formal : decl.formals) {
-        for (const auto& name : formal.names) inner.insert(name.first);
+        for (const DeclaredName& name : formal.names) inner.insert(name.declp);
     }
     const bool local = !decl.types.empty() || !decl.aliases.empty() || !decl.subprograms.empty();
     const auto bounded = [&](const TypeSpec& type) {
         return (type.left && dependsOn(*type.left, inner))
-               || (type.right && dependsOn(*type.right, inner)) || type.objectPrefix;
+               || (type.right && dependsOn(*type.right, inner))
+               || (type.objectPrefix && type.objectPrefix->kind != Expr::NAME);
     };
     bool needs = local || bounded(decl.returnType);
     for (const Decl& object : decl.decls) {
         needs = needs || bounded(object.type) || object.kind == Decl::FILE
                 || (object.init && needsStatic(*object.init, inner, false, seen));
         if (object.init && dependsOn(*object.init, inner)) {
-            for (const auto& name : object.names) inner.insert(name.first);
+            for (const DeclaredName& name : object.names) inner.insert(name.declp);
         }
     }
     // A function unrolls its loops, so one over a formal would be expanded for every value
@@ -3274,8 +3038,8 @@ bool Lowering::needsStatic(const SubprogramDecl& decl,
 }
 
 //! Whether statements need static values of `names`. A variable assigned from one joins them.
-bool Lowering::needsStatic(const std::vector<StmtP>& stmts, std::set<std::string>& names,
-                           bool inFunction, std::set<const SubprogramDecl*>& seen) const {
+bool Lowering::needsStatic(const std::vector<StmtP>& stmts, DeclSet& names, bool inFunction,
+                           std::set<const SubprogramDecl*>& seen) const {
     for (const StmtP& stmtp : stmts) {
         const auto needs = [&](const ExprP& exprp, bool inReport = false) {
             return exprp && needsStatic(*exprp, names, inReport, seen);
@@ -3306,7 +3070,7 @@ bool Lowering::needsStatic(const std::vector<StmtP>& stmts, std::set<std::string
             && ((stmtp->b && dependsOn(*stmtp->b, names))
                 || (stmtp->c && dependsOn(*stmtp->c, names)))) {
             if (inFunction) return true;
-            names.insert(stmtp->loopVar);
+            names.insert(stmtp->loopDeclp);
         }
         if (inFunction && (stmtp->kind == Stmt::WHILE || stmtp->kind == Stmt::LOOP)) return true;
         for (const auto& branch : stmtp->branches) {
@@ -3330,7 +3094,7 @@ bool Lowering::suspendsAtRunTime(const Stmt& stmt) const {
     findTimedStmts(stmt.body, timed);
     VType enumType;
     if (!timed.waits || loopEnumType(stmt, enumType)) return false;
-    std::set<std::string> names{stmt.loopVar};
+    DeclSet names{stmt.loopDeclp};
     std::set<const SubprogramDecl*> seen;
     return !needsStatic(stmt.body, names, false, seen);
 }
@@ -3339,7 +3103,6 @@ bool Lowering::suspendsAtRunTime(const Stmt& stmt) const {
 bool Lowering::loopRange(const Stmt& stmt, VType& range) {
     FileLine* const flp = stmt.flp;
     if (stmt.c) {
-        if (!rangeConforms(*stmt.b, *stmt.c)) return false;
         int64_t left = 0;
         int64_t right = 0;
         if (loopBounds(stmt.b, stmt.c, left, right)
@@ -3353,30 +3116,8 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
         }
         return true;
     }
-    // `for i in subtype loop`: a discrete subtype is its own range
-    if (stmt.b && discreteTypeRange(*stmt.b, range)) return true;
-    // `for i in name'range loop`: the bounds come from the prefix's type
-    if (!stmt.b || stmt.b->kind != Expr::ATTR
-        || (stmt.b->text != "range" && stmt.b->text != "reverse_range") || !stmt.b->a) {
-        unsupportedError(flp, "loop range without 'to' or 'downto'");
-        return false;
-    }
-    VType prefix;
-    if (const VType* const typep = typeOfName(*stmt.b->a)) {
-        prefix = *typep;
-    } else if (!typeOfDesignator(*stmt.b->a, prefix)) {
-        unsupportedError(flp, "loop range of an unresolved name");
-        return false;
-    }
-    const VType* const levelp = indexRangeLevel(*stmt.b, prefix);
-    if (!levelp) {
-        unsupportedError(flp, "loop range of an unknown index");
-        return false;
-    }
-    range.takeBounds(*levelp);
-    if (stmt.b->text == "reverse_range") range.reverseBounds();
-    if (range.hasBounds()) return true;
-    unsupportedError(flp, "loop range of a value whose bounds are not static");
+    if (stmt.b && namedRange(*stmt.b, range) && range.hasBounds()) return true;
+    unsupportedError(flp, "loop range whose bounds are not static");
     return false;
 }
 
@@ -3388,7 +3129,6 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
         // signal: run the loop at run time instead of unrolling it
         VType intT = intType(flp);
-        intT.universal = true;  // The bounds may have another integer type
         const auto boundOf = [&](const ExprP& boundp) {
             int64_t value = 0;
             return staticInt(boundp, value) ? makeIntConst(flp, value) : lowerExpr(*boundp, &intT);
@@ -3419,36 +3159,16 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
     m_loops.push_back(LoopFrame{exitp, nullptr, stmt.loopLabel});
     AstNodeStmt* headp = nullptr;
 
-    // An inline binding of the loop variable's name, e.g. a procedure formal, must not
-    // shadow the iteration constant
-    const InlineEnv& bindings = activeEnv();
-    const auto boundIt = bindings.find(stmt.loopVar);
-    std::unique_ptr<InlineBinding> boundSavep
-        = boundIt != bindings.end() ? std::make_unique<InlineBinding>(boundIt->second) : nullptr;
-    activeEnv().erase(stmt.loopVar);
-    const auto savedConst = m_consts.find(stmt.loopVar);
-    const bool hadConst = savedConst != m_consts.end();
-    const int64_t savedValue = hadConst ? savedConst->second : 0;
     // An enumeration parameter is a constant of that type, so it compares and assigns as one
-    const auto savedType = m_constTypes.find(stmt.loopVar);
-    const bool hadType = savedType != m_constTypes.end();
-    const VType savedTypeValue = hadType ? savedType->second : VType{};
     VType enumType;
-    if (loopEnumType(stmt, enumType)) {
-        m_actualTypes.clear();
-        m_constTypes[stmt.loopVar] = enumType;
-    } else {
-        m_constTypes.erase(stmt.loopVar);
-    }
+    const VType* const enump = loopEnumType(stmt, enumType) ? &enumType : nullptr;
     for (int64_t position = 0; position < range.rangeLength(); ++position) {
-        m_actualTypes.clear();
         const VBound value = range.indexAt(position);
         if (value.originp()) {
-            InlineBinding& binding = activeEnv()[stmt.loopVar];
-            if (binding.exprp) binding.exprp->deleteTree();
-            binding = InlineBinding{makeIndex(flp, value), false, true, intType(flp), nullptr};
+            bindName(activeEnv(), stmt.loopDeclp,
+                     InlineBinding{makeIndex(flp, value), false, true, intType(flp), nullptr});
         } else {
-            m_consts[stmt.loopVar] = value.offset();
+            declareInteger(stmt.loopDeclp, value.offset(), enump);
         }
         AstJumpBlock* const nextp = new AstJumpBlock{flp, nullptr};
         m_loops.back().nextp = nextp;
@@ -3459,22 +3179,10 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
         if (alwaysJumps(bodyp)) break;
     }
     if (range.originp()) {
-        activeEnv()[stmt.loopVar].exprp->deleteTree();
-        activeEnv().erase(stmt.loopVar);
+        activeEnv()[stmt.loopDeclp].exprp->deleteTree();
+        activeEnv().erase(stmt.loopDeclp);
     }
-    if (hadConst) {
-        m_consts[stmt.loopVar] = savedValue;
-    } else {
-        m_actualTypes.clear();
-        m_consts.erase(stmt.loopVar);
-    }
-    if (hadType) {
-        m_actualTypes.clear();
-        m_constTypes[stmt.loopVar] = savedTypeValue;
-    } else {
-        m_constTypes.erase(stmt.loopVar);
-    }
-    if (boundSavep) activeEnv()[stmt.loopVar] = *boundSavep;
+    m_objects.erase(stmt.loopDeclp);
     m_loops.pop_back();
     return closeBlock(exitp, headp);
 }
@@ -3485,23 +3193,12 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     forgetValues();  // The body has run before, or not
     FileLine* const flp = stmt.flp;
     VType intT = intType(flp);
-    intT.universal = true;  // The parameter may have another integer type
     // The loop variable is an ordinary variable: the body reads and writes it through the
     // scope, so its references lower to variable references rather than to constants
     AstVar* const varp
         = new AstVar{flp, VVarType::VAR, "__Vfor_" + std::to_string(++m_loopSeq), intT.dtp};
     m_modp->addStmtsp(varp);
-    const ScopeSave savedScope = saveScope();
-    m_actualTypes.clear();
-    hideOuterName(stmt.loopVar);
-    m_scope[stmt.loopVar] = VarInfo{varp, intT};
-    InlineEnv& env = activeEnv();
-    const auto hiddenIt = env.find(stmt.loopVar);
-    InlineBinding hidden;  // Binding of an enclosing body that the loop variable hides
-    if (hiddenIt != env.end()) {
-        hidden = hiddenIt->second;
-        env.erase(hiddenIt);
-    }
+    declareObject(stmt.loopDeclp, Object{varp, intT});
     // The discrete range is evaluated once, at loop entry (IEEE 1076-2008 10.10), so a
     // bound the body writes must not re-read on every test: capture it first
     AstNodeStmt* capturep = nullptr;
@@ -3537,8 +3234,7 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     stepp->dtypep(intT.dtp);
     loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, stepp});
     if (testLast) loopp->addStmtsp(loopTestp);
-    restoreScope(savedScope);
-    if (hidden.nodep()) activeEnv()[stmt.loopVar] = hidden;
+    m_objects.erase(stmt.loopDeclp);
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
         new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initp},
         closeBlock(frame.exitp, loopp));
@@ -3602,31 +3298,22 @@ static void appendFormatText(std::string& fmt, const std::string& text) {
 
 //! The text of a name whose characters are fixed at elaboration: a string constant or
 //! generic, or a character constant
-bool Lowering::staticReportNameText(const std::string& name, std::string& text) const {
-    // A variable or signal hides a constant of the same name
-    if (m_scope.count(name)) return false;
+bool Lowering::staticReportNameText(const Expr& name, std::string& text) const {
     if (stringConstText(name, text)) return true;
-    const auto typeIt = m_constTypes.find(name);
-    const auto valueIt = m_constValues.find(name);
     // A control character named by its ISO 646 name, such as LF, is a literal of type character
-    if (typeIt == m_constTypes.end()) {
-        const int code = controlCharacterCode(name);
+    if (name.declp && name.declp->standard && name.declp->cls == NameClass::LITERAL) {
+        const int code = controlCharacterCode(name.declp->name);
         if (code < 0) return false;
         text = std::string(1, static_cast<char>(code));
         return true;
     }
-    if (valueIt == m_constValues.end() || typeIt->second.typeName != "character"
-        || typeIt->second.width != 8) {
+    const Object* const objectp = findObject(name);
+    if (!objectp || objectp->kind != Object::CONSTANT || !objectp->type.isCharacter()
+        || objectp->type.width != 8) {
         return false;
     }
-    text = stringTextOfConst(valueIt->second);
+    text = stringTextOfConst(objectp->valuep.get());
     return text.size() == 1;
-}
-
-//! Whether an expression joins two parts, rather than calling a user-defined `&`
-bool Lowering::isPredefinedConcat(const Expr& expr) const {
-    return expr.kind == Expr::BINARY && expr.text == "&" && expr.a && expr.b
-           && userOperators(expr, nullptr).empty();
 }
 
 //! Append the text of a message part fixed at elaboration; false when the part is not a
@@ -3645,7 +3332,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
     case Expr::CHAR_LIT: appendFormatText(fmt, std::string(1, expr.charValue)); return true;
     case Expr::PAREN: return expr.a && appendStaticReportText(*expr.a, fmt);
     case Expr::BINARY:
-        if (isPredefinedConcat(expr)) {
+        if (expr.text == "&") {
             return appendStaticReportText(*expr.a, fmt) && appendStaticReportText(*expr.b, fmt);
         }
         break;
@@ -3653,14 +3340,14 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         VType type;
         if (typeOfDesignator(expr, type) && type.isNull()) return true;
         std::string text;
-        if (!staticReportNameText(expr.text, text)) return false;
+        if (!staticReportNameText(expr, text)) return false;
         appendFormatText(fmt, text);
         return true;
     }
     case Expr::SLICE: {
         if (!expr.a || expr.a->kind != Expr::NAME || !expr.b || !expr.c) return false;
         std::string baseText;
-        if (!staticReportNameText(expr.a->text, baseText)) return false;
+        if (!staticReportNameText(*expr.a, baseText)) return false;
         VType baseType;
         if (!typeOfDesignator(*expr.a, baseType) || baseType.kind != VType::ARRAY) return false;
         int64_t left = 0;
@@ -3683,23 +3370,13 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         return true;
     }
     case Expr::ATTR: {
-        if (expr.text != "image" || expr.args.size() != 1 || !expr.a
-            || expr.a->kind != Expr::NAME) {
+        VType type;
+        if (expr.text != "image" || expr.args.size() != 1
+            || !formalType(specOf(*expr.a, expr.flp), type)) {
             break;
         }
-        TypeSpec spec;
-        spec.flp = expr.flp;
-        spec.mark = expr.a->text;
-        VType type;
-        if (!formalType(spec, type)) break;
         // The value as written: the decimal of an integer, the literal of an enumeration
-        // value (IEEE 1076-2008 16.2.2). A folded name still names what it would when
-        // lowered, so an ambiguous one is reported here too
-        if (expr.args[0]->kind == Expr::NAME
-            && rejectAmbiguous(expr.args[0]->flp, expr.args[0]->text, expr.args[0]->spelling)) {
-            appendFormatText(fmt, "0");
-            return true;
-        }
+        // value (IEEE 1076-2008 16.2.2)
         int64_t value = 0;
         if (!evalInt(*expr.args[0], value)) break;
         if (type.kind == VType::INT) {
@@ -3716,25 +3393,22 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
     case Expr::AGG_POSITIONAL:
     case Expr::AGG_NAMED:
     case Expr::CALL:
+    case Expr::CONVERSION:
     case Expr::INDEX: {
+        if (&instantiated(expr) != &expr) return appendStaticReportText(instantiated(expr), fmt);
         // A function of constant actuals folds to its characters, as a constant
         // initialized from it does; an aggregate in a message is a string
-        const bool aggregate = expr.kind == Expr::AGG_POSITIONAL || expr.kind == Expr::AGG_NAMED;
-        const VType anyLength = openStringType(expr.flp);
         VType type;
-        if (!aggregate && (!actualType(expr, type) || type.elemWidth != 8)) return false;
+        if (!actualType(expr, type) || !isCharacterArray(type)) return false;
         if (readsObject(expr) || callsImpure(expr)) return false;
-        AstNodeExpr* const valuep = lowerExpr(expr, aggregate ? &anyLength : nullptr);
-        if (!valuep) {
-            discardPendingStmts();
-            return false;
-        }
+        // Those of an earlier part of the message stay
+        AstNodeStmt* const outerPendingp = takePendingStmts();
+        AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
         AstConst* const constp = foldStatic(valuep);
-        if (constp != valuep) valuep->deleteTree();
-        if (!constp) {
-            discardPendingStmts();
-            return false;
-        }
+        if (valuep) valuep->deleteTree();
+        if (!constp) discardPendingStmts();
+        m_pendingStmtp = AstNode::addNextNull(outerPendingp, takePendingStmts());
+        if (!constp) return false;
         // The null string has no whole character, and its text is empty
         const bool characters = constp->width() < 8 || constp->width() % 8 == 0;
         const std::string text = stringTextOfConst(constp);
@@ -3767,15 +3441,8 @@ static bool isRealFormat(const std::string& text) {
 }
 
 //! Whether an expression calls the predefined to_string, maybe through an alias
-bool Lowering::isToStringCall(const Expr& expr) const {
-    if (expr.kind != Expr::INDEX || !expr.a || expr.a->kind != Expr::NAME || expr.args.empty()) {
-        return false;
-    }
-    const auto it = m_subprograms.find(expr.a->text);
-    if (it && it->second.size() == 1 && !it->second.front().declp->predefined.empty()) {
-        return it->second.front().declp->predefined == "to_string";
-    }
-    return expr.a->text == "to_string" && !userDeclarationShadows(expr);
+bool Lowering::isToStringCall(const Expr& expr) {
+    return callsStandard(expr) && expr.text == "to_string";
 }
 
 //! The printf format that gives `real'image(x)`, `to_string(x)`, `to_string(x, digits)`,
@@ -3801,10 +3468,9 @@ bool Lowering::realTextFormat(const Expr& expr, std::string& format, int64_t& un
         return true;
     }
     if (!type.isPhysical() || expr.args.size() != 2 || !evalInt(*expr.args[1], unit)) return false;
-    for (const char* const name : {"fs", "ps", "ns", "us", "ms", "sec", "min", "hr"}) {
-        int64_t value = 0;
-        if (!predefinedUnit(name, value) || value != unit) continue;
-        format = std::string{"%.15g "} + name;
+    for (const TimeUnit& timeUnit : TIME_UNITS) {
+        if (timeUnit.factor != unit) continue;
+        format = std::string{"%.15g "} + timeUnit.name;
         return true;
     }
     return false;
@@ -3867,21 +3533,17 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         if (expr.a) return appendReportText(*expr.a, fmt, argsp, failp);
         break;
     case Expr::BINARY:
-        if (isPredefinedConcat(expr)) {
+        if (expr.text == "&") {
             return appendReportText(*expr.a, fmt, argsp, failp)
                    && appendReportText(*expr.b, fmt, argsp, failp);
         }
         break;
     case Expr::ATTR: {
-        if (expr.text != "image" || expr.args.size() != 1 || !expr.a
-            || expr.a->kind != Expr::NAME) {
+        VType type;
+        if (expr.text != "image" || expr.args.size() != 1
+            || !formalType(specOf(*expr.a, expr.flp), type)) {
             break;
         }
-        TypeSpec spec;
-        spec.flp = expr.flp;
-        spec.mark = expr.a->text;
-        VType type;
-        if (!formalType(spec, type)) break;
         // The value as written: the decimal of an integer, the literal of a Boolean,
         // enumeration, logic or character value, IEEE 1076-2008 16.2.2
         if (type.kind == VType::INT) {
@@ -3892,7 +3554,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
             return true;
         }
-        if (type.kind == VType::ENUM || type.typeName == "character") {
+        if (type.kind == VType::ENUM || type.isCharacter()) {
             AstNodeExpr* const textp = lowerEnumImage(expr, type);
             if (!textp) break;
             fmt += "%s";
@@ -3903,7 +3565,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         if ((type.kind == VType::LOGIC || type.kind == VType::BIT) && type.width == 1) {
             AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
             if (!valuep) break;
-            const bool boolean = type.typeName == "boolean";
+            const bool boolean = type.isBoolean();
             AstConst* const constp = boolean ? nullptr : foldStatic(valuep);
             if (constp) {
                 valuep->deleteTree();
@@ -3936,14 +3598,14 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         unsupportedError(expr.flp, "attribute 'image' of this type in a report message");
         return true;
     } break;
-    case Expr::INDEX: {
+    case Expr::CALL: {
+        const Expr& call = instantiated(expr);
+        if (&call != &expr) return appendReportText(call, fmt, argsp, failp);
         if (appendRealText(expr, fmt, argsp)) return true;
         // The decimal digits of an integer, as integer'image gives them
         if (!isToStringCall(expr) || expr.args.size() != 1) break;
         VType type;
-        if (!actualType(*expr.args[0], type) && !typeOfOperand(*expr.args[0], nullptr, type)) {
-            break;
-        }
+        if (!actualType(*expr.args[0], type)) break;
         // The literals of an enumeration without character literals are their own text
         const std::vector<std::string>& literals = type.literals.data();
         if (type.kind == VType::ENUM
@@ -3966,9 +3628,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
     default: break;
     }
     // Any other part prints the text a textio write of it gives
-    const VType message = openStringType(expr.flp);
-    const bool overloaded = !overloadedTypes(expr).empty();
-    if (appendWriteValue(expr, fmt, argsp, 0, false, overloaded ? &message : nullptr)) return true;
+    if (appendWriteValue(expr, fmt, argsp, 0, false)) return true;
     if (!failp) failp = expr.flp;
     return false;
 }
@@ -3983,10 +3643,7 @@ static bool isReportConcat(const Expr& expr) {
 AstDisplay* Lowering::reportDisplay(FileLine* flp, VDisplayType type, const Expr* messagep,
                                     const char* fallback) {
     // A report or assertion with no message prints the default text
-    if (!messagep || !partsConform(*messagep)
-        || !valueConforms(stringType(flp, 0), *messagep, "message", false)) {
-        return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'};
-    }
+    if (!messagep) { return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'}; }
     std::string fmt;
     AstNodeExpr* argsp = nullptr;
     FileLine* failp = nullptr;
@@ -4025,7 +3682,7 @@ VType Lowering::severityType(FileLine* flp) const {
     type.width = 2;
     type.setBounds(0, 3, true);
     type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 2);
-    type.typeName = "severity_level";
+    type.basep = m_std.severityp;
     type.literals.assign({"note", "warning", "error", "failure"});
     return type;
 }
@@ -4051,7 +3708,7 @@ AstNodeStmt* Lowering::reportBody(FileLine* flp, Stmt::Severity severity,
     if (!severityExprp) return body(severity);
     const VType type = severityType(flp);
     VType valueType;
-    if (actualType(*severityExprp, valueType) && valueType.typeName != type.typeName) {
+    if (actualType(*severityExprp, valueType) && valueType.basep != type.basep) {
         severityExprp->flp->v3error(
             "VHDL: severity is not of type 'severity_level' (IEEE 1076-2008 10.3).");
         return nullptr;
@@ -4167,7 +3824,6 @@ AstDelay* Lowering::makeDelay(FileLine* flp, AstNodeExpr* countp) {
 //! Lower a delay; `zeroIsDelta` makes a zero time a delta cycle, as a `wait for` needs
 AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDelta) {
     const VType type = timeType(flp);
-    if (!valueConforms(type, expr, "delay")) return nullptr;
     int64_t fs = 0;
     AstNodeExpr* countp = nullptr;
     if (evalInt(expr, fs)) {

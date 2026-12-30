@@ -6,7 +6,7 @@
 %Error: t/t_vhdl_value_len_bad.vhdl:49:12: VHDL: return value does not have the target's length (IEEE 1076-2008 9.3.6).
 %Error: t/t_vhdl_value_len_bad.vhdl:60:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
 %Error: t/t_vhdl_value_len_bad.vhdl:61:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
-%Error: t/t_vhdl_value_len_bad.vhdl:62:25: VHDL: selected assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
+%Error: t/t_vhdl_value_len_bad.vhdl:62:25: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
 %Error: t/t_vhdl_value_len_bad.vhdl:63:23: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
 %Error: t/t_vhdl_value_len_bad.vhdl:64:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).
 %Error: t/t_vhdl_value_len_bad.vhdl:65:9: VHDL: assignment value does not have the target's length (IEEE 1076-2008 9.3.6).

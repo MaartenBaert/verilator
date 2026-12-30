@@ -30,35 +30,14 @@
 
 namespace vhdlnative {
 
-//! Whether a value is a BOOLEAN, which a one-bit lowered value does not show
-bool Lowering::isBooleanValue(const Expr& expr) {
-    if (expr.kind == Expr::TRUE_LIT || expr.kind == Expr::FALSE_LIT) return true;
-    if (expr.kind == Expr::PAREN) return expr.a && isBooleanValue(*expr.a);
-    if (expr.kind == Expr::UNARY && expr.text == "not") return expr.a && isBooleanValue(*expr.a);
-    if (expr.kind == Expr::BINARY && expr.a) {
-        const std::string& op = expr.text;
-        if (op == "=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
-            return true;
-        }
-        if (op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor"
-            || op == "xnor") {
-            return isBooleanValue(*expr.a);
-        }
-    }
-    VType type;
-    return actualType(expr, type) && type.typeName == "boolean";
-}
-
 bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
-                                bool left, const VType* contextp) {
+                                bool left) {
     FileLine* const flp = expr.flp;
     if ((expr.kind == Expr::PAREN || expr.kind == Expr::QUAL) && expr.a) {
-        return appendWriteValue(*expr.a, fmt, argsp, field, left, contextp);
+        return appendWriteValue(*expr.a, fmt, argsp, field, left);
     }
     // to_string of a boolean is its image, whose length only the value gives
-    if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
-        && expr.a->text == "to_string" && expr.args.size() == 1 && expr.args[0]
-        && !userDeclarationShadows(expr) && isBooleanValue(*expr.args[0])) {
+    if (isToStringCall(expr) && expr.args.size() == 1 && isBooleanType(expr.args[0]->basep)) {
         return appendWriteValue(*expr.args[0], fmt, argsp, field, left);
     }
     std::string staticFmt;
@@ -75,16 +54,12 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     // 1076-2008 16.2.2)
     VType enumType;
     bool enumImage = false;
-    if (expr.kind == Expr::ATTR && expr.text == "image" && expr.args.size() == 1 && expr.a
-        && expr.a->kind == Expr::NAME) {
-        TypeSpec markSpec;
-        markSpec.flp = flp;
-        markSpec.mark = expr.a->text;
-        enumImage = formalType(markSpec, enumType)
-                    && (enumType.kind == VType::ENUM || enumType.typeName == "character");
+    if (expr.kind == Expr::ATTR && expr.text == "image" && expr.args.size() == 1) {
+        enumImage = formalType(specOf(*expr.a, flp), enumType)
+                    && (enumType.kind == VType::ENUM || enumType.isCharacter());
     }
     AstNodeExpr* const valuep
-        = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, contextp);
+        = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, nullptr);
     if (!valuep) return false;
     if (isNullDType(valuep->dtypep())) {  // No characters, only the field
         valuep->deleteTree();
@@ -117,12 +92,10 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     };
     if (type.kind == VType::INT && !type.isPhysical()) return take('d', valuep);
     // %c ignores a width
-    if (type.typeName == "character" && type.width == 8) {
-        return take(field > 0 ? 's' : 'c', valuep);
-    }
+    if (type.isCharacter() && type.width == 8) { return take(field > 0 ? 's' : 'c', valuep); }
     if ((type.kind == VType::LOGIC || type.kind == VType::BIT || type.kind == VType::BOOLEAN)
         && type.width == 1) {
-        if (type.kind != VType::BOOLEAN && !isBooleanValue(expr)) return take('b', valuep);
+        if (!isBooleanType(expr.basep)) return take('b', valuep);
         const auto textOf = [&](const char* text) -> AstNodeExpr* {
             AstNodeExpr* const stringp = new AstCvtPackString{flp, makeStringConst(flp, text)};
             stringp->dtypep(findBasic(flp, VBasicDTypeKwd::STRING));
@@ -135,8 +108,8 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         return take('s', condp);
     }
     // A string is a vector of character codes, which %s prints as text
-    if (type.typeName == "string" && type.elemWidth == 8) return take('s', valuep);
-    if (type.kind == VType::VECTOR && type.typeName != "string") return take('b', valuep);
+    if (type.isString() && type.elemWidth == 8) return take('s', valuep);
+    if (type.kind == VType::VECTOR && !type.isString()) return take('b', valuep);
     valuep->deleteTree();
     unsupportedError(flp, "write of a value of this type to a line");
     return false;
@@ -210,14 +183,14 @@ AstNodeExpr* Lowering::lowerTimeWrite(const Expr& call) {
     const VType type = timeType(flp);
     std::string unitName = "ns";
     int64_t unit = 1000000;
-    if (call.args.size() > 4) {
-        const Expr& unitExpr = *call.args[4];
+    if (const Expr* const unitp = actualOf(call, 4)) {
+        const Expr& unitExpr = *unitp;
         // Minutes and hours have no decimal places
         if (unitExpr.kind != Expr::NAME || !unitValue(unitExpr, unit) || unit % 60 == 0) {
             unsupportedError(unitExpr.flp, "'write' of a time in this unit");
             return nullptr;
         }
-        unitName = unitExpr.text;
+        unitName = unitExpr.declp->targetp()->name;
     }
     AstNodeExpr* const valuep = lowerExpr(*call.args[1], &type);
     return valuep ? timeText(flp, valuep, unit, unitName) : nullptr;
@@ -238,9 +211,15 @@ AstVar* Lowering::textioVar(FileLine* flp, const char* role, AstNodeDType* dtp) 
     return varp;
 }
 
+//! Whether a name denotes the file `output` of package textio
+static bool isStandardOutput(const Expr& name) {
+    const Declaration* const declp = name.declp ? name.declp->targetp() : nullptr;
+    return declp && declp->standard && declp->name == "output";
+}
+
 //! The variable a name of a `line` or a `text` file denotes, or null with a diagnostic
 AstVar* Lowering::textioObject(const Expr& expr, VType::Kind kind, FileLine* flp) {
-    AstVar* const varp = expr.kind == Expr::NAME ? visibleVar(expr.text) : nullptr;
+    AstVar* const varp = expr.kind == Expr::NAME ? visibleVar(expr) : nullptr;
     VType type;  // Also of a formal, which only the inline binding names
     if (!varp || !actualType(expr, type) || type.kind != kind) {
         unsupportedError(flp, std::string{"textio operation on an object that is not "}
@@ -250,8 +229,15 @@ AstVar* Lowering::textioObject(const Expr& expr, VType::Kind kind, FileLine* flp
     return varp;
 }
 
-AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const std::string& name) {
-    const Expr& call = *stmt.value;
+AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const Expr& call) {
+    const std::string& name = call.text;
+    const std::vector<Declaration::Formal>& formals = call.declp->targetp()->formals;
+    if (std::any_of(formals.begin(), formals.end(), [](const Declaration::Formal& formal) {
+            return isFixedType(formal.typep);  // Whose text shows the binary point
+        })) {
+        unsupportedError(call.flp, "'" + name + "' of a fixed-point value");
+        return nullptr;
+    }
     // swrite is the alias of write for a string (IEEE 1076-2008 16.4)
     if (name == "write" || name == "swrite") return lowerTextWrite(stmt, call, "");
     if (name == "hwrite") return lowerTextWrite(stmt, call, "to_hstring");
@@ -268,7 +254,7 @@ AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const std::string& name
 AstNodeStmt* Lowering::lowerFileWrite(const Stmt& stmt, const Expr& call) {
     FileLine* const flp = stmt.flp;
     AstNodeExpr* filep = nullptr;  // Null prints to the standard output
-    if (call.args[0]->text != "output") {
+    if (!isStandardOutput(*call.args[0])) {
         AstVar* const filevarp = textioObject(*call.args[0], VType::FILE, flp);
         if (!filevarp) return nullptr;
         filep = new AstVarRef{flp, filevarp, VAccess::READ};
@@ -294,15 +280,16 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
     const bool isTime = conversion.empty() && call.args.size() > 1
                         && actualType(*call.args[1], valueType) && valueType.isPhysical()
                         && valueType.literals.empty();
-    if (call.args.size() < 2 || call.args.size() > (isTime ? 5U : 4U)) {
+    const Expr* const justp = actualOf(call, 2);
+    const Expr* const fieldp = actualOf(call, 3);
+    if (call.args.size() < 2 || (!isTime && actualOf(call, 4))) {
         unsupportedError(flp, "'write' with this argument list");
         return nullptr;
     }
-    const std::string& target = call.args[0]->text;
-    const auto scopeIt = m_scope.find(target);
+    const Expr& target = *call.args[0];
+    const VType* const targetTypep = typeOfName(target);
     if (conversion.empty() && call.args.size() == 2
-        && (target == "output"
-            || (scopeIt != m_scope.end() && scopeIt->second.type.kind == VType::FILE))) {
+        && (isStandardOutput(target) || (targetTypep && targetTypep->kind == VType::FILE))) {
         return lowerFileWrite(stmt, call);
     }
     AstVar* const linep = textioObject(*call.args[0], VType::LINE, flp);
@@ -312,16 +299,15 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
     // write (L, VALUE, JUSTIFIED := RIGHT, FIELD := 0)
     bool left = false;
     int64_t field = 0;
-    if (call.args.size() > 2) {
-        const Expr& just = *call.args[2];
-        if (just.kind != Expr::NAME || (just.text != "left" && just.text != "right")) {
+    if (justp) {
+        if (justp->kind != Expr::NAME || (justp->text != "left" && justp->text != "right")) {
             unsupportedError(flp, "'write' with a justification that is not left or right");
             argsp->deleteTree();
             return nullptr;
         }
-        left = just.text == "left";
+        left = justp->text == "left";
     }
-    if (call.args.size() > 3 && (!evalInt(*call.args[3], field) || field < 0)) {
+    if (fieldp && (!evalInt(*fieldp, field) || field < 0)) {
         unsupportedError(flp, "'write' with a field width that is not a constant");
         argsp->deleteTree();
         return nullptr;
@@ -339,13 +325,20 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
             new AstVarRef{flp, linep, VAccess::WRITE}});
     }
     const Expr* valuep = call.args[1].get();
-    Expr converted{Expr::INDEX};
+    Expr converted{Expr::CALL};
     if (!conversion.empty()) {
+        // The function for this type is in the package of the type
+        const TypeDef* const typep = call.declp->targetp()->formals[1].typep;
+        const DeclarationList& functions = typep->regionp->declared(conversion);
+        const auto it = std::find_if(functions.begin(), functions.end(), [&](const auto* declp) {
+            return declp->formals.size() == 1 && declp->formals[0].typep == typep;
+        });
+        UASSERT_OBJ(it != functions.end(), flp, "No function '" << conversion << "'");
         converted.flp = valuep->flp;
-        converted.a = std::make_unique<Expr>(Expr::NAME);
-        converted.a->flp = valuep->flp;
-        converted.a->text = converted.a->spelling = conversion;
+        converted.spelling = conversion;
         converted.args.push_back(cloneExpr(*valuep));
+        converted.basep = (*it)->typep;
+        rewriteCall(converted, **it);
         valuep = &converted;
     }
     if (!appendWriteValue(*valuep, fmt, argsp, static_cast<int>(field), left)) {
@@ -385,7 +378,7 @@ AstNodeStmt* Lowering::lowerWriteline(const Stmt& stmt, const Expr& call, bool t
     AstVar* const linep = textioObject(*call.args[1], VType::LINE, flp);
     if (!linep) return nullptr;
     AstNodeExpr* filep = nullptr;  // Null prints to the standard output
-    if (call.args[0]->text != "output") {
+    if (!isStandardOutput(*call.args[0])) {
         AstVar* const filevarp = textioObject(*call.args[0], VType::FILE, flp);
         if (!filevarp) return nullptr;
         filep = new AstVarRef{flp, filevarp, VAccess::READ};
@@ -411,26 +404,32 @@ AstNodeStmt* Lowering::lowerFileOpenClose(const Stmt& stmt, const Expr& call, bo
     AstVar* const filevarp = textioObject(*call.args[0], VType::FILE, flp);
     if (!filevarp) return nullptr;
     if (!open) { return new AstFClose{flp, new AstVarRef{flp, filevarp, VAccess::READ}}; }
-    return makeFileOpen(flp, filevarp, *call.args[1], call.args[2]->text);
+    return makeFileOpen(flp, filevarp, *call.args[1], call.args[2].get());
 }
 
-//! `f = $fopen (name, mode)` for the VHDL file open mode `modeName`
+//! How $fopen names a value of file_open_kind. A declaration without `open` reads (IEEE 1076-2008
+//! 6.4.2.5).
+bool Lowering::fileOpenMode(const Expr* modep, char& mode) const {
+    int64_t position = 0;
+    if (modep && !evalInt(*modep, position)) return false;
+    mode = std::string{"rwa"}.at(static_cast<std::size_t>(position));
+    return true;
+}
+
+//! `f = $fopen (name, mode)`
 AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
-                                    const std::string& modeName) {
-    const char* mode = nullptr;
-    // A declaration without `open` reads (IEEE 1076-2008 6.4.2.5)
-    if (modeName == "read_mode" || modeName.empty()) mode = "r";
-    if (modeName == "write_mode") mode = "w";
-    if (modeName == "append_mode") mode = "a";
-    if (!mode) {
-        unsupportedError(flp, "file open mode '" + modeName + "'");
+                                    const Expr* modep) {
+    char mode = 0;
+    if (!fileOpenMode(modep, mode)) {
+        unsupportedError(modep->flp, "file open mode that is not static");
         return nullptr;
     }
     AstNodeExpr* const namep = lowerExpr(nameExpr, nullptr);
     if (!namep) return nullptr;
     AstNodeStmt* const pendingp = takePendingStmts();
-    AstNodeStmt* const openp = new AstAssign{flp, new AstVarRef{flp, filevarp, VAccess::WRITE},
-                                             new AstFOpen{flp, namep, makeStringConst(flp, mode)}};
+    AstNodeStmt* const openp
+        = new AstAssign{flp, new AstVarRef{flp, filevarp, VAccess::WRITE},
+                        new AstFOpen{flp, namep, makeStringConst(flp, std::string{mode})}};
     return pendingp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, openp) : openp;
 }
 
@@ -516,13 +515,13 @@ AstNodeStmt* Lowering::lowerTextRead(const Stmt& stmt, const Expr& call, bool he
         return nullptr;
     }
     AstVar* const linep = textioObject(*call.args[0], VType::LINE, flp);
-    AstVar* const targetp = visibleVar(call.args[1]->text);
+    AstVar* const targetp = visibleVar(*call.args[1]);
     VType type;
     if (!linep) return nullptr;
     if (!targetp || !actualType(*call.args[1], type) || !type.dtp
         || !(type.kind == VType::INT || type.kind == VType::LOGIC || type.kind == VType::BIT
              || type.kind == VType::VECTOR)
-        || type.typeName == "string") {
+        || type.isString()) {
         unsupportedError(flp, "'read' into this type");
         return nullptr;
     }

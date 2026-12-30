@@ -43,59 +43,44 @@
 
 namespace vhdlnative {
 
-void Lowering::scanBodyIntConsts(const std::vector<PackageUnit>& packages) {
-    for (const PackageUnit& pkg : packages) {
-        if (!pkg.isBody || !pkg.generics.empty()) continue;
-        for (const Decl& decl : pkg.decls) {
-            if (decl.kind != Decl::CONSTANT || !decl.init) continue;
-            int64_t value = 0;
-            if (!evalInt(*decl.init, value)) continue;
-            for (const auto& name : decl.names) m_bodyIntConsts[pkg.name][name.first] = value;
-        }
-    }
-}
-
 void Lowering::preScanIntConstants(const std::vector<Decl>& decls) {
     for (const Decl& decl : decls) {
         if (decl.kind != Decl::CONSTANT || !decl.init) continue;
-        const std::string& mark = decl.type.mark;
-        const bool intMark = mark == "integer" || mark == "natural" || mark == "positive";
-        if (!intMark) {
-            const auto typeIt = m_types.find(mark);
-            if (typeIt == m_types.end() || typeIt->second.kind != VType::INT) continue;
+        // The subprograms of this declarative part are not known yet
+        const bool early = anyPart(*decl.init, [&](const Expr& expr) {
+            if (expr.kind != Expr::CALL) return false;
+            const SubprogramRef ref = calledRef(*expr.declp);
+            return !ref.declp && !ref.standardp;
+        });
+        if (early) continue;
+        if (!isPredefinedIntegerMark(standardMark(decl.type))) {
+            const VType* const typep = findType(decl.type.declp);
+            if (!typep || typep->kind != VType::INT) continue;
         }
         int64_t value = 0;
         if (!evalInt(*decl.init, value)) continue;
-        for (const auto& name : decl.names) m_preConsts[name.first] = value;
+        Object object;
+        object.kind = Object::EARLY;
+        object.intValue = value;
+        for (const DeclaredName& name : decl.names) declareObject(name.declp, Object{object});
     }
 }
 
-void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string>>& names,
-                            const TypeSpec& type, const Expr* initp, FileLine* flp,
-                            bool deferredOk, std::vector<RuntimeConst>* runtimeOut) {
-    m_actualTypes.clear();
+void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, const Expr* initp,
+                            FileLine* flp, bool deferredOk,
+                            std::vector<RuntimeConst>* runtimeOut) {
     if (!initp) {
         // A package body completes the constants its specification deferred
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");
         return;
     }
-    if (isUnreadAttribute(names.front().first)) {
-        VType attribute;
-        if (formalType(type, attribute)) {
-            valueConforms(attribute, *initp, "attribute value", false);
-        }
-        return;
-    }
+    // An attribute specification may name nothing
+    if (names.empty() || isUnreadAttribute(names.front().first)) return;
     if (deferredOk && deferUnresolvedConstant(names, type, *initp, flp)) return;
-    // Such a literal cannot size the constant either
-    if (isUnconstrainedVectorMark(type) && initp->kind == Expr::STRING_LIT) {
-        const VType markType = literalVectorType(flp, type.mark, 1);
-        if (!checkLiteralElements(initp->flp, *initp, &markType)) return;
-    }
     ConstantTypeInfo info;
     if (!resolveConstantType(type, *initp, flp, info)) return;
     VType& constType = info.type;
-    if (!partsConform(*initp) || !valueConforms(constType, *initp, "constant value")) return;
+    if (!lengthConforms(constType, *initp, "constant value")) return;
     // A packed constant of that many bits is copied once per write into it, so a memory
     // image is reported rather than folded
     if (constType.width > MAX_FOLD_CONST_WIDTH) {
@@ -110,15 +95,10 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         return;
     }
     if (staticReal) {
-        for (const auto& name : names) {
-            if (!reserveName(name.first, name.second, flp)) continue;
-            m_realConsts[name.first] = realVal;
-            m_constTypes[name.first] = constType;
-        }
+        for (const DeclaredName& name : names) declareReal(name.declp, realVal, &constType);
         return;
     }
     if (info.intConstant && storeIntConstant(names, type, *initp, flp, constType)) return;
-    if (!constType.dtp) constType = intType(flp);
     if (!constType.dtp) {
         // An unconstrained array of records whose elements leave a member unconstrained
         // has no width until its aggregate supplies one
@@ -144,7 +124,7 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         return;
     }
     // IEEE 1076-2008 5.3.2.2: an explicit value must have the declared type's length. The
-    // width is not visible to valueConforms for a literal or a simple designator; an
+    // checks above do not see the width of a literal or a simple designator; an
     // operator expression takes its width from the context instead.
     const bool sized = initp->kind == Expr::STRING_LIT || initp->kind == Expr::BITS_LIT
                        || initp->kind == Expr::NAME || initp->kind == Expr::SELECTED
@@ -157,54 +137,24 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
     }
     constp->dtypep(constType.dtp);
     for (size_t i = 0; i < names.size(); ++i) {
-        const auto& name = names[i];
-        if (!reserveName(name.first, name.second, flp)) continue;
         const bool last = i + 1 == names.size();
-        m_ownedConsts.push_back(
-            std::unique_ptr<AstConst>(last ? constp : constp->cloneTree(false)));
-        m_constValues[name.first] = m_ownedConsts.back().get();
-        m_constTypes[name.first] = constType;
+        declareConstant(names[i].declp, last ? constp : constp->cloneTree(false), &constType);
     }
 }
 
 //! Defer a constant initialized by a call whose body is not available yet
-bool Lowering::deferUnresolvedConstant(
-    const std::vector<std::pair<std::string, std::string>>& names, const TypeSpec& type,
-    const Expr& init, FileLine* flp) {
+bool Lowering::deferUnresolvedConstant(const DeclaredNames& names, const TypeSpec& type,
+                                       const Expr& init, FileLine* flp) {
     // A call whose body this pass cannot read: the body's pass completes the constant
-    // rather than reporting the call. The specifications are
-    // emitted before any body, so a call to a function another package defines in its
-    // body has none yet. A name with arguments parses as an indexed name and becomes a
-    // call once the prefix names a subprogram.
-    std::string callName;
-    const Expr* namep = nullptr;
-    if (init.kind == Expr::CALL) {
-        callName = init.text;
-        namep = &init;
-    } else if (init.kind == Expr::INDEX && init.a) {
-        callName = init.a->text;
-        namep = init.a.get();
-    } else if (init.kind == Expr::NAME) {
-        // A function may be called by naming it alone when its formals have defaults
-        callName = init.text;
-        namep = &init;
-    }
-    if (callName.empty()) return false;
-    // A call qualified by a package name imports it, as resolving the call does
-    std::string packageName;
-    if (namep && namep->kind == Expr::SELECTED && namep->a
-        && packageNameOf(*namep->a, packageName)) {
-        importPackage(packageName);
-    }
-    const auto refs = visibleSubprograms(callName);
-    const bool anyBody
-        = std::any_of(refs.begin(), refs.end(),
-                      [](const SubprogramRef* const refp) { return refp->declp->hasBody; });
-    if (!refs.empty() && !anyBody) {
-        m_deferredConsts.push_back(DeferredConst{names, &type, &init, flp, m_unitName});
-        return true;
-    }
-    return false;
+    // rather than reporting the call. Only a function of the package itself has none yet.
+    const bool lacksBody = anyPart(init, [&](const Expr& expr) {
+        if (expr.kind != Expr::CALL) return false;
+        const SubprogramRef ref = calledRef(expr);
+        return ref.declp && !ref.declp->hasBody;
+    });
+    if (!lacksBody) return false;
+    m_deferredConsts.push_back(DeferredConst{names, &type, &init, flp, m_unitp});
+    return true;
 }
 
 //! Fix a constant's type from its declaration and initializer, lowering a value early
@@ -215,27 +165,16 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     bool& intConstant = info.intConstant;
     bool& realConstant = info.realConstant;
     AstNodeExpr*& valuep = info.valuep;
-    if (isLiteralSizedVector(type, &init)) {
-        // The mark leaves the width open, so the literal fixes it; its bounds run from the
-        // left bound of the mark's index subtype, which is natural (IEEE 1076-2008 9.3.2)
-        const int width = static_cast<int>(init.bits.size());
-        constType = sizedLiteralType(flp, type.mark, width);
-        intConstant = false;
-    } else if (init.kind == Expr::STRING_LIT && type.mark == "string" && !type.hasRange
-               && type.constraintMark.empty()) {
-        // An unconstrained string takes its bounds from the literal, as a vector does
-        constType = stringType(flp, static_cast<int>(init.spelling.size()));
-        intConstant = false;
-    } else if (isUnconstrainedVectorMark(type)
-               || (type.mark == "string" && !type.hasRange && type.constraintMark.empty())) {
+    const AheadScope ahead{*this};
+    if (unconstrainedVectorSpec(type)
+        || (standardMark(type) == "string" && !type.hasRange && type.constraintMark.empty())) {
         // An unconstrained vector or string takes its bounds from its initial value
         // (IEEE 1076-2008 5.3.2.2), so the value is folded before the type is fixed
-        VType base;
         if (!formalType(type, constType)) return false;
         VType range = constType;
         constrainAggregateType(init, range);
         const bool bounded = range.isConstrained();
-        valuep = lowerExpr(init, bounded ? &range : baseContext(init, type, base));
+        valuep = lowerExpr(init, bounded ? &range : nullptr);
         if (!valuep) return false;
         // A null value keeps the bounds recorded while its expression was lowered
         if (!bounded) range = typeOfValue(init, valuep);
@@ -243,27 +182,19 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
             if (foldedp != valuep) valuep->deleteTree();
             valuep = foldedp;
         }
-        // Joined text is lowered as bits, not as an array of characters
-        const int length = valuep->width() / constType.elemWidth;
-        if (!range.isVector() || (range.width != 0 && range.length() != length)) {
-            const bool up = constType.kind == VType::ARRAY;
-            range.setBounds(up ? 1 : length - 1, up ? length : 0, up);
-        }
         holdOrigins(range);
         if (!constrainArray(flp, constType, range)) return false;
         intConstant = false;
     } else {
-        if (type.flp && resolveType(type, constType)) {
-            intConstant = constType.isInt();
-            realConstant = constType.kind == VType::REAL;
-        }
+        if (!resolveType(type, constType)) return false;
+        intConstant = constType.isInt();
+        realConstant = constType.kind == VType::REAL;
         // The value gives the index ranges that the type leaves open (IEEE 1076-2008 5.3.2.2)
         if (!constType.isConstrained()) {
             VType sized = constType;
             sizeAggregateType(init, sized);
             if (!sized.isConstrained()) {
-                VType base;
-                valuep = lowerExpr(init, baseContext(init, type, base));
+                valuep = lowerExpr(init, nullptr);
                 if (!valuep) return false;
                 const int width = valueWidth(valuep);
                 VType valueType = typeOfValue(init, valuep);
@@ -290,28 +221,22 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
 }
 
 //! Store an integer constant's folded value, including its subtype range check
-bool Lowering::storeIntConstant(const std::vector<std::pair<std::string, std::string>>& names,
-                                const TypeSpec& type, const Expr& init, FileLine* flp,
-                                const VType& constType) {
+bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type, const Expr& init,
+                                FileLine* flp, const VType& constType) {
     int64_t value = 0;
     if (!evalInt(init, value)) return false;
     // IEEE 1076-2008 5.2.1: the value is within its declared subtype's bounds. Only
     // a subtype of a predefined integer type carries bounds that are complete here
     // (a physical type is modelled as an integer too, without them).
-    const auto subtypeIt = m_types.find(type.mark);
-    const bool integerSubtype = subtypeIt != m_types.end() && subtypeIt->second.kind == VType::INT
-                                && !subtypeIt->second.isPhysical();
-    if (integerSubtype
-        && (value < subtypeIt->second.intLow || value > subtypeIt->second.intHigh)) {
+    const VType* const subtypep = findType(type.declp);
+    const bool integerSubtype
+        = subtypep && subtypep->kind == VType::INT && !subtypep->isPhysical();
+    if (integerSubtype && (value < subtypep->intLow || value > subtypep->intHigh)) {
         flp->v3error("VHDL: constant value is out of the range of subtype '" + type.mark
                      + "' (IEEE 1076-2008 5.2.1).");
         return true;  // The diagnostic ends this declaration
     }
-    for (const auto& name : names) {
-        if (!reserveName(name.first, name.second, flp)) continue;
-        m_consts[name.first] = value;
-        m_constTypes[name.first] = constType;
-    }
+    for (const DeclaredName& name : names) declareInteger(name.declp, value, &constType);
     return true;
 }
 
@@ -319,35 +244,22 @@ bool Lowering::storeIntConstant(const std::vector<std::pair<std::string, std::st
 //! the rest fall back to their defaults. A probe binds only what a range needs.
 //! An unconstrained vector generic: its bounds come from the actual at each instance
 bool unconstrainedVectorSpec(const TypeSpec& spec) {
-    const std::string& mark = spec.mark;
-    const bool vectorMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
-                            || mark == "bit_vector" || mark == "unsigned" || mark == "signed"
-                            || mark == "u_unsigned" || mark == "u_signed";
-    return vectorMark && !spec.hasRange && spec.constraintMark.empty()
+    return isVectorMark(standardMark(spec)) && !spec.hasRange && spec.constraintMark.empty()
            && spec.indexConstraints.empty() && spec.memberConstraints.empty();
 }
 
-void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
-                                  const PackageInstance& inst, PackageTable::Impl& table) {
-    const PackageUnit* specp = nullptr;
-    const PackageUnit* bodyp = nullptr;
-    for (const PackageUnit& pkg : packages) {
-        if (pkg.name != inst.baseName) continue;
-        if (pkg.isBody)
-            bodyp = &pkg;
-        else
-            specp = &pkg;
+//! Find the generic package of an instance and evaluate the actuals. False after an error.
+bool Lowering::bindPackage(const PackageInstance& inst, PackageParts& parts) {
+    for (const PackageUnit& pkg : *m_designp->packageUnitsp) {
+        if (!inst.templatep || pkg.regionp != inst.templatep) continue;
+        (pkg.isBody ? parts.bodyp : parts.specp) = &pkg;
     }
+    const PackageUnit* const specp = parts.specp;
     if (!specp) {
         unsupportedError(inst.flp, "package instantiation of unknown '" + inst.baseName + "'");
-        return;
+        return false;
     }
-    GenericBindings bindings;
-    const auto freeBindings = [](GenericBindings& bs) {
-        for (auto& entry : bs) {
-            if (entry.second.valuep) entry.second.valuep->deleteTree();
-        }
-    };
+    GenericBindings& bindings = parts.bindings;
     // Flatten the generics so a positional map can be matched by declaration order
     struct Item final {
         const GenericDecl* declp;  // Generic declaration of the item
@@ -357,68 +269,117 @@ void Lowering::instantiatePackage(const std::vector<PackageUnit>& packages,
     for (const GenericDecl& gen : specp->generics)
         for (const auto& name : gen.names) items.push_back({&gen, name.first});
     const std::vector<PortAssoc>& assocs = inst.genericAssociations;
-    const bool positional = std::any_of(assocs.begin(), assocs.end(),
-                                        [](const PortAssoc& a) { return a.formal.empty(); });
-    for (size_t k = 0; k < items.size(); ++k) {
-        const GenericDecl& gen = *items[k].declp;
-        const PortAssoc* assocp = nullptr;
-        if (positional) {
-            if (k < assocs.size()) assocp = &assocs[k];
-        } else {
-            for (const PortAssoc& a : assocs)
-                if (a.formal == items[k].folded) assocp = &a;
-        }
-        if (!assocp) {
-            if (gen.isSubprogram) {  // Its `is <>` or named default is not modelled
-                unsupportedError(inst.flp, "subprogram generic '" + items[k].folded
-                                               + "' left to its default");
-                freeBindings(bindings);
-                return;
-            }
-            if (!gen.init) {
-                inst.flp->v3error("VHDL: package generic '" + items[k].folded + "' of '"
-                                  + inst.baseName + "' is not bound in instance '" + inst.spelling
-                                  + "'.");
-                freeBindings(bindings);
-                return;
-            }
-            continue;  // The generic keeps its own default value
-        }
-        if (!assocp->actual) {
-            assocp->flp->v3error("VHDL: 'open' is not allowed on a package generic association.");
-            freeBindings(bindings);
-            return;
+    for (const Item& item : items) {
+        const GenericDecl& gen = *item.declp;
+        if (!bindGenericSubprograms(inst.flp, gen, nullptr, inst.subprogramActuals)) {
+            return false;
         }
         if (gen.isSubprogram) {
-            // Packages are lowered without an instantiation scope, so the actual subprogram
-            // (which lives in the caller) cannot be resolved here
-            unsupportedError(assocp->flp, "generic subprogram parameter on a package");
-            freeBindings(bindings);
-            return;
+            bindings[item.folded].isSubprogram = true;
+            continue;
+        }
+        const PortAssoc* assocp = nullptr;
+        for (const PortAssoc& a : assocs) {
+            if (a.formal == item.folded) assocp = &a;
+        }
+        if (!assocp || !assocp->actual) {
+            if (!gen.init) {
+                inst.flp->v3error("VHDL: package generic '" + item.folded + "' of '"
+                                  + inst.baseName + "' is not bound in instance '" + inst.spelling
+                                  + "'.");
+                return false;
+            }
+            continue;  // The generic keeps its own default value
         }
         GenericBinding binding;
         if (gen.isType) {
             binding.isType = true;
             if (!resolveTypeActual(*assocp->actual, binding.typeValue)) {
                 unsupportedError(assocp->flp, "generic type actual");
-                freeBindings(bindings);
-                return;
+                return false;
             }
         } else {
             binding.isInt = evalInt(*assocp->actual, binding.intValue);
             binding.isReal = !binding.isInt && evalReal(*assocp->actual, binding.realValue);
             if (!binding.isInt && !binding.isReal) {
                 unsupportedError(assocp->flp, "package generic actual that is not static");
-                freeBindings(bindings);
-                return;
+                return false;
             }
         }
-        bindings[items[k].folded] = binding;
+        bindings[item.folded] = binding;
     }
-    // Publish the spec and body under the instance name, with the generics bound
-    emitPackage(*specp, table, &bindings, inst.name);
-    if (bodyp) emitPackage(*bodyp, table, &bindings, inst.name);
-    freeBindings(bindings);
+    return true;
+}
+
+//! Publish the specification and the body under the region of the instance, with the generics
+//! bound
+void Lowering::emitInstance(const PackageInstance& inst, PackageParts& parts,
+                            PackageTable::Impl& table) {
+    emitPackage(*parts.specp, *inst.regionp, table, &parts.bindings, inst.name);
+    if (parts.bodyp) emitPackage(*parts.bodyp, *inst.regionp, table, &parts.bindings, inst.name);
+}
+
+//! Elaborate an instance that the unit being lowered declares. What its actuals need may not be
+//! lowered yet when something asks for it first, so then a failure is no error.
+bool Lowering::elaborateInner(InnerPackage& package, bool report) {
+    if (package.state != InnerPackage::WAITING) return package.state == InnerPackage::DONE;
+    package.state = InnerPackage::STARTED;
+    PackageParts parts;
+    bool bound = false;
+    {
+        // The actuals are of the declarative part, also if a body that is being lowered asks
+        const ScopeGuard guard{*this};
+        VL_RESTORER(m_inlinep);
+        VL_RESTORER(m_materializeLocals);
+        if (!m_inlineFrames.empty()) restoreScope(m_moduleScope);
+        m_inlinep = &m_ownEnv;
+        m_materializeLocals = false;
+        if (report) {
+            bound = bindPackage(*package.instp, parts);
+        } else {
+            const Trying trying{*this};
+            bound = bindPackage(*package.instp, parts) && !trying.failed();
+        }
+    }
+    if (!bound) {
+        package.state = report ? InnerPackage::FAILED : InnerPackage::WAITING;
+        return false;
+    }
+    Lowering inner{m_rootp, m_packagesp, nullptr, m_designp};
+    inner.m_genericActuals = m_genericActuals;
+    inner.m_packageModp = m_modp;
+    PackageTable::Impl table;
+    inner.emitInstance(*package.instp, parts, table);
+    package.info = std::move(table.packages.at(package.instp->regionp));
+    for (auto& entry : package.info.subprograms) {
+        SubprogramRef& ref = entry.second;
+        if (ref.unitp == package.instp->regionp) ref.scopep = &package.scope;
+    }
+    package.scope = scopeOfInstance(package.info);
+    package.state = InnerPackage::DONE;
+    return true;
+}
+
+//! Add what the instances of this unit declare to its scope, where the lowering of an instance
+//! finds it that has one of the subprograms as an actual
+void Lowering::declareInnerPackages() {
+    for (auto& entry : m_innerPackages) {
+        InnerPackage& package = entry.second;
+        if (!elaborateInner(package, true)) continue;
+        for (const auto& names : package.instp->regionp->all()) {
+            for (const Declaration* const declp : names.second) {
+                if (!declp->templatep) continue;
+                const auto objectIt = package.info.objects.find(declp->templatep);
+                if (objectIt != package.info.objects.end()) m_objects[declp] = objectIt->second;
+                const auto typeIt = package.info.types.find(declp->templatep);
+                if (typeIt != package.info.types.end()) m_types[declp] = typeIt->second;
+                const auto subpIt = package.info.subprograms.find(declp->templatep);
+                if (subpIt != package.info.subprograms.end()) {
+                    m_subprograms[declp] = subpIt->second;
+                }
+            }
+        }
+    }
 }
 
 }  // namespace vhdlnative

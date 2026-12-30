@@ -38,7 +38,6 @@ end entity;
 
 architecture rtl of t is
   signal io, clk, q : std_logic;
-  alias edge is rising_edge [std_ulogic return boolean];
 begin
   u : entity work.leaf port map (io => io);
   process
@@ -46,11 +45,5 @@ begin
   begin
     report v'path_name;
     wait;
-  end process;
-  process (clk)
-  begin
-    if edge(clk) then
-      q <= '1';
-    end if;
   end process;
 end architecture;

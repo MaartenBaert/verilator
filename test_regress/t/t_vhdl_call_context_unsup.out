@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_call_context_unsup.vhdl:37:16: Unsupported: VHDL operator 'and' on operands of an unknown type, of which the right one has an effect.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

@@ -22,7 +22,6 @@ begin
   process
     variable l : line;
   begin
-    p(s, 3, b => open);
     write(l, now, right, 0, min);
     wait;
   end process;

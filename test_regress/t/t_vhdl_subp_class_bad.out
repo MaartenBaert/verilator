@@ -1,5 +1,5 @@
-%Error: t/t_vhdl_subp_class_bad.vhdl:31:5: VHDL: 'f' designates a function, not a procedure.
+%Error: t/t_vhdl_subp_class_bad.vhdl:31:5: VHDL: no procedure 'f' for (integer) is visible here.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_subp_class_bad.vhdl:32:10: VHDL: procedure 'p' used in an expression.
-%Error: t/t_vhdl_subp_class_bad.vhdl:37:3: VHDL: 'f' designates a function, not a procedure.
+%Error: t/t_vhdl_subp_class_bad.vhdl:32:10: VHDL: no declaration of 'p' can be called here without actuals.
+%Error: t/t_vhdl_subp_class_bad.vhdl:37:3: VHDL: no procedure 'f' for (universal_integer) is visible here.
 %Error: Exiting due to

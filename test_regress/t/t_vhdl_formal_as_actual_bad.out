@@ -1,4 +1,4 @@
-%Error: t/t_vhdl_formal_as_actual_bad.vhdl:23:7: VHDL: cannot assign to formal argument 'a'.
+%Error: t/t_vhdl_formal_as_actual_bad.vhdl:23:7: VHDL: the actual of a variable parameter of 'w' is not a variable (IEEE 1076-2008 4.2.2.1).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_formal_as_actual_bad.vhdl:28:14: VHDL: out mode parameter 's' may not be read before the procedure returns.
+%Error: t/t_vhdl_formal_as_actual_bad.vhdl:28:14: VHDL: signal parameter 's' of mode out cannot be read (IEEE 1076-2008 6.5.2).
 %Error: Exiting due to

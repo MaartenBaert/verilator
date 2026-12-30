@@ -15,7 +15,7 @@ entity t is
         b : in std_logic_vector(2 downto 0);
         sum : out std_logic_vector(3 downto 0);
         prod : out std_logic_vector(6 downto 0);
-        mixed : out std_logic_vector(6 downto 0);
+        mixed : out std_logic_vector(7 downto 0);
         plus : out std_logic_vector(3 downto 0);
         neg : out std_logic_vector(3 downto 0);
         magnitude : out std_logic_vector(3 downto 0));
@@ -27,7 +27,7 @@ begin
   -- picks over the unsigned one
   sum <= unsigned(a) + unsigned(b);
   prod <= unsigned(a) * unsigned(b);
-  -- Unsigned times signed is signed, as wide as both operands together
+  -- Unsigned times signed is signed, and one bit wider than both operands together
   mixed <= unsigned(a) * signed(b);
   -- The unary operators have both results as well
   plus <= +unsigned(a);

@@ -1,0 +1,7 @@
+%Error-UNSUPPORTED: t/t_vhdl_variable_z_unsup.vhdl:45:25: Unsupported: VHDL use of a variable or function result where it may be 'Z', other than to drive a signal.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_variable_z_unsup.vhdl:54:8: Unsupported: VHDL use of a variable or function result where it may be 'Z', other than to drive a signal.
+%Error-UNSUPPORTED: t/t_vhdl_variable_z_unsup.vhdl:56:12: Unsupported: VHDL use of a variable or function result where it may be 'Z', other than to drive a signal.
+%Error-UNSUPPORTED: t/t_vhdl_variable_z_unsup.vhdl:59:23: Unsupported: VHDL use of a variable or function result where it may be 'Z', other than to drive a signal.
+%Error-UNSUPPORTED: t/t_vhdl_variable_z_unsup.vhdl:60:28: Unsupported: VHDL use of a variable or function result where it may be 'Z', other than to drive a signal.
+%Error: Exiting due to

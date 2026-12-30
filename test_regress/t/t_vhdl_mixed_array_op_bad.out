@@ -1,5 +1,5 @@
-%Error: t/t_vhdl_mixed_array_op_bad.vhdl:26:39: VHDL: arithmetic operands do not have the same base type.
+%Error: t/t_vhdl_mixed_array_op_bad.vhdl:26:39: VHDL: no operator '+' for (numeric_std.unresolved_unsigned, std_logic_1164.std_ulogic_vector) is visible here.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_mixed_array_op_bad.vhdl:27:20: VHDL: logical operator operands do not have the same base type.
-%Error: t/t_vhdl_mixed_array_op_bad.vhdl:28:10: VHDL: concatenation of operands of unrelated array types.
+%Error: t/t_vhdl_mixed_array_op_bad.vhdl:27:22: VHDL: no operator 'and' for (numeric_std.unresolved_unsigned, std_logic_1164.std_ulogic_vector) is visible here.
+%Error: t/t_vhdl_mixed_array_op_bad.vhdl:28:10: VHDL: no operator '&' for (numeric_std.unresolved_unsigned, std_logic_1164.std_ulogic_vector) is visible here.
 %Error: Exiting due to

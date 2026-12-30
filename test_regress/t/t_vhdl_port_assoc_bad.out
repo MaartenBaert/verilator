@@ -1,6 +1,4 @@
-%Error: t/t_vhdl_port_assoc_bad.vhdl:59:38: VHDL: port 'p' has no element 'zz'.
+%Error: t/t_vhdl_port_assoc_bad.vhdl:28:9: VHDL: default of port 'p' does not have the port's length (IEEE 1076-2008 14.3.5).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_port_assoc_bad.vhdl:60:3: VHDL: instance of 'pos_sub' associates more ports than the entity has.
-%Error: t/t_vhdl_port_assoc_bad.vhdl:36:9: VHDL: default of port 'p' does not have the port's length (IEEE 1076-2008 14.3.5).
-%Error: t/t_vhdl_port_assoc_bad.vhdl:62:38: VHDL: association is out of range of port 'p'.
+%Error: t/t_vhdl_port_assoc_bad.vhdl:52:38: VHDL: association is out of range of port 'p'.
 %Error: Exiting due to

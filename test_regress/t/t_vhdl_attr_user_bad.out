@@ -1,5 +1,5 @@
-%Error: t/t_vhdl_attr_user_bad.vhdl:17:36: VHDL: constant value does not have the target's type.
+%Error: t/t_vhdl_attr_user_bad.vhdl:17:36: VHDL: string literal where integer is needed.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_attr_user_bad.vhdl:18:38: VHDL: constant value of type 'integer' does not have the target's base type 'boolean'.
+%Error: t/t_vhdl_attr_user_bad.vhdl:18:38: VHDL: this has universal_integer, where boolean is needed.
 %Error: t/t_vhdl_attr_user_bad.vhdl:21:8: VHDL: 'b' has no attribute 'width' (IEEE 1076-2008 8.6).
 %Error: Exiting due to

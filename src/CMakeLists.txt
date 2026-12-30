@@ -214,8 +214,11 @@ set(HEADERS
     V3VhdlLink.h
     V3VhdlNative.h
     V3VhdlNativeAst.h
+    V3VhdlNativeBind.h
     V3VhdlNativeLower.h
     V3VhdlNativeLowerImpl.h
+    V3VhdlNativeStd.h
+    V3VhdlNativeStdTable.h
     V3VhdlNativeTypes.h
     V3VhdlParse.h
     V3Waiver.h
@@ -412,6 +415,7 @@ set(COMMON_SOURCES
     V3VariableOrder.cpp
     V3VhdlLink.cpp
     V3VhdlNative.cpp
+    V3VhdlNativeBind.cpp
     V3VhdlNativeLexer.cpp
     V3VhdlNativeLower.cpp
     V3VhdlNativeLowerElab.cpp
@@ -424,6 +428,7 @@ set(COMMON_SOURCES
     V3VhdlNativeLowerTextio.cpp
     V3VhdlNativeLowerTypes.cpp
     V3VhdlNativeParse.cpp
+    V3VhdlNativeStd.cpp
     V3VhdlParse.cpp
     V3Waiver.cpp
     V3Width.cpp

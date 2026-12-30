@@ -1,9 +1,11 @@
 %Error: t/t_vhdl_name_use_bad.vhdl:13:1: VHDL: design unit 'nopkg' was not analyzed (IEEE 1076-2008 13.5).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_name_use_bad.vhdl:14:1: VHDL: package 'p' does not declare 'noname' (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_use_bad.vhdl:29:1: VHDL: 'ieee' is not a visible library or package; a library clause may be missing (IEEE 1076-2008 13.2).
+%Error: t/t_vhdl_name_use_bad.vhdl:29:1: VHDL: unknown identifier 'ieee'.
 %Error: t/t_vhdl_name_use_bad.vhdl:40:1: VHDL: package 'numeric_std' does not declare 'noname' (IEEE 1076-2008 12.3).
 %Error: t/t_vhdl_name_use_bad.vhdl:41:1: VHDL: design unit 'nopkg' was not analyzed (IEEE 1076-2008 13.5).
 %Error: t/t_vhdl_name_use_bad.vhdl:42:1: VHDL: design unit 'components' was not analyzed (IEEE 1076-2008 13.5).
-%Error: t/t_vhdl_name_use_bad.vhdl:45:1: VHDL: context 'nocontext' was not analyzed (IEEE 1076-2008 13.4).
+%Error: t/t_vhdl_name_use_bad.vhdl:45:1: VHDL: design unit 'nocontext' was not analyzed (IEEE 1076-2008 13.5).
+%Error: t/t_vhdl_name_use_bad.vhdl:24:12: VHDL: unknown identifier 'maybe'.
+%Error: t/t_vhdl_name_use_bad.vhdl:35:14: VHDL: 'std_logic' is not visible; a use clause for package 'std_logic_1164' is required in this design unit (IEEE 1076-2008 12.4).
 %Error: Exiting due to

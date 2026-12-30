@@ -37,6 +37,10 @@ end;
 
 architecture rtl of t is
   signal a_n, set : std_logic;
+  signal released, fixed, fixed_too : std_logic;
+  signal part : std_logic_vector(3 downto 0);
+  signal index : integer range 0 to 3;
+  constant mode : integer := 1;
   procedure both(signal i : in std_logic; signal o : out std_logic) is
   begin
     o <= i xor b;
@@ -98,11 +102,20 @@ begin
   conc <= a xor clk when rising_edge(clk);  -- VHDLCLOCK: the level of the clock
   u0 : entity work.driver port map (a);  -- VHDLAUDIT: two drivers
   u1 : entity work.driver port map (b);
+  with a select part(index) <= b when '1', '0' when others;  -- VHDLAUDIT: keeps the other bits
 
   -- Without a warning
   reg_reset(clk, rst, clean(0));
   process begin
     wait until rising_edge(clk);
     clean(1) <= a;
+  end process;
+  with a select released <= b when '1', 'Z' when others;
+  with mode select fixed <= a when 1, b when others;
+  process (a, b) begin
+    case mode is
+      when 1 => fixed_too <= a;
+      when others => fixed_too <= b;
+    end case;
   end process;
 end;

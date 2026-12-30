@@ -1,0 +1,6 @@
+%Error: t/t_vhdl_choice_kind_bad.vhdl:21:20: VHDL: a range of rtl.e where one of integer is needed.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_choice_kind_bad.vhdl:22:12: VHDL: a range of rtl.e where one of integer is needed.
+%Error: t/t_vhdl_choice_kind_bad.vhdl:23:26: VHDL: this has rtl.e, where integer is needed.
+%Error: t/t_vhdl_choice_kind_bad.vhdl:23:31: VHDL: this has rtl.e, where integer is needed.
+%Error: Exiting due to

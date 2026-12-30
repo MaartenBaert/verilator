@@ -20,6 +20,7 @@
 #include "verilatedos.h"
 
 #include "V3Ast.h"
+#include "V3VhdlNativeBind.h"
 #include "V3VhdlNativeLower.h"
 
 #include <map>
@@ -32,6 +33,9 @@ namespace vhdlnative {
 
 class VType;
 struct ViewInfo;
+
+//! A real in a key: a decimal one may stand for several values
+std::string exactText(double value);
 using VTypeP = std::shared_ptr<VType>;
 
 //! One record element: its bit offset from the least significant bit of the record
@@ -134,26 +138,35 @@ class VType final {
 
 public:
     enum Kind : uint8_t {
-        LOGIC, BIT, BOOLEAN, INT, VECTOR, ARRAY, RECORD, ENUM, REAL, FILE, LINE
+        LOGIC,
+        BIT,
+        BOOLEAN,
+        INT,
+        VECTOR,
+        ARRAY,
+        RECORD,
+        ENUM,
+        REAL,
+        FILE,
+        LINE
     } kind = LOGIC;
     AstNodeDType* dtp = nullptr;  // AST data type of the committed type
     int width = 1;  // Bit width of the type
     VBasicDTypeKwd kwd = VBasicDTypeKwd::LOGIC;  // Keyword of the basic AST data type
     VSigning signing = VSigning::UNSIGNED;  // Signedness of the basic AST data type
-    std::string typeName;  // Base type identity for overload resolution
+    const TypeDef* basep = nullptr;  // Its base type; null if only the packed form is known
+    bool resolved = false;  // The subtype of a standard package has a resolution function
     bool ascending = false;  // Index range is `to`, not `downto`
     // Array: the left bound and direction of its index subtype, which an aggregate or a
     // concatenation takes (IEEE 1076-2008 9.3.3.3, 9.2.5)
     VBound indexLeft{0};
     bool indexAscending = true;
+    // Array: the standard function whose source gives these bounds, where a netlist has others
+    const Declaration* boundsOfp = nullptr;
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
-    // Range constraint of a bit, boolean or std_logic subtype, as positions in the type; -1
-    // when unconstrained
-    int scalarLeft = -1;
-    int scalarRight = -1;
-    // INT, REAL: a literal or attribute, which converts to any such type, or a value whose
-    // type is not known
-    bool universal = false;
+    // A bit, boolean, character or std_logic subtype has a range constraint: its bounds, as
+    // positions in the type
+    bool scalarRange = false;
     int intLow = 0;  // INTEGER subtype bounds
     int intHigh = 0;  // Upper bound of the INTEGER subtype
     // Scalar T'left as the model encodes it, where an object with no initializer starts
@@ -177,6 +190,7 @@ public:
         m_originp = originp;
         m_runtimeBounds = originp != nullptr;
         m_eitherDirection = false;
+        boundsOfp = nullptr;
     }
     //! The index range of so many elements from a left bound on
     void setBounds(const VBound& left, bool newAscending, int64_t count) {
@@ -196,6 +210,11 @@ public:
         m_originp = other.m_originp;
         m_runtimeBounds = other.m_runtimeBounds;
         m_eitherDirection = other.m_eitherDirection;
+        boundsOfp = other.boundsOfp;
+    }
+    bool sameBounds(const VType& other) const {
+        return m_left == other.m_left && m_right == other.m_right && m_originp == other.m_originp
+               && ascending == other.ascending && m_runtimeBounds == other.m_runtimeBounds;
     }
     //! The same bounds, which are `shift` more if they count from `originp`
     void rebase(AstNodeExpr* originp, int64_t shift) {
@@ -254,6 +273,9 @@ public:
 
     bool isVector() const { return kind == VECTOR || kind == ARRAY; }
     bool isInt() const { return kind == INT; }
+    bool isBoolean() const { return basep && basep->isPredefined("boolean"); }
+    bool isCharacter() const { return basep && basep->isPredefined("character"); }
+    bool isString() const { return basep && basep->isPredefined("string"); }
     //! A physical type, which is modelled as a 64-bit count of its step unit
     bool isPhysical() const { return kind == INT && kwd == VBasicDTypeKwd::LONGINT; }
     static int64_t toCount(double value) {
@@ -264,7 +286,7 @@ public:
     bool isSigned() const { return signing == VSigning::SIGNED; }
     //! A VHDL array type, as opposed to a numeric_std unsigned/signed vector
     bool isVhdlArray() const {
-        return signing == VSigning::NOSIGN && (kind == VECTOR || kind == ARRAY);
+        return kind == ARRAY || (kind == VECTOR && signing == VSigning::NOSIGN);
     }
     //! A predefined 1-D array type such as std_logic_vector or bit_vector (or a
     //! user-declared array of a one-bit element, which compares the same way)
@@ -291,18 +313,33 @@ public:
     }
     //! An array without bits: its range is null (IEEE 1076-2008 5.3.2.2), or that of its element
     bool isNull() const { return isVector() && !width && isConstrained(); }
-    //! The index ranges of the type and of its parts, to tell two subtypes of one type apart
-    std::string shapeText() const {
-        std::string out;
-        if (isVector()) {
-            out = std::to_string(m_left) + (ascending ? "to" : "downto") + std::to_string(m_right);
-            if (m_runtimeBounds) out += "@" + cvtToHex(m_originp);
-            if (m_eitherDirection) out += "?";
-            if (elemp) out += "," + elemp->shapeText();
-        } else if (m_runtimeBounds) {
-            out = std::to_string(m_left) + "@" + cvtToHex(m_originp);
+    //! Everything that code may take from a subtype, as text: two that differ in anything, at any
+    //! depth, have another one. For the keys of what depends on a type.
+    std::string keyText() const {
+        std::string out = cvtToHex(basep);
+        const auto add = [&out](int64_t value) { out += ':' + std::to_string(value); };
+        for (const int value : {static_cast<int>(kind), width, static_cast<int>(kwd),
+                                static_cast<int>(signing), int(resolved)}) {
+            add(value);
         }
-        for (const VField& field : fields.data()) out += "(" + field.type->shapeText() + ")";
+        if (kind != RECORD) {
+            for (const int value :
+                 {m_left, m_right, int(ascending), int(m_runtimeBounds), int(m_eitherDirection),
+                  int(indexLeft.offset()), int(indexAscending), int(unconstrainedBase),
+                  int(dtp != nullptr)}) {
+                add(value);
+            }
+            out += '@' + cvtToHex(m_originp);
+        }
+        if (!isVector() && kind != RECORD) {
+            for (const int value : {int(scalarRange), intLow, intHigh}) add(value);
+            out += ' ' + exactText(leftValue) + ' ' + exactText(rightValue);
+        }
+        for (const VTypeP& partp : {elemp, indexp}) {
+            out += partp ? '[' + partp->keyText() + ']' : "[]";
+        }
+        for (const VField& field : fields.data()) out += '(' + field.type->keyText() + ')';
+        if (viewp) out += cvtToHex(viewp.get());
         return out;
     }
     //! Only keep the bounds, at any depth, that another type of the same base has too. False if a
@@ -310,7 +347,7 @@ public:
     bool joinBounds(const VType& other) {
         if (width != other.width || fields.size() != other.fields.size()) return false;
         const auto join = [](VTypeP& partp, const VTypeP& otherp) {
-            if (!partp || !otherp || partp->shapeText() == otherp->shapeText()) return true;
+            if (!partp || !otherp || partp->keyText() == otherp->keyText()) return true;
             VType part = *partp;
             if (!part.joinBounds(*otherp)) return false;
             partp = std::make_shared<VType>(part);
@@ -320,9 +357,7 @@ public:
         for (std::size_t i = 0; i < fields.size(); ++i) {
             if (!join(fields.mutate()[i].type, other.fields[i].type)) return false;
         }
-        if (isVector()
-            && (m_left != other.m_left || m_right != other.m_right || m_originp != other.m_originp
-                || ascending != other.ascending || m_runtimeBounds != other.m_runtimeBounds)) {
+        if (isVector() && !sameBounds(other)) {
             setLength(length(), ascending,
                       ascending != other.ascending || m_eitherDirection
                           || other.m_eitherDirection);
@@ -383,13 +418,9 @@ std::string unitSuffix(const VType& type);
 int controlCharacterCode(const std::string& name);
 //! The image of a character: its literal, or the name of a control character
 std::string characterImage(int code);
-bool baseTypesRelated(const std::string& a, const std::string& b);
-bool arrayBaseTypesRelated(const std::string& a, const std::string& b);
 bool literalIntegerExpr(const Expr& expr);
-bool isUniversalInteger(const Expr& expr);
 bool discreteSelectorType(const VType& type);
-bool charLiteralFits(const VType& target, char ch);
-bool scalarValue(const VType& type, int position);
+int scalarValue(const VType& type, int position);
 
 }  // namespace vhdlnative
 #endif  // Guard

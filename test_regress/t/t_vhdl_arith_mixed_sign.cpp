@@ -25,17 +25,19 @@ int main(int argc, char** argv) {
         unsigned sum;
         unsigned diff;
         unsigned wide;
-    } cases[] = {{9, 0xD, 6, 12, 6},  // 9 + -3, 9 - -3
-                 {1, 0x8, 0x19, 9, 0x39},  // 1 + -8 = -7, 1 - -8
-                 {15, 0xF, 14, 16, 14}};  // 15 + -1, 15 - -1
+        unsigned product;
+    } cases[] = {{9, 0xD, 6, 12, 6, 0x1E5},  // 9 + -3, 9 - -3, 9 * -3
+                 {1, 0x8, 0x19, 9, 0x39, 0x1F8},  // 1 + -8 = -7, 1 - -8, 1 * -8
+                 {15, 0xF, 14, 16, 14, 0x1F1}};  // 15 + -1, 15 - -1, 15 * -1
     for (const auto& c : cases) {
         topp->u = c.u;
         topp->s = c.s;
         topp->eval();
-        if (topp->sum != c.sum || topp->diff != c.diff || topp->wide != c.wide) {
-            std::printf("%%Error: u=%u s=%x sum=%x diff=%x wide=%x\n", c.u, c.s,
+        if (topp->sum != c.sum || topp->diff != c.diff || topp->wide != c.wide
+            || topp->product != c.product) {
+            std::printf("%%Error: u=%u s=%x sum=%x diff=%x wide=%x product=%x\n", c.u, c.s,
                         static_cast<unsigned>(topp->sum), static_cast<unsigned>(topp->diff),
-                        static_cast<unsigned>(topp->wide));
+                        static_cast<unsigned>(topp->wide), static_cast<unsigned>(topp->product));
             ++fails;
         }
     }

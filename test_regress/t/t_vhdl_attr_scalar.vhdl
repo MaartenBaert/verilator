@@ -8,7 +8,7 @@
 
 -- Every scalar type has the discrete attribute set (IEEE 1076-2008 16.2.2);
 -- GHDL: bit'high is '1', bit'left is '0', std_logic'left is '0', and
--- std_logic'pos('1') is 1.
+-- std_logic'pos('1') is 3.
 
 library ieee;
 use ieee.std_logic_1164.all;

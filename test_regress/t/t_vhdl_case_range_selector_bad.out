@@ -1,3 +1,4 @@
-%Error: t/t_vhdl_case_range_selector_bad.vhdl:22:12: VHDL: a choice range of more than 65536 values needs a selector of an integer type.
+%Error: t/t_vhdl_case_range_selector_bad.vhdl:23:12: VHDL: this has universal_integer, where numeric_std.unresolved_unsigned is needed.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_case_range_selector_bad.vhdl:23:17: VHDL: this has universal_integer, where numeric_std.unresolved_unsigned is needed.
 %Error: Exiting due to

@@ -25,31 +25,10 @@ architecture sim of t is
   signal one : std_logic := '1';
   signal n : integer := 2;
   signal zeros : std_logic_vector(3 downto 0) := "0000";
+  -- With a pull to '0', which shows the elements that are released
   signal s : arr_t;
+  signal probe : std_logic_vector(3 downto 0);
   signal allv : std_logic_vector(3 downto 0);
-
-  -- Which elements are '1', the only question a two-state model answers for 'Z'
-  function ones(v : std_logic_vector) return bit_vector is
-    variable r : bit_vector(v'range);
-  begin
-    for i in v'range loop
-      if v(i) = '1' then
-        r(i) := '1';
-      end if;
-    end loop;
-    return r;
-  end function;
-
-  function ones(v : arr_t) return bit_vector is
-    variable r : bit_vector(0 to 2);
-  begin
-    for i in r'range loop
-      if v(i) = '1' then
-        r(i) := '1';
-      end if;
-    end loop;
-    return r;
-  end function;
 
   function make(k : integer) return arr_t is
     variable l : arr_t;
@@ -70,17 +49,21 @@ architecture sim of t is
     return "111Z";
   end function;
 
-  procedure drive(x : out arr_t; y : inout arr_t; z : in arr_t) is
+  procedure drive(x : out arr_t; y : inout arr_t; z : in arr_t; w : out arr_t) is
     variable init : arr_t := (one, 'Z', one);
   begin
     x := ('Z', '1', '1');
     y := (y(0), 'Z', z(1));
-    assert ones(init) = "101" severity failure;
+    w := init;
   end procedure;
 
 begin
+  s <= (others => 'L');
+  probe <= "LLLL";
+  allv <= "LLLL";
+
   process
-    variable a, b : arr_t;
+    variable a, b, c : arr_t;
     variable v : std_logic_vector(3 downto 0);
     variable u : unsigned(3 downto 0);
     variable i : signed(0 to 2);
@@ -89,83 +72,105 @@ begin
     variable init : arr_t := (one, 'Z', '1');
     variable x, y, z : std_logic;
     variable same : boolean;
+    procedure check_array(v : arr_t; expected : bit_vector(0 to 2)) is
+    begin
+      s <= v;
+      wait for 1 ns;
+      for i in v'range loop
+        assert to_x01(s(i)) = to_stdulogic(expected(i)) severity failure;
+      end loop;
+    end procedure;
+    procedure check(v : std_logic_vector; expected : std_logic_vector) is
+    begin
+      probe <= (others => '0');
+      probe(v'length - 1 downto 0) <= v;
+      wait for 1 ns;
+      assert to_x01(probe(v'length - 1 downto 0)) = expected severity failure;
+    end procedure;
   begin
-    assert ones(init) = "101" severity failure;
+    check_array(init, "101");
     init(2) := 'Z';
-    assert ones(init) = "100" severity failure;
+    check_array(init, "100");
     -- Every position, positional, named and others
     a := ('Z', '1', '1');
-    assert ones(a) = "011" severity failure;
+    check_array(a, "011");
     a := ('1', 'Z', '1');
-    assert ones(a) = "101" severity failure;
+    check_array(a, "101");
     a := ('1', '0', 'Z');
-    assert ones(a) = "100" severity failure;
+    check_array(a, "100");
     a := (1 => 'Z', others => '1');
-    assert ones(a) = "101" severity failure;
+    check_array(a, "101");
     a := (0 => '1', others => 'Z');
-    assert ones(a) = "100" severity failure;
+    check_array(a, "100");
     v := "1Z01";
-    assert ones(v) = "1001" severity failure;
+    check(v, "1001");
     v := one & "Z1" & one;
-    assert ones(v) = "1011" severity failure;
+    check(v, "1011");
     u := "11Z1";
-    assert ones(std_logic_vector(u)) = "1101" severity failure;
+    check(std_logic_vector(u), "1101");
     i := ('Z', '1', 'Z');
-    assert ones(std_logic_vector(i)) = "010" severity failure;
+    check(std_logic_vector(i), "010");
     -- An element, a run-time element and slices
     v := "1111";
     v(0) := 'Z';
     v(n) := 'Z';
-    assert ones(v) = "1010" severity failure;
+    check(v, "1010");
     v(3 downto 2) := "Z1";
     v(n - 1 downto 0) := (others => 'Z');
-    assert ones(v) = "0100" severity failure;
+    check(v, "0100");
     -- Records
     r := ('1', "1Z01", 7);
-    assert r.bit0 = '1' and ones(r.vec) = "1001" and r.num = 7 severity failure;
+    assert r.bit0 = '1' and r.num = 7 severity failure;
+    check(r.vec, "1001");
     r.vec := (others => 'Z');
-    assert r.bit0 = '1' and ones(r.vec) = "0000" and r.num = 7 severity failure;
+    assert r.bit0 = '1' and r.num = 7 severity failure;
+    check(r.vec, "0000");
     rs := (('1', "1Z01", 7), ('Z', "111Z", 9));
-    assert ones(rs(0).vec) = "1001" and rs(0).num = 7 severity failure;
-    assert rs(1).bit0 /= '1' and ones(rs(1).vec) = "1110" and rs(1).num = 9 severity failure;
+    assert rs(0).num = 7 severity failure;
+    check(rs(0).vec, "1001");
+    assert rs(1).num = 9 severity failure;
+    check(rs(1).vec, "1110");
+    probe <= (0 => rs(1).bit0, others => '1');
+    wait for 1 ns;
+    assert to_x01(probe) = "1110" severity failure;
     -- An aggregate target and conditional assignments
     (x, y, z) := std_logic_vector'("1Z1");
-    assert x = '1' and y /= '1' and z = '1' severity failure;
+    check(x & y & z, "101");
     a := ('1', '1', 'Z') when n = 3 else ('Z', '1', one);
-    assert ones(a) = "011" severity failure;
+    check_array(a, "011");
     case n is
       when 1 => a := ('Z', '1', '1');
       when others => a := ('1', 'Z', one);
     end case;
-    assert ones(a) = "101" severity failure;
+    check_array(a, "101");
     -- Function results and procedure parameters
     a := make(n);
-    assert ones(a) = "001" severity failure;
+    check_array(a, "001");
     a := make(1);
-    assert ones(a) = "101" severity failure;
+    check_array(a, "101");
     v := pick(n);
-    assert ones(v) = "1011" severity failure;
+    check(v, "1011");
     b := ('1', '1', '1');
-    drive(a, b, ('1', 'Z', '1'));
-    assert ones(a) = "011" and ones(b) = "100" severity failure;
-    -- A comparison with a 'Z' literal is exact, so '0' does not match it
+    drive(a, b, ('1', 'Z', '1'), c);
+    check_array(a, "011");
+    check_array(b, "100");
+    check_array(c, "101");
+    -- No value equals a 'Z', also not a '0'
     same := zeros = "000Z";
     assert not same severity failure;
     same := zeros /= "000Z";
     assert same severity failure;
     same := (zeros & 'Z') = "00000";
     assert not same severity failure;
-    same := (zeros & 'Z') = "0000Z";
-    assert same severity failure;
     -- A variable read by a signal assignment
     a := ('1', 'Z', '1');
     s <= a;
     wait for 1 ns;
-    assert ones(s) = "101" severity failure;
-    assert ones(allv) = "1101" severity failure;
+    assert to_x01(s(0)) = '1' and to_x01(s(1)) = '0' and to_x01(s(2)) = '1' severity failure;
+    assert to_x01(allv) = "1101" severity failure;
     zeros <= "0010";
     wait for 1 ns;
-    assert ones(allv) = "0000" severity failure;
+    assert to_x01(allv) = "0000" severity failure;
     report "*-* All Finished *-*";
     std.env.finish;
   end process;

@@ -9,6 +9,7 @@
 package gp is
   generic (n : integer);
 end package gp;
-package inst is new work.gp generic map (n => q);
+package s is signal q : integer; end package s;
+package inst is new work.gp generic map (n => work.s.q);
 entity t is port (o : out bit); end entity t;
 architecture rtl of t is begin o <= '1'; end architecture rtl;

@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
         const int bs = (c.b & 4) ? static_cast<int>(c.b) - 8 : static_cast<int>(c.b);
         const unsigned sum = (c.a + c.b) & 0xF;
         const unsigned prod = (c.a * c.b) & 0x7F;
-        const unsigned mixed = static_cast<unsigned>(static_cast<int>(c.a) * bs) & 0x7F;
+        const unsigned mixed = static_cast<unsigned>(static_cast<int>(c.a) * bs) & 0xFF;
         const int as = (c.a & 8) ? static_cast<int>(c.a) - 16 : static_cast<int>(c.a);
         const unsigned neg = static_cast<unsigned>(-as) & 0xF;
         const unsigned magnitude = static_cast<unsigned>(as < 0 ? -as : as) & 0xF;

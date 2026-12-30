@@ -1,6 +1,6 @@
-%Error: t/t_vhdl_case_selector_bad.vhdl:30:5: VHDL: case selector is not discrete (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_selector_bad.vhdl:30:10: VHDL: a selector of rtl.rec_t, which is neither discrete nor an array of characters.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_case_selector_bad.vhdl:33:5: VHDL: case selector is not discrete (IEEE 1076-2008 10.9).
-%Error: t/t_vhdl_case_selector_bad.vhdl:38:3: VHDL: selected assignment selector is not discrete (IEEE 1076-2008 10.9).
-%Error: t/t_vhdl_case_selector_bad.vhdl:39:3: VHDL: selected assignment selector is not discrete (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_selector_bad.vhdl:33:10: VHDL: a selector of integer_vector, which is neither discrete nor an array of characters.
+%Error: t/t_vhdl_case_selector_bad.vhdl:38:8: VHDL: a selector of rtl.rec_t, which is neither discrete nor an array of characters.
+%Error: t/t_vhdl_case_selector_bad.vhdl:39:8: VHDL: a selector of integer_vector, which is neither discrete nor an array of characters.
 %Error: Exiting due to
