@@ -32,6 +32,7 @@
 #include <unordered_set>
 #include <vector>
 
+class AstCell;
 class AstConst;
 class AstInitialStatic;
 class AstModule;
