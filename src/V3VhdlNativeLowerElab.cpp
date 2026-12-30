@@ -1459,6 +1459,43 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
     return true;
 }
 
+//! A module with the ports of a component that no entity has. It stands for the Verilog module of
+//! that name until the design is lowered.
+AstModule* Lowering::newForeignModule(const ComponentDecl& component) {
+    AstModule* const modp = new AstModule{
+        component.flp, component.name + "__Vforeign" + std::to_string(++m_designp->specSeq),
+        "work"};
+    m_rootp->addModulesp(modp);
+    m_designp->foreignps.emplace(modp, component.spelling);
+    int pinNum = 0;
+    for (const PortDecl& port : component.ports) {
+        VType type;
+        if (port.isView || !resolveType(port.type, type) || !type.dtp
+            || (type.kind != VType::LOGIC && type.kind != VType::BIT
+                && type.kind != VType::VECTOR)) {
+            unsupportedError(port.flp,
+                             "port of a Verilog module of type '" + port.type.mark + "'");
+            return nullptr;
+        }
+        const VDirection direction = port.dir == PortMode::INPUT    ? VDirection::INPUT
+                                     : port.dir == PortMode::OUTPUT ? VDirection::OUTPUT
+                                                                    : VDirection::INOUT;
+        for (const DeclaredName& name : port.names) {
+            AstVar* const varp = new AstVar{
+                port.flp, port.dir == PortMode::INOUT ? VVarType::WIRE : VVarType::PORT,
+                name.first, type.dtp};
+            varp->direction(direction);
+            varp->declDirection(direction);
+            varp->declTyped(true);
+            modp->addStmtsp(new AstPort{port.flp, ++pinNum, name.first});
+            varp->pinNum(pinNum);
+            modp->addStmtsp(varp);
+            m_designp->signalTypes[varp] = std::make_shared<VType>(type);
+        }
+    }
+    return modp;
+}
+
 //! Find the instantiated entity and check the instance's generic map against its interface
 bool Lowering::lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
                                     const EntityUnit*& entityp) {
@@ -1470,6 +1507,14 @@ bool Lowering::lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
     }
     if (conc.instanceName.empty()) return false;  // Naming it failed and was reported
     const auto modIt = m_modulesp->find(conc.instanceName);
+    if (modIt == m_modulesp->end() && conc.componentp && !conc.entityInstantiation) {
+        if (!conc.componentp->generics.empty()) {
+            unsupportedError(flp, "generics of a Verilog module");
+            return false;
+        }
+        modp = newForeignModule(*conc.componentp);
+        return modp;
+    }
     if (modIt == m_modulesp->end()) {
         flp->v3error("Cannot find VHDL entity '" + conc.instanceName + "' for instance '"
                          + conc.instanceLabel + "'\n"

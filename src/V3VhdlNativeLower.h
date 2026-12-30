@@ -219,6 +219,8 @@ struct Design final {
     std::unordered_map<const AstVar*, const AstVar*> delayedValueps;
     std::unordered_set<const AstNode*> startValueps;  // Where such a driver starts as its signal
     bool timedUpdates = false;  // See DesignLibrary
+    //! Modules that stand for a Verilog module while the design is lowered, by its name
+    std::map<AstModule*, std::string> foreignps;
     int specSeq = 0;  // Disambiguates the specialized module names
     // Specializations of one entity active on the lowering stack, by folded entity name
     std::unordered_map<std::string, int> specActive;

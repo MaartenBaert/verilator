@@ -1257,6 +1257,38 @@ public:
     }
 };
 
+//! Name the Verilog modules, whose names and ports may have another case, in their instances.
+//! V3LinkDot then links the pins.
+void linkForeignModules(EmitContext& ctx, const std::set<const AstNodeModule*>& otherModules) {
+    std::map<std::string, const AstNodeModule*> byName;
+    for (const AstNodeModule* const modp : otherModules) {
+        byName.emplace(VString::downcase(modp->name()), modp);
+    }
+    ctx.m_rootp->foreach([&](AstCell* cellp) {
+        for (const auto& pair : ctx.design.foreignps) {
+            if (cellp->modName() != pair.first->name()) continue;
+            const auto it = byName.find(VString::downcase(pair.second));
+            std::map<std::string, std::string> ports;
+            if (it != byName.end()) {
+                it->second->foreach([&](const AstPort* portp) {
+                    ports.emplace(VString::downcase(portp->name()), portp->name());
+                });
+            }
+            cellp->modName(it == byName.end() ? pair.second : it->second->name());
+            for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                pinp->modVarp(nullptr);
+                const auto portIt = ports.find(pinp->name());
+                if (portIt != ports.end()) pinp->name(portIt->second);
+            }
+            break;
+        }
+    });
+    for (const auto& pair : ctx.design.foreignps) {
+        pair.first->unlinkFrBack();
+        ctx.removedps.push_back(pair.first);
+    }
+}
+
 }  // namespace
 
 void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& files) {
@@ -1309,6 +1341,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::linkPackageSignalRefs(rootp, ctx.design);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
+    linkForeignModules(ctx, otherModules);
     for (AstModule* const modp : ctx.removedps) modp->deleteTree();
     // The top module is found by the name --top-module gives, here the configuration's
     if (ctx.topConfigp && ctx.modules[ctx.topName]) {

@@ -2590,6 +2590,7 @@ public:
     bool bindInstanceGenerics(const Concurrent& conc, const EntityUnit& entity,
                               GenericBindings& bindings);
 
+    AstModule* newForeignModule(const ComponentDecl& component);
     bool lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
                               const EntityUnit*& entityp);
     bool checkComponentConformance(const Concurrent& conc, const EntityUnit& entity);
