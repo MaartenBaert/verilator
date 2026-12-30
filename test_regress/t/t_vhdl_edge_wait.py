@@ -9,7 +9,8 @@
 
 import vltest_bootstrap
 
-test.scenarios('simulator')
+# With threads, processes that report at the same time do so in another order
+test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_edge_wait.vhdl'
 
 test.compile(verilator_flags2=['--language', 'vhdl', '--binary'])

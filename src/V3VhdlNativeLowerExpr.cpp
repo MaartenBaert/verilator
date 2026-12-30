@@ -2146,10 +2146,8 @@ AstNodeExpr* Lowering::makeRotate(FileLine* flp, AstNodeExpr* valuep, AstNodeExp
     AstNodeExpr* const restp = new AstSub{flp, makeIntConst(flp, width), nmodp->cloneTree(false)};
     restp->dtypep(intT.dtp);
     AstNodeExpr* const innerp
-        = left ? static_cast<AstNodeExpr*>(
-                     new AstShiftL{flp, valuep, nmodp->cloneTree(false), width})
-               : static_cast<AstNodeExpr*>(
-                     new AstShiftR{flp, valuep, nmodp->cloneTree(false), width});
+        = left ? static_cast<AstNodeExpr*>(new AstShiftL{flp, valuep, nmodp, width})
+               : static_cast<AstNodeExpr*>(new AstShiftR{flp, valuep, nmodp, width});
     AstNodeExpr* const outerp
         = left ? static_cast<AstNodeExpr*>(
                      new AstShiftR{flp, valuep->cloneTree(false), restp, width})
@@ -3630,6 +3628,7 @@ AstNodeExpr* Lowering::lowerLogicMarkAttr(FileLine* flp, const Expr& expr,
         return resizeExpr(argp, type, flp);  // The least significant bit is the level
     }
     unsupportedError(flp, "attribute '" + attribute + "' of a logic mark");
+    argp->deleteTree();
     return nullptr;
 }
 

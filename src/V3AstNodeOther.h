@@ -3648,6 +3648,7 @@ public:
 class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     VAlwaysKwd m_keyword;
+    // dist-ast-dump-suppress
     bool m_userList = false;  // Written with a sensitivity list, not made by Verilator
 
 public:

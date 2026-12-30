@@ -407,7 +407,7 @@ using EventTests = std::vector<EventTest>;
 //! wherever it is used. The arithmetic wraps, as that of the model does.
 class KnownValue final {
     std::map<int, uint64_t> m_terms;  // Factor of each unknown, never 0
-    uint64_t m_constant = 0;
+    uint64_t m_constant = 0;  // The known part of the sum
 
 public:
     KnownValue() = default;
@@ -455,7 +455,7 @@ struct ScopeSave final {
 
 //! The name of the type that a mark denotes if it is one of a standard package, else empty
 const std::string& standardMark(const Declaration* declp);
-inline const std::string& standardMark(const TypeSpec& spec) { return standardMark(spec.declp); }
+const std::string& standardMark(const TypeSpec& spec);
 //! Whether a type or subtype of a standard package has a resolution function
 bool isResolvedMark(const std::string& mark);
 bool isVectorMark(const std::string& mark);
@@ -530,11 +530,11 @@ class Lowering final {
     class CallCheck final {
         friend class Lowering;
         using Counts = std::map<uint64_t, int>;  // By Expr::source
-        Lowering& m_lowering;
-        CallCheck* const m_outerp;
+        Lowering& m_lowering;  // Lowering whose calls are counted
+        CallCheck* const m_outerp;  // That of the statement around this one
         std::map<uint64_t, const Expr*> m_calls;
         Counts m_counts;  // Of those that were evaluated
-        std::set<uint64_t> m_skipped;
+        std::set<uint64_t> m_skipped;  // Calls that need not be lowered
         static Counts countCalls(const AstNode* nodesp);
         void expect(const Expr& expr);
 
@@ -562,7 +562,7 @@ class Lowering final {
     std::vector<AheadValue> m_ahead;  // Those of the body being lowered
     //! Around the sizing and the lowering of an aggregate. Drops the values that nothing used.
     class AheadScope final {
-        Lowering& m_lowering;
+        Lowering& m_lowering;  // Lowering whose values these are
         const std::size_t m_before;  // Number of the older ones
 
     public:
@@ -580,13 +580,13 @@ class Lowering final {
     //! What is lowered while one exists only tells a type. The statements it calls are dropped and
     //! its changes of evaluated variables undone, so that it can be lowered again in its turn.
     class TypeProbe final {
-        Lowering& m_lowering;
-        TypeProbe* const m_outerp;
-        CallCheck* const m_callCheckp;
-        AstNodeStmt* const m_outerPendingp;
+        Lowering& m_lowering;  // Lowering whose state is restored
+        TypeProbe* const m_outerp;  // The one around this one
+        CallCheck* const m_callCheckp;  // The one before, which counts no call of the probe
+        AstNodeStmt* const m_outerPendingp;  // Pending statements before
         std::vector<std::pair<std::shared_ptr<EvalVar>, AstConst*>> m_values;  // Before a change
         const std::map<uint64_t, SharedValue> m_shared;  // Those before
-        std::vector<AheadValue> m_outerAhead;
+        std::vector<AheadValue> m_outerAhead;  // Values lowered ahead before
 
     public:
         explicit TypeProbe(Lowering& lowering)
@@ -623,7 +623,7 @@ class Lowering final {
     class Trying final {
         std::vector<Design::LengthError>& m_errors;  // Of the design
         const std::size_t m_found;  // Those found before
-        const Speculation m_speculation;
+        const Speculation m_speculation;  // Keeps errors from being reported
 
     public:
         explicit Trying(Lowering& lowering)
@@ -660,9 +660,9 @@ class Lowering final {
     bool m_materializeLocals = false;
     //! While one exists, statements can run here
     class StatementSink final {
-        Lowering& m_lowering;
+        Lowering& m_lowering;  // Lowering whose state is restored
         const bool m_outer;  // Whether they could before
-        const bool m_outerReports;
+        const bool m_outerReports;  // The m_evalReports before
 
     public:
         explicit StatementSink(Lowering& lowering)
@@ -719,8 +719,8 @@ class Lowering final {
     //! What the statements lowered in this scope do to m_known ends with it. Their writes are
     //! noted once they are complete, as a part of whatever runs them.
     class KnownScope final {
-        Lowering& m_lowering;
-        const KnownObjects m_entry;
+        Lowering& m_lowering;  // Lowering whose state is restored
+        const KnownObjects m_entry;  // What was known where the scope begins
 
     public:
         explicit KnownScope(Lowering& lowering)
@@ -1314,8 +1314,10 @@ class Lowering final {
         return name.kind == Expr::NAME ? findObject(name.declp) : nullptr;
     }
     const InlineBinding* findBinding(const Expr& name) const {
-        const auto it = name.kind == Expr::NAME ? activeEnv().find(name.declp) : activeEnv().end();
-        return it == activeEnv().end() ? nullptr : &it->second;
+        if (name.kind != Expr::NAME) return nullptr;
+        const InlineEnv& env = activeEnv();
+        const auto it = env.find(name.declp);
+        return it == env.end() ? nullptr : &it->second;
     }
     //! Whether a name denotes an object that a body binds or that is a variable or an alias
     bool isObject(const Expr& name) const {
@@ -2037,7 +2039,7 @@ class Lowering final {
     class LocalPart final {
         Lowering& m_lowering;  // Lowering whose part this is
         const ScopeGuard m_guard;  // Hides the part's declarations again
-        const int m_serial;
+        const int m_serial;  // See ScopeSave
 
     public:
         explicit LocalPart(Lowering& lowering)
@@ -2474,14 +2476,14 @@ class Lowering final {
     AstNodeStmt* lowerReturn(const Stmt& stmt);
     //! A body being run or expanded: its scope and its bindings, which are deleted at the end
     class BodyScope final {
-        Lowering& m_lowering;
-        const SubprogramDecl& m_subp;
-        InlineEnv& m_env;
-        InlineEnv* const m_outerEnvp;
-        const ScopeSave m_outer;
+        Lowering& m_lowering;  // Lowering that runs the body
+        const SubprogramDecl& m_subp;  // The subprogram
+        InlineEnv& m_env;  // Its bindings
+        InlineEnv* const m_outerEnvp;  // Those of the caller
+        const ScopeSave m_outer;  // The scope of the caller
         ExprTypes m_outerTypes;  // A recursive body lowers the expressions of this one again
-        std::vector<AheadValue> m_outerAhead;
-        bool m_entered = false;
+        std::vector<AheadValue> m_outerAhead;  // Values that the caller lowered ahead
+        bool m_entered = false;  // See entered()
 
     public:
         BodyScope(Lowering& lowering, FileLine* flp, const SubprogramRef& ref, InlineEnv& env,

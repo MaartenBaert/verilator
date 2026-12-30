@@ -56,8 +56,8 @@ class Speculation final {
     static int s_failures;  // Errors that the active ones did not report
     static int s_serial;  // Number of the last one
     static int s_innermost;  // Number of the innermost active one, 0 if there is none
-    const int m_outerFailures = s_failures;
-    const int m_outer = s_innermost;
+    const int m_outerFailures = s_failures;  // Those before this one
+    const int m_outer = s_innermost;  // The one around it, 0 if there is none
 
 public:
     Speculation() {
@@ -196,7 +196,7 @@ class SourcePlace final {
     static SourcePlace s_now;  // Where the parser is
     static uint32_t s_units;  // Units so far
     uint32_t m_unit;  // Zero for no place
-    uint32_t m_at;
+    uint32_t m_at;  // Tokens before it in the unit
 
     constexpr SourcePlace(uint32_t unit, uint32_t at)
         : m_unit{unit}
@@ -733,6 +733,15 @@ struct ContextClause VL_NOT_FINAL {
     std::set<std::string> neededPackages;  // The analyzed packages that it names, from the binder
 };
 
+//! What has a context clause of its own. These are only moved: with Visual C++ the move
+//! constructor of a std::set may throw, and a growing std::vector then copies its elements,
+//! unless they have no copy constructor.
+struct DesignUnit VL_NOT_FINAL : ContextClause {
+    DesignUnit() = default;
+    DesignUnit(DesignUnit&&) = default;
+    DesignUnit& operator=(DesignUnit&&) = default;
+};
+
 //! A function or procedure declaration; `hasBody` is false for a package prototype, whose
 //! body arrives with the package body
 struct SubprogramDecl final {
@@ -901,7 +910,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     Concurrent& operator=(const Concurrent&) = delete;
 };
 
-struct EntityUnit final : ContextClause {
+struct EntityUnit final : DesignUnit {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -922,7 +931,7 @@ struct EntityUnit final : ContextClause {
     DeclPlace place;
 };
 
-struct Architecture final : ContextClause {
+struct Architecture final : DesignUnit {
     std::string name;  // Folded
     std::string entityName;  // Folded
     std::string libname;  // Library name the file was requested in
@@ -939,7 +948,7 @@ struct Architecture final : ContextClause {
 };
 
 //! A package declaration or body; its declarative part is elaborated once
-struct PackageUnit final : ContextClause {
+struct PackageUnit final : DesignUnit {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -957,7 +966,7 @@ struct PackageUnit final : ContextClause {
     const Region* regionp = nullptr;  // The one of the specification, from the binder
 };
 //! `package NAME is new BASE [generic map (...)];` instantiates a generic package
-struct PackageInstance final : ContextClause {
+struct PackageInstance final : DesignUnit {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -989,7 +998,7 @@ struct ConfigBinding final {
 };
 
 //! A configuration design unit: binds the component specifications of one architecture
-struct ConfigurationUnit final : ContextClause {
+struct ConfigurationUnit final : DesignUnit {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -1002,7 +1011,7 @@ struct ConfigurationUnit final : ContextClause {
 };
 
 //! A context declaration: a named bundle of library and use clauses
-struct ContextUnit final : ContextClause {
+struct ContextUnit final : DesignUnit {
     std::string name;  // Folded
     FileLine* flp = nullptr;  // Source location
 };

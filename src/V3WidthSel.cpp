@@ -128,10 +128,11 @@ class WidthSelVisitor final : public VNVisitor {
             return lhsp;
         } else if (VN_IS(lhsp, Const)) {
             // Optional vs just making add/sub below, but saves constification some work
-            lhsp = newExtendIndex(lhsp);
-            V3Number num(lhsp, lhsp->width());
-            num.opSub(VN_AS(lhsp, Const)->num(), V3Number(lhsp, 32, rhs));
+            AstNodeExpr* const extp = newExtendIndex(lhsp);
+            V3Number num(lhsp, extp->width());
+            num.opSub(VN_AS(extp, Const)->num(), V3Number(lhsp, 32, rhs));
             num.isSigned(lhsp->isSigned());
+            if (extp != lhsp) extp->deleteTree();
             return new AstConst{lhsp->fileline(), num};
         } else if (rhs > 0) {
             AstNodeExpr* const newp

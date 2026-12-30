@@ -214,9 +214,9 @@ class Binder final {
     //! A design unit. It may be bound because of a name in the middle of another one.
     class UnitScope final {
         Binder& m_binder;  // Its state is that of the unit
-        const RegionScope m_region;
+        const RegionScope m_region;  // Names are looked up in the unit
         ContextClause* m_unitp;  // The rest of the state of the other unit
-        const Declaration* m_functionp = nullptr;
+        const Declaration* m_functionp = nullptr;  // See Binder::m_functionp
         std::vector<const Expr*> m_alternatives;
 
         void swap() {

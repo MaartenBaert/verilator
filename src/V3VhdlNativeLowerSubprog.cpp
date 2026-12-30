@@ -1492,6 +1492,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call) {
         if (endless) unsupportedError(call.flp, tooManyIterations());
         if (valuep || endless) {
             deleteInlineEnv(env);
+            dropCopies(copies);
             m_pendingStmtp = AstNode::addNextNull(m_pendingStmtp, prologsp);
             if (valuep) noteSilent(call);
             return valuep;

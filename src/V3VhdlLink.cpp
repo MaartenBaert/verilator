@@ -28,8 +28,13 @@ void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
         // also holds SystemVerilog modules, whose nodes the width pass has not seen yet
         for (AstNodeModule* const modp : vhdlModules) {
             modp->foreach([](AstNode* np) {
-                UASSERT_OBJ(!VN_IS(np, ParseRef), np, "AstParseRef in committed VHDL AST");
                 UASSERT_OBJ(!np->getChildDTypep(), np, "childDTypep in committed VHDL AST");
+                if (VN_IS(np, ParseRef) || VN_IS(np, Dot)) {
+                    // An external name, which is linked later. As a whole it has its type.
+                    UASSERT_OBJ(np->dtypep() || VN_IS(np->backp(), Dot), np,
+                                "Name without dtype in committed VHDL AST");
+                    return;
+                }
                 if (AstNodeExpr* const ep = VN_CAST(np, NodeExpr)) {
                     UASSERT_OBJ(ep->dtypep(), np,
                                 "Expression without dtype in committed VHDL AST");

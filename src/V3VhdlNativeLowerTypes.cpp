@@ -164,6 +164,7 @@ const std::string& standardMark(const Declaration* declp) {
     const auto it = shortNames.find(targetp->name);
     return it == shortNames.end() ? targetp->name : it->second;
 }
+const std::string& standardMark(const TypeSpec& spec) { return standardMark(spec.declp); }
 
 bool isResolvedMark(const std::string& mark) {
     return mark == "std_logic" || mark == "std_logic_vector" || mark == "unsigned"
