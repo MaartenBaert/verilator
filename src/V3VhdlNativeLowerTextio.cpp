@@ -307,7 +307,7 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
         }
         left = justp->text == "left";
     }
-    if (fieldp && (!evalInt(*fieldp, field) || field < 0)) {
+    if (fieldp && (!staticIntFold(*fieldp, field) || field < 0)) {
         unsupportedError(flp, "'write' with a field width that is not a constant");
         argsp->deleteTree();
         return nullptr;
@@ -409,9 +409,9 @@ AstNodeStmt* Lowering::lowerFileOpenClose(const Stmt& stmt, const Expr& call, bo
 
 //! How $fopen names a value of file_open_kind. A declaration without `open` reads (IEEE 1076-2008
 //! 6.4.2.5).
-bool Lowering::fileOpenMode(const Expr* modep, char& mode) const {
+bool Lowering::fileOpenMode(const Expr* modep, char& mode) {
     int64_t position = 0;
-    if (modep && !evalInt(*modep, position)) return false;
+    if (modep && !staticIntFold(*modep, position)) return false;
     mode = std::string{"rwa"}.at(static_cast<std::size_t>(position));
     return true;
 }

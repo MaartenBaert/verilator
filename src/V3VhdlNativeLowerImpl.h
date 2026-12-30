@@ -1126,6 +1126,7 @@ class Lowering final {
     VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const;
     AstNodeExpr* typeValue(const Expr& expr, AstNodeExpr* nodep);
     void noteSubtype(const Expr& expr, AstNodeExpr*& nodep);
+    AstNodeExpr* integerWidth(const Expr& expr, AstNodeExpr* nodep);
     BoundsRule resultRule(const Expr& call, int64_t length);
     bool ruleBounds(const Expr& call, int64_t length, VType& type);
     void resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep);
@@ -1160,15 +1161,17 @@ class Lowering final {
         constp->dtypep(type.dtp);
         return signedConst(constp);
     }
+    //! A number of an integer or a physical type
+    AstConst* makeNumber(FileLine* flp, const VType& type, int64_t value) const {
+        return type.width > 32 ? makeTimeConst(flp, value) : makeIntConst(flp, value);
+    }
     //! A folded constant of the type recorded for its name: an enumeration literal for an
     //! enumeration loop parameter, a 64-bit value for a time, an integer otherwise
     AstConst* makeNamedConst(FileLine* flp, const Object& object) const {
         const VType* const typep = object.typep();
         if (!typep) return makeIntConst(flp, object.intValue);
         if (!typep->isInt()) return makeEnumConst(flp, *typep, object.intValue);
-        // A 64-bit integer, such as a time constant, is not narrowed to 32 bits
-        if (typep->width == 64) return makeTimeConst(flp, object.intValue);
-        return makeIntConst(flp, object.intValue);
+        return makeNumber(flp, *typep, object.intValue);
     }
     //! The value at a position of an enumeration type, one of the predefined ones included
     AstConst* makeEnumConst(FileLine* flp, const VType& type, int64_t value) const {
@@ -1288,6 +1291,9 @@ class Lowering final {
         AstSigned* const signedp = new AstSigned{flp, resultp};
         signedp->dtypep(to.dtp);
         return signedp;
+    }
+    static bool fitsInteger(int64_t value) {
+        return value >= -0x80000000LL && value <= 0x7fffffffLL;
     }
     //! Whether a numeric vector of this type can hold the value
     static bool fitsVector(int64_t value, const VType& type) {
@@ -2122,7 +2128,7 @@ class Lowering final {
     AstNodeStmt* lowerFileOpenClose(const Stmt& stmt, const Expr& call, bool open);
     AstNodeStmt* makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
                               const Expr* modep);
-    bool fileOpenMode(const Expr* modep, char& mode) const;
+    bool fileOpenMode(const Expr* modep, char& mode);
     AstNodeExpr* lowerEndfile(const Expr& expr);
     //! A failing assertion reports, and `severity failure` ends the run
     AstNodeStmt* lowerAssert(const Stmt& stmt);
@@ -2536,7 +2542,16 @@ public:
               const GenericBindings* bindingsp = nullptr,
               const PortBoundsMap* portBoundsp = nullptr);
     AstNode* lowerInstance(const Concurrent& conc);
-    //! One generic of an entity, as seen from an instance's generic map
+    //! The generic map of an instance of an entity or a package
+    struct GenericMap final {
+        FileLine* flp;  // Of the instance
+        std::string what;  // The entity or package, for a message
+        const std::vector<GenericDecl>& generics;
+        const std::vector<GenericDecl>* componentp;  // The generics of the component, if any
+        const std::vector<PortAssoc>& assocs;
+        const std::vector<SubprogramActual>& subprogramActuals;
+    };
+    //! One generic, as seen from a generic map
     struct InstanceGeneric final {
         const GenericDecl* declp;  // The generic declaration
         std::string folded;  // Folded name
@@ -2579,14 +2594,13 @@ public:
                          GenericBindings& bindings);
     bool bindGenericSubprograms(FileLine* flp, const GenericDecl& gen, const GenericDecl* likep,
                                 const std::vector<SubprogramActual>& actuals);
-    bool bindRealGeneric(const PortAssoc& assoc, const std::string& folded,
+    bool bindRealGeneric(const PortAssoc& assoc, const std::string& folded, const VType& type,
                          GenericBindings& bindings);
-    bool bindValueGeneric(const Concurrent& conc, const EntityUnit& entity,
-                          const InstanceGeneric& item, const PortAssoc& assoc,
-                          GenericBindings& bindings);
-    bool bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
-                        const InstanceGeneric& item, const PortAssoc* assocp,
-                        GenericBindings& bindings);
+    bool bindValueGeneric(const GenericMap& map, const InstanceGeneric& item,
+                          const PortAssoc& assoc, GenericBindings& bindings);
+    bool bindOneGeneric(const GenericMap& map, const InstanceGeneric& item,
+                        const PortAssoc* assocp, GenericBindings& bindings);
+    bool bindGenerics(const GenericMap& map, GenericBindings& bindings);
     bool bindInstanceGenerics(const Concurrent& conc, const EntityUnit& entity,
                               GenericBindings& bindings);
 
@@ -2625,6 +2639,10 @@ public:
         const PackageUnit* specp = nullptr;
         const PackageUnit* bodyp = nullptr;
         GenericBindings bindings;
+
+        PackageParts() = default;
+        ~PackageParts() { freeGenericBindings(bindings); }
+        VL_UNCOPYABLE(PackageParts);
     };
     bool bindPackage(const PackageInstance& inst, PackageParts& parts);
     void emitInstance(const PackageInstance& inst, PackageParts& parts, PackageTable::Impl& table);

@@ -242,6 +242,10 @@ bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type
                      + "' (IEEE 1076-2008 5.2.1).");
         return true;  // The diagnostic ends this declaration
     }
+    if (!constType.isPhysical() && !fitsInteger(value)) {
+        flp->v3error("VHDL: constant value does not fit the 32-bit integer type.");
+        return true;
+    }
     for (const DeclaredName& name : names) declareInteger(name.declp, value, &constType);
     return true;
 }
@@ -265,51 +269,9 @@ bool Lowering::bindPackage(const PackageInstance& inst, PackageParts& parts) {
         unsupportedError(inst.flp, "package instantiation of unknown '" + inst.baseName + "'");
         return false;
     }
-    GenericBindings& bindings = parts.bindings;
-    // Flatten the generics so a positional map can be matched by declaration order
-    struct Item final {
-        const GenericDecl* declp;  // Generic declaration of the item
-        std::string folded;  // Folded name of the generic
-    };
-    std::vector<Item> items;
-    for (const GenericDecl& gen : specp->generics)
-        for (const auto& name : gen.names) items.push_back({&gen, name.first});
-    const std::vector<PortAssoc>& assocs = inst.genericAssociations;
-    for (const Item& item : items) {
-        const GenericDecl& gen = *item.declp;
-        if (!bindGenericSubprograms(inst.flp, gen, nullptr, inst.subprogramActuals)) {
-            return false;
-        }
-        if (gen.isSubprogram) {
-            bindings[item.folded].isSubprogram = true;
-            continue;
-        }
-        const PortAssoc* assocp = nullptr;
-        for (const PortAssoc& a : assocs) {
-            if (a.formal == item.folded) assocp = &a;
-        }
-        if (!assocp || !assocp->actual) {
-            UASSERT_OBJ(gen.init, inst.flp, "Generic of a package without a value");
-            continue;  // The generic keeps its own default value
-        }
-        GenericBinding binding;
-        if (gen.isType) {
-            binding.isType = true;
-            if (!resolveTypeActual(*assocp->actual, binding.typeValue)) {
-                unsupportedError(assocp->flp, "generic type actual");
-                return false;
-            }
-        } else {
-            binding.isInt = evalInt(*assocp->actual, binding.intValue);
-            binding.isReal = !binding.isInt && evalReal(*assocp->actual, binding.realValue);
-            if (!binding.isInt && !binding.isReal) {
-                unsupportedError(assocp->flp, "package generic actual that is not static");
-                return false;
-            }
-        }
-        bindings[item.folded] = binding;
-    }
-    return true;
+    const GenericMap map{inst.flp, "package '" + inst.baseName + "'", specp->generics,
+                         nullptr,  inst.genericAssociations,          inst.subprogramActuals};
+    return bindGenerics(map, parts.bindings);
 }
 
 //! Publish the specification and the body under the region of the instance, with the generics

@@ -2067,7 +2067,7 @@ AstNodeStmt* Lowering::lowerUniform(const Expr& callExpr) {
                             typed(new AstAdd{flp, diffValue(), intConst(2147483562)}, intDtp),
                             diffValue()},
                 intDtp);
-    AstNodeExpr* const realZp = typed(new AstIToRD{flp, zp}, realDtp);
+    AstNodeExpr* const realZp = convertNumber(flp, zp, VType::REAL);
     AstNodeExpr* const scaleConstp
         = typed(new AstConst{flp, AstConst::RealDouble{}, 4.656613e-10}, realDtp);
     AstNodeExpr* const scaledp = typed(new AstMulD{flp, realZp, scaleConstp}, realDtp);

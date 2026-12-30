@@ -3098,8 +3098,7 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
     if (stmt.c) {
         int64_t left = 0;
         int64_t right = 0;
-        if (loopBounds(stmt.b, stmt.c, left, right)
-            || staticIndexesFold(stmt.b, stmt.c, left, right)) {
+        if (loopBounds(stmt.b, stmt.c, left, right)) {
             range.setBounds(left, right, stmt.rangeAscending);
             VType enumType;
             return lowerUnseenBounds(*stmt.b, *stmt.c,
@@ -3506,7 +3505,7 @@ bool Lowering::appendRealText(const Expr& expr, std::string& fmt, AstNodeExpr*& 
         return true;
     }
     if (unit) {
-        valuep = new AstDivD{flp, new AstIToRD{flp, valuep},
+        valuep = new AstDivD{flp, convertNumber(flp, valuep, VType::REAL),
                              new AstConst{flp, AstConst::RealDouble{}, static_cast<double>(unit)}};
     }
     fmt += format;
@@ -3805,7 +3804,7 @@ AstDelay* Lowering::makeDelay(FileLine* flp, AstNodeExpr* countp) {
         // Whether it can be zero is known here, not to V3Timing
         flp = new FileLine{flp};
         flp->modifyWarnOff(V3ErrorCode::ZERODLY, true);
-        secondsp = new AstMulD{flp, new AstIToRD{flp, countp},
+        secondsp = new AstMulD{flp, convertNumber(flp, countp, VType::REAL),
                                new AstConst{flp, AstConst::RealDouble{}, 1e-15}};
     }
     AstTimeImport* const timep = new AstTimeImport{flp, secondsp};

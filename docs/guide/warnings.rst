@@ -1740,6 +1740,9 @@ List Of Warnings
    Also warns when ``posedge`` or ``negedge`` is used on a class handle,
    as accepted by other simulators, which is treated as ``edge``.
 
+   In VHDL, warns when the result of an operation on universal reals is
+   converted implicitly, as in ``constant r : real := 2.0 * 3;``.
+
    Also warns when the clocking event argument of a sampled value function
    has no ``@``, such as ``$rose(a, clk)``, which is treated as
    ``$rose(a, @(clk))``, so samples on any change of ``clk``, not only its

@@ -1,0 +1,5 @@
+%Error: t/t_vhdl_integer_fit_bad.vhdl:13:12: VHDL: constant value does not fit the 32-bit integer type.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_integer_fit_bad.vhdl:14:12: VHDL: constant value does not fit the 32-bit integer type.
+%Error: t/t_vhdl_integer_fit_bad.vhdl:15:12: VHDL: constant value does not fit the 32-bit integer type.
+%Error: Exiting due to

@@ -66,7 +66,7 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                 if (bindingsp) {
                     const auto it = bindingsp->find(name.first);
                     if (it != bindingsp->end() && it->second.isType) {
-                        if (!probe) m_types[name.declp] = it->second.typeValue;
+                        m_types[name.declp] = it->second.typeValue;
                         continue;
                     }
                 }
@@ -82,14 +82,7 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                 unbound = true;
                 continue;
             }
-            if (standardMark(gen.type) == "real") {
-                if (bindingsp) {
-                    const auto it = bindingsp->find(name.first);
-                    if (it != bindingsp->end() && it->second.isReal) {
-                        if (!probe) declareReal(name.declp, it->second.realValue);
-                        continue;
-                    }
-                }
+            if (standardMark(gen.type) == "real" && !(bindingsp && bindingsp->count(name.first))) {
                 double realDefault = 0.0;
                 if (gen.init && evalReal(*gen.init, realDefault)) {
                     if (!probe) declareReal(name.declp, realDefault);
@@ -102,7 +95,9 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
             if (bindingsp) {
                 const auto it = bindingsp->find(name.first);
                 if (it != bindingsp->end()) {
-                    if (it->second.isInt) {
+                    if (it->second.isReal) {
+                        declareReal(name.declp, it->second.realValue, &it->second.valueType);
+                    } else if (it->second.isInt) {
                         VType declared;
                         const bool known = resolveType(gen.type, declared);
                         declareInteger(name.declp, it->second.intValue,
@@ -121,7 +116,7 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
             }
             if (probe) {
                 int64_t value = 0;
-                if (evalInt(*gen.init, value)) declareInteger(name.declp, value, nullptr);
+                if (staticIntFold(gen.init, value)) { declareInteger(name.declp, value, nullptr); }
                 continue;
             }
             emitConstant({name}, gen.type, gen.init.get(), gen.flp, false);
@@ -931,10 +926,10 @@ void Lowering::foldInitialReads() {
 //! Type marks whose subtype a generic's actual can be checked against directly
 bool isBuiltinGenericMark(const std::string& mark) {
     static const char* const marks[]
-        = {"integer",     "natural",    "positive",         "boolean",           "bit",
-           "std_logic",   "std_ulogic", "std_logic_vector", "std_ulogic_vector", "bit_vector",
-           "unsigned",    "signed",     "u_unsigned",       "u_signed",          "time",
-           "delay_length"};
+        = {"integer",      "natural",    "positive",         "boolean",           "bit",
+           "std_logic",    "std_ulogic", "std_logic_vector", "std_ulogic_vector", "bit_vector",
+           "unsigned",     "signed",     "u_unsigned",       "u_signed",          "time",
+           "delay_length", "real"};
     for (const char* const candidate : marks) {
         if (mark == candidate) return true;
     }
@@ -1010,12 +1005,10 @@ bool Lowering::bindGenericSubprograms(FileLine* flp, const GenericDecl& gen,
 }
 
 bool Lowering::bindRealGeneric(const PortAssoc& assoc, const std::string& folded,
-                               GenericBindings& bindings) {
+                               const VType& type, GenericBindings& bindings) {
     // A real generic is an elaboration-time value, like a real constant
     GenericBinding binding;
-    VType type;
-    type.kind = VType::REAL;
-    type.basep = m_std.realp;
+    binding.valueType = type;
     if (!evalReal(*assoc.actual, binding.realValue)) {
         unsupportedError(assoc.flp, "real generic actual");
         return false;
@@ -1026,20 +1019,19 @@ bool Lowering::bindRealGeneric(const PortAssoc& assoc, const std::string& folded
 }
 
 //! Bind a generic whose value is an integer or a typed static expression
-bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity,
-                                const InstanceGeneric& item, const PortAssoc& assoc,
-                                GenericBindings& bindings) {
-    FileLine* const flp = conc.flp;
+bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& item,
+                                const PortAssoc& assoc, GenericBindings& bindings) {
+    FileLine* const flp = map.flp;
     const GenericDecl& gen = *item.declp;
     const AheadScope ahead{*this};
     VType declared;
     bool haveType = false;
     {
-        // The generics that precede this one have the values of this instance, also in an entity
-        // that instantiates itself
+        // The generics that precede this one have the values and types of this instance, also in
+        // an entity that instantiates itself
         const ScopeGuard guard{*this};
         restoreScope(ScopeSave{});
-        registerGenerics(entity.generics, &bindings, true);
+        registerGenerics(map.generics, &bindings, true);
         const std::string& mark = standardMark(gen.type);
         if (unconstrainedVectorSpec(gen.type)
             || (mark == "string" && !gen.type.hasRange && gen.type.constraintMark.empty())) {
@@ -1067,6 +1059,9 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
     if (!haveType) {
         unsupportedError(assoc.flp, "generic of type '" + gen.type.mark + "'");
         return false;
+    }
+    if (declared.kind == VType::REAL) {
+        return bindRealGeneric(assoc, item.folded, declared, bindings);
     }
     if (!lengthConforms(declared, *assoc.actual, "generic actual")) return false;
     GenericBinding binding;
@@ -1101,65 +1096,70 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
     return true;
 }
 
-bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
-                              const InstanceGeneric& item, const PortAssoc* assocp,
-                              GenericBindings& bindings) {
+bool Lowering::bindOneGeneric(const GenericMap& map, const InstanceGeneric& item,
+                              const PortAssoc* assocp, GenericBindings& bindings) {
     const GenericDecl& gen = *item.declp;
     // An instance of a component gives the generics of that their actuals
     const GenericDecl* likep = nullptr;
-    if (conc.componentp) {
-        for (const GenericDecl& like : conc.componentp->generics) {
+    if (map.componentp) {
+        for (const GenericDecl& like : *map.componentp) {
             if (like.names.front().first == gen.names.front().first) likep = &like;
         }
     }
-    if (!bindGenericSubprograms(conc.flp, gen, likep, conc.subprogramActuals)) return false;
+    if (!bindGenericSubprograms(map.flp, gen, likep, map.subprogramActuals)) return false;
     if (gen.isSubprogram) {
         bindings[item.folded].isSubprogram = true;
         return true;
     }
     if (!assocp || !assocp->actual) {
         if (!gen.init) {
-            conc.flp->v3error("VHDL: generic '" + item.spelling + "' of entity '" + entity.spelling
-                              + "' has no default value and no association.");
+            map.flp->v3error("VHDL: generic '" + item.spelling + "' of " + map.what
+                             + " has no default value and no association.");
             return false;
         }
         return true;
     }
     if (gen.isType) return bindTypeGeneric(*assocp, item.folded, bindings);
-    const std::string& mark = standardMark(gen.type);
-    if (mark == "real") return bindRealGeneric(*assocp, item.folded, bindings);
-    return bindValueGeneric(conc, entity, item, *assocp, bindings);
+    return bindValueGeneric(map, item, *assocp, bindings);
 }
 
-//! Bind every generic of the entity against the instance's generic associations
+//! Bind every generic of an entity or a package against the associations of the instance
 bool Lowering::bindInstanceGenerics(const Concurrent& conc, const EntityUnit& entity,
                                     GenericBindings& bindings) {
+    const auto mappedIt = m_genericAssocs.find(&conc);
+    const GenericMap map{conc.flp,
+                         "entity '" + entity.spelling + "'",
+                         entity.generics,
+                         conc.componentp ? &conc.componentp->generics : nullptr,
+                         mappedIt == m_genericAssocs.end() ? conc.genericAssociations
+                                                           : mappedIt->second,
+                         conc.subprogramActuals};
+    if (bindGenerics(map, bindings)) return true;
+    freeGenericBindings(bindings);
+    return false;
+}
+
+bool Lowering::bindGenerics(const GenericMap& map, GenericBindings& bindings) {
     std::vector<InstanceGeneric> items;
-    for (const GenericDecl& gen : entity.generics) {
+    for (const GenericDecl& gen : map.generics) {
         for (const auto& name : gen.names) items.push_back({&gen, name.first, name.second});
     }
-    const auto mappedIt = m_genericAssocs.find(&conc);
-    const std::vector<PortAssoc>& assocs
-        = mappedIt == m_genericAssocs.end() ? conc.genericAssociations : mappedIt->second;
     // The names that a component declares are not those of the entity
-    for (const PortAssoc& assoc : assocs) {
+    for (const PortAssoc& assoc : map.assocs) {
         if (std::none_of(items.begin(), items.end(), [&](const InstanceGeneric& item) {
                 return item.folded == assoc.formal;
             })) {
-            assoc.flp->v3error("VHDL: entity '" + entity.spelling + "' has no generic '"
-                               + assoc.formalSpelling + "'.");
+            assoc.flp->v3error("VHDL: " + map.what + " has no generic '" + assoc.formalSpelling
+                               + "'.");
             return false;
         }
     }
     for (const InstanceGeneric& item : items) {
         const PortAssoc* assocp = nullptr;
-        for (const PortAssoc& assoc : assocs) {
+        for (const PortAssoc& assoc : map.assocs) {
             if (assoc.formal == item.folded) assocp = &assoc;
         }
-        if (!bindOneGeneric(conc, entity, item, assocp, bindings)) {
-            freeGenericBindings(bindings);
-            return false;
-        }
+        if (!bindOneGeneric(map, item, assocp, bindings)) return false;
     }
     return true;
 }
@@ -2200,7 +2200,7 @@ bool Lowering::bindBlockGenericActuals(const Concurrent& conc, GenericValues& va
             const PortAssoc* const assocp = blockAssocFor(conc.genericAssociations, name.first);
             if (!assocp || !assocp->actual) continue;
             int64_t value = 0;
-            if (!evalInt(*assocp->actual, value)) {
+            if (!staticIntFold(assocp->actual, value)) {
                 // Lowering reports a name that is not declared, and returns nothing for it
                 if (AstNodeExpr* const lowp = lowerExpr(*assocp->actual, &declared)) {
                     lowp->deleteTree();
@@ -2227,7 +2227,7 @@ bool Lowering::declareBlockGenerics(const Concurrent& conc, const GenericValues&
                 gen.flp->v3error("VHDL: generic '" + name.second
                                  + "' of block has no default value and no association.");
                 return false;
-            } else if (!evalInt(*gen.init, value)) {
+            } else if (!staticIntFold(gen.init, value)) {
                 unsupportedError(gen.flp, "block generic default that is not static");
                 return false;
             }

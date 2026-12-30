@@ -1,0 +1,6 @@
+%Warning-NONSTD: t/t_vhdl_universal_real_lint.vhdl:17:38: VHDL: implicit conversion of the result of an operation from universal_real to real. The standard only allows it for literals and attributes (IEEE 1076-2008 9.3.6).
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_vhdl_universal_real_lint.vhdl:18:44: VHDL: implicit conversion of the result of an operation from universal_real to real. The standard only allows it for literals and attributes (IEEE 1076-2008 9.3.6).
+%Warning-NONSTD: t/t_vhdl_universal_real_lint.vhdl:18:55: VHDL: implicit conversion of the result of an operation from universal_real to real. The standard only allows it for literals and attributes (IEEE 1076-2008 9.3.6).
+%Error: Exiting due to

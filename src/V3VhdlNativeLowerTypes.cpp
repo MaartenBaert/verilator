@@ -912,7 +912,7 @@ AstConst* Lowering::evalActual(const Expr& actual, const VType& type) const {
         return nullptr;
     }
     if (type.kind == VType::ENUM) return makeEnumConst(flp, type, value);
-    return type.width > 32 ? makeTimeConst(flp, value) : makeIntConst(flp, value);
+    return makeNumber(flp, type, value);
 }
 
 //! The value of a call of a pure function that gives a scalar of this kind, if its actuals are
@@ -2001,7 +2001,7 @@ void Lowering::indexTypeBounds(VType& type) {
 //! The position of an index value, or of a bound or choice of an index range, in the index type
 //! of the array
 bool Lowering::indexPosition(const Expr& expr, const VType* indexp, int64_t& position) {
-    if (!indexp || indexp->kind == VType::ENUM) return evalInt(expr, position);
+    if (!indexp || indexp->kind == VType::ENUM) return staticIntFold(expr, position);
     const Object* const objectp = findBinding(expr) ? nullptr : findObject(expr);
     if (objectp && objectp->kind == Object::INTEGER) {
         position = objectp->intValue;  // A loop parameter
@@ -2016,8 +2016,6 @@ bool Lowering::indexPosition(const Expr& expr, const VType* indexp, int64_t& pos
 //! Positions of the static bounds of a range of index values
 bool Lowering::indexBounds(const ExprP& leftp, const ExprP& rightp, const VType* indexp,
                            int64_t& left, int64_t& right) {
-    if (!indexp || indexp->kind == VType::ENUM)
-        return staticIndexesFold(leftp, rightp, left, right);
     return indexPosition(*leftp, indexp, left) && indexPosition(*rightp, indexp, right);
 }
 
@@ -2436,7 +2434,7 @@ bool Lowering::loopBounds(const ExprP& leftp, const ExprP& rightp, int64_t& left
     if (loopEnumType(leftp.get(), false, type) && type.kind != VType::ENUM) {
         return indexBounds(leftp, rightp, &type, left, right);
     }
-    return staticIndexes(leftp, rightp, left, right);
+    return staticIndexesFold(leftp, rightp, left, right);
 }
 
 //! The bounds of an index constraint, in the ones of `range`

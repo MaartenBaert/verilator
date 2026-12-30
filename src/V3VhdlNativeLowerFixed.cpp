@@ -463,7 +463,7 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr) {
                                 : formal.name == "guard_bits"   ? &guard
                                                                 : nullptr;
         if (stylep) {
-            if (!evalInt(*argsp[i], *stylep) || *stylep < 0) {
+            if (!staticIntFold(*argsp[i], *stylep) || *stylep < 0) {
                 unsupportedError(argsp[i]->flp, formal.name + " that is not static");
                 return nullptr;
             }

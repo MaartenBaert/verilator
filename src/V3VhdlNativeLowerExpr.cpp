@@ -204,9 +204,8 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
             ltZerop = new AstLtD{flp, operandp->cloneTree(false), zerop};
             negp = new AstNegateD{flp, operandp->cloneTree(false)};
         } else {
-            AstNodeExpr* const zerop = type.isPhysical() ? makeTimeConst(flp, 0)
-                                       : type.isInt()    ? makeIntConst(flp, 0)
-                                                         : makeVectorConst(flp, type, 0);
+            AstNodeExpr* const zerop
+                = type.isInt() ? makeNumber(flp, type, 0) : makeVectorConst(flp, type, 0);
             ltZerop = new AstLtS{flp, operandp->cloneTree(false), zerop};
             negp = new AstNegate{flp, operandp->cloneTree(false)};
         }
@@ -607,7 +606,7 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     decideOrder(expr);
     AstNodeExpr* resultp = lowerExprKind(expr, contextp);
     if (resultp) {
-        resultp = typeValue(expr, resultp);
+        resultp = integerWidth(expr, typeValue(expr, resultp));
         noteSubtype(expr, resultp);
     }
     const AstNodeExpr* const notedp = resultp;
@@ -646,11 +645,48 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     return resultp;
 }
 
+//! A universal integer, such as the quotient of two times, has 64 bits until its context asks
+//! for an integer (IEEE 1076-2008 9.3.6). That has 32, and another value is an error.
+AstNodeExpr* Lowering::integerWidth(const Expr& expr, AstNodeExpr* nodep) {
+    FileLine* const flp = expr.flp;
+    if (!expr.basep || !expr.basep->isInteger() || !typeOfDType(nodep->dtypep()).isInt()) {
+        return nodep;
+    }
+    const VType type = expr.basep->isUniversal() ? timeType(flp) : intType(flp);
+    if (nodep->width() == type.width) return nodep;
+    if (nodep->width() < type.width) return resizeExpr(nodep, type, flp);
+    if (AstConst* const constp = foldStatic(nodep)) {
+        const int64_t value = constp->num().toSQuad();
+        constp->deleteTree();
+        if (fitsInteger(value)) {
+            nodep->deleteTree();
+            return makeIntConst(flp, value);
+        }
+    }
+    const auto narrow = [&](AstNodeExpr* widep) {
+        // A selection of bits has no sign after the width pass
+        AstNodeExpr* const signedp = new AstSigned{flp, resizeExpr(widep, type, flp)};
+        signedp->dtypep(type.dtp);
+        return signedp;
+    };
+    if (!m_modp) return narrow(nodep);
+    nodep = forManyReads(nodep);
+    AstNodeExpr* const testp
+        = new AstNeq{flp, resizeExpr(narrow(nodep->cloneTree(false)), timeType(flp), flp),
+                     nodep->cloneTree(false)};
+    testp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    return new AstExprStmt{
+        flp, makeRuntimeErrorStmt(flp, testp, "VHDL: value that does not fit an integer"),
+        narrow(nodep)};
+}
+
 AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
     FileLine* const flp = expr.flp;
     // A lowering of its own expression keeps the inferred types of that expression's nodes
     switch (expr.kind) {
-    case Expr::INT_LIT: return makeIntConst(flp, expr.intValue);
+    case Expr::INT_LIT:
+        return expr.basep && expr.basep->isUniversal() ? makeTimeConst(flp, expr.intValue)
+                                                       : makeIntConst(flp, expr.intValue);
     case Expr::PHYS_LIT: {
         int64_t scaled = 0;
         if (!physicalValue(expr, scaled)) return nullptr;
@@ -818,16 +854,17 @@ bool Lowering::binaryStaticFits(FileLine* flp, const Expr& expr) {
     const std::string& op = expr.text;
     // A static integer expression must fit the 32-bit integer type (INTEGER's range is
     // implementation-defined, IEEE 1076-2008 5.2.3.2); the unrolled multiply or the middle end
-    // would otherwise wrap it silently
-    if ((op == "+" || op == "-" || op == "*" || op == "/" || op == "mod" || op == "rem"
-         || op == "**")
+    // would otherwise wrap it silently. A universal integer has 64 bits.
+    if (!expr.basep->isUniversal()
+        && (op == "+" || op == "-" || op == "*" || op == "/" || op == "mod" || op == "rem"
+            || op == "**")
         && expr.a && expr.b && literalIntegerExpr(expr)) {
         VType aType;
         VType bType;
         if (actualType(*expr.a, aType) && actualType(*expr.b, bType) && aType.isInt()
             && bType.isInt() && aType.width <= 32 && bType.width <= 32) {
             int64_t value = 0;
-            if (evalInt(expr, value) && (value < -0x80000000LL || value > 0x7fffffffLL)) {
+            if (evalInt(expr, value) && !fitsInteger(value)) {
                 flp->v3error("VHDL: integer overflow in a static expression.");
                 return false;
             }
@@ -1575,25 +1612,14 @@ AstNodeExpr* Lowering::lowerIntArithmetic(FileLine* flp, const Expr& expr, const
         }
     }
     AstNodeExpr* resultp = nullptr;
-    // The operands are both integers but need not have the same width (time is 64 bits,
-    // integer 32), and the width pass requires equal widths, so extend the narrower one
-    if (lt.width != rt.width) {
-        const int wideWidth = std::max(lt.width, rt.width);
-        if (lt.width < wideWidth) {
-            AstNodeExpr* const extendedp
-                = lt.dtp->isSigned() || rt.dtp->isSigned()
-                      ? static_cast<AstNodeExpr*>(new AstExtendS{flp, lp, wideWidth})
-                      : static_cast<AstNodeExpr*>(new AstExtend{flp, lp, wideWidth});
-            extendedp->dtypep(rt.dtp);
-            lp = extendedp;
-        } else {
-            AstNodeExpr* const extendedp
-                = lt.dtp->isSigned() || rt.dtp->isSigned()
-                      ? static_cast<AstNodeExpr*>(new AstExtendS{flp, rp, wideWidth})
-                      : static_cast<AstNodeExpr*>(new AstExtend{flp, rp, wideWidth});
-            extendedp->dtypep(lt.dtp);
-            rp = extendedp;
-        }
+    // A physical value has 64 bits and the integer that it is multiplied with or divided by 32,
+    // and the width pass requires equal widths. The result, also a quotient of two physical
+    // values, has the width of the operands.
+    if (lt.width < rt.width) {
+        lt = timeType(flp);
+        lp = resizeExpr(lp, lt, flp);
+    } else if (rt.width < lt.width) {
+        rp = resizeExpr(rp, timeType(flp), flp);
     }
     if (op == "+") {
         resultp = new AstAdd{flp, lp, rp};
@@ -1609,18 +1635,7 @@ AstNodeExpr* Lowering::lowerIntArithmetic(FileLine* flp, const Expr& expr, const
     } else {
         resultp = new AstDivS{flp, lp, rp};
     }
-    if (op == "*" && rt.isPhysical()) lt = rt;
     resultp->dtypep(lt.dtp);
-    // A division's width follows its widest operand in the width pass, while VHDL's
-    // result is the dividend's type, or integer for a time divided by a time, so narrow
-    // to it explicitly
-    const int operandWidth = std::max(lt.width, rt.width);
-    if (op == "/" && lt.width == 64 && rt.width == 64) lt = intType(flp);  // Both physical
-    if ((op == "/" || op == "mod" || op == "rem") && operandWidth > lt.width) {
-        AstNodeExpr* const narrowp = new AstSel{flp, resultp, 0, lt.width};
-        narrowp->dtypep(lt.dtp);
-        resultp = narrowp;
-    }
     if (!zeroTestp) return resultp;
     // The check is part of the value, so it only runs where the division does: not on the
     // branch of an `if b /= 0` that keeps it away from a zero divisor
@@ -1812,8 +1827,7 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
     AstNodeExpr*& rp = ops.rp;
     if (op == "**" && ops.lt.kind == VType::REAL && ops.rt.isInt()) {
         // IEEE 1076-2008 9.2.8: a real raised to an integer power
-        AstNodeExpr* const exponentp = new AstIToRD{flp, rp};
-        exponentp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
+        AstNodeExpr* const exponentp = convertNumber(flp, rp, VType::REAL);
         AstPowD* const powp = new AstPowD{flp, lp, exponentp};
         powp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
         return powp;
@@ -1822,13 +1836,22 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
     if (physical && (op == "*" || op == "/")) {
         // T'val(integer(real(T'pos(t)) * r)), IEEE 1076-2008 9.2.7
         AstNodeExpr*& countp = ops.lt.isPhysical() ? lp : rp;
-        countp = new AstIToRD{flp, countp};
-        countp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
+        countp = convertNumber(flp, countp, VType::REAL);
         AstNodeExpr* const realp = op == "*" ? static_cast<AstNodeExpr*>(new AstMulD{flp, lp, rp})
                                              : new AstDivD{flp, lp, rp};
         AstNodeExpr* const resultp = new AstRToIRoundS{flp, realp};
         resultp->dtypep(timeType(flp).dtp);
         return resultp;
+    }
+    if (op == "*" || op == "/") {
+        // The binder only lets universal types mix, IEEE 1076-2008 9.5
+        const auto toReal = [&](AstNodeExpr*& nodep, VType& type) {
+            if (!type.isInt()) return;
+            nodep = convertNumber(flp, nodep, VType::REAL);
+            type = realType(flp);
+        };
+        toReal(lp, ops.lt);
+        toReal(rp, ops.rt);
     }
     if (ops.lt.kind != VType::REAL || ops.rt.kind != VType::REAL) {
         unsupportedError(flp, "operator '" + op + "' on a real and a non-real value");
@@ -2574,7 +2597,10 @@ AstNodeExpr* Lowering::convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::
     const VType::Kind from = typeOfDType(valuep->dtypep()).kind;
     if (from == kind) return valuep;
     if (kind == VType::REAL) {
-        AstNodeExpr* const realp = new AstIToRD{flp, valuep};
+        // V3Width would correct the sign, but a value that elaboration needs is folded before that
+        AstNodeExpr* const realp = valuep->isSigned()
+                                       ? static_cast<AstNodeExpr*>(new AstISToRD{flp, valuep})
+                                       : new AstIToRD{flp, valuep};
         realp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
         return realp;
     }
@@ -2739,18 +2765,15 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
     const Expr& operand = *expr.a;
     // A constant operand folds first: a real expression inside it never reaches the
     // model, which has no real type, and the conversion of a constant is a constant.
-    // A vector-valued designator must not fold to an integer, or the conversion would
-    // see a non-vector value.
+    // A vector must not fold to an integer, or the conversion would see a non-vector value.
     int64_t folded = 0;
-    VType operandType;
-    const bool vectorOperand = typeOfDesignator(operand, operandType) && operandType.isVector();
     // A nested conversion takes this conversion's context for its run-time width. A
     // function call does not, even one whose return type is unconstrained: the type of a
     // conversion's operand is determined as a complete context, independent of the target
     // type (IEEE 1076-2008 9.3.6, 12.5)
     const bool operandNeedsContext
         = operand.kind == Expr::CONVERSION || (callsStandard(operand) && !operand.args.empty());
-    AstNodeExpr* const valuep = (!vectorOperand && evalInt(operand, folded))
+    AstNodeExpr* const valuep = (operand.basep->isNumeric() && evalInt(operand, folded))
                                     ? makeIntConst(flp, folded)
                                     : lowerExpr(operand, operandNeedsContext ? contextp : nullptr);
     if (!valuep) return nullptr;
