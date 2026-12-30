@@ -180,6 +180,7 @@ struct LogicClasses final {
     ProcessList m_observed;  // Observed logic (contains AstAlwaysObserved)
     ProcessList m_reactive;  // Reactive logic (contains AstAlwaysReactive)
     ProcessList m_rtmdComb;  // Combinational logic only read by the RTMD (rtmdOnlyComb)
+    ProcessList m_start;  // Asynchronous resets, as logic for the 'settle' region only
 };
 
 // Combinational (including hybrid) logic, and clocked logic in partitioned to compute all clock
@@ -522,6 +523,8 @@ void schedule(AstNetlist*) VL_MT_DISABLED;
 
 // Sub-steps
 void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses) VL_MT_DISABLED;
+void addStart(AstNetlist* netlistp, ProcessList& comb, ProcessList& hybrid,
+              ProcessList& start) VL_MT_DISABLED;
 LogicRegions partition(LogicClasses& logicClasses) VL_MT_DISABLED;
 LogicReplicas replicateLogic(LogicRegions&) VL_MT_DISABLED;
 

@@ -55,6 +55,60 @@ module both (
     else q <= 7;
 endmodule
 
+// Other forms of the list and of the 'if' chain
+module forms (
+    input clk,
+    input rst,
+    input rst_n
+);
+  logic en = 1;
+  int a = 9;
+  int b = 9;
+  int c = 9;
+  int d = 9;
+  int e = 9;
+  int f = 9;
+  // Branches reversed
+  always @(posedge clk or negedge rst_n) if (rst_n) a <= 7; else a <= 5;
+  always @(posedge clk or posedge rst) if (!rst) b <= 7; else b <= 5;
+  always @(posedge clk or posedge rst or negedge rst_n)
+    if (!rst) if (rst_n) c <= 7; else c <= 6; else c <= 5;
+  // The clock has a condition
+  always_ff @(posedge clk iff en or negedge rst_n) if (!rst_n) d <= 5; else d <= 7;
+  // A delay
+  always @(posedge clk or posedge rst) if (rst) e <= #1 5; else e <= #1 7;
+  // The value comes from other registers that are reset
+  always @(posedge clk or posedge rst) if (rst) f <= e; else f <= 7;
+endmodule
+
+// Registers whose clock or reset comes from a register that is reset. The first value is no edge.
+module chain (
+    input clk,
+    input rst,
+    input rst_n
+);
+  logic a = 0;
+  logic b = 1;
+  logic c = 0;
+  logic d = 0;
+  logic e = 1;
+  int n[8] = '{default: 0};
+  always @(posedge clk or posedge rst) if (rst) a <= 1; else a <= ~a;
+  always @(posedge clk or negedge rst_n) if (!rst_n) b <= 0; else b <= ~b;
+  always @(posedge a or posedge rst) if (rst) c <= 1; else c <= ~c;
+  wire gated = a & ~b;
+  always @(posedge gated or negedge rst_n) if (!rst_n) d <= 1; else d <= ~d;
+  // A reset that depends on the register itself
+  wire own = rst & e;
+  always @(posedge clk or posedge own) if (own) e <= 0; else e <= 0;
+  always @(posedge a) n[0]++;
+  always @(negedge b) n[1]++;
+  always @(posedge c) n[2]++;
+  always @(posedge gated) n[3]++;
+  always @(edge d) n[4]++;
+  always @(negedge e) n[5]++;
+endmodule
+
 module t;
   logic clk = 0;
   logic one = 1;
@@ -85,6 +139,12 @@ module t;
   both u_set (clk, zero, zero);
   both u_rst_set (clk, one, zero);
   both u_none (clk, zero, one);
+  forms u_forms (clk, one, zero);
+  forms u_forms_logic (clk, ~zero, ~one);
+  forms u_forms_const (clk, 1'b1, 1'b0);
+  chain u_chain (clk, one, zero);
+  chain u_chain_init (clk, init_rst, init_rst_n);
+  chain u_chain_logic (clk, ~zero, ~one);
   int never = 9;
   always @(posedge clk or negedge never_set_rst_n) if (!never_set_rst_n) never <= 5;
 
@@ -120,6 +180,14 @@ module t;
       `checkd(u_set.q, 6);
       `checkd(u_rst_set.q, 5);
       `checkd(never, 5);
+      `checkregs(u_forms, 5);
+      `checkregs(u_forms_logic, 5);
+      `checkregs(u_forms_const, 5);
+      foreach (u_chain.n[i]) begin
+        `checkd(u_chain.n[i], 0);
+        `checkd(u_chain_init.n[i], 0);
+        `checkd(u_chain_logic.n[i], 0);
+      end
       if (!clk && $time == 1) begin
         `checkregs(u_off, 9);
         `checkregs(u_const_off, 9);
@@ -145,7 +213,11 @@ module t;
     `checkregs(u_decl, 5);
     `checkregs(u_init, 5);
     clk = 1;
-    #1;
+    #2;
+    `checkregs(u_forms, 7);
+    `checkd(u_chain.a, 0);
+    `checkd(u_chain.b, 1);
+    `checkd(u_chain.n[0], 0);
     `checkd(u_decl.a, 7);
     `checkd(u_init.b, 7);
     `checkd(u_init.d, 5);

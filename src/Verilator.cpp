@@ -294,7 +294,9 @@ static void process() {
         V3Assert::assertAll(v3Global.rootp());
 
         // Let an asynchronous reset work that is active from the start
-        if (!v3Global.opt.xInitialEdge()) V3FirstChange::resetStartAll(v3Global.rootp());
+        if (!v3Global.opt.xInitialEdge() && !v3Global.opt.serializeOnly()) {
+            V3FirstChange::resetStartAll(v3Global.rootp());
+        }
 
         // Propagate constants into expressions
         if (v3Global.opt.fConstBeforeDfg()) V3Const::constifyAllLint(v3Global.rootp());
@@ -479,6 +481,9 @@ static void process() {
 
             // Reorder assignments in pipelined blocks
             if (v3Global.opt.fReorder()) V3Reorder::reorderAll(v3Global.rootp());
+
+            // Make logic for the start of the registers with an asynchronous reset
+            V3FirstChange::resetLogicAll(v3Global.rootp());
 
             if (v3Global.opt.timing().isSetTrue()) {
                 // Convert AST for timing if requested

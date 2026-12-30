@@ -700,9 +700,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
             const int bitIndex = static_cast<int>(i % WORD_SIZE);
             AstNodeExpr* const wordp = new AstArraySel{flp, wr(kit.m_vscp), wrdIndex};
             AstNodeExpr* const lhsp = new AstSel{flp, wordp, bitIndex, 1};
-            AstNodeExpr* const condp = pair.second ? senItemp->condp() : nullptr;
-            AstNodeExpr* const rhsp = condp ? condp->cloneTreePure(false)
-                                            : new AstConst{flp, AstConst::BitTrue{}, fire};
+            AstNodeExpr* const rhsp = new AstConst{flp, AstConst::BitTrue{}, fire};
             initialTrigsp = AstNode::addNext(initialTrigsp, new AstAssign{flp, lhsp, rhsp});
         }
 

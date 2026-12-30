@@ -34,19 +34,22 @@
 //      value, which an X would show with four states.
 //
 // Registers with an asynchronous reset or set:
-//      At the start such a register follows the level of that signal, like the logic it stands for.
-//      The signal has no edge there, so if it is active, the block runs once, and by its own 'if'
-//      it takes the branch of the reset. The item '1 iff rst' in the list does that.
+//      At the start such a register follows the level of that signal, like the logic it stands
+//      for. So what it is reset to is its first value, and no edge for what it clocks.
 //
 //      Which edge items are resets shows in the form that synthesis asks for: the block is an 'if'
-//      chain, or several, and each reset is a condition of it that its active level makes true.
-//      What is left is the clock, or of a list without such, what the chain tests last. A block
-//      with other statements that assign something, or without a clock, is left alone.
+//      chain, or several, and the active level of each reset decides a condition of it. What is
+//      left is the clock, or of a list without such, what the chain tests last. A block with other
+//      statements that assign something, or without a clock, is left alone. Before V3Const makes
+//      other expressions of the 'if's, each reset gets an item '[true] 1 iff rst' as a mark.
 //
-//      This runs before V3Const makes other expressions of the 'if's.
+//      Before V3Timing and V3Delayed convert the blocks, each mark is replaced by a copy of the
+//      block, simplified for that level, which leaves the branch of the reset. The copy is an
+//      AstAlways that is under the sensitivity of 'initial', which nothing else is. Scheduling
+//      makes logic of the 'settle' region of it: see V3SchedStart.
 //
-// The rest runs just after V3Active, which has made combinational logic of the lists for which that
-// is equivalent, so only the others still have a list.
+// The rest runs just after V3Active, which has made combinational logic of the lists for which
+// that is equivalent, so only the others still have a list.
 //
 //*************************************************************************
 
@@ -259,6 +262,32 @@ public:
 
 //######################################################################
 
+// Replace the signal by its level wherever the statement reads it, false if it does not
+static bool assume(AstNode* stmtp, const AstNodeExpr* signalp, bool level) {
+    while (VN_IS(signalp, Not) || VN_IS(signalp, LogNot)) {
+        signalp = VN_AS(signalp, NodeUniop)->lhsp();
+        level = !level;
+    }
+    std::vector<AstNode*> foundps;
+    stmtp->foreach([&](AstNodeExpr* nodep) {
+        if (nodep->sameTree(signalp)) foundps.push_back(nodep);
+    });
+    for (AstNode* const foundp : foundps) {
+        foundp->replaceWith(new AstConst{foundp->fileline(), AstConst::BitTrue{}, level});
+        VL_DO_DANGLING(foundp->deleteTree(), foundp);
+    }
+    if (!foundps.empty()) return true;
+    // Both parts of a conjunction have to hold
+    const AstNodeBiop* const biopp = VN_CAST(signalp, NodeBiop);
+    if (!biopp
+        || !(level ? VN_IS(biopp, And) || VN_IS(biopp, LogAnd)
+                   : VN_IS(biopp, Or) || VN_IS(biopp, LogOr))) {
+        return false;
+    }
+    const bool lhs = assume(stmtp, biopp->lhsp(), level);
+    return assume(stmtp, biopp->rhsp(), level) || lhs;
+}
+
 class ResetStartVisitor final : public VNVisitor {
     using Items = std::vector<AstSenItem*>;
 
@@ -275,30 +304,18 @@ class ResetStartVisitor final : public VNVisitor {
         });
     }
 
-    // Whether the condition holds because the signal of the item is at its active level
-    static bool isTrueIfActive(AstNodeExpr* condp, const AstSenItem* itemp) {
+    // Whether the active level of the item decides the condition, and what it is then
+    static bool isDecided(bool& value, AstNodeExpr* condp, const AstSenItem* itemp) {
         if (itemp->edgeType() == VEdgeType::ET_BOTHEDGE) return false;
-        const AstNodeExpr* signalp = itemp->sensp();
-        bool level = itemp->edgeType() == VEdgeType::ET_POSEDGE;
-        while (VN_IS(signalp, Not) || VN_IS(signalp, LogNot)) {
-            signalp = VN_AS(signalp, NodeUniop)->lhsp();
-            level = !level;
-        }
         FileLine* const flp = condp->fileline();
         AstIf* const holderp = new AstIf{flp, condp->cloneTree(false)};
-        std::vector<AstNode*> foundps;
-        holderp->condp()->foreach([&](AstNodeExpr* nodep) {
-            if (nodep->sameTree(signalp)) foundps.push_back(nodep);
-        });
-        for (AstNode* const foundp : foundps) {
-            foundp->replaceWith(new AstConst{flp, AstConst::BitTrue{}, level});
-            VL_DO_DANGLING(foundp->deleteTree(), foundp);
-        }
+        const bool found
+            = assume(holderp, itemp->sensp(), itemp->edgeType() == VEdgeType::ET_POSEDGE);
         const AstConst* const constp
-            = foundps.empty() ? nullptr : VN_CAST(V3Const::constifyEdit(holderp->condp()), Const);
-        const bool result = constp && constp->isNeqZero();
+            = found ? VN_CAST(V3Const::constifyEdit(holderp->condp()), Const) : nullptr;
+        if (constp) value = constp->isNeqZero();
         VL_DO_DANGLING(holderp->deleteTree(), holderp);
-        return result;
+        return constp;
     }
 
     // The statements that may assign something, without the 'begin' around them
@@ -323,16 +340,18 @@ class ResetStartVisitor final : public VNVisitor {
             result.insert(result.end(), lastps.begin(), lastps.end());
             lastps.clear();
             Items otherps;
+            bool value = false;
             for (AstSenItem* const itemp : itemps) {
-                const bool found
-                    = !hasOtherEdge(itemp, itemps) && isTrueIfActive(ifp->condp(), itemp);
+                // One with an 'iff' does not follow the level, so it is no reset
+                const bool found = !itemp->condp() && !hasOtherEdge(itemp, itemps)
+                                   && isDecided(value, ifp->condp(), itemp);
                 (found ? lastps : otherps).push_back(itemp);
             }
             if (lastps.empty()) break;
             itemps = otherps;
-            std::vector<const AstNode*> elseps;
-            addStmts(elseps, ifp->elsesp());
-            ifp = elseps.size() == 1 ? VN_CAST(elseps[0], If) : nullptr;
+            std::vector<const AstNode*> restps;  // The branch for the other level
+            addStmts(restps, value ? ifp->elsesp() : ifp->thensp());
+            ifp = restps.size() == 1 ? VN_CAST(restps[0], If) : nullptr;
         }
         if (!itemps.empty()) result.insert(result.end(), lastps.begin(), lastps.end());
         return result;
@@ -363,7 +382,6 @@ class ResetStartVisitor final : public VNVisitor {
         if (!nodep->userList() || !sentreep) return;
         Items edgeps;
         for (AstSenItem* const itemp : sentreep->sensespList()) {
-            if (itemp->condp()) return;
             if (itemp->edgeType().anEdge()) edgeps.push_back(itemp);
         }
         if (edgeps.size() < 2) return;
@@ -374,8 +392,7 @@ class ResetStartVisitor final : public VNVisitor {
             FileLine* const flp = itemp->fileline();
             AstNodeExpr* condp = itemp->sensp()->cloneTree(false);
             if (itemp->edgeType() == VEdgeType::ET_NEGEDGE) condp = new AstLogNot{flp, condp};
-            sentreep->addSensesp(new AstSenItem{flp, VEdgeType::ET_CHANGED,
-                                                new AstConst{flp, AstConst::BitTrue{}}, condp});
+            sentreep->addSensesp(V3FirstChange::newResetMark(flp, condp));
         }
     }
     void visit(AstNodeExpr*) override {}  // Accelerate
@@ -391,7 +408,103 @@ public:
 };
 
 //######################################################################
+
+class ResetLogicVisitor final {
+    // STATE
+    VDouble0 m_statCopies;  // Number of copies made
+
+    // METHODS
+    // Whether the block waits, or triggers something. That is for test benches, not for a
+    // register.
+    static bool isTestbench(const AstNode* nodep) {
+        return nodep->exists([](const AstNode* nodep) {
+            return nodep->isTimingControl() || VN_IS(nodep, Fork) || VN_IS(nodep, FireEvent);
+        });
+    }
+
+    // What the block does while the reset is active, nullptr if nothing
+    static AstNodeProcedure* newCopy(AstAlways* alwaysp, AstNodeExpr* condp) {
+        FileLine* const flp = alwaysp->fileline();
+        if (!alwaysp->stmtsp()) return nullptr;
+        AstIf* const ifp
+            = new AstIf{flp, condp->cloneTreePure(false), alwaysp->stmtsp()->cloneTree(true)};
+        AstAlways* const newp = new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, ifp};
+        // Logic has no old values, and no delays
+        std::vector<AstNodeAssign*> assignps;
+        newp->foreach([&](AstNodeAssign* assignp) { assignps.push_back(assignp); });
+        for (AstNodeAssign* const assignp : assignps) {
+            if (AstNode* const delayp = assignp->timingControlp()) {
+                VL_DO_DANGLING(delayp->unlinkFrBack()->deleteTree(), delayp);
+            }
+            if (!VN_IS(assignp, AssignDly)) continue;
+            assignp->replaceWith(new AstAssign{assignp->fileline(),
+                                               assignp->lhsp()->unlinkFrBack(),
+                                               assignp->rhsp()->unlinkFrBack()});
+            VL_DO_DANGLING(assignp->deleteTree(), assignp);
+        }
+        AstNodeExpr* const guardp = ifp->condp()->unlinkFrBack();
+        ifp->condp(new AstConst{flp, AstConst::BitTrue{}});
+        assume(newp, condp, true);
+        ifp->condp()->replaceWith(guardp);
+        V3Const::constifyEdit(newp);
+        AstNodeProcedure* resultp = newp;
+        if (!newp->stmtsp() || isTestbench(newp)) {
+            resultp = nullptr;
+        } else if (V3Cfg::liveVarScopes(*CfgGraph::build(newp->stmtsp())).empty()) {
+            // Depends on nothing, as the reset is constant
+            resultp = new AstInitial{flp, newp->stmtsp()->unlinkFrBackWithNext()};
+        }
+        if (resultp != newp) VL_DO_DANGLING(newp->deleteTree(), newp);
+        return resultp;
+    }
+
+public:
+    // CONSTRUCTORS
+    explicit ResetLogicVisitor(AstNetlist* nodep) {
+        std::vector<AstActive*> activeps;
+        nodep->foreach([&](AstActive* activep) { activeps.push_back(activep); });
+        for (AstActive* const activep : activeps) {
+            std::vector<AstSenItem*> markps;
+            for (AstSenItem* const itemp : activep->sentreep()->sensespList()) {
+                if (itemp->edgeType() == VEdgeType::ET_TRUE) markps.push_back(itemp);
+            }
+            if (markps.empty()) continue;
+            FileLine* const flp = activep->fileline();
+            AstActive* const newp
+                = new AstActive{flp, "resetstart",
+                                new AstSenTree{flp, new AstSenItem{flp, AstSenItem::Initial{}}}};
+            newp->senTreeStorep(newp->sentreep());
+            for (AstNode* const procp : activep->procspList()) {
+                AstAlways* const alwaysp = VN_CAST(procp, Always);
+                if (!alwaysp) continue;
+                for (const AstSenItem* const markp : markps) {
+                    if (AstNodeProcedure* const copyp = newCopy(alwaysp, markp->condp())) {
+                        newp->addProcsp(copyp);
+                        ++m_statCopies;
+                    }
+                }
+            }
+            for (AstSenItem* const markp : markps) {
+                VL_DO_DANGLING(markp->unlinkFrBack()->deleteTree(), markp);
+            }
+            if (newp->procsp()) {
+                activep->addNextHere(newp);
+            } else {
+                VL_DO_DANGLING(newp->deleteTree(), newp);
+            }
+        }
+    }
+    ~ResetLogicVisitor() {
+        V3Stats::addStat("FirstChange, Copies of blocks for a reset", m_statCopies);
+    }
+};
+
+//######################################################################
 // V3FirstChange class functions
+
+AstSenItem* V3FirstChange::newResetMark(FileLine* flp, AstNodeExpr* condp) {
+    return new AstSenItem{flp, VEdgeType::ET_TRUE, new AstConst{flp, AstConst::BitTrue{}}, condp};
+}
 
 void V3FirstChange::resetStartAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
@@ -403,4 +516,10 @@ void V3FirstChange::firstChangeAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { FirstChangeVisitor{nodep}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("firstchange", 0, dumpTreeEitherLevel() >= 3);
+}
+
+void V3FirstChange::resetLogicAll(AstNetlist* nodep) {
+    UINFO(2, __FUNCTION__ << ":");
+    { ResetLogicVisitor{nodep}; }  // Destruct before checking
+    V3Global::dumpCheckGlobalTree("resetlogic", 0, dumpTreeEitherLevel() >= 3);
 }

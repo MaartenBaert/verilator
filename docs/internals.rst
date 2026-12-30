@@ -410,6 +410,11 @@ it on a follow on iteration, if any of the explicit sensitivities of hybrid
 logic have actually changed due to the previous invocation, iterating until
 all the combinational (including hybrid) logic have settled.
 
+The 'stl' region that settles the logic at the start has some more of it: what
+each register does while its asynchronous reset is active. ``V3FirstChange``
+makes a process of that, and ``addStart`` adds it to the logic. The first value
+of such a register is therefore no edge of a clock.
+
 One might wonder if there can be a race condition between clocked logic
 triggered due to a combinational signal change from the previous evaluation
 pass, and a combinational loop settling due to hybrid logic, if the clocked

@@ -23,6 +23,7 @@
 #include "V3Container.h"
 #include "V3Error.h"
 #include "V3FileLine.h"
+#include "V3FirstChange.h"
 #include "V3Graph.h"
 #include "V3Stats.h"
 #include "V3VhdlNativeLower.h"
@@ -997,14 +998,14 @@ struct Lowering::ActivationEmitter final {
     bool isVariable(const AstVar* varp) const {
         return m_lower.m_variables.count(varp) || m_ownps.count(varp);
     }
-    void addItem(VEdgeType type, AstNodeExpr* exprp, AstNodeExpr* condp = nullptr) {
+    void addItem(VEdgeType type, AstNodeExpr* exprp) {
         for (AstSenItem* itemp = m_itemsp; itemp; itemp = VN_AS(itemp->nextp(), SenItem)) {
-            if (!condp && itemp->edgeType() == type && itemp->sensp()->sameTree(exprp)) {
+            if (itemp->edgeType() == type && itemp->sensp()->sameTree(exprp)) {
                 exprp->deleteTree();
                 return;
             }
         }
-        m_itemsp = AstNode::addNextNull(m_itemsp, new AstSenItem{m_flp, type, exprp, condp});
+        m_itemsp = AstNode::addNextNull(m_itemsp, new AstSenItem{m_flp, type, exprp});
     }
     void addChanged(const std::vector<AstNodeExpr*>& signalps) {
         for (AstNodeExpr* const signalp : signalps) {
@@ -1230,8 +1231,8 @@ struct Lowering::ActivationEmitter final {
         }
         for (AstNodeExpr* const controlp : controlps) {
             // One that is active from the start has no edge
-            addItem(VEdgeType::ET_CHANGED, m_lower.bitConst(m_flp, '1'),
-                    controlp->cloneTree(false));
+            m_itemsp = AstNode::addNextNull(
+                m_itemsp, V3FirstChange::newResetMark(m_flp, controlp->cloneTree(false)));
             addItem(VEdgeType::ET_POSEDGE, controlp);
         }
         const int level = rising && falling ? -1 : rising ? 1 : 0;
