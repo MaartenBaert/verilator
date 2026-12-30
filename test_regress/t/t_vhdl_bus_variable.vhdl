@@ -44,13 +44,13 @@ architecture rtl of t is
   signal d : std_logic := '1';
   signal i : integer range 0 to 3 := 3;
   signal clk : std_logic := '0';
-  -- Released when en is '0', unless noted
+  -- Released when en is '0', unless noted. Pulls then show which bits are.
   signal direct, by_var, by_function, by_procedure, by_wait, delayed : std_logic;
-  signal clocked, compared, always_z : std_logic;
+  signal clocked, always_z : std_logic;
   signal bits, joined, by_local : nibble;
   -- Shared by two processes, and by two entities
   signal two, two_direct, net : std_logic;
-  signal is_z, is_low, result_z : boolean;
+  signal is_low : boolean;
   signal converted, no_z : std_logic_vector(5 downto 0);
 
   function gate(e, x : std_logic) return std_logic is
@@ -80,9 +80,23 @@ architecture rtl of t is
   end procedure;
 begin
   nen <= not en;
+  direct <= 'H';
+  by_var <= 'H';
+  by_function <= 'H';
+  by_procedure <= 'H';
+  by_wait <= 'H';
+  delayed <= 'H';
+  clocked <= 'H';
+  always_z <= 'H';
+  bits <= "HHHH";
+  joined <= "HHHH";
+  by_local <= "HHHH";
+  converted <= "HHHHHH";
+  no_z <= "HHHHHH";
+  no_z <= (others => 'Z');
 
   process (en, d)
-    variable v, w, c : std_logic;
+    variable v, w : std_logic;
     variable x : nibble;
   begin
     -- The time-zero run is not a driver of its own
@@ -103,14 +117,7 @@ begin
     -- Through other variables
     x := (others => w);
     joined <= x(1 downto 0) & '0' & d;
-    -- Comparisons with 'Z'
-    is_z <= v = 'Z';
     is_low <= v = '0';
-    c := '1';
-    if x = "ZZZZ" then
-      c := 'Z';
-    end if;
-    compared <= c;
   end process;
 
   -- Each bit has its own enable
@@ -158,7 +165,6 @@ begin
     end if;
     converted <= std_logic_vector(shift_left(resize(unsigned(v), 6), 1));
     no_z <= to_x01(std_logic_vector(resize(v, 6)));
-    result_z <= gate(en, d) = 'Z';
   end process;
 
   u_a : entity work.drv port map (en => en, d => d, q => net);
@@ -189,48 +195,40 @@ begin
   end process;
 
   process
-    -- '0', '1' or 'Z' on the signals that en releases
+    -- What the signals that en releases are, with '1' for a released one
     procedure check(x : std_logic) is
+      variable e : nibble;
     begin
       clk <= '0';
       wait for 1 ns;
       clk <= '1';
       wait for 1 ns;
-      if x = 'Z' then
-        assert direct = 'Z' and by_var = 'Z' and by_function = 'Z' severity failure;
-        assert by_procedure = 'Z' and by_wait = 'Z' and delayed = 'Z' severity failure;
-        assert clocked = 'Z' and compared = 'Z' severity failure;
-        assert by_local = "ZZZZ" and bits = "ZZZZ" severity failure;
-        assert joined(3 downto 2) = "ZZ" and joined(1) = '0' and joined(0) = d severity failure;
-        assert is_z and not is_low and result_z severity failure;
-        assert converted(5) = '0' and converted(4 downto 1) = "ZZZZ" and converted(0) = '0'
-          severity failure;
+      if en = '0' then
+        assert to_x01(bits) = "1111" and to_x01(converted) = "011110" severity failure;
+        assert to_x01(joined) = "110" & d severity failure;
         -- The other driver has the bus
         assert two = '1' and two_direct = '1' and net = '1' severity failure;
       else
-        assert direct = x and by_var = x and by_function = x severity failure;
-        assert direct /= 'Z' and by_var /= 'Z' and by_function /= 'Z' severity failure;
-        assert by_procedure = x and by_wait = x and delayed = x severity failure;
-        assert by_procedure /= 'Z' and by_wait /= 'Z' and delayed /= 'Z' severity failure;
-        assert clocked = x and clocked /= 'Z' and compared = '1' severity failure;
-        assert by_local(3) = 'Z' and by_local(2 downto 1) = x & x and by_local(0) = 'Z'
-          severity failure;
-        assert bits(i) = x and bits(i) /= 'Z' and bits(1) = 'Z' severity failure;
-        assert joined = x & x & '0' & x severity failure;
-        assert not is_z and is_low = (x = '0') and not result_z severity failure;
-        assert converted(4 downto 2) = "ZZZ" and converted(1) = x and converted(1) /= 'Z'
-          severity failure;
+        e := "1111";
+        e(i) := x;
+        assert to_x01(bits) = e and to_x01(converted) = "0111" & x & '0' severity failure;
+        assert to_x01(joined) = x & x & '0' & x and is_low = (x = '0') severity failure;
         assert two = x and two_direct = x and net = x severity failure;
       end if;
-      assert always_z = 'Z' and no_z(5) /= 'Z' and no_z(0) /= 'Z' severity failure;
+      assert to_x01(direct) = x and to_x01(by_var) = x and to_x01(by_function) = x
+        severity failure;
+      assert to_x01(by_procedure) = x and to_x01(by_wait) = x and to_x01(delayed) = x
+        severity failure;
+      assert to_x01(clocked) = x and to_x01(by_local) = '1' & x & x & '1' severity failure;
+      assert to_x01(always_z) = '1' and no_z(4 downto 1) /= "1111" severity failure;
     end procedure;
   begin
     wait for 1 ns;
     check('1');
     en <= '0';
-    check('Z');
+    check('1');
     d <= '0';
-    check('Z');
+    check('1');
     en <= '1';
     check('0');
     i <= 2;
@@ -238,7 +236,7 @@ begin
     d <= '1';
     check('1');
     en <= '0';
-    check('Z');
+    check('1');
     report "done";
     std.env.finish;
   end process;

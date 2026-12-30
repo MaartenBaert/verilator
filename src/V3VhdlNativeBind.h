@@ -325,7 +325,7 @@ class Metavalues final {
 public:
     // What a value may hold, as bits
     static constexpr uint8_t DONT_CARE = 1;  // '-'
-    static constexpr uint8_t UNKNOWN = 2;  // 'U', 'X' or 'W'
+    static constexpr uint8_t UNKNOWN = 2;  // 'U', 'X', 'W' or 'Z'
     static constexpr uint8_t ANY = DONT_CARE | UNKNOWN;  // It is not known what it holds
     //! A declaration, an element of a record type, or a function for its result
     using Carrier = const void*;

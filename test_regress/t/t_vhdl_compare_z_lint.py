@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL comparison with 'Z' of an input port that may be 'Z'
+# DESCRIPTION: Verilator: Warning CMPCONST of a VHDL comparison with 'Z'
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,9 +10,9 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_compare_z_mixed_unsup.v'
+test.top_filename = 't/t_vhdl_compare_z.vhdl'
 
-test.lint(verilator_flags2=['t/t_vhdl_compare_z_mixed_unsup.vhdl'],
+test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--timing'],
           fails=True,
           expect_filename=test.golden_filename)
 

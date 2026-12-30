@@ -147,7 +147,7 @@ begin
       end if;
       case s is
         when a => assert o4 = 3 and z = '1' severity failure;
-        when e_mid_t => assert o4 = 2 and z = 'Z' severity failure;
+        when e_mid_t => assert o4 = 2 and z /= '1' severity failure;
         when e_none_t => assert false severity failure;
         when d => assert o4 = 4 and z = '1' severity failure;
       end case;

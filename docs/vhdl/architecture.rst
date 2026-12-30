@@ -149,18 +149,18 @@ The binder also notes where an index range matters, and not only the number of e
 an ``i`` in ``x'range``.
 
 ``Metavalues`` tells which objects, record fields and function results may hold ``'-'``, or
-``'U'``, ``'X'`` or ``'W'``. The binder tells it each value that an object, field or result gets
-(``give``, ``assign``, ``pass``) where it binds that value: ``bind`` does not accept a type that can
-hold a metavalue, and ``bindValue`` returns the expression to be reported. ``makeCall`` reports the
-actuals of every call, also of one that no name in the source stands for. What a record holds and
-what its fields hold is kept apart, so a value given to a part of a formal goes to the name of that
-part, and ``give`` asserts that a value is no part of what gets it. ``spread`` then follows
-the values from the literals until nothing changes, without looking at conditions or at which call
-or instance a value comes from. A kind of expression or target that the class does not know may hold
-anything, so it may say yes too often, but not no. All these values are x bits in an ``AstConst``,
-and a two-state signal has none of them, so the lowering asks this class before it matches
-(``lowerMatching``). For a constant with ``'-'`` it makes a mask of the bits to compare. An x bit
-that this class does not know of is refused.
+``'U'``, ``'X'``, ``'W'`` or ``'Z'``. The binder tells it each value that an object, field or
+result gets (``give``, ``assign``, ``pass``) where it binds that value: ``bind`` does not accept a
+type that can hold a metavalue, and ``bindValue`` returns the expression to be reported.
+``makeCall`` reports the actuals of every call, also of one that no name in the source stands for.
+What a record holds and what its fields hold is kept apart, so a value given to a part of a formal
+goes to the name of that part, and ``give`` asserts that a value is no part of what gets it.
+``spread`` then follows the values from the literals until nothing changes, without looking at
+conditions or at which call or instance a value comes from. A kind of expression or target that
+the class does not know may hold anything, so it may say yes too often, but not no. All these
+values are x bits in an ``AstConst``, and a two-state signal has none of them, so the lowering
+asks this class before it matches (``lowerMatching``). For a constant with ``'-'`` it makes a mask
+of the bits to compare. An x bit that this class does not know of is refused.
 
 ``RuleChecker`` then walks the bound units, as a subprogram that is never called is not lowered.
 It checks what depends on the class of a declaration: the target of an assignment (10.5.2.1,
@@ -399,8 +399,7 @@ a bit, or every combination of a bit vector up to 16 bits. A ``std_logic`` selec
 needs ``others`` unless all nine values are written or its subtype is ``'0'`` to
 ``'1'``, and an array of it always does. ``classifyChoices`` compares the
 ``std_logic`` literals as written for duplicates, then drops those two states never
-select. A ``'Z'`` choice of a statement in a process is tested apart from the case,
-with the comparison that ``s = 'Z'`` lowers to.
+select.
 
 **Concurrent statements.** ``emitConcurrent`` lowers each statement into the module. An
 instantiation either drives the entity's base module or, when it binds generics or fixes
@@ -500,21 +499,18 @@ lowering. What an association adds to the model is recorded as such in ``Design:
 top configuration only picks the architecture of its entity, and the module of that entity
 takes the configuration's name once everything is lowered.
 
-**Comparisons with 'Z'.** ``V3Tristate`` compares a signal with ``'Z'`` through its output
-enable, which it only drives for a signal that has a tristate driver in the module. Once every
-unit is lowered, ``foldHighZCompares`` finds the signals that may be ``'Z'``: the ones a
-``'Z'`` constant is assigned to, and what is assigned from or connected to them. A
-comparison of anything else with a ``'Z'`` constant folds to false. The output enable changes
-apart from the value, so ``addEnableItems`` adds it to each sensitivity to a signal that is
-compared.
+**Comparisons with 'Z'.** A comparison of something that elaboration does not know with a constant
+that has a ``'U'``, ``'X'``, ``'W'`` or ``'Z'`` is lowered to a constant (``comparesHighZ``,
+``compareNumbers``, ``classifyChoices``), so ``V3Tristate`` gets none. ``warnNeverHighZ`` gives the
+warning for a ``'Z'``.
 
 **Tristate drivers.** ``V3Tristate`` gives every statement that assigns a ``'Z'`` to a
 signal an output enable. These steps make that fit VHDL, and none touches the signals of a
 design without such a statement:
 
 - A variable stores 0 for ``'Z'``. ``lowerHighZVariables`` follows the ``'Z'`` constants
-  through the variables; one whose value reaches a signal or a comparison with ``'Z'`` gets
-  a mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
+  through the variables; one whose value reaches a signal gets a
+  mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
   assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask.
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.

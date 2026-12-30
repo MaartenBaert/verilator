@@ -251,9 +251,6 @@ void resolveHighZDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED
 void removeSelfAssigns(AstNetlist* rootp,
                        const std::vector<AstNodeModule*>& modules) VL_MT_DISABLED;
 
-//! Decide each comparison with 'Z' of a value that is never 'Z'
-void foldHighZCompares(AstNetlist* rootp) VL_MT_DISABLED;
-
 //! Report the registers whose value may depend on the order of delta cycles, and processes that
 //! are not provably a function or a register
 void auditTiming(AstNetlist* rootp, const Design& design,

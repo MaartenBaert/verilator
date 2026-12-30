@@ -8,5 +8,5 @@
 %Error-UNSUPPORTED: t/t_vhdl_choice_values_bad.vhdl:56:10: Unsupported: VHDL metavalue in a case or selected choice.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: t/t_vhdl_choice_values_bad.vhdl:61:3: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
-%Error: t/t_vhdl_choice_values_bad.vhdl:23:34: VHDL: duplicate choice in a case (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_choice_values_bad.vhdl:68:10: VHDL: duplicate choice in a case or selected assignment (IEEE 1076-2008 10.9).
 %Error: Exiting due to

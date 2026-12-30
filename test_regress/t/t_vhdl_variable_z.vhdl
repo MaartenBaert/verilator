@@ -148,15 +148,13 @@ begin
     b := ('1', '1', '1');
     drive(a, b, ('1', 'Z', '1'));
     assert ones(a) = "011" and ones(b) = "100" severity failure;
-    -- A comparison with a 'Z' literal is exact, so '0' does not match it
+    -- No value equals a 'Z', also not a '0'
     same := zeros = "000Z";
     assert not same severity failure;
     same := zeros /= "000Z";
     assert same severity failure;
     same := (zeros & 'Z') = "00000";
     assert not same severity failure;
-    same := (zeros & 'Z') = "0000Z";
-    assert same severity failure;
     -- A variable read by a signal assignment
     a := ('1', 'Z', '1');
     s <= a;

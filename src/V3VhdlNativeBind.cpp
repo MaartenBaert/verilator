@@ -3798,7 +3798,7 @@ void Metavalues::parts(const Expr& expr, const T_Func& func) const {
                                  : expr.kind == Expr::BITS_LIT ? expr.bits
                                                                : expr.spelling;
         const bool dontCare = text.find('-') != std::string::npos;
-        const bool unknown = text.find_first_of("UXWuxw") != std::string::npos;
+        const bool unknown = text.find_first_of("UXWZuxwz") != std::string::npos;
         func(nullptr, (dontCare ? DONT_CARE : 0) | (unknown ? UNKNOWN : 0));
         return;
     }

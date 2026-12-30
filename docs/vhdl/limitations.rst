@@ -149,7 +149,8 @@ The choices of a ``case`` statement, a selected assignment or a case generate ma
 names or ``'range`` attributes, of any width on an integer: a range of a few values is expanded
 to one case item per value, and a wider one lowers the statement to comparisons. A null range holds
 no value, so an alternative with nothing else is left out. A range as a choice of ``case?`` or on a
-``std_logic`` selector is refused. A
+``std_logic`` selector is refused. A selector that is a function call counts as one of the base
+type, so the choices for an enumeration subtype that it returns need an ``others``. A
 sequential selected assignment, ``with sel select x <= ...`` or ``x := ...``, is a case
 statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4), and so is a
 concurrent one with ``select?`` or an aggregate target. An aggregate target may name the
@@ -225,35 +226,31 @@ a ``'-'`` somewhere, as a pattern would be lost there. So is comparing such an o
 apart in this, nor are the calls of a function. The same holds for the result of a function that
 depends on run-time values.
 
-``?<``, ``?<=``, ``?>`` and ``?>=`` with a ``'-'`` in a constant are refused. A ``'U'``, ``'X'`` or
-``'W'`` in an operand of ``std_match`` or in a choice of ``case?`` matches nothing but a ``'-'``; one
-in an operand of ``?=`` or ``?/=``, which give ``'X'`` for it, is refused. So is a pattern that may
-also have one of these: the frontend does not distinguish them from a ``'-'`` in a constant. An
-example is a function that makes a pattern from a string and returns ``'X'`` for a character that it
-does not know, even if no string has one, or a pattern that is read from a file.
+``?<``, ``?<=``, ``?>`` and ``?>=`` with a ``'-'`` in a constant are refused. A ``'U'``, ``'X'``
+or ``'W'``, and a ``'Z'``, in an operand of ``std_match`` or in a choice of ``case?`` matches
+nothing but a ``'-'``; one in an operand of ``?=`` or ``?/=``, which give ``'X'`` for it, is
+refused. So is a pattern that may also have one of these: the frontend does not distinguish them
+from a ``'-'`` in a constant. An example is a function that makes a pattern from a string and
+returns ``'X'`` for a character that it does not know, even if no string has one, or a pattern
+that is read from a file.
 
-A ``case`` choice of ``'U'``, ``'X'``, ``'W'`` or ``'-'`` is never selected (one with ``'-'`` is
-refused for a selector that may be given it), and neither is
-``'L'`` or ``'H'`` where the statement also names the ``'0'`` or ``'1'`` it reads as, so a
-signal driven ``'L'`` takes the ``'0'`` alternative. A selector fixed at elaboration that
-this would mislead, a metavalue or one of such a pair, is refused. A ``'Z'`` choice is
-compared as ``s = 'Z'`` is (see below); in the body of a function or a procedure it is
-refused.
+A ``case`` choice of ``'U'``, ``'X'``, ``'W'``, ``'Z'`` or ``'-'`` is never selected (one with
+``'-'`` is refused for a selector that may be given it), and neither is ``'L'`` or ``'H'`` where
+the statement also names the ``'0'`` or ``'1'`` it reads as, so a signal driven ``'L'`` takes the
+``'0'`` alternative. A selector fixed at elaboration that this would mislead, a metavalue or one
+of such a pair, is refused; a constant ``'Z'`` takes its alternative.
 
-A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit
-by bit, and compares with a ``'Z'`` literal as in VHDL. Its ``'Z'`` is lost, and the signal
-driven to 0, when the signal also has an initial value other than ``'Z'`` or a clocked
-process assigns it in an asynchronous reset, and when the value is rotated. ``to_string``,
-``'image`` and ``write`` print such a value as ``0``.
+A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit by bit.
+Its ``'Z'`` is lost, and the signal driven to 0, when the signal also has an initial value other
+than ``'Z'`` or a clocked process assigns it in an asynchronous reset, and when the value is
+rotated. ``to_string``, ``'image`` and ``write`` print such a value as ``0``.
 
-A comparison with ``'Z'`` is exact for a signal that a driver releases, directly or through
-the ports it is connected to, and false for everything that is never ``'Z'``. A signal or
-variable assigned from a released signal holds 0 for ``'Z'``, so it compares equal to
-``'Z'`` whenever it is 0, or never if it is a variable that is also assigned a ``'Z'``
-literal. Inside an entity an ``inout`` port that something outside releases
-compares by what the entity itself drives, and an ``in`` port whose actual may be ``'Z'``
-cannot be compared with ``'Z'``. A released signal reads as ``'0'``, so ``s = '0'`` is true
-of it too.
+Nothing equals ``'Z'``, as in synthesized logic, which has no such value to compare with:
+``s = 'Z'`` is false, ``s /= 'Z'`` is true and a choice ``'Z'`` is never selected, also where
+``s`` is released. A simulator of nine values can give another result, so there is a warning,
+``CMPCONST``, except in a statement that also names ``'U'``, ``'X'`` or ``'W'``, as a conversion
+function does. Two values that elaboration knows are compared as written. A released signal reads
+as ``'0'``, or as its pull.
 
 A signal driven with ``'Z'`` keeps an initial value as one more driver, so one of ``'1'`` is
 never released. So does the value that a clocked process gives it at time zero, as in an
@@ -596,7 +593,7 @@ Known limitations
   on a string, a choice that is not locally static or, unless the selector of a ``case`` is a
   string, not as long as the selector, and an attribute of a scalar object such as ``count'high``
   (legal only since VHDL-2019). Of the choices only a generic written in one is known not to be
-  locally static. Also accepted: a ``case`` in a subprogram that leaves out values its constant
+  locally static. Also accepted: a choice outside the subtype of the selector, a ``case`` in a subprogram that leaves out values its constant
   selector does not take, an alias of a constrained subtype indication, a signal assignment in a
   function, a component with the name of a port of its entity, and a port default with the wrong
   number of elements. A slice against the direction of its array

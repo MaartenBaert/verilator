@@ -1890,7 +1890,7 @@ int Lowering::chosenArm(FileLine* flp, const Expr& selector,
         if (deadArm(*arms[i])) continue;
         std::vector<AstConst*> cops;
         WideRanges wide;
-        ok = lowerChoiceConsts(*arms[i], selectorp, selType, cops, &wide, true)
+        ok = lowerChoiceConsts(*arms[i], selectorp, selType, cops, &wide)
              && addChoiceValues(cops, covered, "case")
              && addWideChoices(flp, wide, covered, "case");
         others = others || arms[i]->empty();

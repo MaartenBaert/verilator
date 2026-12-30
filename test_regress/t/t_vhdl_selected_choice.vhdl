@@ -150,7 +150,8 @@ begin
       when 'Z' => v1 := 2;
       when others => v1 := 3;
     end case;
-    assert v1 = 2 report "case on a released signal" severity failure;
+    -- No value is 'Z', and a released signal reads as '0'
+    assert v1 = 1 report "case on a released signal" severity failure;
     a1 := '1';
     case a1 is
       when '1' => v1 := 0;

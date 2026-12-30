@@ -158,6 +158,14 @@ void Lowering::constrainAggregateType(const Expr& agg, VType& type) {
     type.dtp = rangeDType(agg.flp, type);
 }
 
+//! Whether a value is a constant with a metavalue or a 'Z', which elaboration compares exactly
+bool Lowering::isUnknownConst(AstNodeExpr* valuep) {
+    AstConst* const constp = foldStatic(valuep);
+    const bool unknown = constp && constp->num().isFourState();
+    if (constp) constp->deleteTree();
+    return unknown;
+}
+
 //! Whether every unknown bit of a value is 'Z'
 static bool onlyHighZ(const V3Number& num) {
     for (int bit = 0; bit < num.width(); ++bit) {
@@ -181,8 +189,8 @@ bool Lowering::selectedRange(const Expr& choice, const VType& selType, VType& ra
 }
 
 //! A null range holds no value.
-//! Two states never hold 'U', 'X', 'W' or '-', and 'L' and 'H' read as '0' and '1', so where
-//! a case also names that '0' or '1' the weak choice is never selected. Duplicates and
+//! Synthesized logic never has 'U', 'X', 'W', 'Z' or '-', and 'L' and 'H' read as '0' and '1', so
+//! where a case also names that '0' or '1' the weak choice is never selected. Duplicates and
 //! coverage are judged on the nine values as written (IEEE 1076-2008 10.9)
 bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arms,
                                const Expr& selector, AstNodeExpr* selectorp, const VType& selType,
@@ -198,10 +206,20 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
         }
     }
     if (!hasMetavalues(selType)) return true;
-    const auto spelling = [](const Expr& expr) {
+    const auto spelling = [this](const Expr& expr) {
         std::string text;
         if (expr.kind == Expr::CHAR_LIT) text = std::string(1, expr.charValue);
         if (expr.kind == Expr::BITS_LIT || expr.kind == Expr::STRING_LIT) text = expr.spelling;
+        if (text.empty() && !isRange(expr)) {
+            // A constant with a 'Z' is that choice
+            AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
+            AstConst* const constp = foldStatic(valuep);
+            if (constp && constp->num().hasZ() && onlyHighZ(constp->num())) {
+                text = logicTextOfConst(constp);
+            }
+            if (constp) constp->deleteTree();
+            if (valuep) valuep->deleteTree();
+        }
         for (char& c : text) c = std::toupper(static_cast<unsigned char>(c));
         return text;
     };
@@ -226,7 +244,12 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
     AstConst* const selConstp = foldStatic(selectorp);
     const bool fixed = selConstp;
     const bool fixedUnknown = fixed && !onlyHighZ(selConstp->num());
+    const bool fixedHighZ = fixed && selConstp->num().hasZ();
     if (selConstp) VL_DO_DANGLING(selConstp->deleteTree(), selConstp);
+    // A list with other metavalues is a table of the nine values, such as in a conversion
+    const bool table = std::any_of(written.begin(), written.end(), [](const auto& entry) {
+        return entry.first.find_first_of("UXW") != std::string::npos;
+    });
     for (std::size_t arm = 0; arm < arms.size(); ++arm) {
         for (const ExprP& choicep : *arms[arm]) {
             const std::string text = spelling(*choicep);
@@ -235,8 +258,13 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
                 unsupportedError(choicep->flp, "choice with '-' for a value that may hold it");
                 return false;
             }
-            if (text.find_first_of("UXW-") != std::string::npos) {
-                if (!fixedUnknown) m_deadChoices.insert(choicep->serial);
+            const bool highZ = text.find('Z') != std::string::npos;
+            const bool unknown = text.find_first_of("UXW-") != std::string::npos;
+            if (highZ || unknown) {
+                if (highZ && !fixed && !table) warnNeverHighZ(choicep->flp);
+                if ((highZ && !fixedHighZ) || (unknown && !fixedUnknown)) {
+                    m_deadChoices.insert(choicep->serial);
+                }
                 continue;
             }
             std::string strong = text;
@@ -257,7 +285,7 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
 
 bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNodeExpr* selectorp,
                                  const VType& selType, std::vector<AstConst*>& cops,
-                                 WideRanges* wideOut, bool highZ) {
+                                 WideRanges* wideOut) {
     AstNodeDType* const dtp = selectorp->dtypep();
     const bool stringSelector = isCharacterArray(selType);
     if (stringSelector && !choices.empty() && isPaddedString(selectorp)) {
@@ -331,9 +359,9 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
             constp->dtypep(dtp);
         }
         // A metavalue choice has no two-state ordinal and cannot be matched by a signal
-        // in the cycle model; report it instead of asserting in toUInt()
-        // 'Z' is compared for where a caller tests it apart from the other choices
-        if (constp->num().isFourState() && !(highZ && onlyHighZ(constp->num()))) {
+        // in the cycle model; report it instead of asserting in toUInt(). A 'Z' is only left where
+        // the selector is a constant.
+        if (constp->num().isFourState() && !onlyHighZ(constp->num())) {
             unsupportedError(choicep->flp, "metavalue in a case or selected choice");
             constp->deleteTree();
             return false;
@@ -419,12 +447,7 @@ AstNodeExpr* Lowering::choiceCond(FileLine* flp, const AstNodeExpr* selectorp,
     };
     for (AstConst* const cop : cops) {
         AstNodeExpr* const readp = const_cast<AstNodeExpr*>(selectorp)->cloneTree(false);
-        // As `= 'Z'` lowers, which V3Tristate and foldHighZCompares read
-        if (cop->num().hasZ()) {
-            orIn(new AstEqCase{flp, readp, cop});
-        } else {
-            orIn(new AstEq{flp, readp, cop});
-        }
+        orIn(new AstEq{flp, readp, cop});
     }
     cops.clear();
     for (const auto& range : wide) {
@@ -707,14 +730,16 @@ void packRealTargets(AstNode* rootp, const Design& design) {
     }
 }
 
-//! Make each 'x' or 'z' of a value '0', except one that the value compares with
+//! Whether a bit of a constant is 'z', or for an 'x' whether it is either
+static bool isUnknown(const V3Number& num, int bit, char value) {
+    return value == 'z' ? num.bitIsZ(bit) : num.bitIsXZ(bit);
+}
+
+//! Make each 'z' of a value '0', or for an 'x' each of either
 void clearBits(AstNodeExpr* exprp, char value) {
-    if (VN_IS(exprp, EqCase) || VN_IS(exprp, NeqCase)) return;
     if (AstConst* const constp = VN_CAST(exprp, Const)) {
         for (int bit = 0; bit < constp->width(); ++bit) {
-            if (value == 'z' ? constp->num().bitIsZ(bit) : constp->num().bitIsX(bit)) {
-                constp->num().setBit(bit, '0');
-            }
+            if (isUnknown(constp->num(), bit, value)) constp->num().setBit(bit, '0');
         }
     }
     for (AstNode* const operandp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
@@ -768,99 +793,21 @@ static void addHighZSignals(AstNetlist* rootp, std::unordered_set<const AstVar*>
     }
 }
 
-//! Let a process that is sensitive to one of the signals also run when a bit of it becomes 'Z' or
-//! gets driven. V3Tristate keeps that in the output enable, apart from the value, and changes a
-//! comparison with 'Z' into one of the enable, but not a sensitivity item.
-static void addEnableItems(AstNetlist* rootp, const std::unordered_set<const AstVar*>& signalps) {
-    std::vector<AstSenItem*> itemps;
-    rootp->foreach([&](AstSenItem* itemp) {
-        const AstVarRef* const refp
-            = itemp->sensp() ? VN_CAST(itemp->sensp()->baseFromp(true), VarRef) : nullptr;
-        const bool anyEvent = itemp->edgeType() == VEdgeType::ET_CHANGED
-                              || itemp->edgeType() == VEdgeType::ET_BOTHEDGE;
-        if (anyEvent && refp && signalps.count(refp->varp())) itemps.push_back(itemp);
-    });
-    for (AstSenItem* const itemp : itemps) {
-        FileLine* const flp = itemp->fileline();
-        AstNodeExpr* const signalp = itemp->sensp();
-        AstNodeExpr* enablesp = nullptr;
-        for (int bit = 0; bit < signalp->width(); ++bit) {
-            AstNodeExpr* bitp = signalp->cloneTree(false);
-            if (signalp->width() > 1) bitp = new AstSel{flp, bitp, bit, 1};
-            AstConst* const highZp = new AstConst{flp, V3Number{itemp, 1}};
-            highZp->num().setBit(0, 'z');
-            AstNodeExpr* const enablep = new AstEqCase{flp, bitp, highZp};
-            enablesp = enablesp ? new AstConcat{flp, enablep, enablesp} : enablep;
-        }
-        itemp->addNextHere(new AstSenItem{flp, VEdgeType::ET_CHANGED, enablesp});
-    }
-}
-
-//! Fold the comparisons with a 'Z' constant whose other operand is never 'Z'. V3Tristate
-//! compares the output enable of a signal, which is only driven for one that has a tristate
-//! driver; any other signal, variable or value would read as 'Z' whenever it is 0.
-void foldHighZCompares(AstNetlist* rootp) {
-    std::set<std::string> unlinked;  // Entities that a SystemVerilog module instantiates
-    rootp->foreach([&](const AstCell* cellp) {
-        for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
-            if (!pinp->modVarp()) unlinked.insert(cellp->modName());
-        }
-    });
-    std::unordered_set<const AstVar*> signalps;
-    for (AstNodeModule* const modp : rootp->modulespList()) {
-        if (!unlinked.count(modp->name())) continue;
-        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
-            const AstVar* const varp = VN_CAST(nodep, Var);
-            if (varp && varp->isIO()) signalps.insert(varp);
-        }
-    }
-    addHighZSignals(rootp, signalps);
-    std::unordered_set<const AstVar*> comparedps;
-    std::vector<AstNodeBiop*> comparisonps;
-    rootp->foreach([&](AstNodeBiop* nodep) {
-        // SystemVerilog has no data types yet
-        if ((VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) && nodep->dtypep()
-            && astHasZ(nodep->lhsp()) != astHasZ(nodep->rhsp())) {
-            comparisonps.push_back(nodep);
-        }
-    });
-    for (AstNodeBiop* const nodep : comparisonps) {
-        const bool zLeft = astHasZ(nodep->lhsp());
-        AstConst* const constp = Lowering::foldStatic(zLeft ? nodep->lhsp() : nodep->rhsp());
-        if (constp && constp->num().hasZ()
-            && !mayBeHighZ(zLeft ? nodep->rhsp() : nodep->lhsp(), signalps)) {
-            AstConst* const resultp
-                = new AstConst{nodep->fileline(),
-                               V3Number{nodep, 1, static_cast<uint32_t>(VN_IS(nodep, NeqCase))}};
-            resultp->dtypeFrom(nodep);
-            nodep->replaceWith(resultp);
-            VL_DO_DANGLING(nodep->deleteTree(), nodep);
-        } else {
-            nodep->foreach([&](const AstVarRef* refp) {
-                if (signalps.count(refp->varp())) comparedps.insert(refp->varp());
-            });
-        }
-        if (constp) VL_DO_DANGLING(constp->deleteTree(), constp);
-    }
-    addEnableItems(rootp, comparedps);
-}
-
 //######################################################################
 // Tristate drivers of processes
 
-//! Which bits of a constant have this value, 'x' or 'z'. None of any other expression.
+//! Which bits of a constant are 'z', or for an 'x' either. None of any other expression.
 static AstConst* newBits(AstNodeExpr* nodep, char value) {
     const AstConst* const constp = VN_CAST(nodep, Const);
     V3Number num{nodep, nodep->width(), 0};
     for (int bit = 0; constp && bit < nodep->width(); ++bit) {
-        const V3Number& bits = constp->num();
-        if (value == 'z' ? bits.bitIsZ(bit) : bits.bitIsX(bit)) num.setBit(bit, 1);
+        if (isUnknown(constp->num(), bit, value)) num.setBit(bit, 1);
     }
     return new AstConst{nodep->fileline(), num};
 }
 
-//! Which bits of a value are 'x' or 'z', given the mask of each variable that has one. Only an
-//! operation that selects, joins or moves bits passes them on.
+//! Which bits of a value are 'z', or for an 'x' either, given the mask of each variable that has
+//! one. Only an operation that selects, joins or moves bits passes them on.
 AstNodeExpr* maskOf(AstNodeExpr* nodep, char value,
                     const std::unordered_map<const AstVar*, AstVar*>& maskps) {
     FileLine* const flp = nodep->fileline();
@@ -899,9 +846,9 @@ AstNodeExpr* maskOf(AstNodeExpr* nodep, char value,
 namespace {
 
 //! V3Tristate gives an output enable to each statement that assigns a 'Z' to a signal. A
-//! variable has no driver, so it stores '0' for 'Z'. Where its value reaches a signal or a
-//! comparison with 'Z', a mask variable records which bits are 'Z'. The mask is assigned along
-//! with the variable, and is the inverse of the output enable of the signal.
+//! variable has no driver, so it stores '0' for 'Z'. Where its value reaches a signal, a mask
+//! variable records which bits are 'Z'. The mask is assigned along with the variable, and is the
+//! inverse of the output enable of the signal.
 class HighZVariables final {
     // STATE
     AstNetlist* const m_rootp;  // The design
@@ -979,46 +926,13 @@ class HighZVariables final {
         }
         // Only the variables that matter get a mask
         for (const AstNodeAssign* const assignp : driverps) addMasks(assignp->rhsp());
-        std::vector<AstNodeBiop*> compareps;  // An inner one after the outer one
-        m_rootp->foreach([&](AstNodeBiop* nodep) {
-            // SystemVerilog has no data types yet
-            if (!(VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) || !nodep->dtypep()) return;
-            if (astHasZ(nodep->lhsp()) != astHasZ(nodep->rhsp())) {
-                addMasks(nodep->lhsp());
-                addMasks(nodep->rhsp());
-            } else if (!nodep->forall([&](const AstVarRef* refp) {
-                           return m_design.variableps.count(refp->varp()) != 0;
-                       })) {
-                return;  // Whether the signal is 'Z' has no mask to compare with
-            }
-            compareps.push_back(nodep);
-        });
         for (std::size_t before = SIZE_MAX; before != m_maskps.size();) {
             before = m_maskps.size();
             for (const AstAssign* const assignp : m_variableAssigns) {
                 if (m_maskps.count(targetp(assignp))) addMasks(assignp->rhsp());
             }
-            for (const AstNodeBiop* const nodep : compareps) {
-                if (!readsMask(nodep)) continue;
-                addMasks(nodep->lhsp());
-                addMasks(nodep->rhsp());
-            }
         }
 
-        // The conditions of a mask are copies, so what they compare is lowered first
-        for (auto it = compareps.rbegin(); it != compareps.rend(); ++it) {
-            if (!readsMask(*it)) continue;
-            for (AstNodeExpr* const sidep : {(*it)->lhsp(), (*it)->rhsp()}) {
-                AstNodeExpr* const maskp = maskOf(sidep, 'z', m_maskps);
-                clearBits(sidep, 'z');
-                VNRelinker relinker;
-                sidep->unlinkFrBack(&relinker);
-                AstNodeExpr* const bothp = new AstConcat{sidep->fileline(), maskp, sidep};
-                bothp->dtypeSetLogicUnsized(2 * sidep->width(), 2 * sidep->width(),
-                                            VSigning::UNSIGNED);
-                relinker.relink(bothp);
-            }
-        }
         for (AstAssign* const assignp : m_variableAssigns) {
             const auto it = m_maskps.find(targetp(assignp));
             if (it == m_maskps.end()) continue;
@@ -1151,13 +1065,6 @@ static void makeDefault(AstCaseItem* itemsp) {
     itemsp->condsp()->unlinkFrBackWithNext()->deleteTree();
 }
 
-static bool isHighZChoice(const ExprP& choicep) {
-    const std::string text
-        = choicep->kind == Expr::CHAR_LIT ? std::string(1, choicep->charValue) : choicep->spelling;
-    return (choicep->kind == Expr::CHAR_LIT || choicep->kind == Expr::BITS_LIT)
-           && text.find_first_of("Zz") != std::string::npos;
-}
-
 AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
     FileLine* const flp = conc.flp;
     SelectedLowering ctx;
@@ -1180,6 +1087,16 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
         ctx.selectorp->deleteTree();
         return nullptr;
     }
+    if (isUnknownConst(ctx.selectorp)) {
+        ctx.selectorp->deleteTree();
+        const int chosen = chosenArm(flp, *conc.selector, armsOf(conc.choices));
+        AstNodeExpr* const valuep = chosen < 0 ? nullptr
+                                               : lowerValue(*conc.choices[chosen].second,
+                                                            ctx.targetType, "assignment value");
+        if (valuep) return new AstAssignW{flp, ctx.lhsp, valuep};
+        ctx.lhsp->deleteTree();
+        return nullptr;
+    }
     ChoiceCover spelled;
     if (!classifyChoices(armsOf(conc.choices), *conc.selector, ctx.selectorp, ctx.selectorType,
                          spelled)) {
@@ -1189,13 +1106,6 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
     }
     ctx.allSpelled = spelled.allSpelled;
     if (!lowerSelectedValues(ctx)) return nullptr;
-    // A 'Z' choice is a test of its own, which the conditional form holds
-    for (const auto& choice : conc.choices) {
-        if (hasMetavalues(ctx.selectorType)
-            && std::any_of(choice.first.begin(), choice.first.end(), isHighZChoice)) {
-            ctx.tristate = true;
-        }
-    }
     return ctx.tristate ? lowerSelectedTristate(ctx) : lowerSelectedCase(ctx);
 }
 
@@ -1234,14 +1144,7 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
     covered.allSpelled = ctx.allSpelled;
     bool bad = false;
     const bool hasOthers = conc.choices.back().first.empty();
-    // Built from the inside out, so the alternatives with a 'Z' choice are tested first
-    std::vector<std::size_t> order;
-    for (std::size_t i = conc.choices.size(); i-- > 0;) order.push_back(i);
-    std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
-        const std::vector<ExprP>& choices = conc.choices[i].first;
-        return std::none_of(choices.begin(), choices.end(), isHighZChoice);
-    });
-    for (const std::size_t i : order) {
+    for (std::size_t i = conc.choices.size(); i-- > 0;) {  // From the inside out
         AstNodeExpr* const valuep = values[i];
         values[i] = nullptr;
         if (deadArm(conc.choices[i].first)) {
@@ -1250,8 +1153,8 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
         }
         std::vector<AstConst*> cops;
         WideRanges wide;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops, &wide,
-                               true)) {
+        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops,
+                               &wide)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             valuep->deleteTree();
             ctx.deleteValues(0);
@@ -1831,6 +1734,11 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         selectorp->deleteTree();
         return nullptr;
     }
+    if (isUnknownConst(selectorp)) {
+        selectorp->deleteTree();
+        const int chosen = chosenArm(flp, *stmt.selector, armsOf(stmt.caseItems));
+        return chosen < 0 ? nullptr : lowerStmtList(stmt.caseItems[chosen].second);
+    }
     AstCaseItem* itemsp = nullptr;
     AstCaseItem* currentp = nullptr;  // The "others" alternative, if seen
     ChoiceCover covered;
@@ -1843,7 +1751,6 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
                     [&](const auto& item) { return choiceListWide(item.first, selType); })) {
         return lowerCaseRanges(stmt, selectorp, selType);
     }
-    std::vector<std::pair<AstNodeExpr*, AstNodeStmt*>> highZArms;  // Tested before the case
     bool bad = false;
     AstConst* const selConstp = foldStatic(selectorp);
     VL_RESTORER(m_maybeDead);
@@ -1852,7 +1759,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     for (const auto& item : stmt.caseItems) {
         if (deadArm(item.first)) continue;
         std::vector<AstConst*> cops;
-        if (!lowerChoiceConsts(item.first, selectorp, selType, cops, nullptr, true)) {
+        if (!lowerChoiceConsts(item.first, selectorp, selType, cops)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             if (selConstp) selConstp->deleteTree();
             if (itemsp) itemsp->deleteTree();
@@ -1867,17 +1774,6 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         // As in an if, an alternative that cannot run may hold what has no model form
         AstNodeStmt* bodyp
             = runs || (item.first.empty() && !found) ? lowerStmtList(item.second) : nullptr;
-        const auto highZ = std::stable_partition(
-            cops.begin(), cops.end(), [](const AstConst* cop) { return !cop->num().hasZ(); });
-        if (highZ != cops.end()) {
-            std::vector<AstConst*> highZCops{highZ, cops.end()};
-            cops.erase(highZ, cops.end());
-            AstNodeStmt* const armp = !bodyp         ? nullptr
-                                      : cops.empty() ? bodyp
-                                                     : bodyp->cloneTree(true);
-            highZArms.emplace_back(choiceCond(flp, selectorp, highZCops, {}), armp);
-            if (cops.empty()) continue;
-        }
         if (cops.empty() && currentp) {
             // A second "others" alternative can never be selected (IEEE 1076-2008 10.9)
             flp->v3error("VHDL: more than one 'others' choice in a case statement.");
@@ -1902,23 +1798,9 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         selectorp->deleteTree();
         return nullptr;
     }
-    AstNodeStmt* casep = nullptr;
-    AstConst* const fixedp = highZArms.empty() ? nullptr : foldStatic(selectorp);
-    if (fixedp && fixedp->num().hasZ()) {
-        // V3Tristate takes no case on a constant 'Z', and only `others` is left of it here
-        if (currentp && currentp->stmtsp()) { casep = currentp->stmtsp()->unlinkFrBackWithNext(); }
-        itemsp->deleteTree();
-        selectorp->deleteTree();
-    } else {
-        // A value that the subtype cannot hold takes any arm
-        if (!currentp && isPartOfBase(selType)) makeDefault(itemsp);
-        casep = makeCase(flp, selectorp, itemsp);
-    }
-    if (fixedp) fixedp->deleteTree();
-    for (std::size_t i = highZArms.size(); i-- > 0;) {
-        casep = new AstIf{flp, highZArms[i].first, highZArms[i].second, casep};
-    }
-    return casep;
+    // A value that the subtype cannot hold takes any arm
+    if (!currentp && isPartOfBase(selType)) makeDefault(itemsp);
+    return makeCase(flp, selectorp, itemsp);
 }
 
 AstNodeStmt* Lowering::lowerStmtList(const std::vector<StmtP>& stmts) {

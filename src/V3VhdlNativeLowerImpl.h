@@ -2139,6 +2139,7 @@ class Lowering final {
     AstNodeExpr* lowerCond(const Expr& expr);
     bool mayBeDontCare(const Expr& expr, const AstNodeExpr* nodep) const;
     bool passesDontCare(const AstNodeExpr* nodep) const;
+    static bool comparesHighZ(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp);
     AstNodeExpr* identical(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, bool negated) const;
     bool orderKnown(const Expr& expr, const AstNodeExpr* nodep) const;
     bool isPattern(const Expr& expr, const AstNodeExpr* nodep) const;
@@ -2265,11 +2266,13 @@ class Lowering final {
         std::size_t count(int64_t value) const { return values.count(value); }
         std::size_t size() const { return values.size(); }
     };
+    static bool isUnknownConst(AstNodeExpr* valuep);
+    static void warnNeverHighZ(FileLine* flp);
     //! The constants of a choice list. Ranges wider than can be expanded go to `wideOut`
     //! when it is given, and are refused otherwise.
     bool lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNodeExpr* selectorp,
                            const VType& selType, std::vector<AstConst*>& cops,
-                           WideRanges* wideOut = nullptr, bool highZ = false);
+                           WideRanges* wideOut = nullptr);
     //! Find the choices of a std_logic case that the two-state model can never select
     //! (m_deadChoices), over all of its choice lists
     bool classifyChoices(const std::vector<const std::vector<ExprP>*>& arms, const Expr& selector,
