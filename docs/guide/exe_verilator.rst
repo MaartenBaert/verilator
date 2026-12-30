@@ -2690,8 +2690,8 @@ Summary:
           end
         end
 
-   In Verilator, by default, uninitialized clocks are given a value of
-   zero, so the above ``always`` block would not trigger.
+   In Verilator, by default, the first value of a clock is no edge, so the
+   above ``always`` block would not trigger; see :ref:`Unknown states`.
 
    While it is not good practice, some designs rely on X->0 triggering a
    negedge, particularly in reset sequences. Using
@@ -2706,15 +2706,14 @@ Summary:
       modeled design that should be addressed.
 
    Instead of using this option, one technique is to explicitly create the
-   appropriate edge by creating a value at construction, and a value in an
-   initial block at time zero:
+   appropriate edge with a change after the start:
 
    .. code-block:: sv
 
-        logic rst_n = 1;  // value at construction
+        logic rst_n = 1;
 
         initial begin
-          rst_n = 0;  // value at time zero
+          #1 rst_n = 0;
           // ... rest
         end
 

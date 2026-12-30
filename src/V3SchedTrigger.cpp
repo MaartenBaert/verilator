@@ -693,13 +693,16 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         const auto& pair = senExprBuilder.build(senItemp);
         trigps.emplace_back(pair.first);
 
-        // Add initialization time trigger
-        if (pair.second || v3Global.opt.xInitialEdge()) {
+        // Add initialization time trigger. The first value of an edge item is no edge.
+        const bool fire = pair.second || v3Global.opt.xInitialEdge();
+        if (fire || senItemp->edgeType().anEdge()) {
             const int wrdIndex = static_cast<int>(i / WORD_SIZE);
             const int bitIndex = static_cast<int>(i % WORD_SIZE);
             AstNodeExpr* const wordp = new AstArraySel{flp, wr(kit.m_vscp), wrdIndex};
             AstNodeExpr* const lhsp = new AstSel{flp, wordp, bitIndex, 1};
-            AstNodeExpr* const rhsp = new AstConst{flp, AstConst::BitTrue{}};
+            AstNodeExpr* const condp = pair.second ? senItemp->condp() : nullptr;
+            AstNodeExpr* const rhsp = condp ? condp->cloneTreePure(false)
+                                            : new AstConst{flp, AstConst::BitTrue{}, fire};
             initialTrigsp = AstNode::addNext(initialTrigsp, new AstAssign{flp, lhsp, rhsp});
         }
 
@@ -740,6 +743,7 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         // Add the initialization time triggers
         if (initialTrigsp) {
             AstVarScope* const initVscp = topScopep->createTemp("__V" + name + "DidInit", 1);
+            kit.m_didInitp = initVscp;
             AstIf* const ifp = new AstIf{flp, new AstNot{flp, rd(initVscp)}};
             fp->addStmtsp(ifp);
             ifp->branchPred(VBranchPred::BP_UNLIKELY);
@@ -851,6 +855,14 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
             }
         }
         for (const VNRef<AstNode> it : toRemove) m_senExprToSenItem.erase(it);
+    }
+
+    // The trigger of an item. There is no edge until the 'act' region first computes its triggers.
+    AstNodeExpr* buildItem(const AstSenItem* itemp) {
+        AstNodeExpr* const exprp = m_senExprBuilder.build(itemp).first;
+        if (!itemp->edgeType().anEdge() || v3Global.opt.xInitialEdge()) return exprp;
+        FileLine* const flp = itemp->fileline();
+        return new AstAnd{flp, new AstVarRef{flp, m_trigKit.didInitp(), VAccess::READ}, exprp};
     }
 
     // For set of bits indexes (of sensitivity vector) return map from those indexes to set
@@ -983,12 +995,12 @@ public:
                 // and add them to `trigps` and `usedTriggers`
                 for (const AstSenItem* const itemp : senTreep->sensespList()) {
                     const size_t idx = m_trigKit.senItem2TrigIdx(itemp);
-                    emplaceAt(m_senExprBuilder.build(itemp).first, idx);
+                    emplaceAt(buildItem(itemp), idx);
                     auto iter = m_senExprToSenItem.find(*getSenHashNode(itemp));
                     if (iter != m_senExprToSenItem.end()) {
                         for (const AstSenItem* const additionalItemp : iter->second) {
                             const size_t idx = m_trigKit.senItem2TrigIdx(additionalItemp);
-                            emplaceAt(m_senExprBuilder.build(additionalItemp).first, idx);
+                            emplaceAt(buildItem(additionalItemp), idx);
                         }
                     }
                 }

@@ -288,6 +288,8 @@ private:
     // It is used to accumulate triggers that were found fired and cleared in beforeTrigger's
     // in current 'act' region iteration
     AstVarScope* m_vscAccp = nullptr;
+    // The AstVarScope that is set once the triggers have been computed
+    AstVarScope* m_didInitp = nullptr;
     // The AstCFunc that computes the current active base triggers
     AstCFunc* m_compVecp = nullptr;
     // The AstCFunc that computes the current active extended triggers
@@ -356,6 +358,7 @@ public:
     // ACCESSORS
     AstVarScope* vscp() const { return m_vscp; }
     AstVarScope* vscAccp() const { return m_vscAccp; }
+    AstVarScope* didInitp() const { return m_didInitp; }
     size_t senItem2TrigIdx(const AstSenItem* senItemp) const {
         return m_senItem2TrigIdx.at(*senItemp);
     }

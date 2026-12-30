@@ -992,14 +992,14 @@ struct Lowering::ActivationEmitter final {
     bool isVariable(const AstVar* varp) const {
         return m_lower.m_variables.count(varp) || m_ownps.count(varp);
     }
-    void addItem(VEdgeType type, AstNodeExpr* exprp) {
+    void addItem(VEdgeType type, AstNodeExpr* exprp, AstNodeExpr* condp = nullptr) {
         for (AstSenItem* itemp = m_itemsp; itemp; itemp = VN_AS(itemp->nextp(), SenItem)) {
-            if (itemp->edgeType() == type && itemp->sensp()->sameTree(exprp)) {
+            if (!condp && itemp->edgeType() == type && itemp->sensp()->sameTree(exprp)) {
                 exprp->deleteTree();
                 return;
             }
         }
-        m_itemsp = AstNode::addNextNull(m_itemsp, new AstSenItem{m_flp, type, exprp});
+        m_itemsp = AstNode::addNextNull(m_itemsp, new AstSenItem{m_flp, type, exprp, condp});
     }
     void addChanged(const std::vector<AstNodeExpr*>& signalps) {
         for (AstNodeExpr* const signalp : signalps) {
@@ -1227,7 +1227,9 @@ struct Lowering::ActivationEmitter final {
         }
         for (AstNodeExpr* const controlp : controlps) {
             // One that is active from the start has no edge
-            addItem(VEdgeType::ET_POSEDGE, newLogic(new AstAnd{m_flp, controlp, start()}));
+            addItem(VEdgeType::ET_CHANGED, m_lower.bitConst(m_flp, '1'),
+                    controlp->cloneTree(false));
+            addItem(VEdgeType::ET_POSEDGE, controlp);
         }
         const int level = rising && falling ? -1 : rising ? 1 : 0;
         m_lower.resolveTest(test, m_act.bodyp, m_lower.bitConst(m_flp, '1'), levelOf(test, level));
