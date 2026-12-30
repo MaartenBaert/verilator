@@ -3481,17 +3481,14 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         VType type;
         if (!actualType(expr, type) || !isCharacterArray(type)) return false;
         if (readsObject(expr) || callsImpure(expr)) return false;
+        // Those of an earlier part of the message stay
+        AstNodeStmt* const outerPendingp = takePendingStmts();
         AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
-        if (!valuep) {
-            discardPendingStmts();
-            return false;
-        }
         AstConst* const constp = foldStatic(valuep);
-        if (constp != valuep) valuep->deleteTree();
-        if (!constp) {
-            discardPendingStmts();
-            return false;
-        }
+        if (valuep) valuep->deleteTree();
+        if (!constp) discardPendingStmts();
+        m_pendingStmtp = AstNode::addNextNull(outerPendingp, takePendingStmts());
+        if (!constp) return false;
         // The null string has no whole character, and its text is empty
         const bool characters = constp->width() < 8 || constp->width() % 8 == 0;
         const std::string text = stringTextOfConst(constp);
