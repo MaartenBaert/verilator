@@ -2219,6 +2219,33 @@ List Of Warnings
    vector".
 
 
+.. option:: SENSINIT
+
+   Warns that an :code:`always @(list)` block does not run at the start, as every signal in its
+   list has a value there already: from its declaration, or because its type has two states. The
+   outputs of the block do not match these values until one of the signals changes, which may be
+   never. With four states the outputs would be X. Synthesis makes logic of the block, which
+   follows the values from the start.
+
+   Faulty example:
+
+   .. include:: ../../docs/gen/ex_SENSINIT_faulty.rst
+
+   Results in:
+
+   .. include:: ../../docs/gen/ex_SENSINIT_msg.rst
+
+   To fix, use :code:`always_comb`, which also runs at the start. In Verilator
+   :code:`always @*` does so too, but not in every other simulator. Or give the signal its value
+   in a reset or an :code:`initial` block instead of in its declaration.
+
+   Blocks that become the same with :code:`always_comb`, that only print something, that keep a
+   state of their own such as a counter, or that have delays or :code:`$finish` are not reported.
+
+   Ignoring this warning will only suppress the lint check. The simulation is not changed, but its
+   results may differ from those of the synthesized hardware.
+
+
 .. option:: SENSMISSING
 
    Warns that a combinational :code:`always @(list)` block reads a signal that its sensitivity list

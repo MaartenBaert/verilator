@@ -294,14 +294,14 @@ value is zero. Here such a block runs once at the start instead, unless each
 signal in the list has a value from the start: from its declaration, as in
 :code:`reg r = 0`, because its type has two states, or because it is made from
 such signals without a clock, as in :code:`wire n = ~r`. A declared value of X
-counts as a value too. This holds only for blocks that are not converted to
-combinational logic, which always runs at the start, and only if the list has
-nothing but levels. A block with a :code:`posedge`, :code:`negedge` or
-:code:`iff` in its list is a register or a latch, which waits for one of its
-events (see :vlopt:`--x-initial-edge`). An input of the top module has no value
-from the start, so :code:`always @(clk) c <= ~clk` makes an edge of :code:`c`
-there if :code:`clk` is zero. The official Verilator does not run any of these
-blocks at the start.
+counts as a value too. :option:`SENSINIT` reports logic for which this matters.
+This holds only for blocks that are not converted to combinational logic, which
+always runs at the start, and only if the list has nothing but levels. A block
+with a :code:`posedge`, :code:`negedge` or :code:`iff` in its list is a register
+or a latch, which waits for one of its events (see :vlopt:`--x-initial-edge`).
+An input of the top module has no value from the start, so
+:code:`always @(clk) c <= ~clk` makes an edge of :code:`c` there if :code:`clk`
+is zero. The official Verilator does not run any of these blocks at the start.
 
 Assigning X to a variable will assign a constant value as determined by the
 :vlopt:`--x-assign` option. This allows runtime randomization; thus, if the

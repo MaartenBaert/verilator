@@ -2536,7 +2536,8 @@ Summary:
    ``-Wno-CASEOVERLAP`` ``-Wno-CASEX`` ``-Wno-CASTCONST``
    ``-Wno-CASEWITHX`` ``-Wno-CMPCONST`` ``-Wno-COLONPLUS``
    ``-Wno-IMPLICIT`` ``-Wno-IMPLICITSTATIC`` ``-Wno-MULTIDRIVENPROC``
-   ``-Wno-PINCONNECTEMPTY`` ``-Wno-PINMISSING`` ``-Wno-SENSMISSING`` ``-Wno-STATICVAR`` ``-Wno-SYNCASYNCNET``
+   ``-Wno-PINCONNECTEMPTY`` ``-Wno-PINMISSING`` ``-Wno-SENSINIT`` ``-Wno-SENSMISSING``
+   ``-Wno-STATICVAR`` ``-Wno-SYNCASYNCNET``
    ``-Wno-UNDRIVEN`` ``-Wno-UNSIGNED`` ``-Wno-UNUSEDGENVAR``
    ``-Wno-UNUSEDPARAM`` ``-Wno-UNUSEDSIGNAL`` ``-Wno-WIDTH``, plus the list
    shown for :vlopt:`-Wno-style`.

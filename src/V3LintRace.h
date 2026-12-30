@@ -21,12 +21,16 @@
 #include "verilatedos.h"
 
 class AstNetlist;
+class AstNode;
 
 //============================================================================
 
 class V3LintRace final {
 public:
     static void lintAll(AstNetlist* nodep) VL_MT_DISABLED;
+
+    // Whether the block is Verilog, and not for a test bench
+    static bool isLogic(const AstNode* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard

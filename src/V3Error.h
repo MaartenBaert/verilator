@@ -167,6 +167,7 @@ public:
         REDEFMACRO,     // Redefining existing define macro
         RISEFALLDLY,    // Unsupported: rise/fall/turn-off delays
         SELRANGE,       // Selection index out of range
+        SENSINIT,       // Block with a sensitivity list does not run at the start
         SENSMISSING,    // Sensitivity list lacks a signal that the block reads
         SHORTREAL,      // Shortreal not supported
         SIDEEFFECT,     // Sideeffect ignored
@@ -255,8 +256,8 @@ public:
             "NONSTD", "NORETURN", "NOTREDOP", "NULLPORT", "PARAMNODEFAULT", "PINCONNECTEMPTY",
             "PINMISSING", "PINNOCONNECT", "PINNOTFOUND", "PKGNODECL", "PREPROCZERO", "PROCASSINIT",
             "PROCASSWIRE", "PROFOUTOFDATE", "PROTECTED", "PROTOTYPEMIS", "RANDC", "REALCVT",
-            "REDEFMACRO", "RISEFALLDLY", "SELRANGE", "SENSMISSING", "SHORTREAL", "SIDEEFFECT",
-            "SIMILARNAME",
+            "REDEFMACRO", "RISEFALLDLY", "SELRANGE", "SENSINIT", "SENSMISSING", "SHORTREAL",
+            "SIDEEFFECT", "SIMILARNAME",
             "SPECIFYIGN", "SPLITVAR", "STATICVAR", "STMTDLY", "SUPERNFIRST", "SYMRSVDWORD",
             "SYNCASYNCNET", "TICKCOUNT", "TIMEPRECTRUNC", "TIMESCALEMOD", "UNDRIVEN", "UNOPT",
             "UNOPTFLAT", "UNOPTPUBLIC", "UNOPTTHREADS", "UNPACKED", "UNSATCONSTR", "UNSIGNED",
@@ -302,7 +303,8 @@ public:
     }
     // Warnings that are lint only; includes all style warnings
     bool lintError() const VL_MT_SAFE {
-        return (styleError() || m_e == BLKSEQRACE || m_e == MULTIDRIVENPROC || m_e == SENSMISSING
+        return (styleError() || m_e == BLKSEQRACE || m_e == MULTIDRIVENPROC || m_e == SENSINIT
+                || m_e == SENSMISSING
                 || m_e == ALWCOMBORDER || m_e == ASCRANGE || m_e == ASSIGNEQEXPR
                 || m_e == BSSPACE || m_e == CASEINCOMPLETE || m_e == CASEOVERLAP
                 || m_e == CASEWITHX || m_e == CASEX || m_e == CASTCONST || m_e == CMPCONST

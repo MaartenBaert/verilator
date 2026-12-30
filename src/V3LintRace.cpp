@@ -104,6 +104,15 @@ class LintRace final {
         });
     }
 
+public:
+    // Whether the block is Verilog, and not for a test bench
+    static bool isLogic(const AstNode* nodep) {
+        return isVerilog(nodep) && !isTestbench(nodep) && !nodep->exists([](const AstNode* nodep) {
+            return VN_IS(nodep, Finish) || VN_IS(nodep, Stop);
+        });
+    }
+
+private:
     // What the block reads before it assigns it, other than to print it
     static const std::vector<Read>& reads(Block& block) {
         if (block.m_readsDone) return block.m_reads;
@@ -197,10 +206,7 @@ class LintRace final {
     void checkList(Block& block) {
         AstAlways* const alwaysp = VN_CAST(block.m_nodep, Always);
         if (!block.m_comb || !alwaysp->sentreep() || block.m_writeps.empty()) return;
-        if (alwaysp->exists(
-                [](const AstNode* nodep) { return VN_IS(nodep, Finish) || VN_IS(nodep, Stop); })) {
-            return;
-        }
+        if (!isLogic(alwaysp)) return;
         // Written with '<=', so it reads the old value, unless it counts events
         std::unordered_set<const AstVarScope*> laterps;
         alwaysp->foreach([&](const AstAssignDly* nodep) {
@@ -367,6 +373,8 @@ public:
 
 //######################################################################
 // V3LintRace class functions
+
+bool V3LintRace::isLogic(const AstNode* nodep) { return LintRace::isLogic(nodep); }
 
 void V3LintRace::lintAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");

@@ -1,0 +1,28 @@
+%Warning-SENSINIT: t/t_lint_sensinit_bad.v:27:3: Block does not run at the start, but only when a signal in its sensitivity list changes: 't.s'
+                                               : ... Until then its outputs may not match the value of the signals
+                                               : ... Suggest 'always_comb'
+   27 |   always @(s) r <= {3'd3, s};
+      |   ^~~~~~
+                   ... For warning description see https://verilator.org/warn/SENSINIT?v=latest
+                   ... Use "/* verilator lint_off SENSINIT */" and lint_on around source to disable this message.
+%Warning-SENSINIT: t/t_lint_sensinit_bad.v:13:3: Block does not run at the start, but only when a signal in its sensitivity list changes: 't.s'
+                                               : ... Until then its outputs may not match the value of the signals
+                                               : ... Suggest 'always_comb'
+   13 |   always @(s) a <= {3'd2, !s};   
+      |   ^~~~~~
+%Warning-SENSINIT: t/t_lint_sensinit_bad.v:37:3: Block does not run at the start, but only when a signal in its sensitivity list changes: 't.s', 't.two'
+                                               : ... Until then its outputs may not match the value of the signals
+                                               : ... Suggest 'always_comb'
+   37 |   always @(copy or two) begin
+      |   ^~~~~~
+%Warning-SENSINIT: t/t_lint_sensinit_bad.v:45:3: Block does not run at the start, but only when a signal in its sensitivity list changes: 't.clk'
+                                               : ... Until then its outputs may not match the value of the signals
+                                               : ... Suggest 'always_comb'
+   45 |   always @(clk) q4 <= clk;
+      |   ^~~~~~
+%Warning-SENSINIT: t/t_lint_sensinit_bad.v:50:3: Block does not run at the start, but only when a signal in its sensitivity list changes: 't.width'
+                                               : ... Until then its outputs may not match the value of the signals
+                                               : ... Suggest 'always_comb'
+   50 |   always @(w) q5 <= w;
+      |   ^~~~~~
+%Error: Exiting due to

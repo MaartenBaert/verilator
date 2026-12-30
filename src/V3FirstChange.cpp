@@ -29,6 +29,10 @@
 // It is also only for blocks that are written with a list. The blocks that Verilator makes for the
 // clocking event of an assertion and the like, or for a VHDL process, are left alone.
 //
+// SENSINIT:
+//      A block without a signal that starts it is logic too, but its outputs miss the first
+//      value, which an X would show with four states.
+//
 // This runs just after V3Active, which has made combinational logic of the lists for which that
 // is equivalent, so only the others still have a list.
 //
@@ -38,8 +42,11 @@
 
 #include "V3FirstChange.h"
 
+#include "V3Cfg.h"
+#include "V3LintRace.h"
 #include "V3Stats.h"
 
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -56,6 +63,10 @@ class FirstChangeVisitor final : public VNVisitor {
     // Variables with a value from the declaration, or that get their first value later, from an
     // assign with a delay or a clocking block
     std::unordered_set<const AstVarScope*> m_valueps;
+    // The process that reads each variable, or nullptr if there are several
+    std::unordered_map<const AstVarScope*, const AstNodeProcedure*> m_readers;
+    std::set<const FileLine*> m_reported;  // To report once what is in several instances
+    const AstNodeProcedure* m_procp = nullptr;  // Current process
     const AstNode* m_stmtp = nullptr;  // Current outermost statement of logic without a clock
     bool m_delayed = false;  // In an assign with a delay
     bool m_comb = false;  // In logic without a clock
@@ -106,12 +117,52 @@ class FirstChangeVisitor final : public VNVisitor {
         return found;
     }
 
+    // SENSINIT
+    void checkBlock(const AstActive* activep, AstAlways* alwaysp) {
+        if (alwaysp->keyword() != VAlwaysKwd::ALWAYS || !V3LintRace::isLogic(alwaysp)) return;
+        if (alwaysp->fileline()->warnIsOff(V3ErrorCode::SENSINIT)) return;
+        bool used = false;  // Something else reads a result
+        std::unordered_set<const AstVarScope*> writtenps;
+        alwaysp->foreach([&](const AstVarRef* refp) {
+            const AstVarScope* const vscp = refp->varScopep();
+            if (!refp->access().isWriteOrRW() || vscp->varp()->isTemp()) return;
+            writtenps.insert(vscp);
+            const auto it = m_readers.find(vscp);
+            if (vscp->varp()->isPrimaryIO() || vscp->varp()->isSigPublic()) used = true;
+            if (it != m_readers.end() && it->second != alwaysp) used = true;
+        });
+        if (!used) return;
+        // With a state of its own it is no combinational logic, e.g. it counts events
+        for (const auto& pair : V3Cfg::liveVarScopes(*CfgGraph::build(alwaysp->stmtsp()))) {
+            if (writtenps.count(pair.first)) return;
+        }
+        if (!m_reported.insert(alwaysp->fileline()).second) return;
+        std::set<string> names;
+        activep->sentreep()->foreach(
+            [&](const AstVarRef* refp) { names.insert(refp->varp()->prettyNameQ()); });
+        string list;
+        for (const string& name : names) list += (list.empty() ? "" : ", ") + name;
+        alwaysp->v3warn(SENSINIT,
+                        "Block does not run at the start, but only when a signal in its"
+                        " sensitivity list changes: "
+                            << list << '\n'
+                            << alwaysp->warnMore()
+                            << "... Until then its outputs may not match the value of the"
+                               " signals\n"
+                            << alwaysp->warnMore() << "... Suggest 'always_comb'");
+    }
+
     // VISITORS
     void visit(AstActive* nodep) override {
         VL_RESTORER(m_comb);
         VL_RESTORER(m_static);
         m_comb = nodep->hasCombo();
         m_static = nodep->sentreep()->hasStatic();
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeProcedure* nodep) override {
+        VL_RESTORER(m_procp);
+        m_procp = nodep;
         iterateChildren(nodep);
     }
     void visit(AstNodeStmt* nodep) override {
@@ -123,7 +174,11 @@ class FirstChangeVisitor final : public VNVisitor {
     }
     void visit(AstVarRef* nodep) override {
         AstVarScope* const vscp = nodep->varScopep();
-        if (m_stmtp && nodep->access().isReadOrRW()) m_reads[m_stmtp].push_back(vscp);
+        if (nodep->access().isReadOrRW()) {
+            if (m_stmtp) m_reads[m_stmtp].push_back(vscp);
+            const auto pair = m_readers.emplace(vscp, m_procp);
+            if (pair.first->second != m_procp) pair.first->second = nullptr;
+        }
         if (!nodep->access().isWriteOrRW()) return;
         // A process writes the inputs of a clocking block, which are variables of Verilator
         if (m_static || m_delayed || (!m_comb && vscp->varp()->isTemp())) m_valueps.insert(vscp);
@@ -164,7 +219,11 @@ public:
             }
             const bool start = sentreep->exists(
                 [&](const AstVarRef* refp) { return !hasValue(refp->varScopep()); });
-            if (!start) continue;
+            if (!start) {
+                if (!sentreep->exists([](const AstVarRef*) { return true; })) continue;
+                for (AstAlways* const alwaysp : alwaysps) checkBlock(activep, alwaysp);
+                continue;
+            }
             ++m_statStart;
             FileLine* const flp = sentreep->fileline();
             if (others) {
