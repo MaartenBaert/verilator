@@ -561,9 +561,10 @@ bool hasMetavalues(const VType& type) {
     return type.kind == VType::LOGIC && !type.isBoolean();
 }
 
-void errorCaseCoverage(FileLine* flp) {
-    flp->v3error("VHDL: case statement does not cover every value of its selector "
-                 "(IEEE 1076-2008 10.9).");
+void errorCaseCoverage(FileLine* flp, const char* what) {
+    flp->v3error(std::string{"VHDL: "} + what
+                 + " does not cover every value of its selector "
+                   "(IEEE 1076-2008 10.9).");
 }
 
 bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
@@ -1149,207 +1150,6 @@ static void makeDefault(AstCaseItem* itemsp) {
     itemsp->condsp()->unlinkFrBackWithNext()->deleteTree();
 }
 
-AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
-    FileLine* const flp = conc.flp;
-    SelectedLowering ctx;
-    ctx.flp = flp;
-    ctx.concp = &conc;
-    ctx.selectorp = lowerExpr(*conc.selector, nullptr);
-    if (!ctx.selectorp) return nullptr;
-    ctx.lhsp = lowerDesignator(*conc.target, true);
-    if (!ctx.lhsp) {
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    ctx.targetType = typeOfLowered(*conc.target, ctx.lhsp);
-    ctx.selDtp = ctx.selectorp->dtypep();
-    ctx.selectorType = typeOfLowered(*conc.selector, ctx.selectorp);
-    if (!discreteSelectorType(ctx.selectorType)) {
-        flp->v3error("VHDL: selected assignment selector is not discrete "
-                     "(IEEE 1076-2008 10.9).");
-        ctx.lhsp->deleteTree();
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    if (isUnknownConst(ctx.selectorp)) {
-        ctx.selectorp->deleteTree();
-        const int chosen = chosenArm(flp, *conc.selector, armsOf(conc.choices));
-        AstNodeExpr* const valuep = chosen < 0 ? nullptr
-                                               : lowerValue(*conc.choices[chosen].second,
-                                                            ctx.targetType, "assignment value");
-        if (valuep) return new AstAssignW{flp, ctx.lhsp, valuep};
-        ctx.lhsp->deleteTree();
-        return nullptr;
-    }
-    ChoiceCover spelled;
-    if (!classifyChoices(armsOf(conc.choices), *conc.selector, ctx.selectorp, ctx.selectorType,
-                         spelled)) {
-        ctx.lhsp->deleteTree();
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    ctx.allSpelled = spelled.allSpelled;
-    if (!lowerSelectedValues(ctx)) return nullptr;
-    return ctx.tristate ? lowerSelectedTristate(ctx) : lowerSelectedCase(ctx);
-}
-
-//! Lower each alternative's value once, checking it against the target's type
-bool Lowering::lowerSelectedValues(SelectedLowering& ctx) {
-    const Concurrent& conc = *ctx.concp;
-    // Lower every value once. Checking the lowered value also catches a high-impedance
-    // constant produced by a folded call, not only a literal in the source.
-    ctx.values.reserve(conc.choices.size());
-    const bool constantSelector = !namesObject(*conc.selector);
-    for (const auto& alternative : conc.choices) {
-        AstNodeExpr* const valuep = lowerValue(*alternative.second, ctx.targetType,
-                                               "selected assignment value", constantSelector);
-        if (!valuep) {
-            ctx.deleteValues(0);
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return false;
-        }
-        if (astHasZ(valuep)) ctx.tristate = true;
-        ctx.values.push_back(valuep);
-    }
-    return true;
-}
-
-//! Lower a selected assignment with a high-impedance value as a conditional expression
-AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
-    FileLine* const flp = ctx.flp;
-    const Concurrent& conc = *ctx.concp;
-    std::vector<AstNodeExpr*>& values = ctx.values;
-    // V3Tristate derives the output enable from a conditional expression, not from a
-    // case item, so a selected assignment that releases the driver is lowered to the
-    // equivalent if/elsif chain.
-    AstNodeExpr* restp = nullptr;
-    ChoiceCover covered;
-    covered.allSpelled = ctx.allSpelled;
-    bool bad = false;
-    const bool hasOthers = conc.choices.back().first.empty();
-    for (std::size_t i = conc.choices.size(); i-- > 0;) {  // From the inside out
-        AstNodeExpr* const valuep = values[i];
-        values[i] = nullptr;
-        if (deadArm(conc.choices[i].first)) {
-            valuep->deleteTree();
-            continue;
-        }
-        std::vector<AstConst*> cops;
-        WideRanges wide;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops,
-                               &wide)) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-            valuep->deleteTree();
-            ctx.deleteValues(0);
-            if (restp) restp->deleteTree();
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return nullptr;
-        }
-        if (conc.choices[i].first.empty()) {  // The `others` alternative is the fall-through
-            if (restp) {
-                // A second `others` can never be selected (IEEE 1076-2008 10.5.4, 10.9)
-                flp->v3error("VHDL: more than one 'others' choice in a selected "
-                             "assignment.");
-                bad = true;
-                valuep->deleteTree();
-            } else {
-                restp = valuep;
-            }
-            continue;
-        }
-        if (!addChoiceValues(cops, covered, "selected assignment")) bad = true;
-        if (!addWideChoices(flp, wide, covered, "selected assignment")) bad = true;
-        AstNodeExpr* const condp = choiceCond(flp, ctx.selectorp, cops, wide);
-        if (!restp) {  // Without `others` they have to be complete, and one needs no test
-            condp->deleteTree();
-            restp = valuep;
-            continue;
-        }
-        AstCond* const condexprp = new AstCond{flp, condp, valuep, restp};
-        condexprp->dtypep(ctx.targetType.dtp);
-        restp = condexprp;
-    }
-    ctx.selectorp->deleteTree();
-    if (!bad && !hasOthers && !choicesComplete(ctx.selDtp, ctx.selectorType, covered)) {
-        flp->v3error("VHDL: selected assignment does not cover every value of "
-                     "its selector (IEEE 1076-2008 10.5.4, 10.9).");
-        bad = true;
-    }
-    if (bad || !restp) {
-        if (restp) restp->deleteTree();
-        ctx.lhsp->deleteTree();
-        return nullptr;
-    }
-    // The caller wraps this in the conditional-assignment always
-    return new AstAssignW{flp, ctx.lhsp, restp};
-}
-
-//! Lower a selected assignment without high-impedance values as a case statement
-AstNodeStmt* Lowering::lowerSelectedCase(SelectedLowering& ctx) {
-    FileLine* const flp = ctx.flp;
-    const Concurrent& conc = *ctx.concp;
-    // A choice range too wide to expand is a comparison, which the conditional-expression
-    // form of a selected assignment holds
-    if (std::any_of(conc.choices.begin(), conc.choices.end(), [&](const auto& choice) {
-            return choiceListWide(choice.first, ctx.selectorType);
-        })) {
-        return lowerSelectedTristate(ctx);
-    }
-    std::vector<AstNodeExpr*>& values = ctx.values;
-    AstCaseItem* itemsp = nullptr;
-    AstCaseItem* currentp = nullptr;
-    ChoiceCover covered;
-    covered.allSpelled = ctx.allSpelled;
-    bool bad = false;
-    for (std::size_t i = 0; i < conc.choices.size(); ++i) {
-        AstNodeExpr* const valuep = values[i];
-        values[i] = nullptr;
-        if (deadArm(conc.choices[i].first)) {
-            valuep->deleteTree();
-            continue;
-        }
-        AstNodeStmt* const assignp = new AstAssignW{flp, ctx.lhsp->cloneTree(false), valuep};
-        std::vector<AstConst*> cops;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops)) {
-            for (AstConst* const cop : cops) cop->deleteTree();
-            assignp->deleteTree();
-            ctx.deleteValues(i + 1);
-            if (itemsp) itemsp->deleteTree();
-            ctx.lhsp->deleteTree();
-            ctx.selectorp->deleteTree();
-            return nullptr;
-        }
-        if (cops.empty() && currentp) {
-            // A second "others" alternative can never be selected (IEEE 1076-2008 10.5.4, 10.9)
-            flp->v3error("VHDL: more than one 'others' choice in a selected assignment.");
-            bad = true;
-            assignp->deleteTree();
-            continue;
-        }
-        if (!addChoiceValues(cops, covered, "selected assignment")) bad = true;
-        AstCaseItem* const itemp = cops.empty() ? new AstCaseItem{flp, nullptr, assignp}
-                                                : new AstCaseItem{flp, cops.front(), assignp};
-        for (size_t j = 1; j < cops.size(); ++j) itemp->addCondsp(cops[j]);
-        if (cops.empty()) currentp = itemp;
-        itemsp = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, itemp) : itemp;
-    }
-    ctx.lhsp->deleteTree();
-    if (!bad && !currentp && !choicesComplete(ctx.selDtp, ctx.selectorType, covered)) {
-        flp->v3error("VHDL: selected assignment does not cover every value of its selector "
-                     "(IEEE 1076-2008 10.5.4, 10.9).");
-        bad = true;
-    }
-    if (bad || !itemsp) {
-        if (itemsp) itemsp->deleteTree();
-        ctx.selectorp->deleteTree();
-        return nullptr;
-    }
-    if (!currentp && isPartOfBase(ctx.selectorType)) makeDefault(itemsp);
-    return makeCase(flp, ctx.selectorp, itemsp);
-}
-
 //! The elements of an aggregate target, leftmost of the value first. A record element named
 //! by a choice takes that element of the value (IEEE 1076-2008 9.3.3.2, 10.5.2.1)
 bool Lowering::aggregateTargetElements(const Expr& target, const Expr& value,
@@ -1757,7 +1557,8 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
         if (deadArm(item.first)) continue;
         const bool others = item.first.empty();
         if (others && hasOthers) {
-            flp->v3error("VHDL: more than one 'others' choice in a case statement.");
+            flp->v3error(std::string{"VHDL: more than one 'others' choice in a "} + stmt.caseName()
+                         + '.');
             bad = true;
         }
         hasOthers = hasOthers || others;
@@ -1772,7 +1573,7 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
             }
             ranges.emplace_back(range.staticLow(), range.staticHigh());
         }
-        if (!addWideChoices(flp, ranges, covered, "case statement")) bad = true;
+        if (!addWideChoices(flp, ranges, covered, stmt.caseName())) bad = true;
         const bool runs = !selConstp || wideContains(ranges, selConstp);
         found = found || runs;
         std::vector<AstConst*> noConsts;
@@ -1782,18 +1583,20 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
         if (runs || (others && !found)) alt.bodyp = lowerStmtList(item.second);
         alternatives.push_back(alt);
     }
-    if (selConstp) selConstp->deleteTree();
+    const bool fixed = selConstp;
+    if (fixed) selConstp->deleteTree();
     if (!bad && !hasOthers && !choicesComplete(selectorp->dtypep(), selType, covered)) {
-        errorCaseCoverage(flp);
+        errorCaseCoverage(flp, stmt.caseName());
         bad = true;
     }
     selectorp->deleteTree();
     AstNodeStmt* chainp = nullptr;
     for (size_t i = alternatives.size(); i-- > 0;) {
         Alternative& alt = alternatives[i];
-        if (bad) {
+        if (bad || fixed) {
             if (alt.condp) alt.condp->deleteTree();
-            if (alt.bodyp) alt.bodyp->deleteTree();
+            if (alt.bodyp && bad) alt.bodyp->deleteTree();
+            if (alt.bodyp && !bad) chainp = alt.bodyp;  // Only the one that runs has a body
         } else if (!alt.condp) {
             chainp = alt.bodyp;  // The others alternative ends the chain
         } else {
@@ -1841,6 +1644,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     VL_RESTORER(m_maybeDead);
     m_maybeDead += !selConstp && !namesObject(*stmt.selector);
     bool found = false;
+    AstNodeStmt* takenp = nullptr;  // The only body that runs, for a selector that is known
     for (const auto& item : stmt.caseItems) {
         if (deadArm(item.first)) continue;
         std::vector<AstConst*> cops;
@@ -1848,6 +1652,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
             for (AstConst* const cop : cops) cop->deleteTree();
             if (selConstp) selConstp->deleteTree();
             if (itemsp) itemsp->deleteTree();
+            if (takenp) takenp->deleteTree();
             selectorp->deleteTree();
             return nullptr;
         }
@@ -1859,13 +1664,15 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         // As in an if, an alternative that cannot run may hold what has no model form
         AstNodeStmt* bodyp
             = runs || (item.first.empty() && !found) ? lowerStmtList(item.second) : nullptr;
+        if (selConstp) takenp = AstNode::addNextNull(takenp, std::exchange(bodyp, nullptr));
         if (cops.empty() && currentp) {
             // A second "others" alternative can never be selected (IEEE 1076-2008 10.9)
-            flp->v3error("VHDL: more than one 'others' choice in a case statement.");
+            flp->v3error(std::string{"VHDL: more than one 'others' choice in a "} + stmt.caseName()
+                         + '.');
             bad = true;
             continue;
         }
-        if (!addChoiceValues(cops, covered, "case statement")) bad = true;
+        if (!addChoiceValues(cops, covered, stmt.caseName())) bad = true;
         AstCaseItem* const caseItemp = cops.empty() ? new AstCaseItem{flp, nullptr, bodyp}
                                                     : new AstCaseItem{flp, cops.front(), bodyp};
         for (size_t i = 1; i < cops.size(); ++i) caseItemp->addCondsp(cops[i]);
@@ -1873,15 +1680,17 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         itemsp
             = itemsp ? AstNode::addNext<AstCaseItem, AstCaseItem>(itemsp, caseItemp) : caseItemp;
     }
-    if (selConstp) selConstp->deleteTree();
+    const bool fixed = selConstp;
+    if (fixed) selConstp->deleteTree();
     if (!bad && !currentp && !choicesComplete(selDtp, selType, covered)) {
-        errorCaseCoverage(flp);
+        errorCaseCoverage(flp, stmt.caseName());
         bad = true;
     }
-    if (bad || !itemsp) {
+    if (bad || fixed || !itemsp) {
         if (itemsp) itemsp->deleteTree();
+        if (bad && takenp) VL_DO_CLEAR(takenp->deleteTree(), takenp = nullptr);
         selectorp->deleteTree();
-        return nullptr;
+        return takenp;
     }
     // A value that the subtype cannot hold takes any arm
     if (!currentp && isPartOfBase(selType)) makeDefault(itemsp);

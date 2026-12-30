@@ -601,7 +601,7 @@ class Parser final {
     std::vector<StmtP> parseLoopBody(const std::string& label);
     StmtP parseSequentialReportAssertReturn(FileLine* flp);
     StmtP parseSequentialAssignOrCall(FileLine* flp);
-    StmtP parseSequentialSelectedAssign(FileLine* flp);
+    StmtP parseSequentialSelectedAssign(FileLine* flp, bool concurrent = false);
     //! `others` is only the last alternative. A second `others` is the lowering's to report.
     template <typename T_Arms>
     bool checkOthersLast(FileLine* flp, const T_Arms& arms, const char* clause) {
@@ -3055,52 +3055,18 @@ StmtP Parser::selectedAsCase(FileLine* flp, ExprP selector, const Expr& target, 
 //! following `<=` or `:=` is not taken as part of an expression
 ExprP Parser::parseTarget() { return isSym("(") ? parsePrimary() : parseDesignator(); }
 
+//! A concurrent selected assignment is the process it stands for (IEEE 1076-2008 11.6)
 void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
-    advance();
-    auto conc = std::make_unique<Concurrent>(Concurrent::SEL_ASSIGN);
+    StmtP stmt = parseSequentialSelectedAssign(flp, true);
+    if (!stmt) return;
+    auto conc = std::make_unique<Concurrent>(Concurrent::PROCESS);
     conc->flp = flp;
-    conc->selector = parseExpr();
-    if (!conc->selector) return;
-    if (!expectId("select")) return;
-    const bool matching = acceptSym("?");
-    conc->target = parseTarget();
-    if (!conc->target) return;
-    if (!acceptSym("<=")) {
-        error("expected '<=' in a selected signal assignment");
-        return;
-    }
-    parseDelayMechanism(conc->delays);
-    bool delayed = false;
-    while (true) {
-        ExprP value = parseWaveform(conc->delays);
-        if (!value) return;
-        if (!expectId("when")) return;
-        std::vector<ExprP> choices;
-        if (!parseChoices(choices)) return;
-        const Waveform& waveform = conc->delays.waveforms.back();
-        delayed = delayed || waveform.after || !waveform.more.empty();
-        conc->choices.emplace_back(std::move(choices), std::move(value));
-        if (!acceptSym(",")) break;
-    }
-    if (!checkOthersLast(flp, conc->choices, "10.5.4")) return;
-    expectSym(";");
-    const bool aggregate
-        = conc->target->kind == Expr::AGG_POSITIONAL || conc->target->kind == Expr::AGG_NAMED;
-    if (!matching && !aggregate && !delayed) {
-        arch.stmts.push_back(std::move(conc));
-        return;
-    }
-    // These have no form of their own: they are the process they stand for (11.6)
-    auto process = std::make_unique<Process>();
-    process->flp = flp;
-    process->hasSensitivity = true;
-    process->sensitivityAll = true;
-    process->body.push_back(selectedAsCase(flp, std::move(conc->selector), *conc->target, false,
-                                           matching, conc->choices, conc->delays));
-    auto proc = std::make_unique<Concurrent>(Concurrent::PROCESS);
-    proc->flp = flp;
-    proc->process = std::move(process);
-    arch.stmts.push_back(std::move(proc));
+    conc->process = std::make_unique<Process>();
+    conc->process->flp = flp;
+    conc->process->hasSensitivity = true;
+    conc->process->concurrent = true;
+    conc->process->body.push_back(std::move(stmt));
+    arch.stmts.push_back(std::move(conc));
 }
 
 void Parser::parseConcurrentForGenerate(FileLine* flp, Architecture& arch,
@@ -3681,7 +3647,7 @@ StmtP Parser::parseLabeledStatement(FileLine* flp, const std::string& label) {
     return parseSequentialAssignOrCall(flp);
 }
 
-StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
+StmtP Parser::parseSequentialSelectedAssign(FileLine* flp, bool concurrent) {
     advance();  // `with`
     ExprP selector = parseExpr();
     if (!selector) return nullptr;
@@ -3690,9 +3656,10 @@ StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
     // The target and the assignment symbol are the same for every arm
     ExprP target = parseTarget();
     if (!target) return nullptr;
-    const bool variable = acceptSym(":=");
+    const bool variable = !concurrent && acceptSym(":=");
     if (!variable && !acceptSym("<=")) {
-        error("expected ':=' or '<=' in a selected assignment");
+        error(concurrent ? "expected '<=' in a selected signal assignment"
+                         : "expected ':=' or '<=' in a selected assignment");
         return nullptr;
     }
     std::vector<std::pair<std::vector<ExprP>, ExprP>> arms;

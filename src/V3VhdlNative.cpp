@@ -1062,8 +1062,8 @@ class RuleChecker final {
                     key = "s" + choice.spelling;
                 }
                 if (!key.empty() && !seen.insert(key).second) {
-                    choice.flp->v3error(
-                        "VHDL: duplicate choice in a case statement (IEEE 1076-2008 10.9).");
+                    choice.flp->v3error(std::string{"VHDL: duplicate choice in a "}
+                                        + stmt.caseName() + " (IEEE 1076-2008 10.9).");
                 }
             }
         }
@@ -1200,8 +1200,7 @@ class RuleChecker final {
         }
         case Concurrent::CALL: call(*stmt.value, true); return;
         case Concurrent::ASSIGN:
-        case Concurrent::COND_ASSIGN:
-        case Concurrent::SEL_ASSIGN: target(*stmt.target, NameClass::SIGNAL, false); return;
+        case Concurrent::COND_ASSIGN: target(*stmt.target, NameClass::SIGNAL, false); return;
         case Concurrent::GEN_FOR:
         case Concurrent::BLOCK:
             generics(stmt.generics);

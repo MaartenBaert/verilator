@@ -169,6 +169,8 @@ struct Design final {
         // REGISTER: the same for a run without an event of a clock
         std::vector<SignalUse> asyncReads;
         std::vector<SignalUse> asyncWrites;
+        // An association, or a concurrent statement, that gives all it drives a value in each run
+        bool continuous;
     };
     //! Every process with a sensitivity. One without an entry is not known to the audit
     std::unordered_map<const AstNode*, ProcessInfo> processes;

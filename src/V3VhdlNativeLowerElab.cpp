@@ -881,8 +881,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
                                 "part (IEEE 1076-2008 3.2.4).");
             continue;
         }
-        if (stmtp->kind == Concurrent::ASSIGN || stmtp->kind == Concurrent::COND_ASSIGN
-            || stmtp->kind == Concurrent::SEL_ASSIGN) {
+        if (stmtp->kind == Concurrent::ASSIGN || stmtp->kind == Concurrent::COND_ASSIGN) {
             stmtp->flp->v3error("VHDL: assignment in the entity statement part.");
             continue;
         }
@@ -2435,20 +2434,16 @@ bool Lowering::readsTime(const Concurrent& stmt) const {
                           || (callsStandard(part) && part.text == "now");
                });
     };
-    return reads(stmt.target) || reads(stmt.value) || reads(stmt.selector)
+    return reads(stmt.target) || reads(stmt.value)
            || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(),
                           [&](const std::pair<ExprP, ExprP>& alt) {
                               return reads(alt.first) || reads(alt.second);
-                          })
-           || std::any_of(stmt.choices.begin(), stmt.choices.end(),
-                          [&](const std::pair<std::vector<ExprP>, ExprP>& choice) {
-                              return reads(choice.second);
                           });
 }
 
-//! Lower a concurrent statement as the process it stands for, which runs on each event of the
-//! signals it names (IEEE 1076-2008 11.4 to 11.6)
-void Lowering::emitAsProcess(const Concurrent& conc) {
+//! The sequential statement in the process that a concurrent statement stands for (IEEE
+//! 1076-2008 11.4 to 11.6)
+static StmtP sequentialOf(const Concurrent& conc) {
     const auto clone = [](const ExprP& exprp) { return exprp ? cloneExpr(*exprp) : ExprP{}; };
     const auto newAssign = [&](const ExprP& value) {
         StmtP assignp = std::make_unique<Stmt>(Stmt::ASSIGN);
@@ -2478,26 +2473,20 @@ void Lowering::emitAsProcess(const Concurrent& conc) {
             body[0]->delays = cloneDelays(conc.delays, i, 1);
             stmtp->branches.emplace_back(clone(conc.alternatives[i].second), std::move(body));
         }
-    } else if (conc.kind == Concurrent::SEL_ASSIGN) {
-        stmtp = std::make_unique<Stmt>(Stmt::CASE);
-        stmtp->flp = conc.flp;
-        stmtp->selector = clone(conc.selector);
-        for (const auto& choice : conc.choices) {
-            std::vector<ExprP> choices;
-            for (const ExprP& choicep : choice.first) choices.push_back(clone(choicep));
-            std::vector<StmtP> body;
-            body.push_back(newAssign(choice.second));
-            stmtp->caseItems.emplace_back(std::move(choices), std::move(body));
-        }
     } else {
         stmtp = newAssign(conc.value);
         stmtp->delays = cloneDelays(conc.delays);
     }
+    return stmtp;
+}
+
+//! Lower a concurrent statement as the process it stands for
+void Lowering::emitAsProcess(const Concurrent& conc) {
     Process process;
     process.flp = conc.flp;
     process.hasSensitivity = true;
-    process.concurrentp = &conc;
-    process.body.push_back(std::move(stmtp));
+    process.concurrent = true;
+    process.body.push_back(sequentialOf(conc));
     lowerProcess(process);
 }
 
@@ -2506,9 +2495,7 @@ bool Lowering::holdsTarget(const Concurrent& stmt) {
     const auto unaffected = [](const ExprP& value) { return value->kind == Expr::UNAFFECTED; };
     return (!stmt.alternatives.empty() && stmt.alternatives.back().second)
            || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(),
-                          [&](const auto& alternative) { return unaffected(alternative.first); })
-           || std::any_of(stmt.choices.begin(), stmt.choices.end(),
-                          [&](const auto& choice) { return unaffected(choice.second); });
+                          [&](const auto& alternative) { return unaffected(alternative.first); });
 }
 
 //! Lower a concurrent assertion, or an assignment that always gives its target a value. Null if
@@ -2518,7 +2505,6 @@ AstNodeStmt* Lowering::lowerWire(const Concurrent& stmt) {
         return assertBody(stmt.flp, *stmt.target, stmt.value.get(), stmt.severity,
                           stmt.severityExpr.get());
     }
-    if (stmt.kind == Concurrent::SEL_ASSIGN) return lowerSelected(stmt);
     if (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED) {
         return lowerAggregateAssign(stmt.flp, *stmt.target, *stmt.value, false, true);
     }
@@ -2549,7 +2535,7 @@ AstNodeStmt* Lowering::lowerWire(const Concurrent& stmt) {
 void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     if (stmt.kind == Concurrent::COND_ASSIGN
         && (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED)) {
-        unsupportedError(stmt.flp, "aggregate target in a conditional or selected assignment");
+        unsupportedError(stmt.flp, "aggregate target in a conditional assignment");
         return;
     }
     if (isDelayed(stmt.delays) || readsTime(stmt) || holdsTarget(stmt)) {
@@ -2566,8 +2552,7 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         m_eventTestsp = &tests;
         stmtsp = lowerWire(stmt);
         // What stops the simulation or prints something must only run for the value that is taken
-        ordered
-            = !(stmt.alternatives.empty() && stmt.choices.empty()) && canReport(m_pendingStmtp);
+        ordered = !stmt.alternatives.empty() && canReport(m_pendingStmtp);
         if (stmtsp) stmtsp = takePendingFor(stmtsp);
         discardPendingStmts();
     }
@@ -2585,16 +2570,14 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         m_designp->pulls.emplace(stmtsp, levels);
     } else {
         const auto refused = [](const auto& alt) { return refuseWeak(*alt.first); };
-        const auto refusedChoice = [](const auto& choice) { return refuseWeak(*choice.second); };
         if ((stmt.kind == Concurrent::ASSIGN && refuseWeak(*stmt.value))
-            || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(), refused)
-            || std::any_of(stmt.choices.begin(), stmt.choices.end(), refusedChoice)) {
+            || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(), refused)) {
             stmtsp->deleteTree();
             return;
         }
     }
     std::vector<AstNodeExpr*> signalps;
-    addConcurrentSignals(stmt, signalps);
+    addStatementSignals(*sequentialOf(stmt), signalps);
     emitWire(stmt.flp, stmtsp, signalps, stmt.association);
 }
 

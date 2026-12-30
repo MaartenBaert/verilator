@@ -3515,21 +3515,6 @@ class Binder final {
             bindDelays(stmt.delays, typep, *stmt.target);
             break;
         }
-        case Concurrent::SEL_ASSIGN: {
-            bindSelector(stmt.selector);
-            std::vector<const Expr*> valueps;
-            for (auto& choice : stmt.choices) valueps.push_back(choice.second.get());
-            const TypeDef* const typep = bindTarget(stmt.target, valueps);
-            for (auto& choice : stmt.choices) {
-                for (ExprP& choicep : choice.first) {
-                    VL_RESTORER_CLEAR(m_options);
-                    if (stmt.selector->basep) (void)bindChoice(*choicep, stmt.selector->basep);
-                }
-                bindAssigned(choice.second, typep, *stmt.target);
-            }
-            bindDelays(stmt.delays, typep, *stmt.target);
-            break;
-        }
         case Concurrent::PROCESS: {
             Process& process = *stmt.process;
             for (ExprP& namep : process.sensitivityNames) bind(namep, nullptr);

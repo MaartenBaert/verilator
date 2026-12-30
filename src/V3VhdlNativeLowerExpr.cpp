@@ -3923,7 +3923,8 @@ Lowering::SignalHistory& Lowering::historyOf(AstNodeExpr* signalp, AstVar* varp,
         new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_CHANGED, history.signalp}}, nullptr};
     m_modp->addStmtsp(history.alwaysp);
     m_designp->processes.emplace(
-        history.alwaysp, Design::ProcessInfo{Design::ProcessInfo::OTHER, {}, {}, {}, {}, {}});
+        history.alwaysp,
+        Design::ProcessInfo{Design::ProcessInfo::OTHER, {}, {}, {}, {}, {}, false});
     history.beforep
         = newHistoryVar(history, "before", signalp->dtypep(), history.signalp->cloneTree(false),
                         history.signalp->cloneTree(false));

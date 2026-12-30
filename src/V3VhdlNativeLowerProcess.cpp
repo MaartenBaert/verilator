@@ -156,6 +156,7 @@ class BodyVisitor final : public VNVisitorConst {
     // STATE
     const bool m_auditing;  // Look at the logic only, and leave out what never runs
     bool m_pure = true;  // The body only computes and assigns
+    bool m_highZ = false;  // It has a high-impedance value, so it may be a tristate driver
     bool m_accumulates = false;  // The next run starts from other values than this one did
     bool m_inTarget = false;  // Under the target of an assignment
     bool m_live = true;  // Some run gets here
@@ -414,9 +415,9 @@ class BodyVisitor final : public VNVisitorConst {
         m_pure = false;
     }
     void visit(AstConst* nodep) override {
-        if (nodep->num().hasZ()) m_pure = false;  // Tristate driver
+        if (nodep->num().hasZ()) m_highZ = true;
     }
-    void visit(AstBufIf1*) override { m_pure = false; }  // Tristate driver
+    void visit(AstBufIf1*) override { m_highZ = true; }
     void visit(AstNode* nodep) override {
         if (!nodep->isPure() || !nodep->isPredictOptimizable() || isExternalName(nodep)) {
             m_pure = false;
@@ -447,9 +448,10 @@ public:
     const std::unordered_set<AstVar*>& readps() const { return m_readps; }
     const VarBits& written() const { return m_written; }
     const VarBits& early() const { return m_early; }
-    bool isPure() const { return m_pure; }
+    bool isFollowed() const { return m_pure; }
+    bool isPure() const { return m_pure && !m_highZ; }
     //! Whether another run with the same signals leaves everything as it is
-    bool isRepeatable() const { return m_pure && !m_accumulates; }
+    bool isRepeatable() const { return isPure() && !m_accumulates; }
     //! Whether every path assigns all bits of the signal that any path does
     bool assigns(AstVar* varp) const {
         const auto it = m_paths.back().assigned.find(varp);
@@ -472,7 +474,7 @@ public:
     //! Whether what each run drives only depends on what other statements drive, and on the
     //! value it had if some path keeps that
     bool isLogic() const {
-        return m_pure && !storagep()
+        return isPure() && !storagep()
                && std::none_of(m_signalps.begin(), m_signalps.end(), [this](AstVar* varp) {
                       return varp->direction().isInout() || m_variableps.count(varp);
                   });
@@ -745,14 +747,14 @@ void Lowering::lowerProcess(const Process& process) {
     if (process.hasSensitivity) findTimedStmts(process.body, timed);
     if (timed.delays) auditNote(process.flp, "Synthesis ignores the delay of an assignment");
     if (!process.hasSensitivity || timed.delays
-        || (process.concurrentp && (timed.waits || timed.bareWait))) {
+        || (process.concurrent && (timed.waits || timed.bareWait))) {
         lowerWaitProcess(process);
         return;
     }
     Activation activation;
     activation.flp = process.flp;
     activation.all = process.sensitivityAll;
-    activation.concurrent = process.concurrentp;
+    activation.concurrent = process.concurrent;
     {
         VL_RESTORER(m_eventTestsp);
         m_eventTestsp = &activation.tests;
@@ -766,8 +768,8 @@ void Lowering::lowerProcess(const Process& process) {
 }
 
 bool Lowering::lowerSensitivity(const Process& process, std::vector<AstNodeExpr*>& signalps) {
-    if (process.concurrentp) {
-        addConcurrentSignals(*process.concurrentp, signalps);
+    if (process.concurrent) {
+        addStatementSignals(*process.body[0], signalps);
         return true;
     }
     for (const ExprP& namep : process.sensitivityNames) {
@@ -982,7 +984,7 @@ struct Lowering::ActivationEmitter final {
     std::unordered_set<const AstVar*> m_storedps;  // Variables whose value outlives a run
     std::unordered_set<const AstVar*> m_ownps;  // Stand-ins, and what the process assigns at once
     AstSenItem* m_itemsp = nullptr;  // Sensitivity of the block to emit
-    Design::ProcessInfo m_info{Design::ProcessInfo::LOGIC, {}, {}, {}, {}, {}};
+    Design::ProcessInfo m_info{Design::ProcessInfo::LOGIC, {}, {}, {}, {}, {}, false};
 
     // METHODS
     ActivationEmitter(Lowering& lowering, Activation& activation)
@@ -1116,7 +1118,7 @@ struct Lowering::ActivationEmitter final {
             m_act.signalps.push_back(externalp->cloneTree(false));
         }
         if (m_act.all) return true;
-        if (!externalps.empty()) {
+        if (!externalps.empty() && !m_act.concurrent) {
             m_lower.auditNote(m_flp,
                               "Process reads an object of another design unit that its"
                               " sensitivity list does not name; simulated as if listed, as"
@@ -1397,6 +1399,7 @@ struct Lowering::ActivationEmitter final {
         note();
         if (m_act.tests.empty()) {
             if (m_act.waits) m_info.kind = Design::ProcessInfo::OTHER;
+            m_info.continuous = m_act.concurrent && m_offp->isFollowed() && !m_offp->latchp();
             emitLogic();
         } else {
             m_info.kind = m_act.waits && !edges.allEdges() ? Design::ProcessInfo::OTHER
@@ -1468,7 +1471,7 @@ void Lowering::emitAssociation(FileLine* flp, AstNodeStmt* stmtsp) {
     AstAlways* const alwaysp = new AstAlways{flp, VAlwaysKwd::CONT_ASSIGN, nullptr, stmtsp};
     m_modp->addStmtsp(alwaysp);
     m_designp->processes.emplace(
-        alwaysp, Design::ProcessInfo{Design::ProcessInfo::ASSOCIATION, {}, {}, {}, {}, {}});
+        alwaysp, Design::ProcessInfo{Design::ProcessInfo::ASSOCIATION, {}, {}, {}, {}, {}, true});
 }
 
 ScopeSave Lowering::saveScope() {
@@ -2112,8 +2115,8 @@ void Lowering::addTargetSignals(const Expr& target, std::vector<AstNodeExpr*>& s
 //! Add the signals that resume the process a concurrent statement stands for: those that its
 //! expressions name, or of a call, the actuals of the formals it can read (IEEE 1076-2008 11.4
 //! to 11.6)
-void Lowering::addConcurrentSignals(const Concurrent& stmt, std::vector<AstNodeExpr*>& signalps) {
-    if (stmt.kind == Concurrent::CALL) {
+void Lowering::addStatementSignals(const Stmt& stmt, std::vector<AstNodeExpr*>& signalps) {
+    if (stmt.kind == Stmt::CALL) {
         const Expr& call = *stmt.value;
         const std::vector<Declaration::Formal>& formals = call.declp->targetp()->formals;
         for (std::size_t i = 0; i < formals.size(); ++i) {
@@ -2122,22 +2125,18 @@ void Lowering::addConcurrentSignals(const Concurrent& stmt, std::vector<AstNodeE
         }
         return;
     }
-    const auto add = [&](const ExprP& exprp) {
-        if (exprp) addWaitSignals(*exprp, signalps);
+    for (const Expr* const exprp : expressionsOf(stmt)) {
+        if (exprp == stmt.target.get()) {
+            addTargetSignals(*exprp, signalps);
+        } else {
+            addWaitSignals(*exprp, signalps);
+        }
+    }
+    const auto addAll = [&](const std::vector<StmtP>& stmts) {
+        for (const StmtP& stmtp : stmts) addStatementSignals(*stmtp, signalps);
     };
-    if (stmt.kind == Concurrent::ASSERT) {
-        add(stmt.target);
-        add(stmt.severityExpr);
-    } else {
-        addTargetSignals(*stmt.target, signalps);
-    }
-    add(stmt.value);
-    add(stmt.selector);
-    for (const auto& alternative : stmt.alternatives) {
-        add(alternative.first);
-        add(alternative.second);
-    }
-    for (const auto& choice : stmt.choices) add(choice.second);
+    for (const auto& branch : stmt.branches) addAll(branch.second);
+    for (const auto& item : stmt.caseItems) addAll(item.second);
 }
 
 //######################################################################
@@ -2370,7 +2369,7 @@ class TimingAudit final {
     //! Report a process without a clock that is not a function of what it reads
     static void auditBody(AstAlways* alwaysp) {
         const BodyVisitor body{alwaysp->stmtsp(), true};
-        if (!body.isPure()) {
+        if (!body.isFollowed()) {
             alwaysp->v3warn(VHDLAUDIT, "Process without a clock holds statements that the audit"
                                        " cannot follow");
         } else if (const AstVar* const latchp = body.latchp()) {
@@ -3277,26 +3276,6 @@ void auditTiming(AstNetlist* rootp, const Design& design,
     TimingAudit{rootp, design, topps};
 }
 
-//! Make a process of a selected assignment with a case statement. It is one driver, while
-//! V3Tristate takes each continuous assignment as a driver that is always there.
-static void makeSelectedProcess(AstAlways* alwaysp) {
-    alwaysp->keyword(VAlwaysKwd::ALWAYS_STAR);
-    std::vector<AstAssignW*> assignps;
-    alwaysp->foreach([&](AstAssignW* assignp) { assignps.push_back(assignp); });
-    for (AstAssignW* const assignp : assignps) {
-        assignp->replaceWith(new AstAssign{assignp->fileline(), assignp->lhsp()->unlinkFrBack(),
-                                           assignp->rhsp()->unlinkFrBack()});
-        assignp->deleteTree();
-    }
-}
-
-void makeCombProcesses(AstNetlist* rootp, Design& design) {
-    CombProcesses{rootp, design};
-    rootp->foreach([&](AstAlways* alwaysp) {
-        if (alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN && VN_IS(alwaysp->stmtsp(), Case)) {
-            makeSelectedProcess(alwaysp);
-        }
-    });
-}
+void makeCombProcesses(AstNetlist* rootp, Design& design) { CombProcesses{rootp, design}; }
 
 }  // namespace vhdlnative

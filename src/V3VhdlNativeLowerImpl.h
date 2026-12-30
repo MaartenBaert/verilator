@@ -2215,29 +2215,6 @@ class Lowering final {
     AstNodeExpr* lowerAlias(const Object& alias, bool write);
     void registerAlias(const AliasDecl& alias);
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
-    AstNodeStmt* lowerSelected(const Concurrent& conc);
-    //! Lowered pieces of a selected assignment, shared by its conditional and case forms
-    struct SelectedLowering final {
-        FileLine* flp = nullptr;  // Source location
-        const Concurrent* concp = nullptr;  // The selected assignment
-        VType targetType;  // Resolved type of the target
-        VType selectorType;  // Resolved type of the selector
-        AstNodeDType* selDtp = nullptr;  // Data type of the selector
-        AstNodeExpr* selectorp = nullptr;  // Lowered selector expression
-        AstNodeExpr* lhsp = nullptr;  // Lowered target
-        std::vector<AstNodeExpr*> values;  // Lowered value of each alternative
-        bool tristate = false;  // A value is high-impedance, so the assignment is tristate
-        bool allSpelled = false;  // See ChoiceCover
-
-        void deleteValues(std::size_t from) const {
-            for (std::size_t i = from; i < values.size(); ++i) {
-                if (values[i]) values[i]->deleteTree();
-            }
-        }
-    };
-    bool lowerSelectedValues(SelectedLowering& ctx);
-    AstNodeStmt* lowerSelectedTristate(SelectedLowering& ctx);
-    AstNodeStmt* lowerSelectedCase(SelectedLowering& ctx);
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);
     void emitLocalDecls(LocalPart& part, const LocalDecls& items, const char* prefix);
@@ -2346,7 +2323,7 @@ class Lowering final {
                   bool association = false);
     void emitAssociation(FileLine* flp, AstNodeStmt* stmtsp);
     void emitAsProcess(const Concurrent& conc);
-    void addConcurrentSignals(const Concurrent& stmt, std::vector<AstNodeExpr*>& signalps);
+    void addStatementSignals(const Stmt& stmt, std::vector<AstNodeExpr*>& signalps);
     AstNodeStmt* lowerStmtList(const std::vector<StmtP>& stmts);
     AstNodeStmt* lowerStmtRange(const std::vector<StmtP>& stmts, std::size_t begin,
                                 std::size_t end);
@@ -2657,7 +2634,7 @@ bool astHasZ(const AstNode* nodep);
 bool refuseWeak(const Expr& value);
 bool hasMetavalues(const VType& type);
 AstConst* makeStartValue(FileLine* flp, const VType& type);
-void errorCaseCoverage(FileLine* flp);
+void errorCaseCoverage(FileLine* flp, const char* what);
 bool canReport(const AstNode* nodesp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool readsFile(const SubprogramDecl& subp);

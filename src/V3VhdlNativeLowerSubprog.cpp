@@ -1902,7 +1902,7 @@ int Lowering::chosenArm(FileLine* flp, const Expr& selector,
         if (ok && matches && chosen < 0) chosen = static_cast<int>(i);
     }
     if (ok && !others && !choicesComplete(selectorp->dtypep(), selType, covered)) {
-        errorCaseCoverage(flp);
+        errorCaseCoverage(flp, "case");
         ok = false;
     }
     if (constp) constp->deleteTree();

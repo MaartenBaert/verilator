@@ -492,6 +492,11 @@ struct Stmt final {
 
     bool alternatives = false;  // IF, CASE: one assignment to a target, with several values
 
+    //! What the source calls a CASE
+    const char* caseName() const {
+        return alternatives ? "selected assignment" : "case statement";
+    }
+
     explicit Stmt(Kind kind_)
         : kind{kind_} {}
     std::string label;  // Folded, empty when unlabeled
@@ -773,8 +778,7 @@ struct Process final {
     FileLine* flp = nullptr;  // Source location
     bool hasSensitivity = false;  // Sensitivity list is present, including process(all)
     bool sensitivityAll = false;  // process(all): every signal the body reads
-    // The concurrent statement it stands for, which is its body, and whose signals resume it
-    const Concurrent* concurrentp = nullptr;
+    bool concurrent = false;  // Its body is a concurrent statement, whose signals resume it
     std::vector<std::string> sensitivity;  // Folded names
     std::vector<ExprP> sensitivityNames;  // The same as written
     // Element designators (`rec.field`, `v(i)`, `v(hi downto lo)`): each denotes a
@@ -845,7 +849,6 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     enum Kind : uint8_t {
         ASSIGN,
         COND_ASSIGN,
-        SEL_ASSIGN,
         PROCESS,
         GEN_FOR,
         GEN_IF,
@@ -861,13 +864,11 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     std::string label;  // Folded, empty when unlabeled
     DeclPlace place;  // GEN_FOR: that of the parameter
     FileLine* flp = nullptr;  // Source location
-    ExprP target;  // ASSIGN/COND_ASSIGN/SEL_ASSIGN
-    ExprP value;  // ASSIGN/SEL_ASSIGN
+    ExprP target;  // ASSIGN/COND_ASSIGN
+    ExprP value;  // ASSIGN
     // COND_ASSIGN: (value, condition); a null condition marks the final else
     std::vector<std::pair<ExprP, ExprP>> alternatives;
-    ExprP selector;  // SEL_ASSIGN, and GEN_IF for a case generate
-    // SEL_ASSIGN: (choices, value); an empty choice list marks "others"
-    std::vector<std::pair<std::vector<ExprP>, ExprP>> choices;
+    ExprP selector;  // GEN_IF for a case generate
     std::unique_ptr<Process> process;  // PROCESS
     // GEN_FOR: loop variable over lo..hi; BLOCK: plain statement list
     std::string loopVar;

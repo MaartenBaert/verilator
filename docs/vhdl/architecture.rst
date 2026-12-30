@@ -390,7 +390,7 @@ are never selected for another reason, and an alternative of only such choices i
 (``deadArm``). Only ``others`` has an empty choice list. ``chosenArm`` picks the alternative where
 elaboration knows the selector: a ``case`` in a function that it evaluates, and a case generate.
 Only the alternative that a constant selector picks is lowered, as an ``if``
-lowers only the branch that can run. Every case and selected-assignment choice list is validated
+lowers only the branch that can run. Every choice list is validated
 as it lowers: a value covered twice (an overlapping range is one), a second
 ``others`` arm, and a list without ``others`` that does not cover every value
 the selector can take are reported (IEEE 1076-2008 10.9, 10.5.4). Coverage is
@@ -405,9 +405,10 @@ select.
 instantiation either drives the entity's base module or, when it binds generics or fixes
 unconstrained ports, a specialization cloned per binding. Every other statement is lowered by
 ``emitAsProcess`` as the process it stands for (IEEE 1076-2008 11.3 to 11.6). Only an assignment
-that is a function of what it reads is emitted as a continuous assignment at once, and one with
-alternatives only if no statement before it could stop the simulation or print something. An expression
-as the actual of an input port drives an implicit signal in the same way (IEEE 1076-2008 6.5.6.3).
+without ``select`` that is a function of what it reads is emitted as a continuous assignment at
+once, and one with alternatives only if no statement before it could stop the simulation or print
+something. An expression as the actual of an input port drives an implicit signal in the same way
+(IEEE 1076-2008 6.5.6.3).
 A conversion on the formal side of a port map drives a temporary
 that a concurrent assignment converts onto the actual. ``resolveFormalPart`` finds the bits that a
 formal such as ``p(1).f(3 downto 0)`` names; the actuals of the parts of an input are concatenated.
@@ -508,8 +509,7 @@ an expression that tells whether the metavalues alone set them apart, for ``iden
 ``case?`` that also names ``'U'``, ``'X'`` or ``'W'``.
 
 **Tristate drivers.** ``V3Tristate`` gives every statement that assigns a ``'Z'`` to a
-signal an output enable. These steps make that fit VHDL, and only the last touches the signals
-of a design without such a statement:
+signal an output enable. These steps make that fit VHDL:
 
 - A variable stores 0 for ``'Z'``. ``lowerHighZVariables`` follows the ``'Z'`` constants
   through the variables; one whose value reaches a signal gets a
@@ -519,8 +519,6 @@ of a design without such a statement:
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.
   ``refuseWeak`` refuses one that is written in any other assignment of a signal.
-- ``makeCombProcesses`` makes a process of a selected assignment, whose ``case`` has a continuous
-  assignment for each choice: ``V3Tristate`` would take each for a driver that is always there.
 
 An ``inout`` port is a net, which has to be four-state, so ``makeInoutsFourState`` gives one of
 an integer or a bit type a logic data type of the same width.

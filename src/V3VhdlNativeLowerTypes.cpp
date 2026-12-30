@@ -1726,14 +1726,16 @@ void Lowering::emitDefaultValues(AstNodeModule* modp) {
             return;
         }
         const AstAlways* const alwaysp = VN_CAST(stmtp, Always);
-        // An assignment under a condition, or one with a delay, leaves the default visible. The
-        // case of a selected assignment writes in every choice.
+        const auto processIt = m_designp->processes.find(stmtp);
+        // An assignment under a condition, or one with a delay, leaves the default visible
         const bool continuous
-            = alwaysp && alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN
-              && !stmtp->exists([](const AstNode* nodep) {
-                     const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign);
-                     return VN_IS(nodep, If) || (assignp && assignp->timingControlp());
-                 });
+            = processIt != m_designp->processes.end()
+                  ? processIt->second.continuous
+                  : alwaysp && alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN
+                        && !stmtp->exists([](const AstNode* nodep) {
+                               const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign);
+                               return VN_IS(nodep, If) || (assignp && assignp->timingControlp());
+                           });
         stmtp->foreach([&](AstVarRef* refp) {
             if (refp->access() != VAccess::WRITE) return;
             if (continuous) {
