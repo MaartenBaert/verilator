@@ -803,7 +803,7 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
         const AstVar* targetp;  // What it drives
         uint64_t lo;  // First bit it drives
         uint64_t hi;  // One past the last bit
-        bool stored;  // By a register, which stores '0' or '1'
+        bool stored;  // By a register or latch, which stores '0' or '1'
     };
     std::vector<Copy> copies;
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> edges;  // Ports, then copies
@@ -820,7 +820,8 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
         return result;
     };
     const auto addWrites = [&](const AstNode* nodep, const AstNode* targetp,
-                               const std::vector<const AstVar*>& fromps, bool stored) {
+                               const std::vector<const AstVar*>& fromps,
+                               const std::function<bool(const AstVar*)>& isStored) {
         targetp->foreach([&](const AstVarRef* refp) {
             if (!refp->access().isWriteOrRW()) return;
             int lsb = 0;
@@ -829,7 +830,7 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
             const uint64_t lo = lsb;
             const uint64_t hi = lo + std::max(width, 1);
             for (const AstVar* const fromp : fromps) {
-                copies.push_back({nodep, fromp, refp->varp(), lo, hi, stored});
+                copies.push_back({nodep, fromp, refp->varp(), lo, hi, isStored(refp->varp())});
             }
             driven[refp->varp()].add({lo, hi});
         });
@@ -861,15 +862,21 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
                 // V3Tristate connects a port that it resolves, with its pull
                 std::vector<const AstVar*> fromps;
                 if (!design.resolvedps.count(portp)) fromps.push_back(portp);
-                addWrites(pinp, pinp->exprp(), fromps, false);
+                addWrites(pinp, pinp->exprp(), fromps, [](const AstVar*) { return false; });
                 endStatement();
             });
             const auto it = design.processes.find(stmtp);
-            const bool stored
-                = it != design.processes.end() && it->second.kind == Design::ProcessInfo::REGISTER;
+            const bool known = it != design.processes.end();
+            const bool clocked = known && it->second.kind == Design::ProcessInfo::REGISTER;
+            Vars latchedps;
+            if (known && it->second.kind == Design::ProcessInfo::LOGIC) {
+                latchedps = latchedSignals(VN_AS(stmtp, NodeProcedure));
+            }
+            const auto isStored
+                = [&](const AstVar* varp) { return clocked || latchedps.count(varp); };
             stmtp->foreach([&](const AstNodeAssign* assignp) {
                 if (VN_IS(assignp, AssignForce) || design.startValueps.count(assignp)) return;
-                addWrites(assignp, assignp->lhsp(), sources(assignp->rhsp()), stored);
+                addWrites(assignp, assignp->lhsp(), sources(assignp->rhsp()), isStored);
             });
             endStatement();
         }
@@ -923,9 +930,11 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
                     [](const std::pair<const uint64_t, int>& range) { return range.second > 1; }))
                 continue;
         }
-        unsupportedError(copy.nodep->fileline(),
-                         "copy of a signal that may be 'Z' or has a pull to one that several may"
-                         " drive; assign that one the 'Z' and the pull itself");
+        unsupportedError(
+            copy.nodep->fileline(),
+            "copy of a signal that may be 'Z' or has a pull to one that several may"
+            " drive; assign that one the 'Z' and the pull itself, or to_x01(...) of the"
+            " copied one to drive it like a buffer");
     }
 }
 

@@ -3587,6 +3587,15 @@ public:
 
 }  // namespace
 
+std::unordered_set<const AstVar*> latchedSignals(const AstNodeProcedure* procedurep) {
+    const BodyVisitor body{procedurep->stmtsp(), true};
+    std::unordered_set<const AstVar*> resultps;
+    for (AstVar* const varp : body.signalps()) {
+        if (!body.assigns(varp)) resultps.insert(varp);
+    }
+    return resultps;
+}
+
 void dropDefaults(AstNetlist* rootp, const Design& design,
                   const std::vector<AstNodeModule*>& topps) {
     DefaultDrops{rootp, design, topps};

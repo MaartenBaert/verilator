@@ -532,7 +532,8 @@ signal an output enable. These steps make that fit VHDL:
   both signals. It ORs the drivers, so only a pull shows the difference. ``refuseCopies`` therefore
   refuses a copy to a resolved signal if a pull reaches the source, or if the target has one and
   the source may be 0 instead of ``'Z'``, and to any other signal if something else drives the same
-  bits. For a resolved signal the search does not go through clocked processes, which store 0 or 1.
+  bits. For a resolved signal the search does not go through registers and latches, which store 0
+  or 1.
 - ``dropDefaults`` removes the default of a resolved signal that has a driver, which ``V3Tristate``
   would take for one more driver, and refuses one that a register would have to start with. The
   ``inout`` ports of a top, and of an entity that Verilog instantiates, have a driver outside.

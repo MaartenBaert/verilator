@@ -263,11 +263,10 @@ is released. Here it may drive ``'0'`` then, which gives way to every other driv
 pull. If the signal has a driver with a ``'Z'`` of its own or a pull, or is an ``inout`` port or
 connected to one, such a copy is refused if the value of a pull may reach its source, and if the
 signal has a pull unless it copies a signal of the same kind directly, as in ``pad <= internal``. A
-register stores ``'0'`` or ``'1'``, so what it drives is no such copy, unlike what a latch drives.
-A copy through ``to_x01`` drives ``'0'`` or ``'1'`` like a buffer, and is accepted. Any other
-signal must have no second driver of the same bits. The search takes all instances of an entity
-together, and a pull on one bit counts for the whole signal. A pull in Verilog, above an ``inout``
-port, is not seen.
+register or latch stores ``'0'`` or ``'1'``, so what it drives is no such copy. A copy through
+``to_x01`` drives ``'0'`` or ``'1'`` like a buffer, and is accepted. Any other signal must have no
+second driver of the same bits. The search takes all instances of an entity together, and a pull on
+one bit counts for the whole signal. A pull in Verilog, above an ``inout`` port, is not seen.
 
 The default of a signal or port is the initial value of each of its drivers (IEEE 1076-2008
 14.7.3), not one more driver. For a signal that is driven with ``'Z'`` or has a pull, and for an

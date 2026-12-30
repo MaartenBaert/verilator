@@ -2638,6 +2638,8 @@ AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp, const char* what);
 bool canReport(const AstNode* nodesp);
 bool selectedBits(const AstVarRef* refp, int& lsb, int& width);
+//! The signals that some path through a process without a clock leaves as they are
+std::unordered_set<const AstVar*> latchedSignals(const AstNodeProcedure* procedurep);
 bool readsFile(const SubprogramDecl& subp);
 bool isUnconstrainedMark(const std::string& mark);
 //! Whether a base type is std_ulogic, boolean or bit
