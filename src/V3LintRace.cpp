@@ -57,7 +57,7 @@ class LintRace final {
         AstNodeProcedure* const m_nodep;  // The block
         bool m_comb = false;  // Without a clock, or at least without an edge in its list
         AstVarScope* m_clockp = nullptr;  // The clock, if it has one
-        VEdgeType m_edge = VEdgeType::ET_CHANGED;  // Edge of the clock
+        int m_edge = 0;  // Edge of the clock, plus 16 times its bit in m_clockp
         // Variables of the source that it writes. Without any, it only prints or is made by
         // Verilator, e.g. for an assertion.
         std::vector<AstVarScope*> m_writeps;
@@ -135,9 +135,11 @@ class LintRace final {
         if (!alwaysp->sentreep()) return;
         const AstSenItem* const firstp = alwaysp->sentreep()->sensesp();
         for (const AstSenItem* itemp = firstp; itemp; itemp = VN_AS(itemp->nextp(), SenItem)) {
-            const AstVarRef* const refp = VN_CAST(itemp->sensp(), VarRef);
+            const AstSel* const selp = VN_CAST(itemp->sensp(), Sel);
+            const AstVarRef* const refp = VN_CAST(selp ? selp->fromp() : itemp->sensp(), VarRef);
             if (itemp->edgeType() != VEdgeType::ET_CHANGED) block.m_comb = false;
             if (!itemp->edgeType().anEdge() || !refp) continue;
+            if (selp && !VN_IS(selp->lsbp(), Const)) continue;
             if (firstp->nextp() && alwaysp->stmtsp()->existsAndNext([&](const AstVarRef* readp) {
                     return readp->varScopep() == refp->varScopep();
                 })) {
@@ -149,7 +151,7 @@ class LintRace final {
                 return;
             }
             block.m_clockp = refp->varScopep();
-            block.m_edge = itemp->edgeType();
+            block.m_edge = itemp->edgeType() + 16 * (selp ? selp->lsbConst() : 0);
         }
     }
 

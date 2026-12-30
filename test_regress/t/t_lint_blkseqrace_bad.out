@@ -64,6 +64,14 @@
                      t/t_lint_blkseqrace_bad.v:81:43: ... Location of read
    81 |   always @(posedge clk) if (!rst_n) q7 <= r7;
       |                                           ^~
+%Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:86:29: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.r8'
+                                                    : ... The value read may depend on the order of the blocks
+                                                    : ... Suggest using delayed assignment '<='
+   86 |   always @(posedge clks[1]) r8 = a;
+      |                             ^~
+                     t/t_lint_blkseqrace_bad.v:87:35: ... Location of read
+   87 |   always @(posedge clks[1]) q8 <= r8;
+      |                                   ^~
 %Warning-BLKSEQRACE: t/t_lint_blkseqrace_bad.v:14:25: Variable written with '=' in a sequential block is read by another block on the same clock edge: 't.stage0.out'
                                                     : ... The value read may depend on the order of the blocks
                                                     : ... Suggest using delayed assignment '<='

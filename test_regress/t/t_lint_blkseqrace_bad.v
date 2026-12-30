@@ -79,4 +79,10 @@ module t (
   reg [7:0] r7;
   always @(posedge clk) if (rst_n) r7 = a;
   always @(posedge clk) if (!rst_n) q7 <= r7;
+
+  // A bit of a vector as the clock
+  wire [1:0] clks = {~clk, clk};
+  reg [7:0] r8, q8;
+  always @(posedge clks[1]) r8 = a;
+  always @(posedge clks[1]) q8 <= r8;
 endmodule

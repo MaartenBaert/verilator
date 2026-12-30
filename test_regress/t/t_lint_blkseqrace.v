@@ -99,6 +99,12 @@ module t (
   always @(posedge clk) q6 <= {w12[7:1], w13[1]};
   assign q7 = w11;
 
+  // Different bits of a vector as the clocks
+  wire [1:0] clks = {clk2, clk};
+  reg [7:0] r13, r13b;
+  always @(posedge clks[0]) r13 = a;
+  always @(posedge clks[1]) r13b <= r13;
+
   // Written later than the edge
   reg [7:0] r14;
   always @(posedge clk) #1 r14 = a;
