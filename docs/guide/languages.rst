@@ -342,7 +342,7 @@ the first value of the register. So if the register is a clock too, that is no
 edge of it. The official Verilator waits for an edge of the reset. An active-low
 reset that nothing has set yet is 0, so it is active. The block must have the
 form that synthesis asks for, with a clock and one or more resets in its list,
-and an :code:`if` chain that tests the resets first:
+and an :code:`if` chain, not a :code:`case`, that tests the resets first:
 
 .. code-block:: sv
 

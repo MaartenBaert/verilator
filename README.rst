@@ -114,10 +114,10 @@ Source
 
 The frontend is in ``src/V3Vhdl*``; `docs/vhdl/architecture.rst
 <docs/vhdl/architecture.rst>`_ describes it. It adds nothing to the AST or the runtime
-library of Verilator. Outside it there are two new files for Verilog,
-``src/V3LintRace.cpp`` (warnings) and ``src/V3FirstChange.cpp`` (blocks at the start),
-and changes of 426 lines in 32 files of Verilator, so that new versions of Verilator are
-easy to merge.
+library of Verilator. Outside it there are three new files for Verilog,
+``src/V3LintRace.cpp`` (warnings), ``src/V3FirstChange.cpp`` and ``src/V3SchedStart.cpp``
+(blocks and resets at the start), and changes of 431 lines in 33 files of Verilator, so
+that new versions of Verilator are easy to merge.
 
 The branch ``attila`` holds this fork. Other branches of this repository are for the
 official project and have nothing to do with it. The README of the official project is in

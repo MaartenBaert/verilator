@@ -43,10 +43,15 @@
 //      statements that assign something, or without a clock, is left alone. Before V3Const makes
 //      other expressions of the 'if's, each reset gets an item '[true] 1 iff rst' as a mark.
 //
-//      Before V3Timing and V3Delayed convert the blocks, each mark is replaced by a copy of the
-//      block, simplified for that level, which leaves the branch of the reset. The copy is an
+//      Before V3Timing and V3Delayed convert the blocks, the marks are replaced by a copy of
+//      the block, simplified for those levels, which leaves the branches of the resets. It is an
 //      AstAlways that is under the sensitivity of 'initial', which nothing else is. Scheduling
 //      makes logic of the 'settle' region of it: see V3SchedStart.
+//
+//      Most copies only load constants. One that uses values reads all of them before it assigns
+//      anything, because that is what '<=' means within a block. For that the block must still be
+//      as it is in the source, so its copy is made just after V3Active, and V3Split leaves it
+//      whole. The others wait, as a second writer of a register hinders the optimizations.
 //
 // The rest runs just after V3Active, which has made combinational logic of the lists for which
 // that is equivalent, so only the others still have a list.
@@ -61,8 +66,10 @@
 #include "V3Const.h"
 #include "V3LintRace.h"
 #include "V3Stats.h"
+#include "V3UniqueNames.h"
 
 #include <algorithm>
+#include <memory>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -411,7 +418,9 @@ public:
 
 class ResetLogicVisitor final {
     // STATE
+    V3UniqueNames m_oldNames;  // For names of variables with an old value
     VDouble0 m_statCopies;  // Number of copies made
+    VDouble0 m_statReads;  // Number of blocks with a copy that uses values
 
     // METHODS
     // Whether the block waits, or triggers something. That is for test benches, not for a
@@ -422,80 +431,172 @@ class ResetLogicVisitor final {
         });
     }
 
-    // What the block does while the reset is active, nullptr if nothing
-    static AstNodeProcedure* newCopy(AstAlways* alwaysp, AstNodeExpr* condp) {
-        FileLine* const flp = alwaysp->fileline();
-        if (!alwaysp->stmtsp()) return nullptr;
-        AstIf* const ifp
-            = new AstIf{flp, condp->cloneTreePure(false), alwaysp->stmtsp()->cloneTree(true)};
-        AstAlways* const newp = new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, ifp};
-        // Logic has no old values, and no delays
-        std::vector<AstNodeAssign*> assignps;
-        newp->foreach([&](AstNodeAssign* assignp) { assignps.push_back(assignp); });
-        for (AstNodeAssign* const assignp : assignps) {
-            if (AstNode* const delayp = assignp->timingControlp()) {
-                VL_DO_DANGLING(delayp->unlinkFrBack()->deleteTree(), delayp);
-            }
-            if (!VN_IS(assignp, AssignDly)) continue;
+    // The items of the list that stand for a reset
+    static std::vector<AstSenItem*> marks(AstSenTree* senTreep) {
+        std::vector<AstSenItem*> resultps;
+        for (AstSenItem* const itemp : senTreep->sensespList()) {
+            if (itemp->edgeType() == VEdgeType::ET_TRUE) resultps.push_back(itemp);
+        }
+        return resultps;
+    }
+
+    // Whether the block uses a value from before it
+    static bool readsValue(const AstAlways* alwaysp) {
+        return !V3Cfg::liveVarScopes(*CfgGraph::build(alwaysp->stmtsp())).empty();
+    }
+
+    // Make the assignments with '<=' take effect at once, as in logic. To let the statements still
+    // read the values from before all of them, also those that come from the registers through
+    // other logic, read all values first. What a '=' assigns has no old value. An array is only
+    // copied if the block assigns it.
+    void convertDelayed(AstAlways* newp) {
+        std::vector<AstAssignDly*> assignps;
+        newp->foreach([&](AstAssignDly* assignp) { assignps.push_back(assignp); });
+        std::unordered_set<const AstVarScope*> delayedps;  // Assigned with '<='
+        for (AstAssignDly* const assignp : assignps) {
+            assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW()) delayedps.insert(refp->varScopep());
+            });
+        }
+        std::unordered_set<const AstVarScope*> blockingps;  // Assigned otherwise
+        newp->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) blockingps.insert(refp->varScopep());
+        });
+        for (const AstVarScope* const vscp : delayedps) blockingps.erase(vscp);
+        for (AstAssignDly* const assignp : assignps) {
             assignp->replaceWith(new AstAssign{assignp->fileline(),
                                                assignp->lhsp()->unlinkFrBack(),
                                                assignp->rhsp()->unlinkFrBack()});
             VL_DO_DANGLING(assignp->deleteTree(), assignp);
         }
-        AstNodeExpr* const guardp = ifp->condp()->unlinkFrBack();
-        ifp->condp(new AstConst{flp, AstConst::BitTrue{}});
-        assume(newp, condp, true);
-        ifp->condp()->replaceWith(guardp);
-        V3Const::constifyEdit(newp);
-        AstNodeProcedure* resultp = newp;
-        if (!newp->stmtsp() || isTestbench(newp)) {
-            resultp = nullptr;
-        } else if (V3Cfg::liveVarScopes(*CfgGraph::build(newp->stmtsp())).empty()) {
-            // Depends on nothing, as the reset is constant
-            resultp = new AstInitial{flp, newp->stmtsp()->unlinkFrBackWithNext()};
+        std::vector<AstVarRef*> readps;
+        newp->foreach([&](AstVarRef* refp) {
+            const AstVarScope* const vscp = refp->varScopep();
+            if (!refp->access().isReadOnly() || blockingps.count(vscp)) return;
+            if (vscp->varp()->isConst()) return;
+            if (delayedps.count(vscp) || vscp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                readps.push_back(refp);
+            }
+        });
+        std::unordered_map<const AstVarScope*, AstVarScope*> oldps;  // Variables with old value
+        for (AstVarRef* const refp : readps) {
+            FileLine* const flp = refp->fileline();
+            AstVarScope* const vscp = refp->varScopep();
+            AstVarScope*& oldpr = oldps[vscp];
+            if (!oldpr) {
+                oldpr = v3Global.rootp()->topScopep()->createTemp(m_oldNames.get(vscp->varp()),
+                                                                  vscp->varp()->dtypep());
+                newp->stmtsp()->addHereThisAsNext(
+                    new AstAssign{flp, new AstVarRef{flp, oldpr, VAccess::WRITE},
+                                  new AstVarRef{flp, vscp, VAccess::READ}});
+            }
+            refp->replaceWith(new AstVarRef{flp, oldpr, VAccess::READ});
+            VL_DO_DANGLING(refp->deleteTree(), refp);
         }
-        if (resultp != newp) VL_DO_DANGLING(newp->deleteTree(), newp);
+    }
+
+    // What the block does while the given reset is active and those before it are not, nullptr if
+    // nothing
+    AstNodeStmt* newBranch(const AstAlways* alwaysp, const std::vector<AstSenItem*>& markps,
+                           size_t index, bool& readsr) {
+        AstAlways* const tempp = new AstAlways{alwaysp->fileline(), VAlwaysKwd::ALWAYS, nullptr,
+                                               alwaysp->stmtsp()->cloneTree(true)};
+        // Logic has no delays
+        std::vector<AstNode*> delayps;
+        tempp->foreach([&](AstNodeAssign* assignp) {
+            if (AstNode* const delayp = assignp->timingControlp()) delayps.push_back(delayp);
+        });
+        for (AstNode* const delayp : delayps) delayp->unlinkFrBack()->deleteTree();
+        for (size_t i = 0; i <= index; ++i) assume(tempp, markps[i]->condp(), i == index);
+        V3Const::constifyEdit(tempp);
+        AstNodeStmt* resultp = nullptr;
+        if (tempp->stmtsp() && !isTestbench(tempp)) {
+            if (readsValue(tempp)) readsr = true;
+            convertDelayed(tempp);
+            resultp = tempp->stmtsp()->unlinkFrBackWithNext();
+        }
+        VL_DO_DANGLING(tempp->deleteTree(), tempp);
         return resultp;
+    }
+
+    // What the block does while any reset is active, nullptr if nothing. It does that once if
+    // several are, so 'if (rst || !set_n) if (rst) ...; else ...'. The outer condition has all
+    // resets for V3SchedStart.
+    AstAlways* newCopy(const AstAlways* alwaysp, const std::vector<AstSenItem*>& markps,
+                       bool& readsr) {
+        if (!alwaysp->stmtsp()) return nullptr;
+        FileLine* const flp = alwaysp->fileline();
+        AstNodeExpr* anyp = nullptr;
+        AstNodeStmt* stmtsp = nullptr;
+        for (size_t i = markps.size(); i-- > 0;) {
+            AstNodeExpr* const condp = markps[i]->condp();
+            AstNodeStmt* const branchp = newBranch(alwaysp, markps, i, readsr);
+            stmtsp = anyp ? new AstIf{flp, condp->cloneTreePure(false), branchp, stmtsp} : branchp;
+            anyp = anyp ? new AstLogOr{flp, condp->cloneTreePure(false), anyp}
+                        : condp->cloneTreePure(false);
+        }
+        AstAlways* const newp
+            = new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, new AstIf{flp, anyp, stmtsp}};
+        V3Const::constifyEdit(newp);
+        if (!newp->stmtsp()) {
+            VL_DO_DANGLING(newp->deleteTree(), newp);
+            return nullptr;
+        }
+        return newp;
     }
 
 public:
     // CONSTRUCTORS
-    explicit ResetLogicVisitor(AstNetlist* nodep) {
+    ResetLogicVisitor(AstNetlist* nodep, bool readsOnly)
+        : m_oldNames{readsOnly ? "__Vresetold" : "__Vresetlate"} {
         std::vector<AstActive*> activeps;
         nodep->foreach([&](AstActive* activep) { activeps.push_back(activep); });
         for (AstActive* const activep : activeps) {
-            std::vector<AstSenItem*> markps;
-            for (AstSenItem* const itemp : activep->sentreep()->sensespList()) {
-                if (itemp->edgeType() == VEdgeType::ET_TRUE) markps.push_back(itemp);
-            }
+            const std::vector<AstSenItem*> markps = marks(activep->sentreep());
             if (markps.empty()) continue;
             FileLine* const flp = activep->fileline();
-            AstActive* const newp
-                = new AstActive{flp, "resetstart",
-                                new AstSenTree{flp, new AstSenItem{flp, AstSenItem::Initial{}}}};
-            newp->senTreeStorep(newp->sentreep());
-            for (AstNode* const procp : activep->procspList()) {
-                AstAlways* const alwaysp = VN_CAST(procp, Always);
-                if (!alwaysp) continue;
-                for (const AstSenItem* const markp : markps) {
-                    if (AstNodeProcedure* const copyp = newCopy(alwaysp, markp->condp())) {
-                        newp->addProcsp(copyp);
-                        ++m_statCopies;
-                    }
-                }
-            }
-            for (AstSenItem* const markp : markps) {
+            // The blocks that have their copies, without the marks
+            AstSenTree* const senTreep = activep->sentreep()->cloneTree(false);
+            for (AstSenItem* const markp : marks(senTreep)) {
                 VL_DO_DANGLING(markp->unlinkFrBack()->deleteTree(), markp);
             }
-            if (newp->procsp()) {
-                activep->addNextHere(newp);
-            } else {
-                VL_DO_DANGLING(newp->deleteTree(), newp);
+            AstActive* const donep = new AstActive{flp, activep->name(), senTreep};
+            donep->senTreeStorep(senTreep);
+            AstActive* const copiesp
+                = new AstActive{flp, "resetstart",
+                                new AstSenTree{flp, new AstSenItem{flp, AstSenItem::Initial{}}}};
+            copiesp->senTreeStorep(copiesp->sentreep());
+
+            for (AstNode *procp = activep->procsp(), *nextp; procp; procp = nextp) {
+                nextp = procp->nextp();
+                const AstAlways* const alwaysp = VN_CAST(procp, Always);
+                bool reads = false;
+                AstAlways* const copyp = alwaysp ? newCopy(alwaysp, markps, reads) : nullptr;
+                if (readsOnly && !reads) {
+                    if (copyp) copyp->deleteTree();
+                    continue;
+                }
+                if (reads) ++m_statReads;
+                if (copyp) {
+                    ++m_statCopies;
+                    copiesp->addProcsp(copyp);
+                }
+                donep->addProcsp(VN_AS(procp->unlinkFrBack(), NodeProcedure));
             }
+
+            for (AstActive* const newp : {copiesp, donep}) {
+                if (newp->procsp()) {
+                    activep->addNextHere(newp);
+                } else {
+                    VL_DO_DANGLING(newp->deleteTree(), newp);
+                }
+            }
+            if (!activep->procsp()) VL_DO_DANGLING(activep->unlinkFrBack()->deleteTree(), activep);
         }
     }
     ~ResetLogicVisitor() {
         V3Stats::addStat("FirstChange, Copies of blocks for a reset", m_statCopies);
+        V3Stats::addStat("FirstChange, Blocks that a reset loads with values", m_statReads);
     }
 };
 
@@ -518,8 +619,8 @@ void V3FirstChange::firstChangeAll(AstNetlist* nodep) {
     V3Global::dumpCheckGlobalTree("firstchange", 0, dumpTreeEitherLevel() >= 3);
 }
 
-void V3FirstChange::resetLogicAll(AstNetlist* nodep) {
+void V3FirstChange::resetLogicAll(AstNetlist* nodep, bool readsOnly) {
     UINFO(2, __FUNCTION__ << ":");
-    { ResetLogicVisitor{nodep}; }  // Destruct before checking
+    { ResetLogicVisitor{nodep, readsOnly}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("resetlogic", 0, dumpTreeEitherLevel() >= 3);
 }

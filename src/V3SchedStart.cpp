@@ -106,6 +106,15 @@ void addStart(AstNetlist* netlistp, ProcessList& comb, ProcessList& hybrid, Proc
         for (const AstVarScope* const vscp : VarScopes{process.m_implicitSen}) {
             if (loopps.count(vscp) && !resetps.count(vscp)) process.m_implicitSen.erase(vscp);
         }
+        // V3Order drops logic that nothing changes, but this must run once
+        if (process.m_implicitSen.empty()) {
+            AstNodeProcedure* const procp = process.m_procp;
+            FileLine* const flp = procp->fileline();
+            AstVarScope* const firstp = netlistp->stlFirstIterationp();
+            procp->addStmtsp(new AstIf{flp, new AstVarRef{flp, firstp, VAccess::READ},
+                                       procp->stmtsp()->unlinkFrBackWithNext()});
+            process.m_implicitSen.insert(firstp);
+        }
     }
     V3Stats::addStat("Scheduling, Start, registers cut from a loop", cutps.size());
 

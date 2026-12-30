@@ -413,7 +413,8 @@ all the combinational (including hybrid) logic have settled.
 The 'stl' region that settles the logic at the start has some more of it: what
 each register does while its asynchronous reset is active. ``V3FirstChange``
 makes a process of that, and ``addStart`` adds it to the logic. The first value
-of such a register is therefore no edge of a clock.
+of such a register is therefore no edge of a clock. What such a process assigns
+with ``<=`` is computed from the values before it, as in the block itself.
 
 One might wonder if there can be a race condition between clocked logic
 triggered due to a combinational signal change from the previous evaluation

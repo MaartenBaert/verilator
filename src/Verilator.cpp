@@ -425,6 +425,7 @@ static void process() {
 
             // Let the first value of a signal run the blocks that have it in their list
             if (!v3Global.opt.xInitialEdge()) V3FirstChange::firstChangeAll(v3Global.rootp());
+            V3FirstChange::resetLogicAll(v3Global.rootp(), true);
 
             // Decompose arrays and structs into their elements and members
             if (v3Global.opt.fDecompose()) V3Decompose::decomposeAll(v3Global.rootp());
@@ -483,7 +484,7 @@ static void process() {
             if (v3Global.opt.fReorder()) V3Reorder::reorderAll(v3Global.rootp());
 
             // Make logic for the start of the registers with an asynchronous reset
-            V3FirstChange::resetLogicAll(v3Global.rootp());
+            V3FirstChange::resetLogicAll(v3Global.rootp(), false);
 
             if (v3Global.opt.timing().isSetTrue()) {
                 // Convert AST for timing if requested

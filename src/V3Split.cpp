@@ -275,6 +275,10 @@ class SplitVisitor final : public VNVisitor {
     }
 
     // VISITORS
+    void visit(AstActive* nodep) override {
+        // V3FirstChange needs its blocks as a whole
+        if (!nodep->hasInitial()) iterateChildren(nodep);
+    }
     void visit(AstAlways* nodep) override {
         // Skip blocks created below
         if (nodep->user3()) return;
