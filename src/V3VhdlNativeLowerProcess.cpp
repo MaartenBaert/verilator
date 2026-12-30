@@ -3241,6 +3241,7 @@ class CombProcesses final {
     // STATE
     Design& m_design;  // What the lowering found
     std::vector<Block> m_blocks;  // Statements of the design
+    std::vector<Block> m_foreign;  // What Verilog may connect by logic
     std::unordered_map<AstVar*, std::vector<Write>> m_writes;  // Writes of each variable
     std::size_t m_converted = 0;  // Statistic
     int m_nexts = 0;  // Number of variables added
@@ -3304,8 +3305,29 @@ class CombProcesses final {
             }
         }
     }
-    //! The variables that depend on themselves through the combinational blocks
-    std::unordered_set<const AstVar*> findLoops() const {
+    //! Any input of a module instance of Verilog may reach any output of it, and any output of the
+    //! VHDL that Verilog instantiates any input of that
+    void collectForeign(AstNetlist* rootp) {
+        const auto add = [&](const AstNodeModule* modp, bool outside, Block& block) {
+            for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                AstVar* const varp = VN_CAST(nodep, Var);
+                if (!varp || !varp->isIO()) continue;
+                if (varp->isWritable()) (outside ? block.readps : block.writeps).push_back(varp);
+                if (varp->isNonOutput()) (outside ? block.writeps : block.readps).push_back(varp);
+            }
+        };
+        const auto addBlock = [&]() -> Block& {
+            m_foreign.emplace_back(nullptr);
+            m_foreign.back().comb = true;
+            return m_foreign.back();
+        };
+        for (const auto& entry : m_design.foreigns) add(entry.second.standInp, false, addBlock());
+        Block& outside = addBlock();
+        for (const AstNodeModule* const modp : outerModules(rootp, {})) add(modp, true, outside);
+    }
+    //! The variables that depend on themselves through the combinational blocks, and with
+    //! 'foreign' maybe through Verilog
+    std::unordered_set<const AstVar*> findLoops(bool foreign) const {
         V3Graph graph;
         std::unordered_map<const AstVar*, V3GraphVertex*> vertexps;
         const auto vertexp = [&](const AstVar* varp) {
@@ -3313,8 +3335,8 @@ class CombProcesses final {
             if (!vtxp) vtxp = new V3GraphVertex{&graph};
             return vtxp;
         };
-        for (const Block& block : m_blocks) {
-            if (!block.isComb()) continue;
+        const auto addBlock = [&](const Block& block) {
+            if (!block.isComb()) return;
             V3GraphVertex* const blockVtxp = new V3GraphVertex{&graph};
             for (const AstVar* const varp : block.readps) {
                 new V3GraphEdge{&graph, vertexp(varp), blockVtxp, 1};
@@ -3322,6 +3344,10 @@ class CombProcesses final {
             for (const AstVar* const varp : block.writeps) {
                 new V3GraphEdge{&graph, blockVtxp, vertexp(varp), 1};
             }
+        };
+        for (const Block& block : m_blocks) addBlock(block);
+        if (foreign) {
+            for (const Block& block : m_foreign) addBlock(block);
         }
         graph.stronglyConnected(&V3GraphEdge::followAlwaysTrue);
         std::unordered_set<const AstVar*> resultps;
@@ -3345,8 +3371,10 @@ class CombProcesses final {
         return false;
     }
     //! Drop the candidates whose value depends on the order of events. True if there is any.
+    //! Verilog mostly has registers between its ports, and a latch that waits for events may be
+    //! too late for a gated clock, so a loop through Verilog does not count here.
     bool dropCandidates() {
-        const std::unordered_set<const AstVar*> loopps = findLoops();
+        const std::unordered_set<const AstVar*> loopps = findLoops(false);
         std::vector<Block*> dropps;
         for (Block& block : m_blocks) {
             if (!block.bodyp) continue;
@@ -3431,7 +3459,8 @@ public:
         collect(rootp);
         while (dropCandidates()) {}
         checkClocks(topps);
-        const std::unordered_set<const AstVar*> loopps = findLoops();
+        collectForeign(rootp);
+        const std::unordered_set<const AstVar*> loopps = findLoops(true);
         for (const Block& block : m_blocks) {
             if (block.bodyp) convert(block, loopps);
         }
