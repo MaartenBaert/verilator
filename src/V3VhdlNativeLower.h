@@ -162,7 +162,7 @@ struct Design final {
             ASSOCIATION,  // Connects a port to its actual, which takes no delta
             OTHER  // Has no hardware, and is reported as such where it is found
         } kind;
-        std::vector<AstVar*> clockps;  // Signals whose events it tests
+        std::vector<SignalUse> clocks;  // Signals whose events it tests
         // REGISTER: what it reads in a run on a clock, and drives in one
         std::vector<SignalUse> reads;
         std::vector<SignalUse> writes;
@@ -198,8 +198,10 @@ struct Design final {
     // Signals whose 'driving_value is read, and where
     std::vector<std::pair<const AstVar*, FileLine*>> drivingValues;
     bool realElements = false;  // Some object has a real element
-    // Values on their way to the pending transactions of a driver, where a 'Z' would be lost
-    std::unordered_set<const AstVar*> delayedValueps;
+    // Values on their way to the pending transactions of a driver, where a 'Z' would be lost, and
+    // the variable that gets them after the delay
+    std::unordered_map<const AstVar*, const AstVar*> delayedValueps;
+    std::unordered_set<const AstNode*> startValueps;  // Where such a driver starts as its signal
     bool timedUpdates = false;  // See DesignLibrary
     int specSeq = 0;  // Disambiguates the specialized module names
     // Specializations of one entity active on the lowering stack, by folded entity name
@@ -243,6 +245,7 @@ void packRealTargets(AstNode* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Find the signals that V3Tristate resolves: each inout port, what a statement may release or
 //! pull, and what is connected to such a port. An assignment from one is an ordinary driver.
+//! Refuse the few of those that V3Tristate does not resolve as VHDL does.
 void findResolvedSignals(AstNetlist* rootp, Design& design) VL_MT_DISABLED;
 
 //! Leave out the default of a signal that V3Tristate resolves, which would take it for a driver.
@@ -270,8 +273,10 @@ void removeSelfAssigns(AstNetlist* rootp,
 void auditTiming(AstNetlist* rootp, const Design& design,
                  const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
-//! Turn each process that is provably combinational into a combinational block
-void makeCombProcesses(AstNetlist* rootp, Design& design) VL_MT_DISABLED;
+//! Turn each process that is provably combinational into a combinational block. Report any other
+//! one without a clock that a clock depends on.
+void makeCombProcesses(AstNetlist* rootp, Design& design,
+                       const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
 //! Lower one entity/architecture pair into the module created for its entity. False
 //! if the entity's generics have no defaults to elaborate, and no binding supplied

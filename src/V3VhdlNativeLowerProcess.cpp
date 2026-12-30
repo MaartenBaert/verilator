@@ -1404,7 +1404,11 @@ struct Lowering::ActivationEmitter final {
             m_info.kind = m_act.waits && !edges.allEdges() ? Design::ProcessInfo::OTHER
                                                            : Design::ProcessInfo::REGISTER;
             for (const EventTest& test : m_act.tests) {
-                m_info.clockps.push_back(VN_AS(test.signalp->baseFromp(true), VarRef)->varp());
+                AstVarRef* const refp = VN_AS(test.signalp->baseFromp(true), VarRef);
+                int lsb = 0;
+                int width = 0;
+                selectedBits(refp, lsb, width);
+                m_info.clocks.push_back({refp->varp(), lsb, width});
             }
             addUses(BodyVisitor{m_act.bodyp, true}, m_info.reads, m_info.writes);
             if (m_offp->anyEffect(m_act.bodyp, m_storedps)) {
@@ -1836,7 +1840,7 @@ AstNodeStmt* Lowering::lowerDriver(AstVar* varp, DelayedDriver& driver) {
     AstVar* const wakep = newVar("wake", time.dtp);  // The time a transaction waited for
     AstVar* const drivenp = newVar("driven", bitsp);  // The current value of the driver
     AstVar* const drivenZp = driver.highZ ? newVar("drivenz", bitsp) : nullptr;
-    m_designp->delayedValueps.insert(valuep);
+    m_designp->delayedValueps.emplace(valuep, drivenp);
 
     const auto read = [&](AstVar* readp) { return new AstVarRef{flp, readp, VAccess::READ}; };
     const auto write = [&](AstVar* writep) { return new AstVarRef{flp, writep, VAccess::WRITE}; };
@@ -2092,6 +2096,7 @@ AstNodeStmt* Lowering::lowerDriver(AstVar* varp, DelayedDriver& driver) {
     AstNodeExpr* initialp = read(varp);
     initialp = real ? bits(new AstRealToBits{flp, initialp}) : select(initialp, origin, width);
     AstNodeStmt* initsp = assign(drivenp, initialp);
+    m_designp->startValueps.insert(initsp);
     if (drivenZp) add(initsp, assign(drivenZp, fill(width, false)));
     add(initsp, workerp);
     return initsp;
@@ -2172,6 +2177,7 @@ class TimingAudit final {
         Kind kind = Kind::COMB;
         AstNode* nodep = nullptr;  // The statement
         std::vector<AstVar*> clockps;  // Clocks of a register
+        std::vector<VIntervalSet<uint64_t>> clockRanges;  // Bits of each of clockps
         std::vector<AstVar*> readps;  // What it reads, without the edges of its clocks
         std::vector<AstVar*> writeps;  // What it drives
         std::vector<VIntervalSet<uint64_t>> readRanges;  // Bits of each of readps
@@ -2248,6 +2254,7 @@ class TimingAudit final {
 
     // STATE
     const Design& m_design;  // What the lowering found
+    const std::unordered_set<const AstNode*>* const m_latepsp;  // Only see findLate for these
     std::map<std::string, AstNodeModule*> m_moduleps;  // Modules by name
     std::unordered_map<const AstVar*, AstNodeModule*> m_ownerps;  // Module declaring a variable
     std::unordered_map<AstNodeModule*, Module> m_modules;  // Summary of each module
@@ -2316,20 +2323,20 @@ class TimingAudit final {
             if (refp->access().isWriteOrRW()) module.outsideps.push_back(refp->varp());
         });
     }
+    static VIntervalSet<uint64_t> bitsOf(const Design::SignalUse& use) {
+        const uint64_t lsb = use.lsb;
+        return {lsb, lsb + std::max(use.width, 1)};
+    }
     static Block makeBlock(Kind kind, AstNode* nodep, const std::vector<Design::SignalUse>& reads,
                            const std::vector<Design::SignalUse>& writes) {
-        const auto bits = [](const Design::SignalUse& use) {
-            const uint64_t lsb = use.lsb;
-            return VIntervalSet<uint64_t>{lsb, lsb + std::max(use.width, 1)};
-        };
         Block block;
         block.kind = kind;
         block.nodep = nodep;
         for (const Design::SignalUse& use : reads) {
-            block.addRead(use.varp, bits(use));
+            block.addRead(use.varp, bitsOf(use));
             block.readBits += std::max(use.width, 1);
         }
-        for (const Design::SignalUse& use : writes) block.addWrite(use.varp, bits(use));
+        for (const Design::SignalUse& use : writes) block.addWrite(use.varp, bitsOf(use));
         return block;
     }
     void addAlways(Module& module, AstAlways* alwaysp) {
@@ -2344,7 +2351,7 @@ class TimingAudit final {
             if (it != m_design.processes.end()) {
                 if (it->second.kind == Design::ProcessInfo::ASSOCIATION) {
                     block.kind = Kind::PIN;
-                } else {
+                } else if (!m_latepsp) {
                     auditBody(alwaysp);
                 }
             }
@@ -2352,7 +2359,7 @@ class TimingAudit final {
             return;
         }
         if (it == m_design.processes.end() || it->second.kind == Design::ProcessInfo::OTHER) {
-            if (it == m_design.processes.end() && !isTimed(alwaysp)) {
+            if (it == m_design.processes.end() && !m_latepsp && !isTimed(alwaysp)) {
                 alwaysp->v3warn(VHDLAUDIT, "Block is not classified, and not part of the audit");
             }
             addOutside(module, alwaysp);
@@ -2360,7 +2367,10 @@ class TimingAudit final {
         }
         const Design::ProcessInfo& info = it->second;
         module.blocks.push_back(makeBlock(Kind::REGISTER, alwaysp, info.reads, info.writes));
-        module.blocks.back().clockps = info.clockps;
+        for (const Design::SignalUse& use : info.clocks) {
+            module.blocks.back().clockps.push_back(use.varp);
+            module.blocks.back().clockRanges.push_back(bitsOf(use));
+        }
         if (info.asyncWrites.empty()) return;
         module.blocks.push_back(
             makeBlock(Kind::ASYNC, alwaysp, info.asyncReads, info.asyncWrites));
@@ -2417,6 +2427,7 @@ class TimingAudit final {
             port.pins.emplace_back(portp, std::move(block));
         }
         if (!known) {
+            if (m_latepsp) return;
             cellp->v3warn(VHDLAUDIT, "Instance " << cellp->prettyNameQ()
                                                  << " of a module in another language is not part"
                                                     " of the audit");
@@ -2496,7 +2507,7 @@ class TimingAudit final {
             });
         }
         for (AstVar* const varp : immediateps) {
-            if (users[varp].size() < 2) continue;
+            if (users[varp].size() < 2 || m_latepsp) continue;
             varp->v3warn(VHDLAUDIT, "Shared variable " << varp->prettyNameQ()
                                                        << " is used by several processes, whose"
                                                           " order VHDL does not define");
@@ -2507,7 +2518,7 @@ class TimingAudit final {
             for (const auto& drive : entry.second) perDriver[drive.first].add(drive.second);
             std::vector<VIntervalSet<uint64_t>> bits;
             for (const auto& driver : perDriver) bits.push_back(driver.second);
-            auditDrivers(entry.first, bits);
+            if (!m_latepsp) auditDrivers(entry.first, bits);
             const auto it = m_ownerps.find(entry.first);
             if (it != m_ownerps.end() && it->second == modp) continue;
             VIntervalSet<uint64_t> all;
@@ -3017,14 +3028,71 @@ class TimingAudit final {
         return result;
     }
 
+    //! Report each of the given processes that a clock depends on. They are logic by what they
+    //! drive, but stay event-driven, so the clock comes after the registers in front have changed.
+    void findLate() {
+        struct Wanted final {
+            VIntervalSet<uint64_t> bits;  // Bits still to be looked at
+            const AstVar* clockp = nullptr;  // The clock that depends on them
+        };
+        std::map<int, Wanted> todo;  // By net
+        const auto want = [&](int net, const VIntervalSet<uint64_t>& bits, const AstVar* clockp) {
+            Wanted& wanted = todo[find(net)];
+            wanted.bits.add(bits);
+            if (!wanted.clockp) wanted.clockp = clockp;
+        };
+        std::vector<std::vector<std::pair<int, const VIntervalSet<uint64_t>*>>> drivers(
+            m_parent.size());
+        for (std::size_t i = 0; i < m_nodes.size(); ++i) {
+            const Node& node = m_nodes[i];
+            const Block& block = *node.blockp;
+            for (std::size_t clock = 0; clock < block.clockps.size(); ++clock) {
+                want(node.clocks[clock], block.clockRanges[clock], block.clockps[clock]);
+            }
+            if (!isLogic(node)) continue;
+            for (const auto& range : node.writeRanges) {
+                drivers[find(range.first)].emplace_back(i, &range.second);
+            }
+        }
+        std::vector<VIntervalSet<uint64_t>> seen(m_parent.size());
+        std::vector<bool> done(m_nodes.size(), false);
+        while (!todo.empty()) {
+            const int net = todo.begin()->first;
+            const Wanted wanted = std::move(todo.begin()->second);
+            todo.erase(todo.begin());
+            const VIntervalSet<uint64_t> bits = wanted.bits.minus(seen[net]);
+            if (bits.empty()) continue;
+            seen[net].add(bits);
+            for (const auto& driver : drivers[net]) {
+                if (done[driver.first] || bits.minus(*driver.second) == bits) continue;
+                done[driver.first] = true;
+                const Node& node = m_nodes[driver.first];
+                if (m_latepsp->count(node.blockp->nodep)) {
+                    node.blockp->nodep->v3warn(
+                        COMBDLY, "Clock " << wanted.clockp->prettyNameQ()
+                                          << " passes a process that is no plain logic, so it may"
+                                             " arrive after the data of the registers that it"
+                                             " clocks");
+                }
+                for (const auto& range : node.readRanges) {
+                    want(range.first, range.second, wanted.clockp);
+                }
+            }
+        }
+    }
+
 public:
     // CONSTRUCTORS
-    TimingAudit(AstNetlist* rootp, const Design& design, const std::vector<AstNodeModule*>& topps)
-        : m_design{design} {
+    //! With `latepsp`, only report those that a clock depends on
+    TimingAudit(AstNetlist* rootp, const Design& design, const std::vector<AstNodeModule*>& topps,
+                const std::unordered_set<const AstNode*>* latepsp = nullptr)
+        : m_design{design}
+        , m_latepsp{latepsp} {
         const FileLine* const flp = topps.empty() ? nullptr : topps.front()->fileline();
-        if (!flp
-            || (flp->warnIsOff(V3ErrorCode::VHDLAUDIT)
-                && flp->warnIsOff(V3ErrorCode::VHDLCLOCK))) {
+        if (!latepsp
+            && (!flp
+                || (flp->warnIsOff(V3ErrorCode::VHDLAUDIT)
+                    && flp->warnIsOff(V3ErrorCode::VHDLCLOCK)))) {
             return;
         }
         for (AstNodeModule* const modp : rootp->modulespList()) m_moduleps[modp->name()] = modp;
@@ -3044,6 +3112,10 @@ public:
             }
             addInstance(topp, "", 0);
         }
+        if (latepsp) {
+            findLate();
+            return;
+        }
         for (const auto& entry : m_packageDrives) auditDrivers(entry.first, entry.second);
         audit();
     }
@@ -3054,6 +3126,23 @@ public:
     }
     VL_UNCOPYABLE(TimingAudit);
 };
+
+//! The tops of the design, and what a Verilog module instantiates, which is not linked yet
+std::vector<AstNodeModule*> outerModules(AstNetlist* rootp,
+                                         const std::vector<AstNodeModule*>& topps) {
+    std::set<std::string> names;
+    for (const AstNodeModule* const modp : topps) names.insert(modp->name());
+    rootp->foreach([&](const AstCell* cellp) {
+        for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            if (!pinp->modVarp()) names.insert(cellp->modName());
+        }
+    });
+    std::vector<AstNodeModule*> resultps;
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        if (names.count(modp->name())) resultps.push_back(modp);
+    }
+    return resultps;
+}
 
 //######################################################################
 // Find and convert the combinational processes of the whole design
@@ -3252,61 +3341,29 @@ class CombProcesses final {
         }
         alwaysp->sentreep()->unlinkFrBack()->deleteTree();
     }
-    //! Report logic that stays event-driven on the way of a clock. The clock then arrives after
-    //! the registers in front of the logic have changed.
-    void checkClocks() const {
-        std::vector<const Block*> lateps;
+    //! Report logic that stays event-driven on the way of a clock
+    void checkClocks(const std::vector<AstNodeModule*>& topps) const {
+        std::unordered_set<const AstNode*> lateps;
         for (const Block& block : m_blocks) {
             const auto it = m_design.processes.find(block.nodep);
             if (it != m_design.processes.end() && !block.isComb()
                 && it->second.kind == Design::ProcessInfo::LOGIC) {
-                lateps.push_back(&block);
+                lateps.insert(block.nodep);
             }
         }
-        if (lateps.empty()) return;
-        std::unordered_set<const AstVar*> clockps;
-        for (const auto& process : m_design.processes) {
-            if (process.second.kind != Design::ProcessInfo::REGISTER) continue;
-            clockps.insert(process.second.clockps.begin(), process.second.clockps.end());
-        }
-        std::unordered_map<const AstVar*, std::vector<const Block*>> readers;
-        for (const Block& block : m_blocks) {
-            if (!block.isComb() && !VN_IS(block.nodep, Pin)) continue;
-            for (const AstVar* const varp : block.readps) readers[varp].push_back(&block);
-        }
-        for (const Block* const latep : lateps) {
-            std::vector<const Block*> todo{latep};
-            std::unordered_set<const AstVar*> seenps;
-            for (; !todo.empty();) {
-                const Block* const blockp = todo.back();
-                todo.pop_back();
-                for (const AstVar* const varp : blockp->writeps) {
-                    if (!seenps.insert(varp).second) continue;
-                    const auto it = readers.find(varp);
-                    if (it != readers.end()) {
-                        todo.insert(todo.end(), it->second.begin(), it->second.end());
-                    }
-                    if (!clockps.count(varp)) continue;
-                    latep->nodep->v3warn(COMBDLY,
-                                         "Clock " << varp->prettyNameQ()
-                                                  << " passes a process that is no plain logic, so"
-                                                     " it may arrive after the data of the"
-                                                     " registers that it clocks");
-                    todo.clear();
-                    break;
-                }
-            }
+        if (!lateps.empty()) {
+            TimingAudit{m_rootp, m_design, outerModules(m_rootp, topps), &lateps};
         }
     }
 
 public:
     // CONSTRUCTORS
-    CombProcesses(AstNetlist* rootp, Design& design)
+    CombProcesses(AstNetlist* rootp, Design& design, const std::vector<AstNodeModule*>& topps)
         : m_rootp{rootp}
         , m_design{design} {
         collect(rootp);
         while (dropCandidates()) {}
-        checkClocks();
+        checkClocks(topps);
         const std::unordered_set<const AstVar*> loopps = findLoops();
         for (const Block& block : m_blocks) {
             if (block.bodyp) convert(block, loopps);
@@ -3422,19 +3479,15 @@ class DefaultDrops final {
     //! Find what the ports connect
     void addPorts(AstNetlist* rootp, const std::vector<AstNodeModule*>& topps) {
         std::vector<AstPin*> pinps;
-        std::set<std::string> outsides;  // Modules with inout ports that something else may drive
-        for (const AstNodeModule* const modp : topps) outsides.insert(modp->name());
         rootp->foreach([&](AstCell* cellp) {
             for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
-                // Verilog is not linked yet
-                if (!pinp->modVarp()) outsides.insert(cellp->modName());
                 if (pinp->exprp() && m_design.resolvedps.count(pinp->modVarp())) {
                     pinps.push_back(pinp);
                 }
             }
         });
-        for (AstNodeModule* const modp : rootp->modulespList()) {
-            if (!outsides.count(modp->name())) continue;
+        // Something else may drive the inout ports of these
+        for (AstNodeModule* const modp : outerModules(rootp, topps)) {
             for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
                 AstVar* const varp = VN_CAST(nodep, Var);
                 if (varp && varp->isInout()) m_driven[varp].add(wholeOf(varp));
@@ -3458,21 +3511,32 @@ class DefaultDrops final {
                 add(pinp, m_passed);
             }
         }
-        for (const AstPin* const pinp : pinps) {
-            if (!m_design.weakDefaultps.count(pinp->modVarp()) || m_driven.count(pinp->modVarp())
-                || !isIn(pinp, m_driven)) {
-                continue;
-            }
-            unsupportedError(pinp->fileline(), "port with a default 'H' or 'L' that nothing in the"
-                                               " entity drives, on a signal with a driver; assign"
-                                               " it 'H' or 'L' for a pull");
-        }
+    }
+    //! A pull that only the port has, which V3Tristate would take for a strong driver
+    void refuseWeakDefaults(AstNetlist* rootp) const {
+        if (m_design.weakDefaultps.empty()) return;
+        std::unordered_set<const AstVar*> writtenps;
+        const auto add = [&](const AstNode* nodep) {
+            nodep->foreach([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW()) writtenps.insert(refp->varp());
+            });
+        };
+        rootp->foreach([&](const AstNodeProcedure* procedurep) {
+            if (!VN_IS(procedurep, InitialStatic)) add(procedurep);
+        });
+        rootp->foreach([&](const AstPin* pinp) { add(pinp); });
+        rootp->foreach([&](const AstVar* varp) {
+            if (!m_design.weakDefaultps.count(varp) || writtenps.count(varp)) return;
+            unsupportedError(varp->fileline(), "default 'H' or 'L' of a port that nothing in the"
+                                               " entity drives; assign it 'H' or 'L' for a pull");
+        });
     }
 
 public:
     // CONSTRUCTORS
     DefaultDrops(AstNetlist* rootp, const Design& design, const std::vector<AstNodeModule*>& topps)
         : m_design{design} {
+        refuseWeakDefaults(rootp);
         rootp->foreach([&](AstInitialStatic* initialp) {
             initialp->foreach([&](AstAssign* assignp) { addDefault(assignp); });
         });
@@ -3509,6 +3573,9 @@ void dropDefaults(AstNetlist* rootp, const Design& design,
     DefaultDrops{rootp, design, topps};
 }
 
-void makeCombProcesses(AstNetlist* rootp, Design& design) { CombProcesses{rootp, design}; }
+void makeCombProcesses(AstNetlist* rootp, Design& design,
+                       const std::vector<AstNodeModule*>& topps) {
+    CombProcesses{rootp, design, topps};
+}
 
 }  // namespace vhdlnative

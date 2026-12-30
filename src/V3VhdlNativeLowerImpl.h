@@ -2631,7 +2631,7 @@ V3Number realBits(FileLine* flp, double value);
 std::string stringTextOfConst(AstConst* constp);
 std::string logicTextOfConst(const AstConst* constp);
 bool astHasZ(const AstNode* nodep);
-const Expr* findWeak(const Expr& value);
+const Expr* findWeak(const Expr& value, bool named = false);
 bool refuseWeak(const Expr& value);
 bool hasMetavalues(const VType& type);
 AstConst* makeStartValue(FileLine* flp, const VType& type);

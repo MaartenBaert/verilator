@@ -414,21 +414,25 @@ bool Lowering::isPaddedString(const AstNodeExpr* valuep) const {
     return false;
 }
 
-//! Find an 'H' or 'L' that is written as a value, or as an element of it
-const Expr* findWeak(const Expr& value) {
+//! Find an 'H' or 'L' that is written as a value, or as an element of it. With `named`, also in
+//! the value of a constant.
+const Expr* findWeak(const Expr& value, bool named) {
     if (!Metavalues::canHold(value.basep)) return nullptr;
     if (logicSpelling(value).find_first_of("HL") != std::string::npos) return &value;
+    if (named && value.kind == Expr::NAME && value.declp && value.declp->initp) {
+        return findWeak(*value.declp->initp, named);
+    }
     const bool joins = value.kind == Expr::BINARY && value.text == "&";
     const Expr* weakp = nullptr;
     if (value.a
         && (joins || value.kind == Expr::PAREN || value.kind == Expr::QUAL
             || value.kind == Expr::AGG_OTHERS)) {
-        weakp = findWeak(*value.a);
+        weakp = findWeak(*value.a, named);
     }
-    if (joins && !weakp) weakp = findWeak(*value.b);
+    if (joins && !weakp) weakp = findWeak(*value.b, named);
     if (value.kind != Expr::AGG_POSITIONAL && value.kind != Expr::AGG_NAMED) return weakp;
     for (const ExprP& elementp : value.args) {
-        if (elementp && !weakp) weakp = findWeak(*elementp);
+        if (elementp && !weakp) weakp = findWeak(*elementp, named);
     }
     return weakp;
 }
@@ -787,6 +791,159 @@ static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstV
     });
 }
 
+//! Refuse a copy of a signal that may be 'Z' or has a pull where V3Tristate gives another value
+//! than VHDL. It resolves a signal only if a driver has a 'Z' of its own. Then a copy is released
+//! with the signal it reads if V3Tristate resolves that too, which loses a pull of that one. Any
+//! other copy drives '0' while the signal is released, which only a pull 'H' tells from no driver.
+static void refuseCopies(AstNetlist* rootp, const Design& design) {
+    using Vars = std::unordered_set<const AstVar*>;
+    using Edges = std::unordered_map<const AstVar*, std::vector<const AstVar*>>;
+    Edges ports;  // Where each signal goes through a port
+    Edges copies;  // Where an assignment copies it to
+    const auto eachWrite = [](const AstNode* nodep, const std::function<void(AstVarRef*)>& f) {
+        const_cast<AstNode*>(nodep)->foreach([&](AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) f(refp);
+        });
+    };
+    const auto sources = [](const AstNode* valuep) {
+        std::vector<const AstVar*> result;
+        passesOn(valuep, [&](const AstNode* partp) {
+            if (const AstVarRef* const refp = VN_CAST(partp, VarRef))
+                result.push_back(refp->varp());
+            return false;
+        });
+        return result;
+    };
+    Vars released;  // Signals and variables that may be 'Z'
+    Vars pulled;  // Signals with a pull 'H'
+    for (const auto& pull : design.pulls) {
+        if (pull.second.find('H') == std::string::npos) continue;
+        eachWrite(pull.first, [&](AstVarRef* refp) { pulled.insert(refp->varp()); });
+    }
+    for (const auto& entry : design.delayedValueps) copies[entry.first].push_back(entry.second);
+    rootp->foreach([&](const AstNodeAssign* assignp) {
+        if (design.startValueps.count(assignp)) return;
+        const std::vector<const AstVar*> fromps = sources(assignp->rhsp());
+        const bool hasHighZ = mayBeHighZ(assignp->rhsp(), {});
+        eachWrite(assignp->lhsp(), [&](AstVarRef* refp) {
+            if (hasHighZ) released.insert(refp->varp());
+            for (const AstVar* const varp : fromps) copies[varp].push_back(refp->varp());
+        });
+    });
+    if (released.empty() && pulled.empty()) return;
+    rootp->foreach([&](const AstPin* pinp) {
+        const AstVar* const portp = pinp->modVarp();
+        if (!portp || !pinp->exprp()) return;
+        if (portp->isNonOutput()) {
+            for (const AstVar* const varp : sources(pinp->exprp())) ports[varp].push_back(portp);
+        }
+        if (!portp->isWritable()) return;
+        eachWrite(pinp->exprp(), [&](AstVarRef* refp) { ports[portp].push_back(refp->varp()); });
+    });
+    const auto spread = [](Vars& varps, const std::vector<const Edges*>& edges) {
+        std::vector<const AstVar*> todo{varps.begin(), varps.end()};
+        while (!todo.empty()) {
+            const AstVar* const fromp = todo.back();
+            todo.pop_back();
+            for (const Edges* const edgesp : edges) {
+                const auto it = edgesp->find(fromp);
+                if (it == edgesp->end()) continue;
+                for (const AstVar* const varp : it->second) {
+                    if (varps.insert(varp).second) todo.push_back(varp);
+                }
+            }
+        }
+    };
+    spread(pulled, {&ports});
+    Vars weak = pulled;  // What may have the value of such a pull
+    spread(weak, {&ports, &copies});
+    spread(released, {&ports, &copies});
+
+    struct Driver final {
+        const AstNode* stmtp = nullptr;  // The statement or pin
+        VIntervalSet<uint64_t> bits;  // Bits it drives
+        const AstNode* copyp = nullptr;  // Where it copies a signal that is released or weak
+        bool strong = false;  // V3Tristate does not release the copy
+        bool isWeak = false;  // It copies the value of a pull
+        bool losesPull = false;  // It copies a signal with a pull that V3Tristate resolves
+        bool releases = false;  // It has a 'Z' of its own
+    };
+    std::unordered_map<const AstVar*, std::vector<Driver>> drivers;  // Of each signal
+    std::vector<const AstVar*> signalps;  // Those in drivers, in the order of the source
+    const auto addDriver = [&](const AstNode* stmtp, const AstNode* targetp, const AstNode* placep,
+                               const std::vector<const AstVar*>& fromps, bool releases) {
+        eachWrite(targetp, [&](AstVarRef* refp) {
+            if (!design.signalTypes.count(refp->varp())) return;
+            if (!released.count(refp->varp()) && !weak.count(refp->varp())) return;
+            std::vector<Driver>& ofSignal = drivers[refp->varp()];
+            if (ofSignal.empty()) signalps.push_back(refp->varp());
+            if (ofSignal.empty() || ofSignal.back().stmtp != stmtp) ofSignal.emplace_back();
+            Driver& driver = ofSignal.back();
+            driver.stmtp = stmtp;
+            int lsb = 0;
+            int width = 0;
+            selectedBits(refp, lsb, width);
+            const uint64_t from = lsb;
+            driver.bits.add({from, from + std::max(width, 1)});
+            if (releases) driver.releases = true;
+            for (const AstVar* const varp : fromps) {
+                if (!released.count(varp) && !weak.count(varp)) continue;
+                if (!driver.copyp) driver.copyp = placep;
+                if (weak.count(varp)) driver.isWeak = true;
+                if (!design.resolvedps.count(varp)) {
+                    driver.strong = true;
+                } else if (pulled.count(varp)) {
+                    driver.losesPull = true;
+                }
+            }
+        });
+    };
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (VN_IS(stmtp, Var) || VN_IS(stmtp, InitialStatic)) continue;
+            stmtp->foreach([&](const AstPin* pinp) {
+                const AstVar* const portp = pinp->modVarp();
+                if (!portp || !pinp->exprp() || !portp->isWritable()) return;
+                // V3Tristate connects a port that it resolves with all that drives it
+                const bool resolved = design.resolvedps.count(portp);
+                addDriver(pinp, pinp->exprp(), pinp,
+                          resolved ? std::vector<const AstVar*>{}
+                                   : std::vector<const AstVar*>{portp},
+                          resolved);
+            });
+            stmtp->foreach([&](const AstNodeAssign* assignp) {
+                if (VN_IS(assignp, AssignForce)) return;
+                addDriver(stmtp, assignp->lhsp(), assignp, sources(assignp->rhsp()),
+                          mayBeHighZ(assignp->rhsp(), {}));
+            });
+        }
+    }
+    for (const AstVar* const varp : signalps) {
+        const std::vector<Driver>& ofSignal = drivers.at(varp);
+        const bool resolved = design.resolvedps.count(varp);
+        for (const Driver& copy : ofSignal) {
+            if (!copy.copyp) continue;
+            if (resolved && copy.losesPull && copy.releases) {
+                unsupportedError(copy.copyp->fileline(),
+                                 "copy of a signal with a pull 'H' in an assignment that also has"
+                                 " a 'Z'; assign it to another signal first, and that one here");
+                continue;
+            }
+            // Something outside drives an inout port
+            const bool shared
+                = varp->isInout() || pulled.count(varp)
+                  || std::any_of(ofSignal.begin(), ofSignal.end(), [&](const Driver& driver) {
+                         return &driver != &copy && !(driver.bits.minus(copy.bits) == driver.bits);
+                     });
+            if (copy.releases || !shared) continue;
+            if (resolved && !copy.isWeak && !(copy.strong && pulled.count(varp))) continue;
+            unsupportedError(copy.copyp->fileline(),
+                             "copy of a signal that may be 'Z' or has a pull to one that several"
+                             " may drive; assign that one the 'Z' and the pull itself");
+        }
+    }
+}
+
 void findResolvedSignals(AstNetlist* rootp, Design& design) {
     std::unordered_set<const AstVar*>& signalps = design.resolvedps;
     const auto addWrites = [&](const AstNode* nodep) {
@@ -813,6 +970,7 @@ void findResolvedSignals(AstNetlist* rootp, Design& design) {
             if (signalps.count(pinp->modVarp())) addWrites(pinp->exprp());
         }
     }
+    refuseCopies(rootp, design);
     // Several drivers are the purpose of such a signal
     for (const AstVar* const varp : signalps) {
         varp->fileline()->modifyWarnOff(V3ErrorCode::MULTIDRIVENPROC, true);

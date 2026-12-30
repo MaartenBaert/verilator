@@ -464,7 +464,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             if (port.dir == PortMode::OUT || (port.dir == PortMode::INOUT && port.init)) {
                 AstNodeStmt* const initp
                     = port.init ? makeInitialAssign(varp, type, *port.init) : nullptr;
-                if (port.init && findWeak(*port.init)) m_designp->weakDefaultps.insert(varp);
+                if (port.init && findWeak(*port.init, true)) m_designp->weakDefaultps.insert(varp);
                 if (initp || !port.init) m_defaultObjects.push_back({varp, type, initp});
             }
         }

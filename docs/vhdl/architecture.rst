@@ -480,10 +480,11 @@ another statement drives the same bits, unless ``V3Tristate`` resolves the signa
 bits do not matter.
 
 Logic that stays event-driven passes a clock on after the registers in front of it have changed, so
-that the registers behind it take the new data. ``checkClocks`` follows the outputs of such a
-process to the clocks of registers and reports it as ``COMBDLY``, which is on by default. The
-timing audit does not see this: it compares VHDL with the synthesized logic, and takes the model
-for the latter.
+that the registers behind it take the new data. ``checkClocks`` gives such processes to
+``TimingAudit``, whose ``findLate`` does one search from the bits of all clocks backward, per
+instance, and reports those that it meets as ``COMBDLY``, which is on by default. The rest of the
+audit does not see this: it compares VHDL with the synthesized logic, and takes the model for the
+latter.
 
 **Timing audit.** ``auditTiming`` looks for what a VHDL simulator may show differently from the
 synthesized logic, if ``VHDLCLOCK`` or ``VHDLAUDIT`` is enabled. It takes every block of the
@@ -527,7 +528,9 @@ signal an output enable. These steps make that fit VHDL:
 - ``findResolvedSignals`` finds the signals that ``V3Tristate`` resolves: those with a pull or a
   driver with a ``'Z'``, ``inout`` ports, and what a port connects to such a port of an entity.
   ``V3Tristate`` follows ports but no assignment from signal to signal, so a register that samples
-  a bus is not one of them.
+  a bus is not one of them. A copy of a released signal drives 0, or is released too where
+  ``V3Tristate`` resolves both signals. ``refuseCopies`` refuses it where that is not what VHDL
+  gives: where nothing resolves the drivers, or where a pull ``'H'`` should decide.
 - ``dropDefaults`` removes the default of a resolved signal that has a driver, which ``V3Tristate``
   would take for one more driver, and refuses one that a register would have to start with. The
   ``inout`` ports of a top, and of an entity that Verilog instantiates, have a driver outside.

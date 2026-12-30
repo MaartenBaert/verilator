@@ -258,6 +258,13 @@ neither smaller nor larger, as in ``numeric_std``; one in a rotated value is not
 ``<=``, ``>`` and ``>=`` of a ``std_logic`` or ``std_logic_vector`` with a known metavalue are
 refused. A released signal reads as ``'0'``, or as its pull.
 
+A signal that copies one that may be ``'Z'``, as in ``bus <= a``, is ``'Z'`` in VHDL while that one
+is released. Here it reads as ``'0'`` then, which only matters if something else drives it as well.
+Such a copy is refused where no driver of the signal has a ``'Z'`` of its own, and where a pull
+``'H'`` of either signal should decide. The search for these takes all instances of an entity
+together. A copy under a condition with a ``'Z'`` of its own is a buffer, whose value is ``'0'``
+while its input is released.
+
 The default of a signal or port is the initial value of each of its drivers (IEEE 1076-2008
 14.7.3), not one more driver. For a signal that is driven with ``'Z'`` or has a pull, and for an
 ``inout`` port, a driver without a clock replaces it at once, so it has no effect. A register, a
@@ -265,12 +272,13 @@ latch or a process that waits would start with it. That is refused, except for `
 ``'0'`` if the signal has no pull, as a released signal reads as ``'0'``. A signal that nothing
 drives keeps its default, also behind a port, but a default other than ``'0'`` or ``'Z'`` is
 refused if only some of its bits have a driver. The ``inout`` ports of an entity that Verilog
-instantiates count as driven, like those of a top entity. A port with a default of ``'H'`` or
-``'L'`` that nothing in its entity drives is a pull in VHDL; on a signal with a driver it is
-refused, and an assignment of ``'H'`` or ``'L'`` makes the pull. All of this is about such signals
-only: a register that samples a bus is an ordinary register with an ordinary default. A process
-with a sensitivity list that drives such a signal and is more than logic runs once for its start
-and the events of the first delta cycle together, which a report or a counter in it can show.
+instantiates count as driven, like those of a top entity. An ``out`` or ``inout`` port with a
+default of ``'H'`` or ``'L'``, or of a constant with such a value, that nothing in its entity
+drives is a pull in VHDL. It is refused: assign the port ``'H'`` or ``'L'``. All of this is about
+such signals only: a register that samples a bus is an ordinary register with an ordinary default.
+A process with a sensitivity list that drives such a signal and is more than logic runs once for
+its start and the events of the first delta cycle together, which a report or a counter in it can
+show.
 
 An integer, enumeration or real object with no initializer starts at ``T'left`` (IEEE
 1076-2008 6.4.2.3 and 6.4.2.4): ``integer`` at -2147483648, ``integer range 3 to 9`` at 3. The
@@ -356,7 +364,9 @@ Logic has no delay, whatever it drives, so a register behind a gated clock sampl
 registers in front had before the edge. A process that is more than logic, such as one with a
 report, a call of an impure function or a latch on a combinational loop, runs on events, and what
 it drives changes after the registers do. If a clock passes such a process, :option:`COMBDLY`
-reports it, by default: move the clock to a process or an assignment of its own.
+reports it, by default: move the clock to a process or an assignment of its own. The search takes
+all that a statement reads for all that it drives, so it also reports data that an assignment of a
+whole vector or record copies along with a clock.
 
 ``wait for 0 ns`` is a delta cycle: the process resumes after the signal updates
 that are due (IEEE 1076-2008 14.7.5.3), so after ``s <= 7; wait for 0 ns;`` it

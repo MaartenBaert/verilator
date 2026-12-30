@@ -31,12 +31,24 @@ end;
 library ieee;
 use ieee.std_logic_1164.all;
 
+package levels is
+  constant idle : std_logic := 'H';
+end;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use work.levels.all;
+
 entity reader is
-  port (io : inout std_logic := 'H');  -- A pull in VHDL, but not here
+  port (io : inout std_logic := 'H';  -- Refused: a pull in VHDL, but not here
+        named : inout std_logic := idle;  -- Refused
+        driven : inout std_logic := 'H';  -- Good, only the default of a driver
+        input : in std_logic := 'H');  -- Good, no driver
 end;
 
 architecture a of reader is
 begin
+  driven <= input when io = '1' else 'Z';
 end;
 
 library ieee;
@@ -59,8 +71,7 @@ architecture a of t is
   signal comb : std_logic := '1';  -- Good
   signal part : std_logic_vector(1 downto 0) := "11";  -- Refused, nothing drives part(1)
 begin
-  u_reader : entity work.reader port map (comb);  -- Refused
-  u_alone : entity work.reader port map (open);  -- Good
+  u_reader : entity work.reader port map (open, open, comb);
   u_sub : entity work.sub port map (clk, en, d, q);
 
   process (clk)

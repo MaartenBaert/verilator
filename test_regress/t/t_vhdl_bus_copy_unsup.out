@@ -1,0 +1,11 @@
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:31:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:32:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:35:30: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:39:5: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:42:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:44:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:45:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:47:3: Unsupported: VHDL copy of a signal that may be 'Z' or has a pull to one that several may drive; assign that one the 'Z' and the pull itself.
+%Error-UNSUPPORTED: t/t_vhdl_bus_copy_unsup.vhdl:49:3: Unsupported: VHDL copy of a signal with a pull 'H' in an assignment that also has a 'Z'; assign it to another signal first, and that one here.
+%Error: Exiting due to

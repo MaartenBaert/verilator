@@ -1289,7 +1289,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::findResolvedSignals(rootp, ctx.design);
     vhdlnative::dropDefaults(rootp, ctx.design, ctx.topps);
     vhdlnative::resolveHighZDrivers(rootp, ctx.design);
-    vhdlnative::makeCombProcesses(rootp, ctx.design);
+    vhdlnative::makeCombProcesses(rootp, ctx.design, ctx.topps);
     vhdlnative::linkPackageSignalRefs(rootp, ctx.design);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
