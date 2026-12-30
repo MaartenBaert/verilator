@@ -518,8 +518,7 @@ of a design without such a statement:
   any use of such a bit that does not hand it on to a signal or variable.
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.
-  ``Metavalues`` also follows each other ``'H'``, for ``checkDrivers`` to refuse beside another
-  driver.
+  ``refuseWeak`` refuses one that is written in any other assignment of a signal.
 - ``makeCombProcesses`` makes a process of a selected assignment, whose ``case`` has a continuous
   assignment for each choice: ``V3Tristate`` would take each for a driver that is always there.
 

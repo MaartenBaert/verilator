@@ -14,7 +14,7 @@ use ieee.numeric_std.all;
 entity t is end entity;
 architecture a of t is
   type bus_t is record en : std_logic; data : std_logic_vector(3 downto 0); end record;
-  signal en, d, q, is_low, taken : std_logic := '0';
+  signal en, d, q, is_low, taken, zero : std_logic := '0';
   signal pad, pads, moved, parts : std_logic_vector(3 downto 0);
   signal sum : unsigned(3 downto 0);
   signal count : integer := 0;
@@ -37,6 +37,7 @@ begin
     b := ('0', "ZZZZ");
     if d = '1' then b := ('1', "0101"); end if;
     if b.en = '1' then q <= not b.en; else q <= '1'; end if;  -- Only the other element
+    zero <= shift_left(unsigned(b.data), 1)(0);  -- The bit that is shifted in
     pads <= b.data;
     w := v & b.data(2 downto 0);
     moved <= w(2 downto 0) & w(3);

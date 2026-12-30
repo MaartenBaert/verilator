@@ -19,6 +19,10 @@ entity io is port (i : in std_logic; p : inout std_logic; q : inout std_logic); 
 architecture a of io is begin p <= i; q <= 'H'; end architecture;
 
 library ieee; use ieee.std_logic_1164.all;
+entity pull is port (p : inout std_logic); end entity;
+architecture a of pull is begin p <= 'H'; end architecture;
+
+library ieee; use ieee.std_logic_1164.all;
 entity t is end entity;
 architecture a of t is
   subtype v4 is std_logic_vector(3 downto 0);
@@ -26,7 +30,8 @@ architecture a of t is
   signal x, clk : std_logic := '0';
   signal n : natural range 0 to 2 := 0;
   signal low, by_process, clocked, by_port, waits, delayed, in_child, by_child : std_logic;
-  signal selected, sel_z, sel_low, only, twice, one_h : std_logic;
+  signal selected, sel_z, sel_low, only, twice, opened, up : std_logic;
+  signal text : character;
   signal part, whole, by_ports, by_gen, sel_v : v4;
   signal r : rec_t;
 begin
@@ -40,7 +45,9 @@ begin
   u2 : entity work.io port map (x, in_child, by_child); in_child <= 'H'; by_child <= x;
   only <= 'H';
   twice <= 'H'; twice <= 'H'; twice <= x; twice <= 'Z';
-  one_h <= 'H'; one_h <= '0' when x = '0' else 'H';  -- The other driver is the only one
+  opened <= 'H'; opened <= '0' when x = '0' else 'Z';
+  u3 : entity work.pull port map (up); up <= '0' when x = '0' else 'Z';
+  text <= 'H';  -- A character is no level
   part <= "HLHL"; part(1) <= x; part(2) <= not x;
   whole(3 downto 2) <= "HL"; whole <= x & x & x & x;
   by_gen <= (others => 'H');
@@ -64,7 +71,8 @@ begin
       assert to_x01(low) = not b severity failure;
       assert by_process = b and clocked = b and by_port = b and waits = b severity failure;
       assert delayed = b and in_child = b and by_child = b and twice = b severity failure;
-      assert to_x01(only) = '1' and to_x01(one_h) = b severity failure;
+      assert to_x01(only) = '1' and to_x01(opened) = b severity failure;
+      assert to_x01(up) = b and text = 'H' severity failure;
       assert to_x01(part) = '1' & not b & b & '0' and whole = (3 downto 0 => b) severity failure;
       assert to_x01(by_ports) = "11" & b & not b severity failure;
       assert to_x01(by_gen) = "11" & b & b and to_x01(r.a & r.b) = b & '0' severity failure;

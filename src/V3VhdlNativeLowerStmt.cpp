@@ -414,12 +414,27 @@ bool Lowering::isPaddedString(const AstNodeExpr* valuep) const {
     return false;
 }
 
-//! Keep in mind the signal that a value goes to if it may hold an 'H', which the model loses
-void Lowering::noteWeakOne(const Expr& value, const AstNodeExpr* lhsp) {
-    if (!m_designp->metavalues->isWeakOne(value)) return;
-    lhsp->foreach([&](const AstVarRef* refp) {
-        if (refp->access().isWriteOrRW()) m_designp->weakOnes.emplace(refp->varp(), value.flp);
-    });
+//! Refuse an 'H' or 'L' that is written as the value of a signal, or as an element of it, where it
+//! is no pull. Everywhere else they read as '1' and '0'.
+bool refuseWeak(const Expr& value) {
+    if (!Metavalues::canHold(value.basep)) return false;
+    if (logicSpelling(value).find_first_of("HL") != std::string::npos) {
+        unsupportedError(value.flp, "'H' or 'L' in an assignment of a signal, other than a"
+                                    " concurrent one of nothing else, which is a pull; assign 'Z'"
+                                    " here and add a pull");
+        return true;
+    }
+    const bool joins = value.kind == Expr::BINARY && value.text == "&";
+    if (value.a
+        && (joins || value.kind == Expr::PAREN || value.kind == Expr::QUAL
+            || value.kind == Expr::AGG_OTHERS)
+        && refuseWeak(*value.a)) {
+        return true;
+    }
+    if (joins) return refuseWeak(*value.b);
+    return (value.kind == Expr::AGG_POSITIONAL || value.kind == Expr::AGG_NAMED)
+           && std::any_of(value.args.begin(), value.args.end(),
+                          [](const ExprP& elementp) { return elementp && refuseWeak(*elementp); });
 }
 
 //! Assign a variable, which unlike a signal is no tristate driver (see HighZVariables)
@@ -624,40 +639,22 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
     };
     std::map<AstVar*, std::vector<Range>> ranges;
     int driver = 0;
-    // An 'H' reads as '1', which is wrong where another driver gives '0'. It reaches the actual of
-    // a port.
-    std::unordered_map<const AstVar*, FileLine*> weakOnes = design.weakOnes;
-    for (std::size_t before = SIZE_MAX; before != weakOnes.size();) {
-        before = weakOnes.size();
-        rootp->foreach([&](const AstPin* pinp) {
-            const auto it = weakOnes.find(pinp->modVarp());
-            if (it == weakOnes.end() || !pinp->modVarp()->isWritable() || !pinp->exprp()) return;
-            FileLine* const flp = it->second;
-            pinp->exprp()->foreach(
-                [&](const AstVarRef* refp) { weakOnes.emplace(refp->varp(), flp); });
-        });
-    }
     for (AstNodeModule* const modp : rootp->modulespList()) {
         for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-            if (VN_IS(stmtp, InitialStatic) || VN_IS(stmtp, Var)) continue;
+            if (VN_IS(stmtp, InitialStatic) || VN_IS(stmtp, Var) || VN_IS(stmtp, Cell)) continue;
             if (!VN_IS(stmtp, Always) && !VN_IS(stmtp, Initial) && !VN_IS(stmtp, AssignW)
-                && !(VN_IS(stmtp, Cell) && !weakOnes.empty()) && !VN_IS(stmtp, AssignDly)
-                && !VN_IS(stmtp, Assign)) {
+                && !VN_IS(stmtp, AssignDly) && !VN_IS(stmtp, Assign)) {
                 continue;
             }
             ++driver;
             stmtp->foreach([&](AstVarRef* refp) {
-                if (!refp->access().isWriteOrRW()) return;
+                if (refp->access() != VAccess::WRITE) return;
                 // A force overlays the signal's drivers; it is not one (IEEE 1076-2008 10.5.2.1)
                 for (AstNode* backp = refp; backp && backp != stmtp; backp = backp->backp()) {
                     if (VN_IS(backp, AssignForce) || VN_IS(backp, Release)) return;
-                    if (design.pulls.count(backp)) return;
                 }
                 AstVar* const varp = refp->varp();
-                if (!weakOnes.count(varp)
-                    && (VN_IS(stmtp, Cell) || !design.unresolvedSignals.count(varp))) {
-                    return;
-                }
+                if (!design.unresolvedSignals.count(varp)) return;
                 Range range;
                 range.driver = driver;
                 // A record element or array element covers only its own bits
@@ -674,14 +671,8 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
                 if (vec[i].driver == vec[j].driver) continue;
                 if (vec[i].lsb >= vec[j].lsb + vec[j].width) continue;
                 if (vec[j].lsb >= vec[i].lsb + vec[i].width) continue;
-                if (design.unresolvedSignals.count(entry.first)) {
-                    entry.first->v3error("VHDL: unresolved signal " + entry.first->prettyNameQ()
-                                         + " has more than one driver (IEEE 1076-2008 6.4.2.3).");
-                } else {
-                    unsupportedError(weakOnes[entry.first],
-                                     "'H' for a signal with several drivers, other than by a "
-                                     "concurrent assignment of only 'H' and 'L'");
-                }
+                entry.first->v3error("VHDL: unresolved signal " + entry.first->prettyNameQ()
+                                     + " has more than one driver (IEEE 1076-2008 6.4.2.3).");
                 reported = true;
                 break;
             }
@@ -959,6 +950,10 @@ class HighZVariables final {
             add(concatp->lhsp(), 0, concatp->rhsp()->width());
         } else if (selp && VN_IS(selp->lsbp(), Const)) {
             add(selp->fromp(), selp->lsbConst(), 0);
+        } else if ((VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR)) && VN_IS(nodep->op2p(), Const)) {
+            const int count = VN_AS(nodep->op2p(), Const)->toSInt();
+            const bool left = VN_IS(nodep, ShiftL);
+            add(VN_AS(nodep->op1p(), NodeExpr), left ? 0 : count, left ? count : 0);
         } else {
             bits.assign(width, true);
         }
@@ -1449,7 +1444,6 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
         } else if (continuous) {
             assignp = new AstAssignW{flp, lhsp, partp};
         } else {
-            noteWeakOne(value, lhsp);
             assignp = new AstAssignDly{flp, lhsp, partp};
         }
         headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, assignp) : assignp;
@@ -1481,6 +1475,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
         stmt.flp->v3error("VHDL: assignment in the entity statement part.");
         return nullptr;
     }
+    if (!variable && stmt.value && refuseWeak(*stmt.value)) return nullptr;
     // A delay of zero is a delta, which every signal assignment has
     if (isDelayed(stmt.delays)) return lowerDelayedAssign(stmt);
     if (stmt.target->kind == Expr::AGG_POSITIONAL || stmt.target->kind == Expr::AGG_NAMED) {
@@ -1565,7 +1560,6 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
         }
         return new AstAssignForce{stmt.flp, lhsp, rhsp};
     }
-    noteWeakOne(*stmt.value, lhsp);
     return new AstAssignDly{stmt.flp, lhsp, rhsp};
 }
 

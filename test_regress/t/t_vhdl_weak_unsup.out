@@ -1,6 +1,13 @@
-%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:16:32: Unsupported: VHDL 'H' for a signal with several drivers, other than by a concurrent assignment of only 'H' and 'L'.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:36:34: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:30:12: Unsupported: VHDL 'H' for a signal with several drivers, other than by a concurrent assignment of only 'H' and 'L'.
-%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:33:19: Unsupported: VHDL 'H' for a signal with several drivers, other than by a concurrent assignment of only 'H' and 'L'.
-%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:38:5: Unsupported: VHDL 'H' for a signal with several drivers, other than by a concurrent assignment of only 'H' and 'L'.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:38:5: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:41:20: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:45:45: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:33:10: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:48:17: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:49:12: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:50:29: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:51:21: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:52:21: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
+%Error-UNSUPPORTED: t/t_vhdl_weak_unsup.vhdl:53:11: Unsupported: VHDL 'H' or 'L' in an assignment of a signal, other than a concurrent one of nothing else, which is a pull; assign 'Z' here and add a pull.
 %Error: Exiting due to

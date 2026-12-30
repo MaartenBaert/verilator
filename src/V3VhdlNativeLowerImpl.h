@@ -1829,7 +1829,6 @@ class Lowering final {
     }
 
     bool isPaddedString(const AstNodeExpr* valuep) const;
-    void noteWeakOne(const Expr& value, const AstNodeExpr* lhsp);
     AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerExprKind(const Expr& expr, const VType* contextp);
@@ -2655,6 +2654,7 @@ V3Number realBits(FileLine* flp, double value);
 std::string stringTextOfConst(AstConst* constp);
 std::string logicTextOfConst(const AstConst* constp);
 bool astHasZ(const AstNode* nodep);
+bool refuseWeak(const Expr& value);
 bool hasMetavalues(const VType& type);
 AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp);

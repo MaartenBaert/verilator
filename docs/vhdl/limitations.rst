@@ -210,10 +210,10 @@ Value model
 preserved for a tristate driver and resolves to 0 elsewhere. There is no
 nine-state resolution: two enabled drivers with different values resolve to 1,
 where VHDL produces ``'X'``. A concurrent assignment of only ``'H'`` and ``'L'`` is
-a pull, which any other driver overrides. An ``'H'`` from a process or from a conditional or
-selected assignment reads as ``'1'``, so it is refused for a signal with several drivers; an
-``'L'`` loses from any other value as a ``'0'`` does. The variables and constants that may hold
-the ``'H'`` are followed, but not the characters of a string or file that become one.
+a pull, which any other driver overrides. Written in any other assignment of a signal, under a
+condition, in a process or beside other values, they are refused: assign ``'Z'`` there and add a
+pull. Everywhere else ``'H'`` is ``'1'`` and ``'L'`` is ``'0'``, as after ``to_x01``, which is
+wrong if such a value, of a constant or a variable, drives a signal along with another driver.
 
 A ``'-'`` in an operand of ``std_match``, ``?=``, ``?/=`` or in a choice of ``case?`` matches
 anything if elaboration knows where it is: in a literal, a constant, a generic, an element, field or

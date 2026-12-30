@@ -2414,10 +2414,10 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
     }
 }
 
-//! One concurrent assignment, with the statements an inlined call's locals produced
 //! The levels of a value that is only 'H' and 'L', else empty: one for all its elements, or
 //! one for each from the left
 static std::string weakLevels(const Expr& value) {
+    if (!Metavalues::canHold(value.basep)) return "";
     if (value.kind == Expr::PAREN || value.kind == Expr::AGG_OTHERS) return weakLevels(*value.a);
     const std::string levels = value.kind == Expr::CHAR_LIT   ? std::string(1, value.charValue)
                                : value.kind == Expr::BITS_LIT ? value.spelling
@@ -2584,11 +2584,14 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     if (!levels.empty() && VN_IS(stmtsp, AssignW) && isElement(VN_AS(stmtsp, AssignW)->lhsp())) {
         m_designp->pulls.emplace(stmtsp, levels);
     } else {
-        stmtsp->foreachAndNext([&](const AstAssignW* assignp) {
-            if (stmt.kind == Concurrent::ASSIGN) noteWeakOne(*stmt.value, assignp->lhsp());
-            for (const auto& alt : stmt.alternatives) noteWeakOne(*alt.first, assignp->lhsp());
-            for (const auto& choice : stmt.choices) noteWeakOne(*choice.second, assignp->lhsp());
-        });
+        const auto refused = [](const auto& alt) { return refuseWeak(*alt.first); };
+        const auto refusedChoice = [](const auto& choice) { return refuseWeak(*choice.second); };
+        if ((stmt.kind == Concurrent::ASSIGN && refuseWeak(*stmt.value))
+            || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(), refused)
+            || std::any_of(stmt.choices.begin(), stmt.choices.end(), refusedChoice)) {
+            stmtsp->deleteTree();
+            return;
+        }
     }
     std::vector<AstNodeExpr*> signalps;
     addConcurrentSignals(stmt, signalps);

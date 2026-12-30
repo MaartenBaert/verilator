@@ -327,7 +327,6 @@ public:
     static constexpr uint8_t DONT_CARE = 1;  // '-'
     static constexpr uint8_t UNKNOWN = 2;  // 'U', 'X', 'W' or 'Z'
     static constexpr uint8_t ANY = DONT_CARE | UNKNOWN;  // It is not known what it holds
-    static constexpr uint8_t WEAK_ONE = 4;  // 'H', no metavalue but lost as well
     //! A declaration, an element of a record type, or a function for its result
     using Carrier = const void*;
 
@@ -341,7 +340,6 @@ private:
     //! What an unknown target got, which may be any
     Carrier anywhere() const { return this; }
     uint8_t heldBy(Carrier carrier) const;
-    uint8_t held(const Expr& expr) const;
     template <typename T_Func>
     void parts(const Expr& expr, const T_Func& func) const;
     void give(Carrier to, const Expr& value);
@@ -367,9 +365,7 @@ public:
     void spread();
 
     //! What the value of a bound expression may hold
-    uint8_t of(const Expr& expr) const { return held(expr) & ANY; }
-    //! Whether it may hold an 'H', as far as that is known
-    bool isWeakOne(const Expr& expr) const { return held(expr) & WEAK_ONE; }
+    uint8_t of(const Expr& expr) const;
     //! What an object may hold, or an element of it
     uint8_t of(const Declaration& decl) const;
 };
