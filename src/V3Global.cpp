@@ -111,82 +111,87 @@ void V3Global::readFiles() {
     v3Global.vhdlMode(vhdlMode);
     V3Error::abortIfErrors();
 
-    V3Parse parser{v3Global.rootp(), &filter};
-    V3VhdlParse* const vhdlParserp = vhdlMode ? new V3VhdlParse{v3Global.rootp()} : nullptr;
+    std::set<AstNodeModule*> vhdlModules;
+    {
+        V3Parse parser{v3Global.rootp(), &filter};
+        V3VhdlParse* const vhdlParserp = vhdlMode ? new V3VhdlParse{v3Global.rootp()} : nullptr;
 
-    const auto parseDesignFile = [&](FileLine* flp, const string& filename, bool inLibrary,
-                                     const string& libname, const string& errmsg) {
-        if (v3Global.opt.fileSourceLang(filename) == V3SourceLang::VHDL) {
-            vhdlParserp->parseFile(flp, filename, inLibrary, libname, errmsg);
-        } else {
-            parser.parseFile(flp, filename, inLibrary, false, libname, errmsg);
-        }
-    };
+        const auto parseDesignFile = [&](FileLine* flp, const string& filename, bool inLibrary,
+                                         const string& libname, const string& errmsg) {
+            if (v3Global.opt.fileSourceLang(filename) == V3SourceLang::VHDL) {
+                vhdlParserp->parseFile(flp, filename, inLibrary, libname, errmsg);
+            } else {
+                parser.parseFile(flp, filename, inLibrary, false, libname, errmsg);
+            }
+        };
 
-    // Parse the std waivers. These are .vlt control files and stay SystemVerilog syntax
-    // in VHDL mode; their directives are applied by V3Control.
-    if (v3Global.opt.stdWaiver()) {
-        parser.parseFile(
-            new FileLine{V3Options::getStdWaiverPath()}, V3Options::getStdWaiverPath(), false,
-            false, "work",
-            "Cannot find verilated_std_waiver.vlt containing built-in lint waivers: ");
-    }
-    // Read .vlt files
-    for (const VFileLibName& filelib : v3Global.opt.vltFiles()) {
-        parser.parseFile(new FileLine{FileLine::commandLineFilename()}, filelib.filename(), false,
-                         false, filelib.libname(), "Cannot find file containing .vlt file: ");
-    }
-
-    if (!vhdlMode || anySv) {
-        // Parse the std package
-        if (v3Global.opt.stdPackage()) {
+        // Parse the std waivers. These are .vlt control files and stay SystemVerilog syntax
+        // in VHDL mode; their directives are applied by V3Control.
+        if (v3Global.opt.stdWaiver()) {
             parser.parseFile(
-                new FileLine{V3Options::getStdPackagePath()}, V3Options::getStdPackagePath(),
-                false, false, "work",
-                "Cannot find verilated_std.sv containing built-in std:: definitions: ");
+                new FileLine{V3Options::getStdWaiverPath()}, V3Options::getStdWaiverPath(), false,
+                false, "work",
+                "Cannot find verilated_std_waiver.vlt containing built-in lint waivers: ");
         }
-
-        // Parse libmap files
-        for (const string& filename : v3Global.opt.libmapFiles()) {
-            parser.parseFile(new FileLine{FileLine::commandLineFilename()}, filename, false, true,
-                             "work", "Cannot find file containing libmap definitions: ");
-        }
-        // Create library mapping
-        V3LibMap::map(v3Global.rootp());
-    }
-
-    // Read top module
-    for (const auto& filelib : v3Global.opt.vFiles()) {
-        const string& libname = (vhdlMode && !anySv) || filelib.libname() != "work"
-                                    ? filelib.libname()
-                                    : v3Global.libMapp()->matchMapping(filelib.filename());
-        parseDesignFile(new FileLine{FileLine::commandLineFilename()}, filelib.filename(), false,
-                        libname, "Cannot find file containing module: ");
-    }
-
-    // Read libraries
-    // To be compatible with other simulators,
-    // this needs to be done after the top file is read
-    for (const auto& filelib : v3Global.opt.libraryFiles()) {
-        parseDesignFile(new FileLine{FileLine::commandLineFilename()}, filelib.filename(), true,
-                        filelib.libname(), "Cannot find file containing library module: ");
-    }
-
-    if (!vhdlMode || anySv) {
-        // Read hierarchical type parameter file
-        for (const auto& filelib : v3Global.opt.hierParamFile()) {
+        // Read .vlt files
+        for (const VFileLibName& filelib : v3Global.opt.vltFiles()) {
             parser.parseFile(new FileLine{FileLine::commandLineFilename()}, filelib.filename(),
                              false, false, filelib.libname(),
-                             "Cannot open file containing hierarchical parameter declarations: ");
+                             "Cannot find file containing .vlt file: ");
         }
-    }
 
-    // VHDL: analyze and elaborate all collected design units, then emit AstModules
-    std::set<AstNodeModule*> vhdlModules;
-    if (vhdlParserp) {
-        vhdlParserp->finish();
-        vhdlModules = vhdlParserp->modules();
-        delete vhdlParserp;
+        if (!vhdlMode || anySv) {
+            // Parse the std package
+            if (v3Global.opt.stdPackage()) {
+                parser.parseFile(
+                    new FileLine{V3Options::getStdPackagePath()}, V3Options::getStdPackagePath(),
+                    false, false, "work",
+                    "Cannot find verilated_std.sv containing built-in std:: definitions: ");
+            }
+
+            // Parse libmap files
+            for (const string& filename : v3Global.opt.libmapFiles()) {
+                parser.parseFile(new FileLine{FileLine::commandLineFilename()}, filename, false,
+                                 true, "work", "Cannot find file containing libmap definitions: ");
+            }
+            // Create library mapping
+            V3LibMap::map(v3Global.rootp());
+        }
+
+        // Read top module
+        for (const auto& filelib : v3Global.opt.vFiles()) {
+            const string& libname = (vhdlMode && !anySv) || filelib.libname() != "work"
+                                        ? filelib.libname()
+                                        : v3Global.libMapp()->matchMapping(filelib.filename());
+            parseDesignFile(new FileLine{FileLine::commandLineFilename()}, filelib.filename(),
+                            false, libname, "Cannot find file containing module: ");
+        }
+
+        // Read libraries
+        // To be compatible with other simulators,
+        // this needs to be done after the top file is read
+        for (const auto& filelib : v3Global.opt.libraryFiles()) {
+            parseDesignFile(new FileLine{FileLine::commandLineFilename()}, filelib.filename(),
+                            true, filelib.libname(),
+                            "Cannot find file containing library module: ");
+        }
+
+        if (!vhdlMode || anySv) {
+            // Read hierarchical type parameter file
+            for (const auto& filelib : v3Global.opt.hierParamFile()) {
+                parser.parseFile(
+                    new FileLine{FileLine::commandLineFilename()}, filelib.filename(), false,
+                    false, filelib.libname(),
+                    "Cannot open file containing hierarchical parameter declarations: ");
+            }
+        }
+
+        // VHDL: analyze and elaborate all collected design units, then emit AstModules
+        if (vhdlParserp) {
+            vhdlParserp->finish();
+            vhdlModules = vhdlParserp->modules();
+            delete vhdlParserp;
+        }
     }
 
     // v3Global.rootp()->dumpTreeFile(v3Global.debugFilename("parse.tree"));

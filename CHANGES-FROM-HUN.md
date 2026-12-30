@@ -85,7 +85,7 @@ Changes of files that belong to Verilator, against the official commit that each
 | | Lines | Files |
 |---|---|---|
 | hun, `3e67d1e2d` | +206 -50 | 11 |
-| Attila | +387 -111 | 31 |
+| Attila | +395 -112 | 31 |
 
 Added for Verilog, in files of their own:
 

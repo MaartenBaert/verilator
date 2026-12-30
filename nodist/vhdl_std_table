@@ -802,6 +802,7 @@ def main():
     out = []
     count = collections.Counter()
     formulas = collections.defaultdict(collections.Counter)
+    empty = set()
     for lib, name, _ in PACKAGES:
         p = library[name]
         entries = collections.defaultdict(list)
@@ -822,18 +823,25 @@ def main():
             entries[sub].append(" ".join([kind, impl or "-", result or "-", rule] +
                                          ["%s%s:%s%s" % x for x in formals]))
         types = [x for x, decl in p.types.items() if decl.startswith("T ")]
-        out.append("static const StdEntry s_%s[] = {" % name)
+        if entries:  # An array of size zero is not C++
+            out.append("static const StdEntry s_%s[] = {" % name)
+        else:
+            empty.add(name)
         for key in sorted(entries, key=lambda k: k.encode("latin-1")):
             line = quote(key) + ", "
             text = "|".join(entries[key])
             chunks = [text[i:i + 84] for i in range(0, len(text), 84)]
             # No chunk may end in the middle of an escape
             out.append("    {" + line + ("\n     ".join(quote(c) for c in chunks)) + "},")
-        out.append("};")
+        if entries:
+            out.append("};")
         out.append("static const char s_%s_types[] = %s;" % (name, "\n    ".join(
             quote(x) for x in re.findall(r".{1,80}(?: |$)", " ".join(types))) or '""'))
     out.append("static const StdPackageTable s_packages[] = {")
     for lib, name, _ in PACKAGES:
+        if name in empty:
+            out.append('    {"%s", "%s", nullptr, 0, s_%s_types},' % (lib, name, name))
+            continue
         out.append('    {"%s", "%s", s_%s, sizeof(s_%s) / sizeof(s_%s[0]), s_%s_types},' %
                    (lib, name, name, name, name, name))
     for name, of in INSTANCES.items():

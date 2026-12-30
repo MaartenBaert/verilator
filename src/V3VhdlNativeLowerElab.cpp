@@ -444,8 +444,8 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             const VVarType varType = port.dir == PortMode::INOUT ? VVarType::WIRE : VVarType::PORT;
             AstVar* const varp = new AstVar{port.flp, varType, name.first, type.dtp};
             traceDeclared(varp);
-            const VDirection direction = port.dir == PortMode::IN    ? VDirection::INPUT
-                                         : port.dir == PortMode::OUT ? VDirection::OUTPUT
+            const VDirection direction = port.dir == PortMode::INPUT    ? VDirection::INPUT
+                                         : port.dir == PortMode::OUTPUT ? VDirection::OUTPUT
                                                                      : VDirection::INOUT;
             varp->direction(direction);
             // V3Tristate distinguishes a converted tristate input from an input that was
@@ -461,7 +461,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             declareObject(name.declp, Object{varp, type});
             m_designp->signalTypes[varp] = std::make_shared<VType>(type);
             if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
-            if (port.dir == PortMode::OUT || (port.dir == PortMode::INOUT && port.init)) {
+            if (port.dir == PortMode::OUTPUT || (port.dir == PortMode::INOUT && port.init)) {
                 AstNodeStmt* const initp
                     = port.init ? makeInitialAssign(varp, type, *port.init) : nullptr;
                 if (port.init && findWeak(*port.init, true)) m_designp->weakDefaultps.insert(varp);
@@ -1147,7 +1147,6 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
 //! Bind every generic of the entity against the instance's generic associations
 bool Lowering::bindInstanceGenerics(const Concurrent& conc, const EntityUnit& entity,
                                     GenericBindings& bindings) {
-    FileLine* const flp = conc.flp;
     std::vector<InstanceGeneric> items;
     for (const GenericDecl& gen : entity.generics) {
         for (const auto& name : gen.names) items.push_back({&gen, name.first, name.second});
@@ -1541,7 +1540,7 @@ bool Lowering::checkComponentConformance(const Concurrent& conc, const EntityUni
         for (const auto& name : port.names) {
             // The default binding leaves the entity's other ports unassociated, which only
             // an input without a default value makes an error (IEEE 1076-2008 6.5.6.3)
-            if (componentPorts.count(name.first) || port.dir != PortMode::IN || port.init) {
+            if (componentPorts.count(name.first) || port.dir != PortMode::INPUT || port.init) {
                 continue;
             }
             port.flp->v3error("VHDL: entity '" + entity.spelling + "' has port '" + name.second
@@ -1989,6 +1988,11 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
         m_modp->addStmtsp(tempVarp);
     }
     AstNodeStmt* headp = nullptr;
+    const auto fail = [&]() {
+        if (headp) headp->deleteTree();
+        if (actualp) VL_DO_CLEAR(actualp->deleteTree(), actualp = nullptr);
+        return false;
+    };
     for (const Connection& connection : connections) {
         const PortAssoc& assoc = *connection.assocp;
         const VType& type = connection.type;
@@ -1996,29 +2000,29 @@ bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
         if (assoc.actual) {
             valuep
                 = drives ? lowerDesignator(*assoc.actual, true) : lowerInput(*assoc.actual, type);
-            if (!valuep) return false;
+            if (!valuep) return fail();
             if (valueWidth(valuep) != type.width) {
                 assoc.flp->v3error("VHDL: actual of a part of port " + portp->prettyNameQ()
                                    + " does not have the part's length (IEEE 1076-2008 14.3.5).");
                 valuep->deleteTree();
-                return false;
+                return fail();
             }
             valuep = resizeExpr(valuep, type, flp);
         } else if (tempVarp) {
             continue;
         } else if (assoc.partDefault) {
             AstNodeExpr* const defp = lowerValue(*assoc.partDefault, portType, "port default");
-            if (!defp) return false;
+            if (!defp) return fail();
             valuep = new AstSel{flp, defp, connection.lsb, type.width};
         } else if (AstNodeExpr* const defp = instanceDeclaredDefault(
                        ctx.conc, ctx.entityp, portp, portType, portType, ctx.defaultError)) {
             // An open input element keeps the port's default, unknown without one
             valuep = new AstSel{flp, defp, connection.lsb, type.width};
         } else if (ctx.defaultError) {
-            return false;
+            return fail();
         } else if (portType.kind == VType::RECORD) {
             unsupportedError(assoc.flp, "open record-member port association");
-            return false;
+            return fail();
         } else {
             valuep = makeRepeatedConst(
                 flp, vectorType(flp, portType.kwd, VSigning::NOSIGN, type.width), 'x');
@@ -2104,7 +2108,10 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     InstancePortBind ctx{conc, entityp, false, {}};
     AstPin* pinsp = nullptr;
     for (AstVar* const portp : ports) {
-        if (!bindInstancePort(ctx, portp, pinsp)) return nullptr;
+        if (!bindInstancePort(ctx, portp, pinsp)) {
+            if (pinsp) pinsp->deleteTree();
+            return nullptr;
+        }
     }
     // The names that a component declares are not those of the entity
     for (const PortAssoc& assoc : instanceAssocs(conc)) {

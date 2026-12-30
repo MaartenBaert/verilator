@@ -1813,6 +1813,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
             // A second "others" alternative can never be selected (IEEE 1076-2008 10.9)
             flp->v3error(std::string{"VHDL: more than one 'others' choice in a "} + stmt.caseName()
                          + '.');
+            if (bodyp) bodyp->deleteTree();
             bad = true;
             continue;
         }
@@ -2453,9 +2454,12 @@ void Lowering::lowerSequentialWaitProcess(const Process& process) {
     m_seqWait = true;
     VL_RESTORER(m_runEndp);
     m_runEndp = new AstJumpBlock{flp, nullptr};  // The process never runs again after it
+    const int errors = Speculation::errorCount();
     AstNodeStmt* const bodyp = lowerStmtList(process.body);
     m_seqWait = false;
-    if (!bodyp) {
+    // After an error, m_waits may have waits of statements that were deleted
+    if (!bodyp || Speculation::errorCount() != errors) {
+        if (bodyp) bodyp->deleteTree();
         m_runEndp->deleteTree();
         for (const EventTest& test : tests) test.deleteTree();
         return;
@@ -2806,10 +2810,12 @@ void Lowering::lowerTimedWaitProcess(const WaitProcessLowering& ctx) {
     }
     AstLoop* const loopp = new AstLoop{flp};
     // The repeated body stops for good when it reaches a bare wait
-    AstNodeExpr* runp = bitConst(flp, '1');
+    AstNodeExpr* runp;
     if (m_suspendFlagp) {
         runp = new AstNot{flp, new AstVarRef{flp, m_suspendFlagp, VAccess::READ}};
         runp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    } else {
+        runp = bitConst(flp, '1');
     }
     loopp->addStmtsp(new AstLoopTest{flp, loopp, runp});
     if (bodyp) loopp->addStmtsp(bodyp);

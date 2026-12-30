@@ -13,6 +13,10 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
+
+if test.have_dev_asan:
+    test.skip("Too slow with sanitizers")
+
 test.top_filename = test.obj_dir + "/t_vhdl_scale_pkg_calls.vhdl"
 
 N_FUNCS = 6000

@@ -56,8 +56,8 @@ class Speculation final {
     static int s_failures;  // Errors that the active ones did not report
     static int s_serial;  // Number of the last one
     static int s_innermost;  // Number of the innermost active one, 0 if there is none
-    const int m_outerFailures = s_failures;
-    const int m_outer = s_innermost;
+    const int m_outerFailures = s_failures;  // Those before this one
+    const int m_outer = s_innermost;  // The one around it, 0 if there is none
 
 public:
     Speculation() {
@@ -196,7 +196,7 @@ class SourcePlace final {
     static SourcePlace s_now;  // Where the parser is
     static uint32_t s_units;  // Units so far
     uint32_t m_unit;  // Zero for no place
-    uint32_t m_at;
+    uint32_t m_at;  // Tokens before it in the unit
 
     constexpr SourcePlace(uint32_t unit, uint32_t at)
         : m_unit{unit}
@@ -227,7 +227,7 @@ struct DeclPlace final {
 };
 
 //! Port mode as written in a port clause
-enum class PortMode : uint8_t { IN, OUT, INOUT };
+enum class PortMode : uint8_t { INPUT, OUTPUT, INOUT };
 
 struct Expr;
 struct TypeSpec;
@@ -554,7 +554,7 @@ struct TypeSpec final {
 struct PortDecl final {
     FileLine* flp = nullptr;  // Source location
     DeclaredNames names;  // (folded, spelling)
-    PortMode dir = PortMode::IN;  // Port mode
+    PortMode dir = PortMode::INPUT;  // Port mode
     TypeSpec type;  // Subtype indication; of a view port, the `of` record type if written
     ExprP init;  // Default value for an unassociated input
     bool isView = false;  // VHDL-2019 interface view port: `view V` replaces the mode
@@ -663,7 +663,7 @@ struct TypeDecl final {
         // Field names as (folded, spelling)
         DeclaredNames names;
         TypeSpec type;  // Field subtype indication; VIEW: the view a nested element names
-        PortMode mode = PortMode::IN;  // VIEW: mode of the element, unless it names a view
+        PortMode mode = PortMode::INPUT;  // VIEW: mode of the element, unless it names a view
         bool isView = false;  // VIEW: the element is itself a view named by type
         bool isArray = false;  // VIEW: `view (v)`, an array of views
         bool converse = false;  // VIEW: the nested view is written `v'converse`
@@ -691,7 +691,7 @@ struct FormalDecl final {
     FileLine* flp = nullptr;  // Source location
     // Declared names as (folded, spelling)
     DeclaredNames names;
-    PortMode mode = PortMode::IN;  // Parameter mode
+    PortMode mode = PortMode::INPUT;  // Parameter mode
     TypeSpec type;  // No range and no constraint mark: unconstrained
     ExprP init;  // Default actual
     bool isFile = false;  // Of class `file`, which `cls` does not tell
@@ -731,6 +731,15 @@ struct ContextClause VL_NOT_FINAL {
     // The instances of packages in the declarative part of an entity or an architecture
     std::vector<const PackageInstance*> packages;
     std::set<std::string> neededPackages;  // The analyzed packages that it names, from the binder
+};
+
+//! What has a context clause of its own. These are only moved: with Visual C++ the move
+//! constructor of a std::set may throw, and a growing std::vector then copies its elements,
+//! unless they have no copy constructor.
+struct DesignUnit VL_NOT_FINAL : ContextClause {
+    DesignUnit() = default;
+    DesignUnit(DesignUnit&&) = default;
+    DesignUnit& operator=(DesignUnit&&) = default;
 };
 
 //! A function or procedure declaration; `hasBody` is false for a package prototype, whose
@@ -901,7 +910,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     Concurrent& operator=(const Concurrent&) = delete;
 };
 
-struct EntityUnit final : ContextClause {
+struct EntityUnit final : DesignUnit {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -922,7 +931,7 @@ struct EntityUnit final : ContextClause {
     DeclPlace place;
 };
 
-struct Architecture final : ContextClause {
+struct Architecture final : DesignUnit {
     std::string name;  // Folded
     std::string entityName;  // Folded
     std::string libname;  // Library name the file was requested in
@@ -939,7 +948,7 @@ struct Architecture final : ContextClause {
 };
 
 //! A package declaration or body; its declarative part is elaborated once
-struct PackageUnit final : ContextClause {
+struct PackageUnit final : DesignUnit {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -957,7 +966,7 @@ struct PackageUnit final : ContextClause {
     const Region* regionp = nullptr;  // The one of the specification, from the binder
 };
 //! `package NAME is new BASE [generic map (...)];` instantiates a generic package
-struct PackageInstance final : ContextClause {
+struct PackageInstance final : DesignUnit {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -989,7 +998,7 @@ struct ConfigBinding final {
 };
 
 //! A configuration design unit: binds the component specifications of one architecture
-struct ConfigurationUnit final : ContextClause {
+struct ConfigurationUnit final : DesignUnit {
     std::string name;  // Folded
     std::string spelling;  // As written
     std::string libname;  // Library name the file was requested in
@@ -1002,7 +1011,7 @@ struct ConfigurationUnit final : ContextClause {
 };
 
 //! A context declaration: a named bundle of library and use clauses
-struct ContextUnit final : ContextClause {
+struct ContextUnit final : DesignUnit {
     std::string name;  // Folded
     FileLine* flp = nullptr;  // Source location
 };

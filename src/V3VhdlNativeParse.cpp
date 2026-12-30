@@ -1682,18 +1682,18 @@ void Parser::parsePortClause(std::vector<PortDecl>& ports) {
         }
         // IEEE 1076-2008 6.5.2: an omitted port mode means `in`
         if (acceptId("in")) {
-            port.dir = PortMode::IN;
+            port.dir = PortMode::INPUT;
         } else if (acceptId("out")) {
-            port.dir = PortMode::OUT;
+            port.dir = PortMode::OUTPUT;
         } else if (acceptId("inout")) {
             port.dir = PortMode::INOUT;
         } else if (acceptId("buffer")) {
-            port.dir = PortMode::OUT;  // Readable output; reads are allowed
+            port.dir = PortMode::OUTPUT;  // Readable output; reads are allowed
         } else if (isId("linkage")) {
             unsupported("linkage port mode");
             return;
         } else {
-            port.dir = PortMode::IN;
+            port.dir = PortMode::INPUT;
         }
         parseTypeSpec(port.type);
         if (m_failed) return;
@@ -1994,13 +1994,13 @@ void Parser::parseInterfaceList(std::vector<FormalDecl>& formals) {
         }
         // IEEE 1076-2008 6.5.2: an omitted mode means `in`, `buffer` is a readable `out`
         if (acceptId("in")) {
-            formal.mode = PortMode::IN;
+            formal.mode = PortMode::INPUT;
         } else if (acceptId("out")) {
-            formal.mode = PortMode::OUT;
+            formal.mode = PortMode::OUTPUT;
         } else if (acceptId("inout")) {
             formal.mode = PortMode::INOUT;
         } else if (acceptId("buffer")) {
-            formal.mode = PortMode::OUT;
+            formal.mode = PortMode::OUTPUT;
         } else if (isId("linkage")) {
             unsupported("subprogram parameter mode 'linkage'");
             return;
@@ -2379,13 +2379,13 @@ void Parser::parseViewDeclInto(std::vector<TypeDecl>& types) {
         parseNameList(member.names);
         if (m_failed) return;
         if (acceptId("in")) {
-            member.mode = PortMode::IN;
+            member.mode = PortMode::INPUT;
         } else if (acceptId("out")) {
-            member.mode = PortMode::OUT;
+            member.mode = PortMode::OUTPUT;
         } else if (acceptId("inout")) {
             member.mode = PortMode::INOUT;
         } else if (acceptId("buffer")) {
-            member.mode = PortMode::OUT;  // A readable out; the converse end reads it as an in
+            member.mode = PortMode::OUTPUT;  // A readable out; the converse end reads it as an in
         } else if (isId("view")) {
             advance();
             member.isView = true;

@@ -301,7 +301,7 @@ class BodyVisitor final : public VNVisitorConst {
         // The choices of a case cover every value of the selector (IEEE 1076-2008 10.9)
         if (stmtps.empty()) return;
         const std::unordered_set<AstVar*> before = m_heldps;
-        Meeting meeting{m_paths.size()};
+        Meeting meeting{m_paths.size(), false, {}, {}};
         for (AstNode* const stmtp : stmtps) {
             VL_RESTORER(m_ended);
             m_live = true;
@@ -314,7 +314,7 @@ class BodyVisitor final : public VNVisitorConst {
         join(std::move(meeting));
     }
     void startExits(const AstNode* nodep) {
-        m_exits.emplace(nodep, Meeting{m_paths.size()});
+        m_exits.emplace(nodep, Meeting{m_paths.size(), false, {}, {}});
         m_paths.emplace_back();
     }
     void joinExits(const AstNode* nodep) {
@@ -437,7 +437,8 @@ public:
     explicit BodyVisitor(AstNode* stmtsp, bool auditing = false, const KnownValues& known = {})
         : m_auditing{auditing} {
         m_paths.emplace_back();
-        m_paths.back().values.insert(known.begin(), known.end());
+        auto& values = m_paths.back().values;
+        values.insert(known.begin(), known.end());
         statements(stmtsp);
     }
     ~BodyVisitor() override = default;
@@ -454,8 +455,9 @@ public:
     bool isRepeatable() const { return isPure() && !m_accumulates; }
     //! Whether every path assigns all bits of the signal that any path does
     bool assigns(AstVar* varp) const {
-        const auto it = m_paths.back().assigned.find(varp);
-        return it != m_paths.back().assigned.end() && m_written.at(varp).minus(it->second).empty();
+        const auto& assigned = m_paths.back().assigned;
+        const auto it = assigned.find(varp);
+        return it != assigned.end() && m_written.at(varp).minus(it->second).empty();
     }
     //! A signal that some path leaves as it is, null if none
     AstVar* latchp() const {
@@ -983,6 +985,7 @@ struct Lowering::ActivationEmitter final {
     std::unordered_set<const AstVar*> m_storedps;  // Variables whose value outlives a run
     std::unordered_set<const AstVar*> m_ownps;  // Stand-ins, and what the process assigns at once
     AstSenItem* m_itemsp = nullptr;  // Sensitivity of the block to emit
+    // What the audit is told about the process
     Design::ProcessInfo m_info{Design::ProcessInfo::LOGIC, {}, {}, {}, {}, {}, false};
 
     // METHODS
@@ -1132,11 +1135,11 @@ struct Lowering::ActivationEmitter final {
     bool drives() const {
         const bool reports = BodyVisitor{m_act.bodyp}.signalps().empty();
         const std::unordered_set<const AstVar*>& sharedps = m_lower.m_designp->sharedVariables;
+        const auto& variableps = m_offp->variableps();
         return !m_offp->signalps().empty()
-               || std::any_of(m_offp->variableps().begin(), m_offp->variableps().end(),
-                              [&](const AstVar* varp) {
-                                  return (reports ? sharedps : m_storedps).count(varp) != 0;
-                              });
+               || std::any_of(variableps.begin(), variableps.end(), [&](const AstVar* varp) {
+                      return (reports ? sharedps : m_storedps).count(varp) != 0;
+                  });
     }
 
     //! The condition for a run on an event of the asynchronous controls. False if an off run is
@@ -1194,10 +1197,10 @@ struct Lowering::ActivationEmitter final {
     }
     static bool isConstant(AstNodeStmt* stmtsp) {
         const BodyVisitor body{stmtsp, true};
-        return body.isPure()
-               && std::all_of(body.early().begin(), body.early().end(), [](const auto& entry) {
-                      return entry.second.empty() || entry.first->isParam();
-                  });
+        const auto& early = body.early();
+        return body.isPure() && std::all_of(early.begin(), early.end(), [](const auto& entry) {
+                   return entry.second.empty() || entry.first->isParam();
+               });
     }
 
     //! Emit a process that runs on the edges of one clock and on asynchronous controls, false if
@@ -2127,7 +2130,7 @@ void Lowering::addStatementSignals(const Stmt& stmt, std::vector<AstNodeExpr*>& 
         const std::vector<Declaration::Formal>& formals = call.declp->targetp()->formals;
         for (std::size_t i = 0; i < formals.size(); ++i) {
             const Expr* const actualp = actualOf(call, i);
-            if (actualp && formals[i].mode != PortMode::OUT) addWaitSignals(*actualp, signalps);
+            if (actualp && formals[i].mode != PortMode::OUTPUT) addWaitSignals(*actualp, signalps);
         }
         return;
     }

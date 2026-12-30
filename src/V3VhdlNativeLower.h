@@ -39,7 +39,9 @@ class AstNetlist;
 class AstNode;
 class AstNodeDType;
 class AstNodeModule;
+class AstPackage;
 class AstVar;
+class V3Number;
 class FileLine;
 
 namespace vhdlnative {

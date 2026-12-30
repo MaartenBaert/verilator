@@ -525,8 +525,6 @@ static const StdEntry s_std_logic_1164[] = {
      "d_ulogic_vector"},
 };
 static const char s_std_logic_1164_types[] = "std_ulogic std_ulogic_vector";
-static const StdEntry s_std_logic_textio[] = {
-};
 static const char s_std_logic_textio_types[] = "";
 static const StdEntry s_numeric_std[] = {
     {"*", "F - unresolved_unsigned n1+n2-1>0~min(n1,n2)=0~0>1 l:unresolved_unsigned r:unresolve"
@@ -2380,7 +2378,7 @@ static const StdPackageTable s_packages[] = {
     {"std", "textio", s_textio, sizeof(s_textio) / sizeof(s_textio[0]), s_textio_types},
     {"std", "env", s_env, sizeof(s_env) / sizeof(s_env[0]), s_env_types},
     {"ieee", "std_logic_1164", s_std_logic_1164, sizeof(s_std_logic_1164) / sizeof(s_std_logic_1164[0]), s_std_logic_1164_types},
-    {"ieee", "std_logic_textio", s_std_logic_textio, sizeof(s_std_logic_textio) / sizeof(s_std_logic_textio[0]), s_std_logic_textio_types},
+    {"ieee", "std_logic_textio", nullptr, 0, s_std_logic_textio_types},
     {"ieee", "numeric_std", s_numeric_std, sizeof(s_numeric_std) / sizeof(s_numeric_std[0]), s_numeric_std_types},
     {"ieee", "numeric_std_unsigned", s_numeric_std_unsigned, sizeof(s_numeric_std_unsigned) / sizeof(s_numeric_std_unsigned[0]), s_numeric_std_unsigned_types},
     {"ieee", "numeric_bit", s_numeric_bit, sizeof(s_numeric_bit) / sizeof(s_numeric_bit[0]), s_numeric_bit_types},

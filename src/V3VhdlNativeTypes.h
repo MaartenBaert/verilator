@@ -116,7 +116,7 @@ public:
 //! A bound of an index range, or an index: a number, or a distance from a value that is only known
 //! at run time
 class VBound final {
-    int64_t m_offset;
+    int64_t m_offset;  // The number, or the distance
     AstNodeExpr* m_originp;  // Null for a number
 
 public:
@@ -134,7 +134,7 @@ class VType final {
     int m_right = 0;  // Index range right bound
     bool m_runtimeBounds = false;  // The bounds are only known at run time
     bool m_eitherDirection = false;  // `ascending` is only known at run time too
-    AstNodeExpr* m_originp = nullptr;
+    AstNodeExpr* m_originp = nullptr;  // What run time bounds are counted from
 
 public:
     enum Kind : uint8_t {

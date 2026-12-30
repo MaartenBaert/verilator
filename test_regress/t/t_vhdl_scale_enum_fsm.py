@@ -12,6 +12,10 @@ import time
 import vltest_bootstrap
 
 test.scenarios('vlt')
+
+if test.have_dev_asan:
+    test.skip("Too slow with sanitizers")
+
 test.top_filename = test.obj_dir + "/t_vhdl_scale_enum_fsm.vhd"
 
 # An FSM with N states: every case arm names a literal of the N-literal enumeration.

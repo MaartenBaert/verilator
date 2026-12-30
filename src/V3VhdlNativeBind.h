@@ -121,7 +121,7 @@ struct Declaration final {
         const Declaration* objectp = nullptr;  // OBJECT in the source: what it is inside
         FileLine* flp = nullptr;  // Null for a standard package
         FormalDecl::Class cls = FormalDecl::CONSTANT;
-        PortMode mode = PortMode::IN;
+        PortMode mode = PortMode::INPUT;
         bool isFile = false;
         bool hasDefault = false;
         const Expr* initp = nullptr;  // The default, in a declaration of the source
