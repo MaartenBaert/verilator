@@ -27,6 +27,7 @@ class AstNetlist;
 class V3FirstChange final {
 public:
     static void firstChangeAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static void resetStartAll(AstNetlist* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard

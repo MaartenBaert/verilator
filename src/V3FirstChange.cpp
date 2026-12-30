@@ -33,7 +33,19 @@
 //      A block without a signal that starts it is logic too, but its outputs miss the first
 //      value, which an X would show with four states.
 //
-// This runs just after V3Active, which has made combinational logic of the lists for which that
+// Registers with an asynchronous reset or set:
+//      At the start such a register follows the level of that signal, like the logic it stands for.
+//      The signal has no edge there, so if it is active, the block runs once, and by its own 'if'
+//      it takes the branch of the reset. The item '1 iff rst' in the list does that.
+//
+//      Which edge items are resets shows in the form that synthesis asks for: the block is an 'if'
+//      chain, or several, and each reset is a condition of it that its active level makes true.
+//      What is left is the clock, or of a list without such, what the chain tests last. A block
+//      with other statements that assign something, or without a clock, is left alone.
+//
+//      This runs before V3Const makes other expressions of the 'if's.
+//
+// The rest runs just after V3Active, which has made combinational logic of the lists for which that
 // is equivalent, so only the others still have a list.
 //
 //*************************************************************************
@@ -43,9 +55,11 @@
 #include "V3FirstChange.h"
 
 #include "V3Cfg.h"
+#include "V3Const.h"
 #include "V3LintRace.h"
 #include "V3Stats.h"
 
+#include <algorithm>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -244,7 +258,146 @@ public:
 };
 
 //######################################################################
+
+class ResetStartVisitor final : public VNVisitor {
+    using Items = std::vector<AstSenItem*>;
+
+    // STATE
+    VDouble0 m_statResets;  // Number of blocks that follow a reset at the start
+    VDouble0 m_statOthers;  // Number of blocks with several edges and another form
+
+    // METHODS
+    // Whether another item has the other edge of the signal, which makes it a clock
+    static bool hasOtherEdge(const AstSenItem* itemp, const Items& edgeps) {
+        return std::any_of(edgeps.begin(), edgeps.end(), [&](const AstSenItem* otherp) {
+            return otherp->edgeType() != itemp->edgeType()
+                   && otherp->sensp()->sameTree(itemp->sensp());
+        });
+    }
+
+    // Whether the condition holds because the signal of the item is at its active level
+    static bool isTrueIfActive(AstNodeExpr* condp, const AstSenItem* itemp) {
+        if (itemp->edgeType() == VEdgeType::ET_BOTHEDGE) return false;
+        const AstNodeExpr* signalp = itemp->sensp();
+        bool level = itemp->edgeType() == VEdgeType::ET_POSEDGE;
+        while (VN_IS(signalp, Not) || VN_IS(signalp, LogNot)) {
+            signalp = VN_AS(signalp, NodeUniop)->lhsp();
+            level = !level;
+        }
+        FileLine* const flp = condp->fileline();
+        AstIf* const holderp = new AstIf{flp, condp->cloneTree(false)};
+        std::vector<AstNode*> foundps;
+        holderp->condp()->foreach([&](AstNodeExpr* nodep) {
+            if (nodep->sameTree(signalp)) foundps.push_back(nodep);
+        });
+        for (AstNode* const foundp : foundps) {
+            foundp->replaceWith(new AstConst{flp, AstConst::BitTrue{}, level});
+            VL_DO_DANGLING(foundp->deleteTree(), foundp);
+        }
+        const AstConst* const constp
+            = foundps.empty() ? nullptr : VN_CAST(V3Const::constifyEdit(holderp->condp()), Const);
+        const bool result = constp && constp->isNeqZero();
+        VL_DO_DANGLING(holderp->deleteTree(), holderp);
+        return result;
+    }
+
+    // The statements that may assign something, without the 'begin' around them
+    static void addStmts(std::vector<const AstNode*>& stmtps, const AstNode* stmtp) {
+        for (; stmtp; stmtp = stmtp->nextp()) {
+            if (const AstBegin* const beginp = VN_CAST(stmtp, Begin)) {
+                addStmts(stmtps, beginp->stmtsp());
+            } else if (!VN_IS(stmtp, InitialStaticStmt)
+                       && stmtp->exists([](const AstNodeVarRef* refp) {
+                              return refp->access().isWriteOrRW();
+                          })) {
+                stmtps.push_back(stmtp);
+            }
+        }
+    }
+
+    // The items that an 'if' chain tests ahead of anything else, without the clock
+    static Items chainResets(const AstIf* ifp, Items itemps) {
+        Items result;
+        Items lastps;
+        while (ifp) {
+            result.insert(result.end(), lastps.begin(), lastps.end());
+            lastps.clear();
+            Items otherps;
+            for (AstSenItem* const itemp : itemps) {
+                const bool found
+                    = !hasOtherEdge(itemp, itemps) && isTrueIfActive(ifp->condp(), itemp);
+                (found ? lastps : otherps).push_back(itemp);
+            }
+            if (lastps.empty()) break;
+            itemps = otherps;
+            std::vector<const AstNode*> elseps;
+            addStmts(elseps, ifp->elsesp());
+            ifp = elseps.size() == 1 ? VN_CAST(elseps[0], If) : nullptr;
+        }
+        if (!itemps.empty()) result.insert(result.end(), lastps.begin(), lastps.end());
+        return result;
+    }
+
+    // The resets of a block with these edges in its list: those of each of its 'if' chains
+    static Items blockResets(const AstAlways* alwaysp, const Items& edgeps) {
+        std::vector<const AstNode*> stmtps;
+        addStmts(stmtps, alwaysp->stmtsp());
+        if (stmtps.empty()) return {};
+        Items result = edgeps;
+        for (const AstNode* const stmtp : stmtps) {
+            const Items resetps = chainResets(VN_CAST(stmtp, If), edgeps);
+            Items keepps;
+            for (AstSenItem* const itemp : result) {
+                if (std::find(resetps.begin(), resetps.end(), itemp) != resetps.end()) {
+                    keepps.push_back(itemp);
+                }
+            }
+            result = keepps;
+        }
+        return result;
+    }
+
+    // VISITORS
+    void visit(AstAlways* nodep) override {
+        AstSenTree* const sentreep = nodep->sentreep();
+        if (!nodep->userList() || !sentreep) return;
+        Items edgeps;
+        for (AstSenItem* const itemp : sentreep->sensespList()) {
+            if (itemp->condp()) return;
+            if (itemp->edgeType().anEdge()) edgeps.push_back(itemp);
+        }
+        if (edgeps.size() < 2) return;
+        const Items resetps = blockResets(nodep, edgeps);
+        ++(resetps.empty() ? m_statOthers : m_statResets);
+        if (resetps.empty()) UINFO(4, "Several edges, but no reset: " << nodep);
+        for (const AstSenItem* const itemp : resetps) {
+            FileLine* const flp = itemp->fileline();
+            AstNodeExpr* condp = itemp->sensp()->cloneTree(false);
+            if (itemp->edgeType() == VEdgeType::ET_NEGEDGE) condp = new AstLogNot{flp, condp};
+            sentreep->addSensesp(new AstSenItem{flp, VEdgeType::ET_CHANGED,
+                                                new AstConst{flp, AstConst::BitTrue{}}, condp});
+        }
+    }
+    void visit(AstNodeExpr*) override {}  // Accelerate
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit ResetStartVisitor(AstNetlist* nodep) { iterate(nodep); }
+    ~ResetStartVisitor() override {
+        V3Stats::addStat("FirstChange, Blocks with a reset at the start", m_statResets);
+        V3Stats::addStat("FirstChange, Blocks with other edges", m_statOthers);
+    }
+};
+
+//######################################################################
 // V3FirstChange class functions
+
+void V3FirstChange::resetStartAll(AstNetlist* nodep) {
+    UINFO(2, __FUNCTION__ << ":");
+    { ResetStartVisitor{nodep}; }  // Destruct before checking
+    V3Global::dumpCheckGlobalTree("resetstart", 0, dumpTreeEitherLevel() >= 3);
+}
 
 void V3FirstChange::firstChangeAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");

@@ -336,6 +336,22 @@ should depend on it. The :vlopt:`--x-initial-edge` option gives each edge in a
 sensitivity list an event at the start instead. Comparing runs with and without
 this option will find code that relies on it.
 
+A register with an asynchronous reset or set follows the level of that signal at
+the start, like synthesized logic: if the reset is active, the block runs once,
+which gives the register its reset value. The official Verilator waits for an
+edge. An active-low reset that nothing has set yet is 0, so it is active. The
+block must have the form that synthesis asks for, with a clock and one or more
+resets in its list, and an :code:`if` chain that tests the resets first:
+
+.. code-block:: sv
+
+     always @(posedge clk or negedge rst_n)
+       if (!rst_n) q <= 0;
+       else q <= d;
+
+Any other block waits for an edge. That includes a reset without a clock, as in
+:code:`always @(negedge rst_n) if (!rst_n) q <= 0`.
+
 
 Tri/Inout
 ---------

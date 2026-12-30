@@ -293,6 +293,9 @@ static void process() {
         //
         V3Assert::assertAll(v3Global.rootp());
 
+        // Let an asynchronous reset work that is active from the start
+        if (!v3Global.opt.xInitialEdge()) V3FirstChange::resetStartAll(v3Global.rootp());
+
         // Propagate constants into expressions
         if (v3Global.opt.fConstBeforeDfg()) V3Const::constifyAllLint(v3Global.rootp());
 
