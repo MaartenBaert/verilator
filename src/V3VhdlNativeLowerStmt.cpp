@@ -68,13 +68,7 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
             if (restp) restp->deleteTree();
             return nullptr;
         }
-        if (condp->width() != 1) {
-            condp->v3error("VHDL: condition is not a 1-bit value.");
-            condp->deleteTree();
-            valuep->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
+        UASSERT_OBJ(condp->width() == 1, condp, "Condition that is not a boolean");
         AstCond* const condexprp = new AstCond{flp, condp, valuep, restp};
         condexprp->dtypep(type.dtp);
         restp = condexprp;
@@ -154,7 +148,7 @@ void Lowering::constrainAggregateType(const Expr& agg, VType& type) {
     VType range;
     if (!aggregateRange(agg, type, range)) return;
     type.takeBounds(range);
-    type.width = type.elemWidth * type.length();
+    type.setArrayWidth();
     type.dtp = rangeDType(agg.flp, type);
 }
 
@@ -319,13 +313,8 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
                 wideOut->emplace_back(range.staticLow(), range.staticHigh());
                 continue;
             }
-            if (count > MAX_CHOICE_RANGE_VALUES) {
-                // Only an integer selector has a range this wide to choose
-                choicep->flp->v3error("VHDL: a choice range of more than "
-                                      + std::to_string(MAX_CHOICE_RANGE_VALUES)
-                                      + " values needs a selector of an integer type.");
-                return false;
-            }
+            UASSERT_OBJ(count <= MAX_EXPANDED_RANGE_VALUES || choiceType.kind != VType::INT,
+                        choicep->flp, "A wide range of integers is a comparison");
             for (int64_t i = 0; i < count; ++i) {
                 AstNodeExpr* const exprp
                     = makeVectorConst(choicep->flp, choiceType, range.indexAt(i).offset());
@@ -1754,11 +1743,9 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     if (!selectorp) return nullptr;
     AstNodeDType* const selDtp = selectorp->dtypep();
     const VType selType = typeOfLowered(*stmt.selector, selectorp);
-    if (!discreteSelectorType(selType)) {
-        flp->v3error("VHDL: case selector is not discrete (IEEE 1076-2008 10.9).");
-        selectorp->deleteTree();
-        return nullptr;
-    }
+    UASSERT_OBJ(isDiscrete(selType)
+                    || (selType.isVector() && isDiscrete(elementType(selType, flp))),
+                selectorp, "Selector that is neither discrete nor an array of characters");
     if (stmt.caseItems.empty()) {
         flp->v3error("VHDL: case statement has no alternatives.");
         selectorp->deleteTree();
@@ -3123,6 +3110,11 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
         return true;
     }
     if (stmt.b && namedRange(*stmt.b, range) && range.hasBounds()) return true;
+    VType prefix;
+    if (stmt.b && stmt.b->kind == Expr::ATTR && typeOfDesignator(*stmt.b->a, prefix)
+        && lineAttribute(stmt.b->flp, stmt.b->text, prefix)) {
+        return false;
+    }
     unsupportedError(flp, "loop range whose bounds are not static");
     return false;
 }
@@ -3172,7 +3164,7 @@ AstNodeStmt* Lowering::lowerForUnrolled(const Stmt& stmt, const VType& range) {
         const VBound value = range.indexAt(position);
         if (value.originp()) {
             bindName(activeEnv(), stmt.loopDeclp,
-                     InlineBinding{makeIndex(flp, value), false, true, intType(flp), nullptr});
+                     InlineBinding{makeIndex(flp, value), false, intType(flp), nullptr});
         } else {
             declareInteger(stmt.loopDeclp, value.offset(), enump);
         }
@@ -3713,12 +3705,6 @@ AstNodeStmt* Lowering::reportBody(FileLine* flp, Stmt::Severity severity,
     };
     if (!severityExprp) return body(severity);
     const VType type = severityType(flp);
-    VType valueType;
-    if (actualType(*severityExprp, valueType) && valueType.basep != type.basep) {
-        severityExprp->flp->v3error(
-            "VHDL: severity is not of type 'severity_level' (IEEE 1076-2008 10.3).");
-        return nullptr;
-    }
     AstNodeExpr* const valuep = lowerExpr(*severityExprp, &type);
     if (!valuep) return nullptr;
     if (AstConst* const constp = foldStatic(valuep)) {

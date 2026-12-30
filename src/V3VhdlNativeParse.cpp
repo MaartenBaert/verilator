@@ -1053,6 +1053,10 @@ ExprP Parser::parsePrimary() {
                 agg->choices.push_back(std::move(choiceList));
                 agg->args.push_back(std::move(value));
             } else {
+                if (item->kind == Expr::SLICE && !item->a) {
+                    error("a range where a value is needed");
+                    return nullptr;
+                }
                 agg->choices.emplace_back();
                 agg->args.push_back(std::move(item));
             }
@@ -1337,9 +1341,12 @@ bool Parser::parseObjectSubtype(TypeSpec& type) {
     const auto saved = m_lexer.state();
     bool parens = false;
     bool found = false;
+    bool dot = false;  // The previous token was one, so an identifier continues the name
     for (int depth = 0;;) {
         const Token t = m_lexer.next();
         if (t.kind == Token::END) break;
+        const bool selects = dot && t.kind == Token::ID;
+        dot = t.kind == Token::SYM && t.text == ".";
         if (t.kind == Token::SYM && t.text == "(") {
             ++depth;
             parens = true;
@@ -1350,7 +1357,7 @@ bool Parser::parseObjectSubtype(TypeSpec& type) {
             found = parens && attr.kind == Token::ID
                     && (attr.text == "subtype" || attr.text == "element");
             break;
-        } else if (t.kind != Token::ID && !(t.kind == Token::SYM && t.text == ".")) {
+        } else if (!selects && !dot) {
             break;
         }
     }
@@ -1358,7 +1365,11 @@ bool Parser::parseObjectSubtype(TypeSpec& type) {
     if (!found) return false;
     FileLine* const flp = m_cur.flp;
     ExprP attr = parseDesignator();
-    if (!attr || attr->kind != Expr::ATTR || !attr->a) return true;  // Already reported
+    if (!attr) return true;  // Already reported
+    if (attr->kind != Expr::ATTR || (attr->text != "subtype" && attr->text != "element")) {
+        error("expected a type, got an attribute of a subtype");
+        return true;
+    }
     const Expr* rootp = attr->a.get();
     while (rootp->a) rootp = rootp->a.get();
     type.flp = flp;
@@ -2860,7 +2871,8 @@ void Parser::parseArchitecture(FileLine* flp) {
     m_archs.push_back(std::move(arch));
 }
 
-//! One choice: an expression, optionally a discrete range such as `1 to 2`
+//! One choice: an expression, optionally a discrete range such as `1 to 2`. Only here does the
+//! tree get a range without a prefix, so the callers admit it only as a choice
 ExprP Parser::parseChoice() {
     ExprP choice = parseExpr();
     if (!choice) return nullptr;

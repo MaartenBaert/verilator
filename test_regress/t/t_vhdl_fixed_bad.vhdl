@@ -19,7 +19,8 @@ entity t is
     v : in std_logic_vector(7 downto 0);
     y : out sfixed(4 downto -2);
     z : out ufixed(4 downto -2);
-    r : out sfixed(3 downto -2)
+    r : out sfixed(3 downto -2);
+    e : out boolean
   );
 end entity;
 
@@ -32,4 +33,6 @@ begin
   r <= to_sfixed(n, -2, 3);
   r <= to_sfixed(v, 3, -2);
   r <= to_sfixed(to_signed(sa, n), 3, -2);
+  -- The literal ascends from the lowest integer
+  e <= ua = "010101";
 end architecture;

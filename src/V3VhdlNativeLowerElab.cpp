@@ -293,18 +293,17 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
     // exactly as an entity or architecture prescans before registering its types.
     preScanIntConstants(pkg.decls);
     for (const AliasDecl& alias : pkg.aliases) {
-        if (!alias.hasSignature && !alias.mark.flp) registerAlias(alias);
+        if (!alias.hasSignature && !alias.mark.isGiven()) registerAlias(alias);
     }
     registerTypes(pkg.types, pkg.decls);
     // Subprograms are visible to the declarative items below, including deferred constants
     registerSubprograms(pkg.subprograms, -1);
-    for (const AliasDecl& alias : pkg.aliases) {
-        if (!alias.hasSignature) registerAlias(alias);
-    }
     // Preliminary snapshot: a constant's value may already call a subprogram, whose body
     // evaluates against this scope and not against whatever the caller has
     m_moduleScope = saveScope();
+    std::size_t nextAlias = 0;
     for (const Decl& decl : pkg.decls) {
+        if (registerAliasesBefore(pkg.aliases, nextAlias, decl.flp)) m_moduleScope = saveScope();
         if (decl.kind == Decl::SIGNAL) {
             emitPackageSignal(pkg, decl, pubName);
             continue;
@@ -315,6 +314,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
         // sees it (IEEE 1076-2008 12.2)
         m_moduleScope = saveScope();
     }
+    if (registerAliasesBefore(pkg.aliases, nextAlias, nullptr)) m_moduleScope = saveScope();
     completeDeferredConsts();
 
     PackageInfo info = publishedInfo();
@@ -364,7 +364,11 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
 
     // Entity declarative items are visible to every architecture of the entity
     int entityVarSeq = 0;
+    std::size_t nextAlias = 0;
     for (const Decl& decl : entity.decls) {
+        if (registerAliasesBefore(entity.aliases, nextAlias, decl.flp)) {
+            m_moduleScope = saveScope();
+        }
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "__Vext_");
             // A subprogram of this declarative part evaluates against what the unit has
@@ -390,12 +394,13 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
         }
     }
     finishDeferredTypes();
+    registerAliasesBefore(entity.aliases, nextAlias, nullptr);
 
     // The architecture's own types come after the entity's items, because a constraint may
     // name one of the entity's constants and the loop above emits them. A constraint may
     // call a subprogram of this unit, which reads the generics bound above.
     for (const AliasDecl& alias : arch.aliases) {
-        if (!alias.hasSignature && !alias.mark.flp) registerAlias(alias);
+        if (!alias.hasSignature && !alias.mark.isGiven()) registerAlias(alias);
     }
     m_moduleScope = saveScope();
     registerTypes(arch.types, arch.decls);
@@ -421,12 +426,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             const auto it = portBoundsp->find(port.names.front().first);
             if (it != portBoundsp->end()) boundsp = it->second.get();
         }
-        if (boundsp && unconstrainedVectorSpec(port.type)) {
-            type = unconstrainedVectorType(port.type.declp);
-        } else if (!resolveType(port.type, type)) {
-            continue;
-        }
-        if (boundsp) constrainType(port.flp, type, *boundsp);
+        if (!resolveOpenType(port.type, boundsp, type)) continue;
         if (rejectUnmodelledObject(type, port.flp, /*allowUnconstrained:*/ true)) continue;
         if (port.dir == PortMode::INOUT && type.kind == VType::REAL) {
             unsupportedError(port.flp, "inout port of type real");
@@ -554,7 +554,7 @@ bool Lowering::findPortView(const PortDecl& port, VType& objType, ViewInfo& view
         return false;
     }
     if (!port.viewArray) {
-        if (!port.type.mark.empty()) {
+        if (port.type.isGiven()) {
             VType declared;
             if (!resolveType(port.type, declared) || declared.basep != viewType.basep) {
                 port.flp->v3error("VHDL: view '" + mark.mark + "' is not a view of type '"
@@ -745,18 +745,9 @@ const std::vector<PortAssoc>& Lowering::instanceAssocs(const Concurrent& conc) c
 }
 
 void Lowering::emitArchitectureDecls(const Architecture& arch) {
-    // An object alias is registered in declaration order: its mark may read a signal declared
-    // before it, and the initializer of a later declaration may use it
-    size_t nextAlias = 0;
-    const auto registerAliasesBefore = [&](const FileLine* flp) {
-        for (; nextAlias < arch.aliases.size(); ++nextAlias) {
-            const AliasDecl& alias = arch.aliases[nextAlias];
-            if (flp && alias.flp->lineno() > flp->lineno()) break;
-            if (!alias.hasSignature) registerAlias(alias);
-        }
-    };
+    std::size_t nextAlias = 0;
     for (const Decl& decl : arch.decls) {
-        registerAliasesBefore(decl.flp);
+        registerAliasesBefore(arch.aliases, nextAlias, decl.flp);
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "");
             registerReadyDeferredTypes(arch.decls);
@@ -790,7 +781,7 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
         }
     }
     finishDeferredTypes();
-    registerAliasesBefore(nullptr);
+    registerAliasesBefore(arch.aliases, nextAlias, nullptr);
 }
 
 //! Declare a constant outside a subprogram. One whose value is not static is a variable that
@@ -854,8 +845,9 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
         }
     }
     if (!emitPrelude(entity, arch, bindingsp)) return false;
-    emitEntityDecls(entity, arch);
+    m_moduleScope = saveScope();
     emitPorts(entity, portBoundsp);
+    emitEntityDecls(entity, arch);
     m_actualDirection
         = portBoundsp
           || std::any_of(entity.generics.begin(), entity.generics.end(),
@@ -864,7 +856,6 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
                              const VType* const typep = objectp ? objectp->typep() : nullptr;
                              return !gen.type.hasRange && typep && typep->isVector();
                          });
-    for (const AliasDecl& alias : entity.aliases) registerAlias(alias);
     emitArchitectureDecls(arch);
     declareInnerPackages();
 
@@ -1126,17 +1117,13 @@ bool Lowering::bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
         bindings[item.folded].isSubprogram = true;
         return true;
     }
-    if (!assocp || (gen.init && !assocp->actual)) {
+    if (!assocp || !assocp->actual) {
         if (!gen.init) {
             conc.flp->v3error("VHDL: generic '" + item.spelling + "' of entity '" + entity.spelling
                               + "' has no default value and no association.");
             return false;
         }
         return true;
-    }
-    if (!assocp->actual) {
-        assocp->flp->v3error("VHDL: 'open' is not allowed on a generic association.");
-        return false;
     }
     if (gen.isType) return bindTypeGeneric(*assocp, item.folded, bindings);
     const std::string& mark = standardMark(gen.type);
@@ -1257,14 +1244,14 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
 }
 
 bool Lowering::resolveTypeActual(const Expr& actual, VType& out) {
-    if (actual.declp) return resolveType(specOf(actual, actual.flp), out);
+    if (actual.declp) return resolveDeclaredType(specOf(actual, actual.flp), out);
     if (actual.kind == Expr::SLICE && actual.a->declp) {
         TypeSpec spec = specOf(*actual.a, actual.flp);
         spec.hasRange = true;
         spec.ascending = actual.text == "to";
         spec.left = cloneExpr(*actual.b);
         spec.right = cloneExpr(*actual.c);
-        return resolveType(spec, out);
+        return resolveDeclaredType(spec, out);
     }
     return false;
 }
@@ -1305,11 +1292,11 @@ static bool constrainsType(const VType& type, const std::vector<const TypeSpec*>
     return !type.elemp || constrainsType(*type.elemp, levels, level + 1);
 }
 
-bool Lowering::unconstrainedPort(const EntityUnit& entity, const PortDecl& port) const {
+bool Lowering::leavesRangeOpen(const TypeSpec& spec) const {
     VType base;
-    if (!port.type.objectName.empty() || !formalType(port.type, base)) return false;
-    std::vector<const TypeSpec*> levels{&port.type};
-    for (const TypeSpec& element : port.type.indexConstraints) levels.push_back(&element);
+    if (!spec.objectName.empty() || !formalType(spec, base)) return false;
+    std::vector<const TypeSpec*> levels{&spec};
+    for (const TypeSpec& element : spec.indexConstraints) levels.push_back(&element);
     return !constrainsType(base, levels);
 }
 
@@ -1337,8 +1324,20 @@ void Lowering::constrainType(FileLine* flp, VType& type, const VType& from) cons
     } else if (!type.dtp) {
         type.takeBounds(from);
     }
-    type.width = type.elemWidth * type.length();
+    type.setArrayWidth();
     type.dtp = rangeDType(flp, type);
+}
+
+//! As resolveType, where `boundsp` gives the index ranges that the indication leaves open
+bool Lowering::resolveOpenType(const TypeSpec& spec, const VType* boundsp, VType& out) {
+    if (boundsp && unconstrainedVectorSpec(spec)) {
+        out = unconstrainedVectorType(spec.declp);
+    } else if (!resolveType(spec, out)) {
+        return false;
+    }
+    if (boundsp) constrainType(spec.flp, out, *boundsp);
+    limitSize(spec.flp, out);
+    return true;
 }
 
 bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
@@ -1638,7 +1637,7 @@ bool Lowering::specializeInstancePorts(const Concurrent& conc, const EntityUnit*
     }
     if (entityp) {
         for (const PortDecl& port : entityp->ports) {
-            if (port.isView || !unconstrainedPort(*entityp, port)) continue;
+            if (port.isView || !leavesRangeOpen(port.type)) continue;
             const auto typep = std::make_shared<VType>();
             if (!derivePortType(*entityp, conc, port, *typep)) return false;
             for (const auto& name : port.names) portBounds[name.first] = typep;
@@ -1880,11 +1879,7 @@ bool Lowering::resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, co
     if (!resolveFormalPart(portp, assoc, *part.a, portType, type, lsb)) return false;
     if (part.kind == Expr::SELECTED) {
         const VField* const fieldp = findRecordField(type, part.text);
-        if (!fieldp) {
-            assoc.flp->v3error("VHDL: port " + portp->prettyNameQ() + " has no element '"
-                               + part.spelling + "'.");
-            return false;
-        }
+        UASSERT_OBJ(fieldp, portp, "Name of an element that the port does not have");
         lsb += fieldp->offset;
         const VTypeP fieldTypep = fieldp->type;
         type = *fieldTypep;
@@ -1894,11 +1889,8 @@ bool Lowering::resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, co
     for (size_t k = 0; k < (slice ? 1 : part.args.size()); ++k) {
         int64_t left = 0;
         int64_t right = 0;
-        if (!type.isVector() || (!slice && part.kind != Expr::INDEX)) {
-            assoc.flp->v3error("VHDL: index of an element of port " + portp->prettyNameQ()
-                               + " that is not an array.");
-            return false;
-        }
+        UASSERT_OBJ(type.isVector() && (slice || part.kind == Expr::INDEX), portp,
+                    "Index of an element of a port that is not an array");
         if (slice ? !staticIndexesFold(part.b, part.c, left, right)
                   : !staticIntFold(part.args[k], left)) {
             unsupportedError(assoc.flp, "non-static port association range");
@@ -1912,7 +1904,7 @@ bool Lowering::resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, co
         } else {
             elem = type;
             elem.setBounds(left, right, ascending);
-            elem.width = elem.elemWidth * elem.length();
+            elem.setArrayWidth();
             elem.dtp = findVectorWidth(assoc.flp, elem.kwd, elem.signing, elem.width);
         }
         const int offsetLeft = type.indexOffset(VBound{left});
@@ -2158,9 +2150,9 @@ void Lowering::emitLocalTypes(LocalPart& part, const std::vector<Decl>& decls,
 //! Declare what a block or generate declares
 void Lowering::emitLocalDecls(LocalPart& part, const LocalDecls& items, const char* prefix) {
     emitLocalTypes(part, items.decls, items.types, items.subprograms);
-    for (const AliasDecl& alias : items.aliases) registerAlias(alias);
-    part.declared();
+    std::size_t nextAlias = 0;
     for (const Decl& decl : items.decls) {
+        if (registerAliasesBefore(items.aliases, nextAlias, decl.flp)) part.declared();
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, prefix);
             part.declared();
@@ -2181,6 +2173,7 @@ void Lowering::emitLocalDecls(LocalPart& part, const LocalDecls& items, const ch
         }
     }
     finishDeferredTypes();
+    registerAliasesBefore(items.aliases, nextAlias, nullptr);
     part.declared();
 }
 

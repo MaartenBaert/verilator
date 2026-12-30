@@ -36,6 +36,14 @@ architecture rtl of t is
 begin
   u : entity work.leaf port map (o => n);
   process
+    -- An `out` parameter cannot be read, but it has a driver
+    procedure drive(signal x : out std_logic_vector; old, new_value : in std_logic_vector) is
+    begin
+      x <= new_value;
+      assert x'driving_value = old severity failure;
+      wait for 1 ns;
+      assert x'driving_value = new_value severity failure;
+    end procedure;
   begin
     q <= "0001";
     wait for time_c;
@@ -55,6 +63,7 @@ begin
     assert t'path_name = ":t:" and t'instance_name = ":t(rtl):" severity failure;
     assert Mixed'instance_name = ":t(rtl):mixed" severity failure;
     assert Mixed'simple_name = "mixed" and path_c'simple_name = "path_c" severity failure;
+    drive(q, "0110", "1001");
     std.env.finish;
     wait;
   end process;

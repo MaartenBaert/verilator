@@ -912,7 +912,8 @@ class Binder final {
     }
     //! The type of the prefix of an attribute, and whether the prefix is that type itself
     struct Prefix final {
-        const TypeDef* typep = nullptr;
+        const TypeDef* typep = nullptr;  // Of an access value, what it designates
+        const TypeDef* accessp = nullptr;  // Type of the access value itself
         bool isType = false;
         const Declaration* declp = nullptr;
     };
@@ -952,7 +953,10 @@ class Binder final {
         }
         settle(expr, nullptr);
         out.typep = expr.basep;
-        if (out.typep && out.typep->kind == TypeDef::ACCESS) out.typep = out.typep->elementp;
+        if (out.typep && out.typep->kind == TypeDef::ACCESS) {
+            out.accessp = out.typep;
+            out.typep = out.typep->elementp;
+        }
         return out;
     }
 
@@ -1594,7 +1598,11 @@ class Binder final {
                 if (value.kind == Expr::AGG_OTHERS || value.kind == Expr::AGG_POSITIONAL
                     || value.kind == Expr::AGG_NAMED) {
                     settleAggregate(value, type, dimension + 1);
-                } else if (value.kind != Expr::BITS_LIT && value.kind != Expr::STRING_LIT) {
+                } else if (dimension + 2 == type.indexes.size() && type.elementp
+                           && type.elementp->isCharacter()
+                           && (value.kind == Expr::BITS_LIT || value.kind == Expr::STRING_LIT)) {
+                    checkString(value, type);
+                } else {
                     error(value.flp, "a dimension of an array aggregate is not an aggregate");
                 }
                 return;
@@ -1890,7 +1898,8 @@ class Binder final {
                 type.objectPrefix = std::move(namep);
             }
             VL_RESTORER_CLEAR(m_options);
-            typep = attributePrefix(*objectp).typep;
+            const Prefix prefix = attributePrefix(*objectp);
+            typep = prefix.accessp && !type.elementMark ? prefix.accessp : prefix.typep;
             if (type.elementMark && typep) {
                 if (typep->kind != TypeDef::ARRAY) {
                     error(type.flp, "'element of " + typeName(typep) + ", which is no array");
@@ -1961,7 +1970,7 @@ class Binder final {
             if (!part.rangeMark.empty()) (void)findMark(part.rangeMark, part.flp);
             const TypeDef* const wantp
                 = outer && levelp && levelp->isScalar() ? levelp : nextIndex();
-            if (wantp && !wantp->isDiscrete()) {  // A range of a real or physical type
+            if (wantp && !wantp->isDiscrete() && part.right) {  // Of a real or physical type
                 bindRead(part.left, wantp);
                 bindRead(part.right, wantp);
             } else if (wantp || !typep) {
@@ -2209,7 +2218,7 @@ class Binder final {
         return defp;
     }
     const TypeDef* bindIndex(TypeSpec& index) {
-        if (index.mark.empty()) return bindRange(index.left, index.right, nullptr);
+        if (!index.isGiven()) return bindRange(index.left, index.right, nullptr);
         index.declp = findMark(joined(index.prefix, index.mark), index.flp);
         const TypeDef* const typep = baseOf(index.declp);
         index.basep = typep;
@@ -2233,16 +2242,15 @@ class Binder final {
             const bool operation = isOperatorName(name);
             if (!alias.hasSignature && !operation) pending.add(name);
             Expr& designator = *alias.designator;
-            const TypeDef* typep = alias.mark.mark.empty() ? nullptr : bindType(alias.mark);
+            const TypeDef* typep = alias.mark.isGiven() ? bindType(alias.mark) : nullptr;
             const bool converse = designator.kind == Expr::ATTR && designator.text == "converse";
             const Denoted denoted = denote(converse ? *designator.a : designator);
             VL_RESTORER_CLEAR(m_options);
             if (alias.hasSignature) {
                 std::vector<const TypeDef*> formals;
                 for (TypeSpec& type : alias.signature) formals.push_back(bindType(type));
-                const TypeDef* const resultp = alias.signatureReturn.mark.empty()
-                                                   ? nullptr
-                                                   : bindType(alias.signatureReturn);
+                const TypeDef* const resultp
+                    = alias.signatureReturn.isGiven() ? bindType(alias.signatureReturn) : nullptr;
                 const Declaration* const targetp
                     = findProfile(denoted.decls, formals, resultp,
                                   resultp ? NameClass::FUNCTION : NameClass::PROCEDURE);
@@ -2677,8 +2685,9 @@ class Binder final {
                 Declaration::Formal out;
                 if (port.isView) {
                     const Declaration* const viewp = viewDeclp(port.viewMark);
-                    out.typep = port.type.mark.empty() ? (viewp ? viewp->typep : nullptr)
-                                                       : bindType(port.type);
+                    out.typep = port.type.isGiven() ? bindType(port.type)
+                                : viewp             ? viewp->typep
+                                                    : nullptr;
                 } else {
                     out.typep = bindType(port.type);
                 }

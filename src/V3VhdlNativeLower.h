@@ -32,6 +32,7 @@
 #include <unordered_set>
 #include <vector>
 
+class AstCell;
 class AstConst;
 class AstInitialStatic;
 class AstModule;
@@ -134,14 +135,27 @@ struct Design final {
     std::unordered_set<const AstNodeDType*> nullDtypes;
     // The declared type of every signal, whose AST data type is a flat vector
     std::unordered_map<const AstVar*, std::shared_ptr<VType>> signalTypes;
-    // A value without the length of its target. It is an error only in a module that is part
-    // of the design: a module lowered with the defaults of its generics may not be.
+    // A value without the length of its target, or an object that is too large. It is an error
+    // only in a module that is part of the design: a module lowered with the defaults of its
+    // generics may not be.
     struct LengthError final {
         const AstNode* modp;  // Module of the value, null in a package
         FileLine* flp;  // Source location
         std::string message;  // What to report
+        bool unsupported = false;  // A limit of this frontend
     };
     std::vector<LengthError> lengthErrors;  // Reported once all instances are known
+    //! An instance in a module of the design. Only these count: a module may not be linked yet.
+    struct Instance final {
+        const AstNodeModule* parentp;  // The module that has it
+        AstCell* cellp;  // The instance
+        AstNodeModule* modp;  // What it is an instance of
+        bool bound;  // A bind adds it
+    };
+    std::vector<Instance> instances;  // Those of both languages, once all are known
+    std::vector<AstNodeModule*> moduleps;  // Those of this frontend, once all are lowered
+    // Constants without a value yet, whose declaration gives the index ranges
+    std::unordered_map<const Declaration*, std::shared_ptr<VType>> deferredConstants;
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
     // First port of each entity whose index ranges are those of the actual, not the entity's
     std::unordered_map<const EntityUnit*, const PortDecl*> unconstrainedPorts;
@@ -272,8 +286,7 @@ void removeSelfAssigns(AstNetlist* rootp,
 
 //! Report the registers whose value may depend on the order of delta cycles, and processes that
 //! are not provably a function or a register
-void auditTiming(AstNetlist* rootp, const Design& design,
-                 const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
+void auditTiming(const Design& design, const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
 //! Turn each process that is provably combinational into a combinational block. Report any other
 //! one without a clock that a clock depends on.

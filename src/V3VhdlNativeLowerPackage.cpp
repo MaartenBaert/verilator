@@ -72,6 +72,12 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     if (!initp) {
         // A package body completes the constants its specification deferred
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");
+        // Its declaration may give its index ranges to an alias
+        if (leavesRangeOpen(type)) return;
+        const Speculation speculation;  // The body reports what is wrong
+        const auto typep = std::make_shared<VType>();
+        if (!resolveType(type, *typep)) return;
+        for (const DeclaredName& name : names) m_designp->deferredConstants[name.declp] = typep;
         return;
     }
     // An attribute specification may name nothing
@@ -183,7 +189,7 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
             valuep = foldedp;
         }
         holdOrigins(range);
-        if (!constrainArray(flp, constType, range)) return false;
+        constrainArray(flp, constType, range);
         intConstant = false;
     } else {
         if (!resolveType(type, constType)) return false;
@@ -283,12 +289,7 @@ bool Lowering::bindPackage(const PackageInstance& inst, PackageParts& parts) {
             if (a.formal == item.folded) assocp = &a;
         }
         if (!assocp || !assocp->actual) {
-            if (!gen.init) {
-                inst.flp->v3error("VHDL: package generic '" + item.folded + "' of '"
-                                  + inst.baseName + "' is not bound in instance '" + inst.spelling
-                                  + "'.");
-                return false;
-            }
+            UASSERT_OBJ(gen.init, inst.flp, "Generic of a package without a value");
             continue;  // The generic keeps its own default value
         }
         GenericBinding binding;

@@ -783,8 +783,8 @@ bool Lowering::lowerSensitivity(const Process& process, std::vector<AstNodeExpr*
         }
         AstVar* const varp = lookupVar(*namep);
         if (!varp) {
-            process.flp->v3error("VHDL: '" + namep->spelling
-                                 + "' in a sensitivity list is not a signal.");
+            namep->flp->v3error("VHDL: '" + namep->spelling
+                                + "' in a sensitivity list is not a signal.");
             return false;
         }
         // A variable is not a signal, so it never becomes a sensitivity item
@@ -797,8 +797,8 @@ bool Lowering::lowerSensitivity(const Process& process, std::vector<AstNodeExpr*
         const Expr* namep = elemp.get();
         while (namep && namep->kind != Expr::NAME) namep = namep->a.get();
         if (namep && m_variables.count(lookupVar(*namep))) {
-            process.flp->v3error("VHDL: sensitivity element '" + elemp->spelling
-                                 + "' is not a signal.");
+            namep->flp->v3error("VHDL: '" + namep->spelling
+                                + "' in a sensitivity list is not a signal.");
             return false;
         }
         AstNodeExpr* const signalp = elemp->kind == Expr::ATTR ? lowerExpr(*elemp, nullptr)
@@ -937,7 +937,9 @@ static AstVarRef* newStartRef(AstNetlist* rootp, Design& design, FileLine* flp) 
     AstPackage* const packagep = rootp->dollarUnitPkgp();
     AstVar*& startp = design.startVarp;
     if (!startp) {
-        startp = new AstVar{flp, VVarType::VAR, "__Vstart",
+        FileLine* const quietFlp = new FileLine{flp};  // It is only in sensitivity lists
+        quietFlp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
+        startp = new AstVar{quietFlp, VVarType::VAR, "__Vstart",
                             rootp->typeTablep()->findBasicDType(flp, VBasicDTypeKwd::BIT)};
         const auto newAssign = [&](bool value) {
             AstVarRef* const lhsp = new AstVarRef{flp, startp, VAccess::WRITE};
@@ -1500,10 +1502,9 @@ void Lowering::restoreScope(const ScopeSave& saved) {
 //! Declare the types, constants and variables of a process declarative part
 void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
     emitLocalTypes(part, process.decls, process.types, process.subprograms);
-    // An alias names a designator, which may be a signal the loop below declares
-    for (const AliasDecl& alias : process.aliases) registerAlias(alias);
-    part.declared();
+    std::size_t nextAlias = 0;
     for (const Decl& decl : process.decls) {
+        if (registerAliasesBefore(process.aliases, nextAlias, decl.flp)) part.declared();
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "__Vprc_");
             part.declared();
@@ -1534,6 +1535,7 @@ void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
         }
     }
     finishDeferredTypes();
+    registerAliasesBefore(process.aliases, nextAlias, nullptr);
     part.declared();
 }
 
@@ -2261,7 +2263,7 @@ class TimingAudit final {
     // STATE
     const Design& m_design;  // What the lowering found
     const std::unordered_set<const AstNode*>* const m_latepsp;  // Only see findLate for these
-    std::map<std::string, AstNodeModule*> m_moduleps;  // Modules by name
+    std::map<std::string, AstNodeModule*> m_moduleps;  // Modules of this frontend by name
     std::unordered_map<const AstVar*, AstNodeModule*> m_ownerps;  // Module declaring a variable
     std::unordered_map<AstNodeModule*, Module> m_modules;  // Summary of each module
     std::vector<int> m_parent;  // Union-find of the nets
@@ -2365,10 +2367,9 @@ class TimingAudit final {
             if (!block.writeps.empty()) module.blocks.push_back(std::move(block));
             return;
         }
-        if (it == m_design.processes.end() || it->second.kind == Design::ProcessInfo::OTHER) {
-            if (it == m_design.processes.end() && !m_latepsp && !isTimed(alwaysp)) {
-                alwaysp->v3warn(VHDLAUDIT, "Block is not classified, and not part of the audit");
-            }
+        UASSERT_OBJ(it != m_design.processes.end(), alwaysp,
+                    "Block is not classified, so it is not part of the audit");
+        if (it->second.kind == Design::ProcessInfo::OTHER) {
             addOutside(module, alwaysp);
             return;
         }
@@ -3106,13 +3107,44 @@ class TimingAudit final {
         }
     }
 
+    //! The modules of this frontend that nothing audited instantiates: each top, and what a module
+    //! or a bind of another language instantiates. With `report`, tell once for each of the latter
+    //! that nothing follows the signals there.
+    std::vector<AstNodeModule*> outermost(const std::vector<AstNodeModule*>& topps,
+                                          bool report) const {
+        const auto isOurs = [&](const AstNodeModule* modp) {
+            const auto it = m_moduleps.find(modp->name());
+            return it != m_moduleps.end() && it->second == modp;
+        };
+        std::vector<AstNodeModule*> resultps;
+        std::unordered_set<const AstNodeModule*> outerps;  // Those in resultps
+        std::unordered_set<const AstNodeModule*> reportedps;  // Where the audit stops
+        const auto add = [&](AstNodeModule* modp) {
+            if (isOurs(modp) && outerps.insert(modp).second) resultps.push_back(modp);
+        };
+        for (AstNodeModule* const topp : topps) add(topp);
+        for (const Design::Instance& instance : m_design.instances) {
+            if (!isOurs(instance.modp) || (isOurs(instance.parentp) && !instance.bound)) continue;
+            add(instance.modp);
+            if (!report || !reportedps.insert(instance.parentp).second) continue;
+            instance.cellp->v3warn(
+                VHDLAUDIT, "The audit does not follow signals through Verilog: each instance of "
+                           "VHDL in module "
+                               << instance.parentp->prettyNameQ() << " is audited on its own");
+        }
+        return resultps;
+    }
+
 public:
     // CONSTRUCTORS
-    //! With `latepsp`, only report those that a clock depends on
-    TimingAudit(AstNetlist* rootp, const Design& design, const std::vector<AstNodeModule*>& topps,
+    //! Audits the modules of this frontend in the design below `designTopps`, which may be of
+    //! another language. With `latepsp`, only report those that a clock depends on.
+    TimingAudit(const Design& design, const std::vector<AstNodeModule*>& designTopps,
                 const std::unordered_set<const AstNode*>* latepsp = nullptr)
         : m_design{design}
         , m_latepsp{latepsp} {
+        for (AstNodeModule* const modp : design.moduleps) m_moduleps[modp->name()] = modp;
+        const std::vector<AstNodeModule*> topps = outermost(designTopps, !latepsp);
         const FileLine* const flp = topps.empty() ? nullptr : topps.front()->fileline();
         if (!latepsp
             && (!flp
@@ -3120,7 +3152,6 @@ public:
                     && flp->warnIsOff(V3ErrorCode::VHDLCLOCK)))) {
             return;
         }
-        for (AstNodeModule* const modp : rootp->modulespList()) m_moduleps[modp->name()] = modp;
         std::vector<AstNodeModule*> pending = topps;
         while (!pending.empty()) {
             AstNodeModule* const modp = pending.back();
@@ -3192,7 +3223,6 @@ class CombProcesses final {
     };
 
     // STATE
-    AstNetlist* const m_rootp;  // The design
     Design& m_design;  // What the lowering found
     std::vector<Block> m_blocks;  // Statements of the design
     std::unordered_map<AstVar*, std::vector<Write>> m_writes;  // Writes of each variable
@@ -3375,16 +3405,13 @@ class CombProcesses final {
                 lateps.insert(block.nodep);
             }
         }
-        if (!lateps.empty()) {
-            TimingAudit{m_rootp, m_design, outerModules(m_rootp, topps), &lateps};
-        }
+        if (!lateps.empty()) { TimingAudit{m_design, topps, &lateps}; }
     }
 
 public:
     // CONSTRUCTORS
     CombProcesses(AstNetlist* rootp, Design& design, const std::vector<AstNodeModule*>& topps)
-        : m_rootp{rootp}
-        , m_design{design} {
+        : m_design{design} {
         collect(rootp);
         while (dropCandidates()) {}
         checkClocks(topps);
@@ -3399,9 +3426,8 @@ public:
 
 }  // namespace
 
-void auditTiming(AstNetlist* rootp, const Design& design,
-                 const std::vector<AstNodeModule*>& topps) {
-    TimingAudit{rootp, design, topps};
+void auditTiming(const Design& design, const std::vector<AstNodeModule*>& topps) {
+    TimingAudit{design, topps};
 }
 
 namespace {

@@ -93,22 +93,6 @@ bool literalIntegerExpr(const Expr& expr) {
     }
 }
 
-//! Whether a case or selected-assignment selector is discrete, or a one-dimensional
-//! array of a character type (IEEE 1076-2008 10.9)
-bool discreteSelectorType(const VType& type) {
-    if (type.kind == VType::LOGIC || type.kind == VType::BIT || type.kind == VType::BOOLEAN
-        || (type.kind == VType::INT && !type.isPhysical()) || type.kind == VType::ENUM) {
-        return true;
-    }
-    if (type.kind == VType::VECTOR) return true;
-    if (type.kind == VType::ARRAY && type.elemp) {
-        return type.elemp->kind == VType::LOGIC || type.elemp->kind == VType::BIT
-               || type.elemp->kind == VType::BOOLEAN || type.elemp->kind == VType::ENUM
-               || type.elemp->isCharacter();
-    }
-    return false;
-}
-
 //! Elaborated contents of one package, publishable to the units that use it
 //! An alias: the designator it renames, and the type its mark declares
 
@@ -266,7 +250,7 @@ void collectUnconstrainedPorts(const DesignLibrary& library, AstNetlist* rootp,
     const Lowering lowering{rootp, &table.impl(), nullptr, &design};
     for (const EntityUnit& entity : library.entities) {
         for (const PortDecl& port : entity.ports) {
-            if (port.isView || !lowering.unconstrainedPort(entity, port)) continue;
+            if (port.isView || !lowering.leavesRangeOpen(port.type)) continue;
             design.unconstrainedPorts.emplace(&entity, &port);
             break;
         }

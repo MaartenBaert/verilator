@@ -1,0 +1,12 @@
+%Error: t/t_vhdl_elaboration_bad.vhdl:79:18: VHDL: array type 'nibble_t' already has an index range (IEEE 1076-2008 5.3.2.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_elaboration_bad.vhdl:80:55: VHDL: 'others' in an aggregate of an unconstrained type.
+%Error: t/t_vhdl_elaboration_bad.vhdl:100:41: VHDL: view port 'p' has no element 'c'.
+%Error: t/t_vhdl_elaboration_bad.vhdl:101:3: VHDL: generic map on instance 'u_plain' of 'plain', which has no generics.
+%Error: t/t_vhdl_elaboration_bad.vhdl:57:8: VHDL: array index type 'index_t' is not discrete (IEEE 1076-2008 5.3.2.1).
+%Error: t/t_vhdl_elaboration_bad.vhdl:104:25: VHDL: 'c' in a sensitivity list is not a signal.
+%Error: t/t_vhdl_elaboration_bad.vhdl:108:26: VHDL: 'sh' in a sensitivity list is not a signal.
+%Error: t/t_vhdl_elaboration_bad.vhdl:97:11: VHDL: cannot assign to formal argument 'x'.
+%Error: t/t_vhdl_elaboration_bad.vhdl:118:29: VHDL: 'others' in an aggregate of an unconstrained type.
+%Error: t/t_vhdl_elaboration_bad.vhdl:115:11: VHDL: alias 'shorter' does not have the length of its object (IEEE 1076-2008 6.6.2).
+%Error: Exiting due to

@@ -58,11 +58,6 @@ AstNodeExpr* Lowering::lowerCharLiteral(FileLine* flp, const Expr& expr, const V
 AstNodeExpr* Lowering::lowerStringLiteral(FileLine* flp, const Expr& expr, const VType& type) {
     const std::string& text = expr.spelling;
     const VType elem = elementType(type, flp);
-    const auto refuse = [&](char ch) {
-        flp->v3error(std::string{"VHDL: character '"} + ch + "' is not a value of type "
-                     + elem.basep->describe() + " (IEEE 1076-2008 9.3.2).");
-        return nullptr;
-    };
     VType own = type;
     const int length = static_cast<int>(text.size());
     if (!type.dtp || type.length() != length) {
@@ -77,7 +72,7 @@ AstNodeExpr* Lowering::lowerStringLiteral(FileLine* flp, const Expr& expr, const
         V3Number num{flp, std::max(own.width, 1), 0u};
         for (int i = 0; i < length; ++i) {
             const int position = elem.indexOf(std::string{"'"} + text[i] + "'");
-            if (position < 0) return refuse(text[i]);
+            UASSERT_OBJ(position >= 0, flp, "Character that is not a value of its type");
             for (int bit = 0; bit < type.elemWidth; ++bit) {
                 if ((position >> bit) & 1) {
                     num.setBit((length - 1 - i) * type.elemWidth + bit, '1');
@@ -87,9 +82,9 @@ AstNodeExpr* Lowering::lowerStringLiteral(FileLine* flp, const Expr& expr, const
         constp = new AstConst{flp, num};
         constp->dtypep(own.dtp);
     } else {
-        const std::size_t bad
-            = text.find_first_not_of(elem.kind == VType::BIT ? "01" : "UX01ZWLH-");
-        if (bad != std::string::npos) return refuse(text[bad]);
+        const char* const valuesp = elem.kind == VType::BIT ? "01" : "UX01ZWLH-";
+        UASSERT_OBJ(text.find_first_not_of(valuesp) == std::string::npos, flp,
+                    "Character that is not a value of its type");
         std::string bits = text;
         for (char& ch : bits) {
             if (ch != '-') ch = vhdlLogicBit(ch);
@@ -165,6 +160,7 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr) {
         unsupportedError(flp, "qualification with type '" + expr.spelling + "'");
         return nullptr;
     }
+    limitSize(flp, target);
     AstNodeExpr* valuep = lowerExpr(*expr.a, &target);
     if (!valuep) return nullptr;
     if (!target.isConstrained()) {
@@ -734,31 +730,15 @@ AstNodeExpr* Lowering::lowerArrayRelation(FileLine* flp, const std::string& cmpO
     bool elemSigned = false;
     VType elem;
     if (structp) {
-        if (lt.kind != VType::ARRAY || rt.kind != VType::ARRAY || !lt.elemp || !rt.elemp) {
-            flp->v3error("VHDL: comparison of unrelated array types.");
-            lp->deleteTree();
-            rp->deleteTree();
-            return nullptr;
-        }
+        UASSERT_OBJ(lt.kind == VType::ARRAY && rt.kind == VType::ARRAY && lt.elemp && rt.elemp, lp,
+                    "Comparison of unrelated array types");
         elemWidth = structp->elemWidth;
         elem = *structp->elemp;
         elemSigned = elem.kind == VType::INT;
-        if (elem.kind != VType::INT && elem.kind != VType::ENUM && elem.kind != VType::BOOLEAN
-            && elem.kind != VType::LOGIC && elem.kind != VType::BIT && !elem.isCharacter()) {
-            flp->v3error("VHDL: array ordering requires a discrete element type.");
-            lp->deleteTree();
-            rp->deleteTree();
-            return nullptr;
-        }
     } else {
         elem = elementType(lt, flp);
-        if (elem.kind != VType::LOGIC && elem.kind != VType::BIT) {
-            flp->v3error("VHDL: array ordering requires a discrete element type.");
-            lp->deleteTree();
-            rp->deleteTree();
-            return nullptr;
-        }
     }
+    UASSERT_OBJ(isDiscrete(elem), lp, "Order of arrays of a type that is not discrete");
     const int lLen = lt.kind == VType::ARRAY ? lt.length() : lt.width;
     const int rLen = rt.kind == VType::ARRAY ? rt.length() : rt.width;
     // A null array has no elements; only its length orders it
@@ -1463,12 +1443,7 @@ AstNodeExpr* Lowering::lowerShiftBinary(FileLine* flp, const Expr& expr, const s
         rp->deleteTree();
         return nullptr;
     }
-    if (!ops.rt.isInt()) {
-        flp->v3error("VHDL: shift count is not an integer.");
-        lp->deleteTree();
-        rp->deleteTree();
-        return nullptr;
-    }
+    UASSERT_OBJ(ops.rt.isInt(), rp, "Shift count is not an integer");
     if (lt.isNull()) {
         rp->deleteTree();
         return lp;
@@ -2892,31 +2867,6 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
     unsupportedError(flp, "expression as an assignment target");
     return nullptr;
 }
-//! A slice by the bounds of `prefix'range`, whose prefix names the bounds' type
-AstNodeExpr* Lowering::lowerRangeAttrSlice(const Expr& expr, const Expr& rangeExpr,
-                                           AstNodeExpr* basep, const VType& baseType) {
-    FileLine* const flp = expr.flp;
-    if (!rangeExpr.a || rangeExpr.a->kind != Expr::NAME) {
-        unsupportedError(flp, "'range of a non-name prefix");
-        basep->deleteTree();
-        return nullptr;
-    }
-    // The bounds come from the prefix name's type, not from the sliced array
-    const VType* const prefixTypep = typeOfName(*rangeExpr.a);
-    if (!prefixTypep) {
-        flp->v3error("VHDL: unknown name '" + rangeExpr.a->spelling + "' in 'range.");
-        basep->deleteTree();
-        return nullptr;
-    }
-    // The attribute's own index selects which of the prefix's ranges is meant
-    const VType* const levelp = indexRangeLevel(rangeExpr, *prefixTypep);
-    if (!levelp) {
-        unsupportedError(flp, "index of attribute 'range'");
-        basep->deleteTree();
-        return nullptr;
-    }
-    return lowerSliceOf(expr, basep, baseType, *levelp);
-}
 
 //! Index one array level per argument of `m(i, j)`; a nested `m(i)(j)` arrives here as
 //! separate single-argument indexes
@@ -2936,11 +2886,8 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
         // A second comma index would descend into a flat vector element. An array of
         // vectors is one-dimensional, so `v(i, j)` has too many indices; the valid form
         // is the chained `v(i)(j)`, which reaches here as separate single-index steps
-        if (ai > 0 && levelType.kind == VType::VECTOR) {
-            flp->v3error("VHDL: too many indices for an array of vectors (IEEE 1076-2008 8.4).");
-            curp->deleteTree();
-            return nullptr;
-        }
+        UASSERT_OBJ(ai == 0 || levelType.kind != VType::VECTOR, curp,
+                    "Too many indexes for an array of vectors");
         VType levelElem;
         if (levelType.kind == VType::ARRAY && levelType.elemp) {
             levelElem = *levelType.elemp;
@@ -3154,39 +3101,25 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
         basep->deleteTree();
         return nullptr;
     }
-    // Only `prefix'range` is a slice by the prefix's own bounds. Any other attribute used
-    // as an index (`v(x'high)`) or slice bound (`v(x'high downto 0)`) lowers as an expression
-    const auto rangeAttr = [](const ExprP& e) -> const Expr* {
-        return e && e->kind == Expr::ATTR && e->text == "range" ? e.get() : nullptr;
-    };
-    const Expr* rangep = expr.kind == Expr::INDEX && expr.args.size() == 1
-                             ? rangeAttr(expr.args[0])
-                             : rangeAttr(expr.b);
-    if (rangep) return lowerRangeAttrSlice(expr, *rangep, basep, baseType);
-    if (expr.kind == Expr::INDEX) {
-        // A single name argument that denotes a declared subtype is a discrete range
-        // rather than a value: `v(some_range_t)` selects the elements those bounds denote
-        // (IEEE 1076-2008 8.5). An object name is not a discrete range, so `v(i)` still
-        // indexes; the subtype's direction decides whether the selected elements come out
-        // reversed, which `sliceOf` already handles.
-        if (expr.args.size() == 1) {
-            if (const VType* const markp = discreteRangeType(*expr.args[0])) {
-                if (markp->ascending != baseType.ascending) {
-                    flp->v3error("VHDL: slice direction does not match the array "
-                                 "(IEEE 1076-2008 8.5).");
-                    basep->deleteTree();
-                    return nullptr;
-                }
-                return lowerSliceOf(expr, basep, baseType, *markp);
-            }
-        }
+    if (expr.kind == Expr::INDEX && !isNamedSlice(expr)) {
         return lowerIndexChain(expr, basep, baseType);
     }
-    if (baseType.ascending == (expr.text == "downto") && hasOwnDirection(*expr.a)) {
+    VType named;  // The range of `v(some_range_t)` or `v(x'range)`
+    if (expr.kind == Expr::INDEX && !knownRange(*expr.args[0], named)) {
+        // After an error, the declaration that gives the range may be missing
+        if (!Speculation::errorCount()) {
+            unsupportedError(flp, "slice by a range that is not known here");
+        }
+        basep->deleteTree();
+        return nullptr;
+    }
+    const bool ascending = expr.kind == Expr::INDEX ? named.ascending : expr.text != "downto";
+    if (baseType.ascending != ascending && hasOwnDirection(*expr.a)) {
         flp->v3error("VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).");
         basep->deleteTree();
         return nullptr;
     }
+    if (expr.kind == Expr::INDEX) return lowerSliceOf(expr, basep, baseType, named);
     VType type = baseType;
     if (!sliceRange(expr, baseType, type)) return lowerDynamicSlice(expr, basep, baseType);
     if (!lowerUnseenBounds(*expr.b, *expr.c, baseType.indexp.get())) {
@@ -3203,7 +3136,7 @@ AstNodeExpr* Lowering::lowerSliceOf(const Expr& expr, AstNodeExpr* basep, const 
     if (slicep) {
         VType type = baseType;
         type.takeBounds(range);
-        type.width = type.elemWidth * type.length();
+        type.setArrayWidth();
         type.dtp = slicep->dtypep();
         m_exprTypes[expr.serial] = LoweredType{slicep, type};
     }
@@ -3394,11 +3327,7 @@ AstNodeExpr* Lowering::lowerCond(const Expr& expr) {
     boolT.basep = m_std.booleanp;
     AstNodeExpr* condp = lowerExpr(expr, &boolT);
     if (!condp) return nullptr;
-    if (condp->width() != 1) {
-        flp->v3error("VHDL: condition is not a 1-bit value.");
-        condp->deleteTree();
-        return nullptr;
-    }
+    UASSERT_OBJ(condp->width() == 1, condp, "Condition that is not a boolean");
     return condp;
 }
 
@@ -3443,30 +3372,11 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
         VType prefixType;
         if (!expr.a || !typeOfPrefix(indexedPrefix(expr), prefixType)) return false;
         if (!prefixType.isVector()) return false;
-        // A slice comes from an attribute range or from a subtype mark: `a'range`,
-        // `a(a'range)`, `a(some_range_t)`
-        const Expr* rangep = nullptr;
-        if (expr.kind == Expr::INDEX && expr.args.size() == 1 && expr.args[0]->kind == Expr::ATTR
-            && expr.args[0]->text == "range") {
-            rangep = expr.args[0].get();
-        } else if (expr.kind == Expr::SLICE && expr.b && expr.b->kind == Expr::ATTR
-                   && expr.b->text == "range") {
-            rangep = expr.b.get();
-        }
-        const VType* const markp = expr.kind == Expr::INDEX && expr.args.size() == 1
-                                       ? discreteRangeType(*expr.args[0])
-                                       : nullptr;
-        if (expr.kind == Expr::INDEX && !rangep && !markp) {
+        if (expr.kind == Expr::INDEX && !isNamedSlice(expr)) {
             // One level per index: `m(i, j)` of a two-dimensional array names the
             // element, not the inner array
             VType current = prefixType;
-            for (const ExprP& argp : expr.args) {
-                if (!argp || argp->kind == Expr::SLICE
-                    || (argp->kind == Expr::ATTR
-                        && (argp->text == "range" || argp->text == "reverse_range"))
-                    || discreteRangeType(*argp)) {
-                    return false;  // A sliced dimension keeps its structure in the selection
-                }
+            for (std::size_t i = 0; i < expr.args.size(); ++i) {
                 if (!current.isVector()) return false;
                 current = elementType(current, expr.flp);
             }
@@ -3475,24 +3385,14 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
         }
         // A slice keeps the element type over the sliced index range
         VType range;
-        if (rangep) {
-            if (!rangep->a || rangep->a->kind != Expr::NAME) return false;
-            const VType* const prefixTypep = typeOfName(*rangep->a);
-            const VType* const levelp
-                = prefixTypep ? indexRangeLevel(*rangep, *prefixTypep) : nullptr;
-            if (!levelp || !levelp->isVector()) return false;
-            range.takeBounds(*levelp);
-        } else if (markp) {
-            range.takeBounds(*markp);
-        } else {
-            if (!expr.b || !expr.c
-                || !fixedRange(prefixType, *expr.b, *expr.c, expr.text == "to", range)) {
-                return false;
-            }
+        if (expr.kind == Expr::INDEX
+                ? !knownRange(*expr.args[0], range)
+                : !fixedRange(prefixType, *expr.b, *expr.c, expr.text == "to", range)) {
+            return false;
         }
         out = prefixType;
         out.takeBounds(range);
-        out.width = out.elemWidth * out.length();
+        out.setArrayWidth();
         out.dtp = findVectorWidth(expr.flp, out.kwd, out.signing, out.width);
         return true;
     }
@@ -3506,16 +3406,10 @@ const VType* Lowering::typeOfName(const Expr& expr) const {
         return bindingp->type.dtp ? &bindingp->type : nullptr;
     }
     if (const Object* const objectp = findObject(expr)) return objectp->typep();
+    const auto it = m_designp->deferredConstants.find(expr.declp);
+    if (it != m_designp->deferredConstants.end()) return it->second.get();
     // A type mark names no object, but `subtype'range` takes its bounds
     return findType(expr.declp);
-}
-
-//! Bounds a name denotes when it is used as a discrete range rather than a value, as in
-//! `v(some_range_t)`. Null for an object name, so an ordinary index still resolves.
-const VType* Lowering::discreteRangeType(const Expr& expr) const {
-    if (expr.kind != Expr::NAME) return nullptr;
-    const VType* const typep = findType(expr.declp);
-    return typep && typep->isInt() ? typep : nullptr;
 }
 
 //! Whether the value of an array attribute depends on calls in its prefix that may have an effect.
@@ -3638,10 +3532,7 @@ AstNodeExpr* Lowering::lowerCharacterAttr(FileLine* flp, const Expr& expr,
     // unsigned code, so a value's position and code coincide; succ/pred step the
     // code and wrap at 255 back to 0.
     if (attribute == "pos" || attribute == "val" || attribute == "succ" || attribute == "pred") {
-        if (expr.args.size() != 1) {
-            flp->v3error("VHDL: character attribute '" + attribute + "' needs one argument.");
-            return nullptr;
-        }
+        UASSERT_OBJ(expr.args.size() == 1, flp, "Attribute without its operand");
         AstNodeExpr* const argp = lowerExpr(*expr.args[0], &type);
         if (!argp) return nullptr;
         if (attribute == "pos") return resizeExpr(argp, intType(flp), flp);
@@ -3681,10 +3572,7 @@ AstNodeExpr* Lowering::lowerEnumAttr(FileLine* flp, const Expr& expr, const std:
     if (attribute == "right") return enumConst(bounded ? type.staticRight() : count - 1);
     if (attribute == "low") return enumConst(bounded ? type.staticLow() : 0);
     if (attribute == "high") return enumConst(bounded ? type.staticHigh() : count - 1);
-    if (attribute == "length") {
-        flp->v3error("VHDL: 'length is only defined for an array type (IEEE 1076-2008 16.2.3).");
-        return nullptr;
-    }
+    UASSERT_OBJ(attribute != "length", flp, "Length of a type that is not an array");
     // The remaining enumeration attributes are functions of one value. An enumeration
     // ascends, so 'rightof and 'leftof are its 'succ and 'pred.
     const std::string step = attribute == "rightof"  ? "succ"
@@ -3850,10 +3738,7 @@ AstNodeExpr* Lowering::lowerRangeAttr(FileLine* flp, const std::string& attribut
         return nullptr;
     }
     if (attribute == "length") {
-        if (!type.isVector()) {
-            flp->v3error("VHDL: 'length is only defined for an array type.");
-            return nullptr;
-        }
+        UASSERT_OBJ(type.isVector(), flp, "Length of a type that is not an array");
         return makeIntConst(flp, type.length());
     }
     if (attribute == "ascending") return bitConst(flp, type.ascending ? '1' : '0');
@@ -4126,6 +4011,13 @@ void Lowering::emitTransactions() {
     m_histories.clear();
 }
 
+//! Refuse an attribute whose prefix is a line: its text has no index range here
+bool Lowering::lineAttribute(FileLine* flp, const std::string& attribute, const VType& prefix) {
+    if (prefix.kind != VType::LINE) return false;
+    unsupportedError(flp, "attribute '" + attribute + "' of a line");
+    return true;
+}
+
 AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     FileLine* const flp = expr.flp;
     const std::string& attribute = expr.text;
@@ -4159,6 +4051,7 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
         unsupportedError(flp, "attribute '" + attribute + "' of an unresolved name");
         return nullptr;
     }
+    if (lineAttribute(flp, attribute, *info.typep)) return nullptr;
     // An image has text, not a value, so it takes the argument path that folds it
     if (info.typep->isCharacter() && attribute != "image") {
         return lowerCharacterAttr(flp, expr, attribute, *info.typep);
@@ -4252,34 +4145,64 @@ Lowering::AliasScope::AliasScope(const Lowering& lowering, const Object& alias)
 
 Lowering::AliasScope::~AliasScope() { m_lowering.restoreScope(m_saved); }
 
-//! An alias takes the index bounds its mark declares; the bits come from the designator.
+//! An alias takes the index bounds its mark declares, or those of its object where the mark leaves
+//! them open; the bits come from the designator. Without its mark, one whose bounds are not known
+//! has those of the designator where it is used.
 void Lowering::registerAlias(const AliasDecl& alias) {
     if (!alias.designator) return;
     if (alias.hasSignature || !alias.declp->isObject())
         return;  // Its uses are bound to its target
+    const Expr& designator = *alias.designator;
+    const TypeSpec& mark = alias.mark;
     Object info;
     info.kind = Object::ALIAS;
-    info.designatorp = alias.designator.get();
-    if (alias.mark.flp && resolveType(alias.mark, info.type)) {
-        info.typed = true;
-        // The subtype has the base type of the object, and an element for each of its elements
-        VType object;
-        if (typeOfDesignator(*alias.designator, object)) {
-            const std::string start = "VHDL: alias '" + alias.spelling + "' does not have the ";
-            if (info.type.basep != object.basep) {
-                alias.flp->v3error(start + "type of its object (IEEE 1076-2008 6.6.2).");
-            } else if (!m_maybeDead && !sameShape(info.type, object)) {
-                m_designp->lengthErrors.push_back(
-                    {m_modp, alias.flp, start + "length of its object (IEEE 1076-2008 6.6.2)."});
-            }
+    info.designatorp = &designator;
+    VType object;
+    bool known = false;
+    if (designator.kind == Expr::EXTERNAL) {
+        known = resolveType(*designator.typeSpec, object);
+    } else if (mark.isGiven()) {
+        known = typeOfDesignator(designator, object);
+    }
+    known = known && object.isConstrained();
+    if (!mark.isGiven()) {
+        // The subtype of an external name is its declared type, which a field or index of the
+        // alias needs
+        info.typed = known;
+        if (known) info.type = object;
+    } else if (resolveOpenType(mark, known ? &object : nullptr, info.type)) {
+        if (info.type.isConstrained()) {
+            info.typed = true;
+            if (known) checkAlias(alias, info.type, object);
+        } else {
+            unsupportedError(mark.flp, "unconstrained type '" + mark.mark + "'");
         }
-    } else if (alias.designator->kind == Expr::EXTERNAL
-               && resolveType(*alias.designator->typeSpec, info.type)) {
-        // The subtype of an external name is its declared type, which a field or index
-        // of the alias needs
-        info.typed = true;
     }
     declareObject(alias.declp, std::move(info));
+}
+
+//! Report an alias whose subtype does not have an element for each of its object. `object` is the
+//! type of that. Neither the declaration nor this looks at values: a constant may not have one
+//! yet.
+void Lowering::checkAlias(const AliasDecl& alias, const VType& type, const VType& object) {
+    UASSERT_OBJ(type.basep == object.basep, alias.flp, "Alias without the type of its object");
+    if (m_maybeDead || sameShape(type, object)) return;
+    m_designp->lengthErrors.push_back(
+        {m_modp, alias.flp,
+         "VHDL: alias '" + alias.spelling
+             + "' does not have the length of its object (IEEE 1076-2008 6.6.2)."});
+}
+
+//! Register the aliases of a declarative part from the one at `next` that come before `flp`, or
+//! all if that is null. Whether there are any. An alias may take its type from an object declared
+//! before it, and a later declaration may use the alias.
+bool Lowering::registerAliasesBefore(const std::vector<AliasDecl>& aliases, std::size_t& next,
+                                     const FileLine* flp) {
+    const std::size_t first = next;
+    while (next < aliases.size() && !(flp && aliases[next].flp->operatorCompare(*flp) > 0)) {
+        registerAlias(aliases[next++]);
+    }
+    return next != first;
 }
 
 //! Lower a use of an alias by lowering the designator it renames
@@ -4287,7 +4210,15 @@ AstNodeExpr* Lowering::lowerAlias(const Object& alias, bool write) {
     const Object info = alias;  // The table may change
     const AliasScope scope{*this, info};
     AstNodeExpr* const resultp = lowerDesignator(*info.designatorp, write);
-    if (resultp && info.typed && info.type.dtp) resultp->dtypep(info.type.dtp);
+    if (!resultp || !info.typed || !info.type.dtp) return resultp;
+    VType object;
+    if (valueWidth(resultp) != info.type.width
+        && !(typeOfDesignator(*info.designatorp, object) && object.isConstrained())) {
+        // checkAlias did not know the length, as the object depends on a run-time value
+        info.designatorp->flp->v3error(
+            "VHDL: this does not have the length of the alias (IEEE 1076-2008 6.6.2).");
+    }
+    resultp->dtypep(info.type.dtp);
     return resultp;
 }
 
@@ -4303,10 +4234,7 @@ AstNodeExpr* Lowering::lowerSelectedExpr(const Expr& expr) {
         return nullptr;
     }
     const int position = prefixType.indexOf(expr.text);
-    if (position < 0) {
-        flp->v3error("VHDL: record has no element '" + expr.spelling + "'.");
-        return nullptr;
-    }
+    UASSERT_OBJ(position >= 0, flp, "Name of an element that the record does not have");
     const VField& field = prefixType.fields[static_cast<std::size_t>(position)];
     AstNodeExpr* const basep = lowerExpr(*expr.a, nullptr);
     if (!basep) return nullptr;
@@ -4427,11 +4355,8 @@ bool Lowering::collectRecordAggregateSegments(FileLine* flp, const Expr& expr, c
                                               const Expr*& othersValuep) {
     if (expr.kind == Expr::AGG_POSITIONAL) {
         // Positional association fills record elements in declaration order
-        if (expr.args.size() != type.fields.size()) {
-            flp->v3error(
-                "VHDL: record aggregate needs one value per element (IEEE 1076-2008 9.3.3.1).");
-            return false;
-        }
+        UASSERT_OBJ(expr.args.size() == type.fields.size(), flp,
+                    "Record aggregate without one value for each element");
         for (size_t i = 0; i < expr.args.size(); ++i) {
             AggregateSegment segment;
             segment.offset = type.fields[i].offset;
@@ -4447,16 +4372,11 @@ bool Lowering::collectRecordAggregateSegments(FileLine* flp, const Expr& expr, c
                     othersValuep = expr.args[i].get();
                     continue;
                 }
-                if (choicep->kind != Expr::NAME) {
-                    flp->v3error("VHDL: record aggregate choice must be an element name "
-                                 "(IEEE 1076-2008 9.3.3.2).");
-                    return false;
-                }
+                UASSERT_OBJ(choicep->kind == Expr::NAME, flp,
+                            "Choice of a record aggregate that is not a name");
                 const int position = type.indexOf(choicep->text);
-                if (position < 0) {
-                    flp->v3error("VHDL: record has no element '" + choicep->spelling + "'.");
-                    return false;
-                }
+                UASSERT_OBJ(position >= 0, flp,
+                            "Choice of a record aggregate that is not an element");
                 const VField& field = type.fields[static_cast<std::size_t>(position)];
                 AggregateSegment segment;
                 segment.offset = field.offset;

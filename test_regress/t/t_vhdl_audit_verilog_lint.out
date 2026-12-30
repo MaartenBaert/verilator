@@ -1,0 +1,13 @@
+%Warning-VHDLAUDIT: t/t_vhdl_audit_verilog.v:19:28: The audit does not follow signals through Verilog: each instance of VHDL in module 't' is audited on its own
+   19 |   t_vhdl_audit_verilog_div a (
+      |                            ^
+                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
+                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_audit_verilog.v:64:28: The audit does not follow signals through Verilog: each instance of VHDL in module 'middle' is audited on its own
+   64 |   t_vhdl_audit_verilog_reg n (
+      |                            ^
+%Warning-VHDLAUDIT: t/t_vhdl_audit_verilog.v:53:39: The audit does not follow signals through Verilog: each instance of VHDL in module 'inner' is audited on its own
+   53 | bind inner t_vhdl_audit_verilog_latch latch (
+      |                                       ^~~~~
+%Warning-VHDLAUDIT: t/t_vhdl_audit_verilog.vhdl:54:3: Process without a clock does not assign 'q' on every path, which infers a latch
+%Error: Exiting due to

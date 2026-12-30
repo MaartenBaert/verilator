@@ -152,7 +152,6 @@ struct EmitContext final {
     std::string topName;  // Folded entity of the requested top, empty when none is
     // Entities in elaboration order, instantiated entities first
     std::vector<const vhdlnative::EntityUnit*> order;
-    std::set<std::string> entityNames;  // Entity names elaborated so far
     std::set<std::string> deletedModules;  // Entity names whose base module is removed
     //! Those modules. The tables of `design` have pointers to what is in them, so that has to
     //! stay until the last use of these tables, or a new node could take its address.
@@ -517,7 +516,6 @@ void orderEntities(EmitContext& ctx) {
 void elaborateEntities(EmitContext& ctx) {
     for (const vhdlnative::EntityUnit* const entryp : ctx.order) {
         const vhdlnative::EntityUnit& entity = *entryp;
-        ctx.entityNames.insert(entity.name);
         const auto it = ctx.archByEntity.find(entity.name);
         if (it == ctx.archByEntity.end()) {
             entity.flp->v3error("Entity '" + entity.spelling
@@ -565,8 +563,38 @@ void reportUnboundTop(const vhdlnative::EntityUnit& entity) {
           "under a wrapper entity.");
 }
 
-//! Report the values of a wrong length, and what may simulate unlike the synthesized logic, in
-//! the modules that are part of the design
+//! What each module instantiates, also by the binds that name it
+std::map<const AstNodeModule*, std::vector<vhdlnative::Design::Instance>>
+findInstances(AstNetlist* rootp, const std::map<std::string, AstNodeModule*>& byName) {
+    std::map<const AstNodeModule*, std::vector<vhdlnative::Design::Instance>> resultps;
+    const auto named = [&](const std::string& name) {
+        const auto it = byName.find(name);
+        return it == byName.end() ? nullptr : it->second;
+    };
+    std::unordered_set<const AstCell*> boundps;
+    rootp->foreach([&](const AstBind* bindp) {
+        const AstParseRef* const targetp = VN_CAST(bindp->targetp(), ParseRef);
+        const AstNodeModule* const parentp = targetp ? named(targetp->name()) : nullptr;
+        for (AstNode* nodep = bindp->cellsp(); nodep; nodep = nodep->nextp()) {
+            AstCell* const cellp = VN_CAST(nodep, Cell);
+            if (!cellp) continue;
+            boundps.insert(cellp);
+            if (parentp)
+                resultps[parentp].push_back({parentp, cellp, named(cellp->modName()), true});
+        }
+    });
+    for (const auto& entry : byName) {
+        const AstNodeModule* const parentp = entry.second;
+        entry.second->foreach([&](AstCell* cellp) {
+            if (boundps.count(cellp)) return;
+            resultps[parentp].push_back({parentp, cellp, named(cellp->modName()), false});
+        });
+    }
+    return resultps;
+}
+
+//! Find the instances of the design. Report the values of a wrong length, and what may simulate
+//! unlike the synthesized logic, in the modules that are part of it.
 void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
     std::map<std::string, AstNodeModule*> byName;
     for (AstNodeModule* modp = ctx.m_rootp->modulesp(); modp;
@@ -592,18 +620,27 @@ void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
         }
     }
     ctx.topps = pending;
+    const auto instances = findInstances(ctx.m_rootp, byName);
     std::set<const AstNode*> live{nullptr};  // A package has no module
     while (!pending.empty()) {
         AstNodeModule* const modp = pending.back();
         pending.pop_back();
         if (!live.insert(modp).second) continue;
-        modp->foreach([&](const AstCell* cellp) {
-            const auto it = byName.find(cellp->modName());
-            if (it != byName.end()) pending.push_back(it->second);
-        });
+        const auto it = instances.find(modp);
+        if (it == instances.end()) continue;
+        for (const vhdlnative::Design::Instance& instance : it->second) {
+            if (!instance.modp) continue;
+            ctx.design.instances.push_back(instance);
+            pending.push_back(instance.modp);
+        }
     }
     for (const vhdlnative::Design::LengthError& error : ctx.design.lengthErrors) {
-        if (live.count(error.modp)) error.flp->v3error(error.message);
+        if (!live.count(error.modp)) continue;
+        if (error.unsupported) {
+            error.flp->v3warn(E_UNSUPPORTED, error.message);
+        } else {
+            error.flp->v3error(error.message);
+        }
     }
     for (const vhdlnative::Design::AuditNote& note : ctx.design.auditNotes) {
         if (!live.count(note.modp)) continue;
@@ -617,11 +654,6 @@ void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
 
 //! Report unelaborated entities and remove the base modules no instance binds to
 void finishElaboration(EmitContext& ctx) {
-    for (const vhdlnative::Architecture& arch : ctx.library.archs) {
-        if (!ctx.entityNames.count(arch.entityName)) {
-            arch.flp->v3error("VHDL architecture does not name a declared entity.");
-        }
-    }
     // An entity whose generics have no defaults elaborates only through instances, so it
     // cannot be the requested top
     const std::string& topName = ctx.topName;
@@ -1252,7 +1284,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     orderEntities(ctx);
     elaborateEntities(ctx);
     finishElaboration(ctx);
-    std::vector<AstNodeModule*> vhdlModules;
+    std::vector<AstNodeModule*>& vhdlModules = ctx.design.moduleps;
     for (AstNodeModule* modp = rootp->modulesp(); modp; modp = VN_AS(modp->nextp(), NodeModule)) {
         if (!otherModules.count(modp)) vhdlModules.push_back(modp);
     }
@@ -1268,7 +1300,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::checkDrivers(rootp, ctx.design);
     vhdlnative::checkDrivingValues(rootp, ctx.design);
     vhdlnative::removeSelfAssigns(rootp, vhdlModules);
-    vhdlnative::auditTiming(rootp, ctx.design, ctx.topps);
+    vhdlnative::auditTiming(ctx.design, ctx.topps);
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
     vhdlnative::findResolvedSignals(rootp, ctx.design);
     vhdlnative::dropDefaults(rootp, ctx.design, ctx.topps);

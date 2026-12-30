@@ -55,6 +55,7 @@ architecture rtl of t is
   constant c_image : string := integer'image(true);
   type range_t is array (0 to 3.0) of integer;
   signal twice : nibble_t(1 downto 0);
+  signal real_range : real range v'range;
   alias a_type : boolean is i;
   alias a_len : std_logic_vector(8 downto 0) is v;
 

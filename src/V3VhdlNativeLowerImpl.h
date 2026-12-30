@@ -54,13 +54,10 @@ static constexpr int MAX_LOCAL_VALUE_NODES = 32;
 static constexpr std::size_t MAX_KNOWN_TERMS = 16;
 //! Maximum width of a constant folded into a memory image
 static constexpr int MAX_FOLD_CONST_WIDTH = 1 << 20;
-//! Maximum width of one array object, so a size the model cannot hold fails at its declaration
-static constexpr int64_t MAX_TYPE_WIDTH = 1 << 28;
 //! Maximum number of values an integer choice range expands to; a wider one is a comparison,
-//! so a design with many wide ranges does not turn into that many case items
+//! so a design with many wide ranges does not turn into that many case items. A range of another
+//! type has at most the literals that the source writes out.
 static constexpr int64_t MAX_EXPANDED_RANGE_VALUES = 16;
-//! Maximum number of case items one choice range expands to on any other selector
-static constexpr int64_t MAX_CHOICE_RANGE_VALUES = 1 << 16;
 
 //! What the name of an object or an enumeration literal stands for
 struct Object final {
@@ -486,7 +483,6 @@ class Lowering final {
     struct InlineBinding final {
         AstNodeExpr* exprp = nullptr;  // Bound expression, cloned at each use; null for a variable
         bool lvalue = false;  // exprp denotes a writable location (an out/inout parameter)
-        bool readable = true;  // False for an out signal parameter, whose reads are rejected
         VType type;  // Resolved type of the bound value, for attributes of the name
         std::shared_ptr<EvalVar> evalp;  // Variable, which the bodies in its scope share
         AstNodeExpr* nodep() const { return evalp ? evalp->valuep : exprp; }
@@ -1148,6 +1144,15 @@ class Lowering final {
         constp->num().isSigned(constp->dtypep()->isSigned());
         return constp;
     }
+    //! A number of any width with this value: a negative one has its sign in all upper bits
+    static V3Number wideNumber(FileLine* flp, int width, int64_t value) {
+        V3Number num{flp, width, static_cast<uint32_t>(value)};
+        const int last = value < 0 ? width : std::min(width, 64);
+        for (int i = 32; i < last; ++i) {
+            if ((value >> std::min(i, 63)) & 1) num.setBit(i, '1');
+        }
+        return num;
+    }
     AstConst* makeIntConst(FileLine* flp, int64_t value) const {
         const VType type = intType(flp);
         V3Number num{flp, type.width, static_cast<uint32_t>(value)};
@@ -1182,9 +1187,7 @@ class Lowering final {
     }
     AstConst* makeTimeConst(FileLine* flp, int64_t value) const {
         const VType type = timeType(flp);
-        V3Number num{flp, type.width, static_cast<uint32_t>(value)};
-        num.setQuad(static_cast<uint64_t>(value));
-        AstConst* const constp = new AstConst{flp, num};
+        AstConst* const constp = new AstConst{flp, wideNumber(flp, type.width, value)};
         constp->dtypep(type.dtp);
         return signedConst(constp);
     }
@@ -1214,8 +1217,7 @@ class Lowering final {
     }
     AstNodeExpr* makeVectorConst(FileLine* flp, const VType& type, int64_t value) const {
         if (isNullDType(type.dtp)) return makeNullArray(flp, type.dtp);
-        V3Number num{flp, type.width, static_cast<uint32_t>(value)};
-        AstConst* const constp = new AstConst{flp, num};
+        AstConst* const constp = new AstConst{flp, wideNumber(flp, type.width, value)};
         constp->dtypep(type.dtp);
         return signedConst(constp);
     }
@@ -1365,6 +1367,7 @@ class Lowering final {
     //! The value of a physical unit used as a name, such as the `ns` of `n * ns`
     bool unitValue(const Expr& expr, int64_t& value) const;
     bool resolveType(const TypeSpec& spec, VType& out);
+    bool resolveDeclaredType(const TypeSpec& spec, VType& out);
     static bool constrainedTwice(const TypeSpec& spec, const VType& type);
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);
     bool resolveStandardType(const TypeSpec& spec, const std::string& mark, VType& out);
@@ -1471,6 +1474,7 @@ class Lowering final {
                         VType& out);
     //! Take each index range that `type` leaves open from `from`
     void constrainType(FileLine* flp, VType& type, const VType& from) const;
+    bool resolveOpenType(const TypeSpec& spec, const VType* boundsp, VType& out);
     //! Resolve a generic type association such as `std_logic_vector(3 downto 0)`
     bool resolveTypeActual(const Expr& actual, VType& out);
     //! The assignment of an initial value to `varp`, or null with the reason reported
@@ -1499,10 +1503,10 @@ class Lowering final {
     AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
     AstNodeDType* enumDType(FileLine* flp, const TypeDecl& decl, int width);
     bool scalarPosition(const Expr& bound, const VType& type, int& position);
-    bool constrainArray(FileLine* flp, VType& type, const VType& range);
+    void constrainArray(FileLine* flp, VType& type, const VType& range) const;
     bool applyRange(const TypeSpec& spec, VType& type);
-    //! Whether an array of this length and element width stays within MAX_TYPE_WIDTH
-    bool arrayWidthFits(FileLine* flp, const VType& type);
+    void cutType(FileLine* flp, VType& type, int count) const;
+    void limitSize(FileLine* flp, VType& type) const;
     //! Constrain a nested-array subtype `t(r1)(r2, ...)` by descending one level per
     //! constraint; a fresh copy, and any residual unconstrained level is rejected
     bool applyIndexConstraints(const TypeSpec& spec, VType& out);
@@ -1525,8 +1529,14 @@ class Lowering final {
     bool indexPosition(const Expr& expr, const VType* indexp, int64_t& position);
     bool indexBounds(const ExprP& leftp, const ExprP& rightp, const VType* indexp, int64_t& left,
                      int64_t& right);
-    bool discreteTypeRange(const Expr& rangeExpr, VType& range);
+    bool discreteTypeRange(const Expr& rangeExpr, VType& range) const;
+    bool knownRange(const Expr& name, VType& range) const;
     bool namedRange(const Expr& name, VType& range);
+    bool attributeRange(const Expr& name, const VType& prefix, VType& range) const;
+    //! Whether `name(...)` is a slice by a range that has a name: `v(some_range_t)`, `v(x'range)`
+    static bool isNamedSlice(const Expr& expr) {
+        return expr.args.size() == 1 && expr.args[0]->role == Expr::ROLE_TYPE;
+    }
     //! Whether a choice is a range or a subtype, and not one value
     static bool isRange(const Expr& choice) {
         return choice.role == Expr::ROLE_TYPE || (choice.kind == Expr::SLICE && !choice.a);
@@ -1941,8 +1951,6 @@ class Lowering final {
     AstNodeExpr* lowerRealBinary(FileLine* flp, const std::string& op, BinaryOperands& ops);
     AstNodeExpr* lowerDesignator(const Expr& expr, bool write);
     AstNodeExpr* lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
-    AstNodeExpr* lowerRangeAttrSlice(const Expr& expr, const Expr& rangeExpr, AstNodeExpr* basep,
-                                     const VType& baseType);
     AstNodeExpr* lowerSliceOf(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
                               const VType& range);
     AstNodeExpr* lowerIndexChain(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
@@ -2172,6 +2180,7 @@ class Lowering final {
     AstNodeExpr* lowerAttrWithArgs(FileLine* flp, const Expr& expr, const std::string& attribute,
                                    const VType& type);
     AstNodeExpr* lowerRangeAttr(FileLine* flp, const std::string& attribute, const VType& type);
+    bool lineAttribute(FileLine* flp, const std::string& attribute, const VType& prefix);
     AstNodeExpr* lowerAttr(const Expr& expr);
     static bool isDrivingValue(const Expr& expr) {
         return expr.kind == Expr::ATTR && expr.text == "driving_value";
@@ -2206,7 +2215,6 @@ class Lowering final {
     AstNodeExpr* repeatValue(FileLine* flp, AstNodeExpr* valuep, int count, AstNodeDType* dtp);
     AstNodeExpr* lowerSelectedExpr(const Expr& expr);
     const VType* typeOfName(const Expr& expr) const;
-    const VType* discreteRangeType(const Expr& expr) const;
     AstNodeExpr* elementOffset(FileLine* flp, AstNodeExpr* indexp, const VType& arrayType);
     bool dynamicSliceType(const Expr& slice, const VType& baseType, VType& out) const;
     const Expr& indexedPrefix(const Expr& expr) const;
@@ -2216,6 +2224,9 @@ class Lowering final {
     bool typeOfPrefix(const Expr& prefix, VType& out) const;
     AstNodeExpr* lowerAlias(const Object& alias, bool write);
     void registerAlias(const AliasDecl& alias);
+    void checkAlias(const AliasDecl& alias, const VType& type, const VType& object);
+    bool registerAliasesBefore(const std::vector<AliasDecl>& aliases, std::size_t& next,
+                               const FileLine* flp);
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);
@@ -2503,8 +2514,8 @@ class Lowering final {
     static InlineEnv cloneInlineEnv(const InlineEnv& env);
 
 public:
-    //! Whether an index range of a port comes from the instance rather than the entity
-    bool unconstrainedPort(const EntityUnit& entity, const PortDecl& port) const;
+    //! Whether an index range comes from elsewhere, such as the actual of a port
+    bool leavesRangeOpen(const TypeSpec& spec) const;
     //! Fold a static expression to a constant, or null when one operand is not static
     static AstConst* foldStatic(AstNodeExpr* exprp);
     explicit Lowering(AstNetlist* rootp, const PackageTable::Impl* packagesp = nullptr,
