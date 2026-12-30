@@ -74,9 +74,9 @@ Verilator reads VHDL directly. A file whose name ends in :file:`.vhd` or
 for it.
 
 The two languages may be mixed in one invocation: both frontends feed one
-elaborated netlist, so a SystemVerilog module can instantiate a VHDL entity
-by name, and a VHDL entity can instantiate others below a SystemVerilog
-top. A VHDL design cannot instantiate a SystemVerilog module.
+elaborated netlist. A SystemVerilog module can instantiate a VHDL entity by
+name, and VHDL can instantiate a SystemVerilog module through a component
+declaration, nested in any order. :doc:`../vhdl/usage` shows both.
 
 What the VHDL frontend accepts, and where its model diverges from a VHDL
 simulator, is documented in :doc:`../vhdl/limitations`;

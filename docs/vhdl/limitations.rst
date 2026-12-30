@@ -190,11 +190,29 @@ declared twice in a region, is reported in all code, including a generate that i
 taken and a subprogram that is never called. These errors come after the others: they are
 reported once a design has no other error.
 
-Mixed-language designs are partially supported: a SystemVerilog top may
-instantiate a VHDL entity in one invocation, and a VHDL hierarchy can be built
-as a ``--lib-create`` library and instantiated from SystemVerilog. A VHDL design
-cannot directly instantiate a SystemVerilog module; instantiate the VHDL design
-from a SystemVerilog top instead. No types, packages or hierarchical references cross that boundary.
+Mixed-language designs are partially supported: SystemVerilog may instantiate a VHDL entity,
+and VHDL a SystemVerilog module, in one invocation and in any nesting. A VHDL hierarchy can also be
+built as a ``--lib-create`` library and instantiated from SystemVerilog. No types, packages or
+hierarchical references cross that boundary.
+
+VHDL instantiates a SystemVerilog module through a component declaration, not with ``entity
+work.name``. A component stands for a module if no entity has its name:
+
+- Its ports are ``std_logic``, ``std_ulogic``, ``bit``, or vectors of these with static bounds, such as
+  ``unsigned`` or ``bit_vector``. Integers, enumerations, records and arrays of vectors are refused.
+- Its generics are of type ``integer``, ``natural``, ``positive`` or ``boolean`` (1 or 0), and set the
+  parameters of the same name. Others are refused. A parameter that the component does not declare
+  keeps its default. A generic of a VHDL entity cannot be set from SystemVerilog.
+- Names match in any case. If the module or two of its ports differ only in case from another, an
+  extended identifier such as ``\Name\`` chooses one, as it has to match exactly.
+- Each port has the direction and the number of bits that the module has; the bounds do not matter. A
+  port that only one of the two has is an error, but a missing output is the warning
+  :option:`PINMISSING`, and a missing input with a default is accepted.
+
+The audits of VHDL do not follow signals through SystemVerilog. They take what a module drives as
+something that may change at any time, so a clock that depends on another one there is not reported
+as derived, and ``COMBDLY`` does not tell if a process that waits for events is part of such a clock.
+A latch in VHDL whose input depends on its own output through SystemVerilog is evaluated as logic.
 
 Model divergences
 -----------------

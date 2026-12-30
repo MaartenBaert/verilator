@@ -78,14 +78,19 @@ One function, `choiceRange`, says which values a choice holds, for each statemen
 - `V3Tristate` gives a copy of a released signal the value 0. It is an error here if that could give a wrong value, and so is a default that
   has no meaning for a signal with several drivers.
 
-## 6. Outside the frontend
+## 6. Verilog modules in VHDL
+
+VHDL can instantiate a Verilog module through a component declaration, and both languages can nest in any order. The frontend works with an empty stand-in for the module
+and replaces it at the end. A component that does not fit the module is an error. `docs/vhdl/limitations.rst` lists what is supported.
+
+## 7. Outside the frontend
 
 Changes of files that belong to Verilator, against the official commit that each version contains (`git diff --numstat --diff-filter=M`):
 
 | | Lines | Files |
 |---|---|---|
 | hun, `3e67d1e2d` | +206 -50 | 11 |
-| Attila | +372 -107 | 29 |
+| Attila | +368 -108 | 30 |
 
 Added for Verilog, in files of their own:
 
@@ -115,7 +120,6 @@ null ranges and `'range` as a choice, which are rare. Attila also accepts an ele
 - The frontend has grown, from about 37,600 to 41,300 lines, of which 2,400 are the generated table.
 - More code is refused, on purpose.
 - An edge of a derived clock at time zero is still possible (see `README.rst`). We are working on that.
-- A Verilog module inside VHDL is not possible yet in either version.
 - Attila has not been run on the corpus of open-source projects that hun's fork is tested with. That would be a very useful check.
 
 ## Working together

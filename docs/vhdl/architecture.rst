@@ -45,7 +45,8 @@ File                                                    Role
 ``src/V3VhdlNativeLower*.cpp``                          Nine per-construct lowering units
 ``src/V3VhdlNativeLowerImpl.h``                         Shared declarations of the ``Lowering`` pass
 ``src/V3VhdlNativeTypes.h``                             Value types shared by the lowering units
-``src/V3VhdlLink.h``, ``.cpp``                          Checks the emitted AST shape (debug builds)
+``src/V3VhdlLink.h``, ``.cpp``                          Checks the emitted AST shape (debug builds),
+                                                        and the pins of Verilog modules in VHDL
 ======================================================  ============================================
 
 The frontend is deliberately two trees rather than one. The parser builds a tree
@@ -536,7 +537,8 @@ signal an output enable. These steps make that fit VHDL:
   or 1.
 - ``dropDefaults`` removes the default of a resolved signal that has a driver, which ``V3Tristate``
   would take for one more driver, and refuses one that a register would have to start with. The
-  ``inout`` ports of a top, and of an entity that Verilog instantiates, have a driver outside.
+  ``inout`` ports of a top, and of an entity that Verilog instantiates, have a driver outside, and
+  a Verilog module may drive all of its outputs.
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.
   ``refuseWeak`` refuses one that is written in any other assignment of a signal.
@@ -566,6 +568,21 @@ turns into the usual time, file and line prefix, and ``DT_FATAL`` for a
 failure. Only a failure ends the run: it lowers like ``$fatal``, a ``DT_FATAL``
 display and a fatal ``AstStop`` at the statement. A process whose only stopper
 is such a failure runs once, at time zero.
+
+**Verilog modules in VHDL.** An instance of a component that no entity has becomes an instance of a
+stand-in: an empty module with the ports of the component, made by ``newForeignModule`` and listed in
+``Design::foreigns``. All passes of the frontend see an ordinary instance with typed ports.
+``ForeignModules`` finds the Verilog module after the elaboration, reads it from the library
+directories if needed, and compares the names of ports and parameters. ``V3LinkCells`` cannot do that,
+as VHDL ignores the case. At the end, ``linkForeignModules`` replaces each stand-in by the Verilog
+module, adds the generics as parameters, and leaves the pins to be linked by name like those of
+Verilog. Directions and widths may depend on parameters, so ``V3Width`` calls ``V3VhdlLink::checkPin``
+for each pin once the port has its type. Two passes have to know the stand-ins:
+
+- The timing audit takes their outputs as changing from outside, like the inputs of a top.
+- ``CombProcesses`` finds the processes that read their own output back, which then assign a variable
+  first. Any input of a Verilog module may reach any of its outputs there, and any output of an
+  entity that Verilog instantiates any input of such an entity.
 
 --------------------------
 The pre-width AST contract

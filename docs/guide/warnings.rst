@@ -2968,7 +2968,8 @@ List Of Warnings
    be intended and synthesize well.
 
    Also given once for each Verilog module that instantiates VHDL, as each of
-   these instances is checked on its own.
+   these instances is checked on its own, and once for each that VHDL
+   instantiates, as what it drives counts as changing at any time.
 
    Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLAUDIT``.
 

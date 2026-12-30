@@ -72,7 +72,8 @@ Known errors, which give **no message**:
 
 Other limits:
 
-- A Verilog module can instantiate a VHDL entity, but not the other way around.
+- VHDL instantiates a Verilog module through a component declaration, whose ports are ``std_logic``, ``bit`` or
+  vectors of these, and whose generics are integers or booleans.
 - There are no range checks at run time.
 - Large memories and some large designs take much memory to compile.
 

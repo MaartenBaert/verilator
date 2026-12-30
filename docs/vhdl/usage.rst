@@ -347,9 +347,29 @@ lower case, with the widths the entity declares. Each language elaborates
 its own hierarchy, so a VHDL entity may instantiate further VHDL entities
 below the SystemVerilog top. Delays on either side, a SystemVerilog testbench clock or a VHDL
 ``wait for`` or ``after``, need :vlopt:`--timing`.
-Name every design file on the command line:
-an invocation that holds VHDL sources does not search :vlopt:`-y`/`-v`
-directories for SystemVerilog modules.
+Name every VHDL file on the command line. Files of SystemVerilog modules can also
+be found with :vlopt:`-y` or :vlopt:`-v`.
+
+The other way around, a component declaration stands for a SystemVerilog module if no
+entity has its name:
+
+.. code-block:: vhdl
+
+   component svmod is
+     generic (WIDTH : positive := 8);
+     port (a : in std_logic_vector(WIDTH - 1 downto 0); y : out std_logic);
+   end component;
+   ...
+   u1 : svmod generic map (WIDTH => 4) port map (a => i, y => o);
+
+.. code-block:: bash
+
+   verilator --cc --exe --build -j 0 --top-module top top.vhdl svmod.sv sim_main.cpp
+
+The generics set the parameters of the same name, and the component has to declare the
+ports as the module does, with the same number of bits; :doc:`limitations` lists what is
+supported. The module may instantiate VHDL entities again. ``entity work.svmod`` does
+not find a module, only a component does.
 
 The alternative is the library boundary, which is what a VHDL design
 compiled on its own or used from another simulator needs. One run builds
@@ -407,20 +427,6 @@ What the two runs exchange:
   call a DPI library can also use it. :vlopt:`--lib-create` requires a
   single top level module and rules out :vlopt:`--timing` delays and
   :vlopt:`--sc`.
-
-One direction stays unsupported: a VHDL design instantiating a
-SystemVerilog module. A VHDL instance binds only to entities analyzed with
-it, so
-
-.. code-block:: vhdl
-
-   u1 : svmod port map (a => i, y => o);
-
-fails with ``Cannot find VHDL entity 'svmod' for instance 'u1'``, even
-when :file:`svmod.sv` is on the command line. Where the hierarchy allows
-it, restructure: instantiate the VHDL design from a SystemVerilog top, as
-above, or port the leaf module to VHDL. There is no wrapper that makes a
-VHDL top see a SystemVerilog module.
 
 Parts that are each self-contained in one language can also be analyzed
 separately, for example to lint each in its own invocation:
