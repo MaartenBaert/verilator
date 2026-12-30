@@ -188,7 +188,7 @@ void V3Global::readFiles() {
 
         // VHDL: analyze and elaborate all collected design units, then emit AstModules
         if (vhdlParserp) {
-            vhdlParserp->finish();
+            vhdlParserp->finish(&filter);
             vhdlModules = vhdlParserp->modules();
             delete vhdlParserp;
         }

@@ -2282,6 +2282,7 @@ class TimingAudit final {
     std::vector<uint8_t> m_state;  // Of each net while finding m_arrivals
     std::unordered_map<const AstVar*, AstNodeExpr*> m_initialps;  // Declared initial values
     std::map<int, AstConst*> m_settledps;  // See settled(). Owned.
+    std::unordered_set<const AstNodeModule*> m_foreignps;  // Verilog modules it has reported
 
     // METHODS
     int find(int net) {
@@ -2444,8 +2445,26 @@ class TimingAudit final {
         }
         module.instances.push_back(std::move(port));
     }
+    //! A Verilog module may change what it drives at any time
+    void addForeign(Module& module, const Design::Foreign& foreign) {
+        for (AstNode* nodep = foreign.standInp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            AstVar* const varp = VN_CAST(nodep, Var);
+            if (!varp) continue;
+            m_ownerps[varp] = foreign.standInp;
+            if (varp->isWritable()) module.outsideps.push_back(varp);
+        }
+        if (m_latepsp || !m_foreignps.insert(foreign.modp).second) return;
+        foreign.flp->v3warn(VHDLAUDIT, "The audit does not follow signals through Verilog module '"
+                                           << foreign.name
+                                           << "': what it drives may change at any time");
+    }
     void collect(AstNodeModule* modp) {
         Module& module = m_modules[modp];
+        const auto foreignIt = m_design.foreigns.find(modp->name());
+        if (foreignIt != m_design.foreigns.end()) {
+            addForeign(module, foreignIt->second);
+            return;
+        }
         // Statements that drive each bit of a signal, and that use each variable
         std::unordered_map<AstVar*, std::vector<std::pair<AstNode*, VIntervalSet<uint64_t>>>>
             drives;
@@ -3538,6 +3557,12 @@ class DefaultDrops final {
             for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
                 AstVar* const varp = VN_CAST(nodep, Var);
                 if (varp && varp->isInout()) m_driven[varp].add(wholeOf(varp));
+            }
+        }
+        for (const auto& entry : m_design.foreigns) {  // And what Verilog modules can drive
+            for (AstNode* nodep = entry.second.standInp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                AstVar* const varp = VN_CAST(nodep, Var);
+                if (varp && varp->isWritable()) m_driven[varp].add(wholeOf(varp));
             }
         }
         for (std::size_t before = SIZE_MAX; before != m_driven.size() + m_pulled.size();) {

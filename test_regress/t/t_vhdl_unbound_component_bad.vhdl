@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: VHDL component bound to a non-VHDL unit
+-- DESCRIPTION: Verilator: VHDL component that nothing has
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3,

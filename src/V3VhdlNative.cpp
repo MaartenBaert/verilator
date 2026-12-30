@@ -33,6 +33,8 @@
 #include "V3Error.h"
 #include "V3FileLine.h"
 #include "V3Global.h"
+#include "V3Parse.h"
+#include "V3VhdlLink.h"
 #include "V3VhdlNativeAst.h"
 #include "V3VhdlNativeBind.h"
 #include "V3VhdlNativeLower.h"
@@ -135,6 +137,7 @@ void orderVisit(const std::string& name,
 }
 
 //! Entity name -> the last analyzed architecture implementing it
+using Foreign = vhdlnative::Design::Foreign;
 using ArchByEntity = std::map<std::string, const vhdlnative::Architecture*>;
 
 //! State shared by the elaboration steps of one frontend run
@@ -563,11 +566,14 @@ void reportUnboundTop(const vhdlnative::EntityUnit& entity) {
           "under a wrapper entity.");
 }
 
-//! What each module instantiates, also by the binds that name it
+//! What each module instantiates, also by the binds that name it, and through components
 std::map<const AstNodeModule*, std::vector<vhdlnative::Design::Instance>>
-findInstances(AstNetlist* rootp, const std::map<std::string, AstNodeModule*>& byName) {
+findInstances(AstNetlist* rootp, const std::map<std::string, AstNodeModule*>& byName,
+              const std::map<std::string, Foreign>& foreigns) {
     std::map<const AstNodeModule*, std::vector<vhdlnative::Design::Instance>> resultps;
     const auto named = [&](const std::string& name) {
+        const auto foreignIt = foreigns.find(name);
+        if (foreignIt != foreigns.end()) return foreignIt->second.modp;
         const auto it = byName.find(name);
         return it == byName.end() ? nullptr : it->second;
     };
@@ -620,7 +626,7 @@ void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
         }
     }
     ctx.topps = pending;
-    const auto instances = findInstances(ctx.m_rootp, byName);
+    const auto instances = findInstances(ctx.m_rootp, byName, ctx.design.foreigns);
     std::set<const AstNode*> live{nullptr};  // A package has no module
     while (!pending.empty()) {
         AstNodeModule* const modp = pending.back();
@@ -1257,41 +1263,216 @@ public:
     }
 };
 
-//! Name the Verilog modules, whose names and ports may have another case, in their instances.
-//! V3LinkDot then links the pins.
-void linkForeignModules(EmitContext& ctx, const std::set<const AstNodeModule*>& otherModules) {
-    std::map<std::string, const AstNodeModule*> byName;
-    for (const AstNodeModule* const modp : otherModules) {
-        byName.emplace(VString::downcase(modp->name()), modp);
+//! The names of Verilog modules or ports, which VHDL finds without regard to case
+class VerilogNames final {
+    std::map<std::string, std::set<std::string>> m_names;  // By the name in lower case
+
+public:
+    void add(const std::string& name) { m_names[VString::downcase(name)].insert(name); }
+    //! What a VHDL name may stand for. An extended identifier has to match exactly.
+    std::set<std::string> find(const std::string& vhdlName) const {
+        const bool extended = vhdlName[0] == '\\';
+        const std::string name = extended ? AstNode::encodeName(literal(vhdlName)) : vhdlName;
+        const auto it = m_names.find(VString::downcase(name));
+        if (it == m_names.end()) return {};
+        if (!extended) return it->second;
+        return it->second.count(name) ? std::set<std::string>{name} : std::set<std::string>{};
     }
+    //! The characters that an extended identifier stands for, or any other name itself
+    static std::string literal(const std::string& vhdlName) {
+        if (vhdlName[0] != '\\') return vhdlName;
+        std::string result;
+        for (std::size_t i = 1; i + 1 < vhdlName.size(); ++i) {
+            result += vhdlName[i];
+            if (vhdlName[i] == '\\') ++i;  // Doubled
+        }
+        return result;
+    }
+    //! Report a name that may stand for several
+    static void ambiguous(FileLine* flp, const std::string& what,
+                          const std::set<std::string>& names) {
+        std::string list;
+        for (const std::string& name : names) {
+            list += (list.empty() ? "" : ", ") + AstNode::prettyNameQ(name);
+        }
+        flp->v3error("VHDL: " << what << " may be any of " << list
+                              << " in Verilog, which differ only in case; write an extended"
+                                 " identifier such as \\"
+                              << AstNode::prettyName(*names.begin()) << "\\ to choose one.");
+    }
+};
+
+//! Find the Verilog module of each component without an entity, and its ports. Read it from the
+//! directories of the libraries if no file on the command line has it. V3LinkCells cannot do
+//! that, as it needs the exact names.
+class ForeignModules final {
+    // TYPES
+    struct Module final {
+        VerilogNames names;  // Of its ports
+        std::vector<const AstPort*> portps;  // Those ports
+        std::map<std::string, const AstVar*> varps;  // Declaration of the direction of each
+    };
+
+    // STATE
+    EmitContext& m_ctx;  // The design
+    VInFilter* const m_filterp;  // To read files with
+    std::set<const AstNodeModule*>& m_otherModules;  // Those that are no VHDL
+    VerilogNames m_names;  // Of all Verilog modules
+    std::map<std::string, AstNodeModule*> m_modules;  // By exact name
+    std::map<const AstNodeModule*, Module> m_ports;  // Of each module that is used
+    std::set<std::string> m_tried;  // Names that were looked for in the libraries
+
+    // METHODS
+    void add(AstNodeModule* modp) {
+        m_otherModules.insert(modp);
+        // As in V3LinkCells, the first one of a name counts
+        if (VN_IS(modp, Module) && m_modules.emplace(modp->name(), modp).second) {
+            m_names.add(modp->name());
+        }
+    }
+    void parse(FileLine* flp, const std::string& name, const std::string& errmsg) {
+        AstNode* const lastp = m_ctx.m_rootp->modulesp()->lastp();
+        V3Parse{m_ctx.m_rootp, m_filterp}.parseFile(flp, name, true, false, "work", errmsg);
+        for (AstNode* nodep = lastp->nextp(); nodep; nodep = nodep->nextp()) {
+            add(VN_AS(nodep, NodeModule));
+        }
+    }
+    //! Read the file of the module, by the name as VHDL writes it or in lower case
+    void load(const Foreign& foreign) {
+        const std::string name = VerilogNames::literal(foreign.name);
+        for (const std::string& tryName : {name, VString::downcase(name)}) {
+            if (!m_names.find(foreign.name).empty() || !m_tried.insert(tryName).second) return;
+            const std::string path = v3Global.opt.filePath(foreign.flp, tryName, "", "");
+            if (path.empty() || v3Global.opt.fileSourceLang(path) == V3SourceLang::VHDL) continue;
+            if (!m_ctx.m_rootp->stdPackagep() && v3Global.opt.stdPackage()) {
+                // Not read yet if all files on the command line are VHDL
+                parse(foreign.flp, V3Options::getStdPackagePath(), "Cannot find ");
+            }
+            parse(foreign.flp, tryName, "Cannot find ");
+        }
+    }
+    const Module& portsOf(const AstNodeModule* modp) {
+        const auto pair = m_ports.emplace(modp, Module{});
+        Module& module = pair.first->second;
+        if (!pair.second) return module;
+        for (const AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            if (const AstPort* const portp = VN_CAST(nodep, Port)) {
+                module.portps.push_back(portp);
+                module.names.add(portp->name());
+            } else if (const AstVar* const varp = VN_CAST(nodep, Var)) {
+                if (varp->direction().isAny()) module.varps.emplace(varp->name(), varp);
+            }
+        }
+        return module;
+    }
+    static std::string location(const AstNode* nodep, const std::string& what) {
+        return '\n' + nodep->warnOther() + "... Location of " + what + '\n'
+               + nodep->warnContextSecondary();
+    }
+    void matchPorts(Foreign& foreign) {
+        const vhdlnative::ComponentDecl& component = *foreign.componentp;
+        const Module& module = portsOf(foreign.modp);
+        const std::string verilog = "Verilog module " + foreign.modp->prettyNameQ();
+        std::set<std::string> used;
+        for (const vhdlnative::PortDecl& port : component.ports) {
+            for (const vhdlnative::DeclaredName& name : port.names) {
+                const std::set<std::string> found = module.names.find(name.first);
+                const std::string what
+                    = "port '" + name.second + "' of component '" + component.spelling + "'";
+                if (found.size() > 1) {
+                    VerilogNames::ambiguous(port.flp, what, found);
+                } else if (found.empty()) {
+                    port.flp->v3error("VHDL: component '"
+                                      << component.spelling << "' declares port '" << name.second
+                                      << "', which " << verilog << " does not have.\n"
+                                      << port.flp->warnContextPrimary()
+                                      << location(foreign.modp, "the module"));
+                } else {
+                    foreign.ports.emplace(name.first, *found.begin());
+                }
+                used.insert(found.begin(), found.end());
+            }
+        }
+        for (const AstPort* const portp : module.portps) {
+            if (used.count(portp->name())) continue;
+            const auto it = module.varps.find(portp->name());
+            // V3LinkCells warns about an output
+            if (it != module.varps.end()
+                && (it->second->direction().isOutput()
+                    || (it->second->direction().isInput() && it->second->valuep()))) {
+                continue;
+            }
+            component.flp->v3error(
+                "VHDL: " << verilog << " has port " << portp->prettyNameQ()
+                         << ", which component '" << component.spelling << "' does not declare.\n"
+                         << component.flp->warnContextPrimary() << location(portp, "the port"));
+        }
+    }
+
+public:
+    // CONSTRUCTORS
+    ForeignModules(EmitContext& ctx, VInFilter* filterp,
+                   std::set<const AstNodeModule*>& otherModules)
+        : m_ctx{ctx}
+        , m_filterp{filterp}
+        , m_otherModules{otherModules} {
+        if (ctx.design.foreigns.empty()) return;
+        for (AstNodeModule* const modp : ctx.m_rootp->modulespList()) {
+            if (otherModules.count(modp)) add(modp);
+        }
+        for (auto& entry : ctx.design.foreigns) {
+            Foreign& foreign = entry.second;
+            const int errors = V3Error::errorCount();
+            load(foreign);
+            const std::set<std::string> found = m_names.find(foreign.name);
+            if (found.size() > 1) {
+                VerilogNames::ambiguous(foreign.flp, "'" + foreign.name + "'", found);
+            } else if (!found.empty()) {
+                foreign.modp = m_modules.at(*found.begin());
+                matchPorts(foreign);
+            } else if (V3Error::errorCount() == errors) {
+                foreign.flp->v3error("Cannot find VHDL entity or Verilog module '"
+                                     << foreign.name << "' for instance '" << foreign.label
+                                     << "'\n"
+                                     << foreign.flp->warnMore()
+                                     << "... Name the file that has it, or for Verilog its"
+                                        " directory with -y");
+            }
+        }
+    }
+};
+
+//! Make the instances those of the Verilog modules, now that all is lowered. V3LinkDot then links
+//! the pins by name.
+void linkForeignModules(EmitContext& ctx) {
+    if (ctx.design.foreigns.empty()) return;
     ctx.m_rootp->foreach([&](AstCell* cellp) {
-        for (const auto& pair : ctx.design.foreignps) {
-            if (cellp->modName() != pair.first->name()) continue;
-            const auto it = byName.find(VString::downcase(pair.second));
-            std::map<std::string, std::string> ports;
-            if (it != byName.end()) {
-                it->second->foreach([&](const AstPort* portp) {
-                    ports.emplace(VString::downcase(portp->name()), portp->name());
-                });
-            }
-            cellp->modName(it == byName.end() ? pair.second : it->second->name());
-            for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
-                pinp->modVarp(nullptr);
-                const auto portIt = ports.find(pinp->name());
-                if (portIt != ports.end()) pinp->name(portIt->second);
-            }
-            break;
+        const auto it = ctx.design.foreigns.find(cellp->modName());
+        if (it == ctx.design.foreigns.end() || !it->second.modp) return;
+        const Foreign& foreign = it->second;
+        cellp->modName(foreign.modp->name());
+        for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            const AstVar* const portp = pinp->modVarp();
+            V3VhdlLink::bindPin(pinp, portp->fileline(),
+                                "port " + portp->prettyNameQ() + " of component '"
+                                    + foreign.componentp->spelling + "'",
+                                portp->direction(), portp->width());
+            pinp->modVarp(nullptr);
+            const auto portIt = foreign.ports.find(portp->name());
+            if (portIt != foreign.ports.end()) pinp->name(portIt->second);  // Else reported
         }
     });
-    for (const auto& pair : ctx.design.foreignps) {
-        pair.first->unlinkFrBack();
-        ctx.removedps.push_back(pair.first);
+    for (const auto& entry : ctx.design.foreigns) {
+        ctx.removedps.push_back(entry.second.standInp);
+        entry.second.standInp->unlinkFrBack();
     }
 }
 
 }  // namespace
 
-void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& files) {
+std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
+                                            const std::vector<V3VhdlNativeFile>& files,
+                                            VInFilter* filterp) {
     const int errorsBefore = V3Error::errorCount();
     std::set<const AstNodeModule*> otherModules;  // Of SystemVerilog sources
     for (AstNodeModule* modp = rootp->modulesp(); modp; modp = VN_AS(modp->nextp(), NodeModule)) {
@@ -1301,11 +1482,11 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     for (const V3VhdlNativeFile& file : files) vhdlnative::parseFile(file, ctx.library);
     // A parse error may have dropped design units, so elaboration would report spurious
     // missing-architecture and unknown-entity errors on top of the real diagnostic
-    if (V3Error::errorCount() != errorsBefore) return;
+    if (V3Error::errorCount() != errorsBefore) return {};
     resolveUsedConfigurations(ctx.library);
     vhdlnative::bindDesign(ctx.library);
     RuleChecker{V3Error::errorCount() == errorsBefore}.check(ctx.library);
-    if (V3Error::errorCount() != errorsBefore) return;
+    if (V3Error::errorCount() != errorsBefore) return {};
 
     ctx.topConfigp = findTopConfiguration(ctx.library);
     ctx.topName = ctx.topConfigp ? ctx.topConfigp->entityName
@@ -1315,6 +1496,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     createSelectedArchModules(ctx);
     orderEntities(ctx);
     elaborateEntities(ctx);
+    ForeignModules{ctx, filterp, otherModules};
     finishElaboration(ctx);
     std::vector<AstNodeModule*>& vhdlModules = ctx.design.moduleps;
     for (AstNodeModule* modp = rootp->modulesp(); modp; modp = VN_AS(modp->nextp(), NodeModule)) {
@@ -1341,10 +1523,13 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::linkPackageSignalRefs(rootp, ctx.design);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
-    linkForeignModules(ctx, otherModules);
+    linkForeignModules(ctx);
     for (AstModule* const modp : ctx.removedps) modp->deleteTree();
     // The top module is found by the name --top-module gives, here the configuration's
     if (ctx.topConfigp && ctx.modules[ctx.topName]) {
         ctx.modules[ctx.topName]->name(ctx.topConfigp->name);
     }
+    std::set<AstNodeModule*> resultps{vhdlModules.begin(), vhdlModules.end()};
+    for (const auto& entry : ctx.design.foreigns) resultps.erase(entry.second.standInp);
+    return resultps;
 }

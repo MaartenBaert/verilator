@@ -27,6 +27,7 @@ class AstNetlist;
 class AstNodeModule;
 class FileLine;
 class V3VhdlParseImp;
+class VInFilter;
 
 //! VHDL frontend driver.
 //!
@@ -45,8 +46,9 @@ public:
     //! Collect one file into the design library
     void parseFile(FileLine* fileline, const std::string& filename, bool inLibrary,
                    const std::string& libname, const std::string& errmsg) VL_MT_DISABLED;
-    //! Analyze and elaborate all design units, then emit AstModules
-    void finish() VL_MT_DISABLED;
+    //! Analyze and elaborate all design units, then emit AstModules. The filter is for the
+    //! Verilog files of the libraries.
+    void finish(VInFilter* filterp) VL_MT_DISABLED;
     //! Modules finish() emitted, for checks that must not see Verilog modules
     const std::set<AstNodeModule*>& modules() const { return m_modules; }
 };

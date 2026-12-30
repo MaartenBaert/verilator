@@ -1,0 +1,20 @@
+%Error: t/t_vhdl_foreign_bad.vhdl:36:3: Cannot find VHDL entity or Verilog module '\TWICE\' for instance 'u_exact'
+                                      : ... Name the file that has it, or for Verilog its directory with -y
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_foreign_bad.vhdl:19:29: VHDL: component 'leaf' declares port 'x', which Verilog module 'leaf' does not have.
+        t/t_vhdl_foreign_bad.v:9:8: ... Location of the module
+    9 | module leaf (
+      |        ^~~~
+%Error: t/t_vhdl_foreign_bad.vhdl:18:13: VHDL: Verilog module 'leaf' has port 'b', which component 'leaf' does not declare.
+        t/t_vhdl_foreign_bad.v:11:11: ... Location of the port
+   11 |     input b,
+      |           ^
+%Error: t/t_vhdl_foreign_bad.vhdl:18:13: VHDL: Verilog module 'leaf' has port 'c', which component 'leaf' does not declare.
+        t/t_vhdl_foreign_bad.v:12:11: ... Location of the port
+   12 |     inout c,
+      |           ^
+%Error: t/t_vhdl_foreign_bad.vhdl:38:3: Cannot find VHDL entity or Verilog module 'nowhere' for instance 'u_nowhere'
+                                      : ... Name the file that has it, or for Verilog its directory with -y
+%Error: t/t_vhdl_foreign_bad.vhdl:28:11: VHDL: port 'p' of component 'ports' may be any of 'P', 'p' in Verilog, which differ only in case; write an extended identifier such as \P\ to choose one.
+%Error: t/t_vhdl_foreign_bad.vhdl:35:3: VHDL: 'twice' may be any of 'Twice', 'twice' in Verilog, which differ only in case; write an extended identifier such as \Twice\ to choose one.
+%Error: Exiting due to

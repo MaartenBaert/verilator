@@ -1,0 +1,32 @@
+%Warning-PINMISSING: t/t_vhdl_foreign_width_bad.vhdl:29:3: Instance has missing pin: 'extra'
+                     t/t_vhdl_foreign_width_bad.v:19:12: ... Location of port declaration
+   19 |     output extra
+      |            ^~~~~
+                     ... For warning description see https://verilator.org/warn/PINMISSING?v=latest
+                     ... Use "/* verilator lint_off PINMISSING */" and lint_on around source to disable this message.
+%Error: t/t_vhdl_foreign_width_bad.vhdl:19:7: VHDL: port 'd' of component 'leaf' has 9 bits, but 8 in the Verilog module
+        t/t_vhdl_foreign_width_bad.v:12:19: ... Location of port 'd' of the module
+   12 |     input [W-1:0] d,
+      |                   ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_foreign_width_bad.vhdl:21:7: VHDL: port 'q' of component 'leaf' is an input, but an output in the Verilog module
+        t/t_vhdl_foreign_width_bad.v:14:12: ... Location of port 'q' of the module
+   14 |     output q,
+      |            ^
+%Error: t/t_vhdl_foreign_width_bad.vhdl:22:7: VHDL: port 'io' of component 'leaf' is an output, but an inout in the Verilog module
+        t/t_vhdl_foreign_width_bad.v:15:11: ... Location of port 'io' of the module
+   15 |     inout io,
+      |           ^~
+%Error: t/t_vhdl_foreign_width_bad.vhdl:23:7: VHDL: port 'i' of component 'leaf' has 1 bit, but 32 in the Verilog module
+        t/t_vhdl_foreign_width_bad.v:16:20: ... Location of port 'i' of the module
+   16 |     output integer i,
+      |                    ^
+%Error: t/t_vhdl_foreign_width_bad.vhdl:24:7: VHDL: port 'r' of component 'leaf' is a vector, but of type 'real' in the Verilog module
+        t/t_vhdl_foreign_width_bad.v:17:17: ... Location of port 'r' of the module
+   17 |     output real r,
+      |                 ^
+%Error: t/t_vhdl_foreign_width_bad.vhdl:25:7: VHDL: port 'u' of component 'leaf' is a vector, but of type 'logic$[1:0]' in the Verilog module
+        t/t_vhdl_foreign_width_bad.v:18:12: ... Location of port 'u' of the module
+   18 |     output u[1:0],
+      |            ^
+%Error: Exiting due to

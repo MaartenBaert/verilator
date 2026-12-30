@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL component bound to a non-VHDL unit
+# DESCRIPTION: Verilator: VHDL component that nothing has
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -12,10 +12,6 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_unbound_component_bad.vhdl'
 
-# The SystemVerilog module of that name is in this invocation too: a VHDL instance still
-# binds only to entities analyzed with it, so the design is refused with the same message
-test.lint(verilator_flags2=['--language', 'vhdl', 't/t_vhdl_unbound_component_bad.v'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.lint(fails=True, expect_filename=test.golden_filename)
 
 test.passes()

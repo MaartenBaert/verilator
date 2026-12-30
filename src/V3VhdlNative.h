@@ -20,10 +20,13 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include <set>
 #include <string>
 #include <vector>
 
 class AstNetlist;
+class AstNodeModule;
+class VInFilter;
 
 //! One VHDL design file collected by the frontend driver.
 struct V3VhdlNativeFile final {
@@ -38,8 +41,12 @@ struct V3VhdlNativeFile final {
 //! outside it is refused with a source-located `Unsupported:` diagnostic.
 class V3VhdlNative final {
 public:
-    //! Parse all files, elaborate, and append AstModules to the netlist
-    static void emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& files) VL_MT_DISABLED;
+    //! Parse all files, elaborate, and append AstModules to the netlist, which are returned. Also
+    //! read the Verilog modules that these instantiate, through the filter, from the directories
+    //! of the libraries.
+    static std::set<AstNodeModule*> emit(AstNetlist* rootp,
+                                         const std::vector<V3VhdlNativeFile>& files,
+                                         VInFilter* filterp) VL_MT_DISABLED;
 };
 
 #endif  // Guard

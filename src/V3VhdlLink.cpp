@@ -18,9 +18,57 @@
 
 #include "V3VhdlLink.h"
 
+#include "V3Ast.h"
 #include "V3Global.h"
 
+#include <map>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
+
+namespace {
+
+//! The port of a component that a pin of a Verilog module connects
+struct ComponentPort final {
+    FileLine* flp;  // Declaration of the port
+    std::string what;  // Its name for a message
+    VDirection direction;  // Its mode
+    int width;  // Its number of bits
+};
+//! By the location of the pin, which is one of its own and stays when a module is cloned
+std::map<const FileLine*, ComponentPort> s_componentPorts;
+
+}  // namespace
+
+void V3VhdlLink::bindPin(AstPin* pinp, FileLine* portFlp, const std::string& what,
+                         const VDirection& direction, int width) {
+    pinp->fileline(new FileLine{pinp->fileline()});
+    s_componentPorts.emplace(pinp->fileline(), ComponentPort{portFlp, what, direction, width});
+}
+
+bool V3VhdlLink::checkPin(const AstPin* pinp) {
+    const auto it = s_componentPorts.find(pinp->fileline());
+    if (it == s_componentPorts.end()) return true;
+    const ComponentPort& port = it->second;
+    const AstVar* const varp = pinp->modVarp();
+    const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+    std::string problem;
+    if (varp->direction() != port.direction) {
+        problem = "is an "s + port.direction.prettyName() + ", but an "
+                  + varp->direction().prettyName();
+    } else if (!dtypep->isIntegralOrPacked()) {
+        problem = "is a vector, but of type " + dtypep->prettyDTypeNameQ();
+    } else if (dtypep->width() != port.width) {
+        problem = "has " + std::to_string(port.width) + (port.width == 1 ? " bit" : " bits")
+                  + ", but " + std::to_string(dtypep->width());
+    }
+    if (problem.empty()) return true;
+    port.flp->v3error("VHDL: " << port.what << ' ' << problem << " in the Verilog module\n"
+                               << port.flp->warnContextPrimary() << '\n'
+                               << varp->warnOther() << "... Location of port "
+                               << varp->prettyNameQ() << " of the module\n"
+                               << varp->warnContextSecondary());
+    return false;
+}
 
 void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
     UDEBUGONLY({

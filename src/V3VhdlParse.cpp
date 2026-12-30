@@ -56,26 +56,18 @@ public:
         : m_rootp{rootp} {}
     ~V3VhdlParseImp() = default;
 
-    //! Parse, elaborate and lower the collected files, recording the modules it adds
-    void finish(std::set<AstNodeModule*>& emitted);
+    //! Parse, elaborate and lower the collected files. Returns the modules it adds.
+    std::set<AstNodeModule*> finish(VInFilter* filterp);
 };
 
-void V3VhdlParseImp::finish(std::set<AstNodeModule*>& emitted) {
-    if (m_files.empty()) return;
-    // A mixed design parses SystemVerilog sources into the same netlist first; the frontend
-    // appends its modules after them
-    AstNodeModule* lastp = m_rootp->modulesp();
-    while (lastp && lastp->nextp()) lastp = VN_AS(lastp->nextp(), NodeModule);
+std::set<AstNodeModule*> V3VhdlParseImp::finish(VInFilter* filterp) {
+    if (m_files.empty()) return {};
     std::vector<V3VhdlNativeFile> files;
     files.reserve(m_files.size());
     for (const VhdlFile& vfile : m_files) {
         files.push_back(V3VhdlNativeFile{vfile.filename, vfile.libname, vfile.inLibrary});
     }
-    V3VhdlNative::emit(m_rootp, files);
-    for (AstNode* nodep = lastp ? lastp->nextp() : m_rootp->modulesp(); nodep;
-         nodep = nodep->nextp()) {
-        emitted.insert(VN_AS(nodep, NodeModule));
-    }
+    return V3VhdlNative::emit(m_rootp, files, filterp);
 }
 
 //######################################################################
@@ -101,4 +93,4 @@ void V3VhdlParse::parseFile(FileLine* fileline, const std::string& filename, boo
     m_impp->m_files.push_back(VhdlFile{resolved, libname, inLibrary});
 }
 
-void V3VhdlParse::finish() { m_impp->finish(m_modules); }
+void V3VhdlParse::finish(VInFilter* filterp) { m_modules = m_impp->finish(filterp); }

@@ -219,8 +219,18 @@ struct Design final {
     std::unordered_map<const AstVar*, const AstVar*> delayedValueps;
     std::unordered_set<const AstNode*> startValueps;  // Where such a driver starts as its signal
     bool timedUpdates = false;  // See DesignLibrary
-    //! Modules that stand for a Verilog module while the design is lowered, by its name
-    std::map<AstModule*, std::string> foreignps;
+    //! A module with the ports of a component, which stands for a Verilog module while the design
+    //! is lowered
+    struct Foreign final {
+        AstModule* standInp;  // That module
+        std::string name;  // Name that VHDL gives the Verilog module
+        const ComponentDecl* componentp;  // The component
+        std::string label;  // Of the instance
+        FileLine* flp;  // Of the instance
+        AstNodeModule* modp = nullptr;  // The Verilog module
+        std::map<std::string, std::string> ports;  // Its name for each port of the component
+    };
+    std::map<std::string, Foreign> foreigns;  // By the name of the module that stands for it
     int specSeq = 0;  // Disambiguates the specialized module names
     // Specializations of one entity active on the lowering stack, by folded entity name
     std::unordered_map<std::string, int> specActive;

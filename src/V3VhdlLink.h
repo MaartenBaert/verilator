@@ -21,8 +21,12 @@
 #include "verilatedos.h"
 
 #include <set>
+#include <string>
 
 class AstNodeModule;
+class AstPin;
+class FileLine;
+class VDirection;
 
 //! VHDL-specific check of the AST the frontend emitted.
 //!
@@ -33,6 +37,13 @@ class AstNodeModule;
 class V3VhdlLink final {
 public:
     static void link(const std::set<AstNodeModule*>& vhdlModules) VL_MT_DISABLED;
+    //! Connect a pin to a port of a component, for an instance of a Verilog module. `what` names
+    //! the port in a message.
+    static void bindPin(AstPin* pinp, FileLine* portFlp, const std::string& what,
+                        const VDirection& direction, int width) VL_MT_DISABLED;
+    //! Whether such a pin fits the port of the Verilog module, whose type is known by now. True
+    //! for any other pin.
+    static bool checkPin(const AstPin* pinp) VL_MT_DISABLED;
 };
 
 #endif  // Guard

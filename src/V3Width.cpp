@@ -87,6 +87,7 @@
 #include "V3String.h"
 #include "V3Task.h"
 #include "V3UniqueNames.h"
+#include "V3VhdlLink.h"
 #include "V3WidthCommit.h"
 
 // More code; this file was getting too large; see actions there
@@ -8706,6 +8707,7 @@ class WidthVisitor final : public VNVisitor {
                 // Var hasn't been widthed, so make it so.
                 userIterate(nodep->modVarp(), nullptr);
             }
+            if (!V3VhdlLink::checkPin(nodep)) return;
             if (!nodep->exprp()) {  // No-connect
                 if (nodep->modVarp()->isIfaceArraySplit()) expandIfaceArrayPin(nodep);
                 return;

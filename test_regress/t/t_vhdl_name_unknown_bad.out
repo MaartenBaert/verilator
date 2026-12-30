@@ -17,7 +17,7 @@
 %Error: t/t_vhdl_name_unknown_bad.vhdl:89:10: VHDL: unknown identifier 'noname'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:91:10: VHDL: unknown identifier 'to_integer'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:92:21: VHDL: 'p' does not declare 'private' (IEEE 1076-2008 12.3).
-%Error: t/t_vhdl_name_unknown_bad.vhdl:93:5: VHDL: entity 'nochild' of instance 'u_child' was not analyzed; a SystemVerilog module must be instantiated from an SV top, with this hierarchy built by --lib-create (IEEE 1076-2008 13.5).
+%Error: t/t_vhdl_name_unknown_bad.vhdl:93:5: VHDL: entity 'nochild' of instance 'u_child' was not analyzed (IEEE 1076-2008 13.5); a Verilog module is instantiated through a component declaration.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:94:5: VHDL: unknown identifier 'nocomp'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:95:23: VHDL: unknown identifier 'nosens'.
 %Error: t/t_vhdl_name_unknown_bad.vhdl:100:15: VHDL: unknown identifier 'nowait'.

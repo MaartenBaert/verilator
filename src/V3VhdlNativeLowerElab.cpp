@@ -1461,22 +1461,29 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
 
 //! A module with the ports of a component that no entity has. It stands for the Verilog module of
 //! that name until the design is lowered.
-AstModule* Lowering::newForeignModule(const ComponentDecl& component) {
+AstModule* Lowering::newForeignModule(const Concurrent& conc) {
+    const ComponentDecl& component = *conc.componentp;
     AstModule* const modp = new AstModule{
         component.flp, component.name + "__Vforeign" + std::to_string(++m_designp->specSeq),
         "work"};
     m_rootp->addModulesp(modp);
-    m_designp->foreignps.emplace(modp, component.spelling);
     int pinNum = 0;
     for (const PortDecl& port : component.ports) {
         VType type;
-        if (port.isView || !resolveType(port.type, type) || !type.dtp
-            || (type.kind != VType::LOGIC && type.kind != VType::BIT
-                && type.kind != VType::VECTOR)) {
-            unsupportedError(port.flp,
-                             "port of a Verilog module of type '" + port.type.mark + "'");
+        const auto refuse = [&](const std::string& what) {
+            unsupportedError(port.flp, what + " of component '" + component.spelling
+                                           + "', which has no entity; the ports of a Verilog"
+                                             " module are std_logic, bit, or vectors of these");
             return nullptr;
+        };
+        if (port.isView) return refuse("view port");
+        const std::string typeName = "port of type '" + port.type.mark + "'";
+        if (leavesRangeOpen(port.type)) return refuse(typeName + " without a range");
+        if (!resolveType(port.type, type)) return nullptr;
+        if (type.kind != VType::LOGIC && type.kind != VType::BIT && type.kind != VType::VECTOR) {
+            return refuse(typeName);
         }
+        if (type.isNull()) return refuse(typeName + " without elements");
         const VDirection direction = port.dir == PortMode::INPUT    ? VDirection::INPUT
                                      : port.dir == PortMode::OUTPUT ? VDirection::OUTPUT
                                                                     : VDirection::INOUT;
@@ -1493,6 +1500,11 @@ AstModule* Lowering::newForeignModule(const ComponentDecl& component) {
             m_designp->signalTypes[varp] = std::make_shared<VType>(type);
         }
     }
+    // A configuration may bind the component to another name
+    const std::string& name
+        = conc.instanceName == component.name ? component.spelling : conc.instanceName;
+    m_designp->foreigns.emplace(
+        modp->name(), Design::Foreign{modp, name, &component, conc.instanceLabel, conc.flp});
     return modp;
 }
 
@@ -1509,19 +1521,16 @@ bool Lowering::lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
     const auto modIt = m_modulesp->find(conc.instanceName);
     if (modIt == m_modulesp->end() && conc.componentp && !conc.entityInstantiation) {
         if (!conc.componentp->generics.empty()) {
-            unsupportedError(flp, "generics of a Verilog module");
+            unsupportedError(flp, "generics of component '" + conc.componentp->spelling
+                                      + "', which has no entity");
             return false;
         }
-        modp = newForeignModule(*conc.componentp);
+        modp = newForeignModule(conc);
         return modp;
     }
     if (modIt == m_modulesp->end()) {
         flp->v3error("Cannot find VHDL entity '" + conc.instanceName + "' for instance '"
-                         + conc.instanceLabel + "'\n"
-                     << flp->warnMore()
-                     << "... VHDL instantiates only entities analyzed with it; a SystemVerilog"
-                        " module must be instantiated from an SV top, with this hierarchy built"
-                        " by --lib-create.");
+                     + conc.instanceLabel + "'");
         return false;
     }
     modp = modIt->second;

@@ -3474,9 +3474,8 @@ class Binder final {
             unitp = infop ? infop->declp : nullptr;
             if (!unitp && !stmt.configurationInstantiation) {
                 error(stmt.flp, "entity '" + name + "' of instance '" + stmt.instanceLabel
-                                    + "' was not analyzed; a SystemVerilog module must be"
-                                      " instantiated from an SV top, with this hierarchy built by"
-                                      " --lib-create (IEEE 1076-2008 13.5)");
+                                    + "' was not analyzed (IEEE 1076-2008 13.5); a Verilog module"
+                                      " is instantiated through a component declaration");
             }
         }
         if (unitp) {
