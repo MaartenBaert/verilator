@@ -506,7 +506,7 @@ result: a selection, concatenation, extension, shift or condition. ``maskOf``, `
 ``astHasZ`` and ``mayBeHighZ`` all use it. ``takeMetavalues`` makes of the masks of two operands
 an expression that tells whether the metavalues alone set them apart, for ``identical`` and
 ``compareNumbers``. Where a ``'Z'`` decides, there is a warning, but not from a ``case`` or
-``case?`` that also names ``'U'``, ``'X'`` or ``'W'``.
+selected assignment that also names ``'U'``, ``'X'`` or ``'W'``.
 
 **Tristate drivers.** ``V3Tristate`` gives every statement that assigns a ``'Z'`` to a
 signal an output enable. These steps make that fit VHDL:

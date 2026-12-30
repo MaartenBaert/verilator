@@ -292,7 +292,6 @@ struct Expr final {
     // UNARY/BINARY: the predefined operator, not a user's. STRING_LIT: of type string
     bool predefined = false;
     bool implied = false;  // UNARY/BINARY: made for a choice, which has the predefined operator
-    bool ofTable = false;  // BINARY: of a `case?` that also has a choice with 'U', 'X' or 'W'
     // The names before the type mark of a QUAL or a CONVERSION, before an operator called as a
     // function, and those of the whole mark in a SLICE `v(mark range 3 downto 0)`
     std::vector<std::string> prefix;
@@ -395,7 +394,6 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->source = expr.source;
     out->shared = expr.shared;
     out->implied = expr.implied;
-    out->ofTable = expr.ofTable;
     out->prefix = expr.prefix;
     out->place = expr.place;
     out->role = expr.role;

@@ -4844,7 +4844,7 @@ AstNodeExpr* Lowering::lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeE
         join(maskp, ownp);
         join(unknownp, ownUnknownp);
     }
-    if (unknownp && !expr.ofTable && (astHasZ(lp) || astHasZ(rp))) warnNeverHighZ(flp);
+    if (unknownp && (astHasZ(lp) || astHasZ(rp))) warnNeverHighZ(flp);
     if (unknownp && !function && !expr.implied) {
         // The operator gives 'X', but std_match and a choice of `case?` just do not match
         unsupportedError(flp, "matching with a value that has 'U', 'X', 'W' or 'Z'");

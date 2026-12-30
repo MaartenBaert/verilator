@@ -235,8 +235,9 @@ that is read from a file.
 A ``case`` choice of ``'U'``, ``'X'``, ``'W'``, ``'Z'`` or ``'-'`` is never selected (one with
 ``'-'`` is refused for a selector that may be given it), and neither is ``'L'`` or ``'H'`` where
 the statement also names the ``'0'`` or ``'1'`` it reads as, so a signal driven ``'L'`` takes the
-``'0'`` alternative. A selector fixed at elaboration that this would mislead, a metavalue or one
-of such a pair, is refused; a constant ``'Z'`` takes its alternative.
+``'0'`` alternative. A selector that is a constant with a metavalue or a ``'Z'``, or one of such a
+pair, is refused. A case generate and a function that elaboration evaluates take the alternative
+of such a value as written.
 
 A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit by bit.
 Its ``'Z'`` is lost, and the signal driven to 0, when the signal also has an initial value other
@@ -249,14 +250,14 @@ matter for this, so a second variable helps where one is used for two purposes.
 Nothing equals ``'Z'``, as in synthesized logic, which has no such value to compare with:
 ``s = 'Z'`` is false, ``s /= 'Z'`` is true and a choice ``'Z'`` is never selected, also where
 ``s`` is released. A simulator of nine values can give another result, so there is a warning,
-``CMPCONST``, except in a statement that also names ``'U'``, ``'X'`` or ``'W'``, as a conversion
-function does. Two values that elaboration knows are compared as written, except that a ``'U'``,
-``'X'``, ``'W'`` and ``'-'`` are one value. If one is not known, a ``'Z'`` that is known makes them
-different, and so does another metavalue that is known in only one of them. An ``unsigned`` or
-``signed`` with a metavalue that is known is equal to nothing, and neither smaller nor larger, as
-in ``numeric_std``; one in a rotated value is not noticed. ``<``, ``<=``, ``>`` and ``>=`` of a
-``std_logic`` or ``std_logic_vector`` with a known metavalue are refused. A released signal reads
-as ``'0'``, or as its pull.
+``CMPCONST``, except in a ``case`` or selected assignment that also names ``'U'``, ``'X'`` or
+``'W'``, as a conversion function does. Two values that elaboration knows are compared as written,
+except that a ``'U'``, ``'X'``, ``'W'`` and ``'-'`` are one value. If one is not known, a ``'Z'``
+that is known makes them different, and so does another metavalue that is known in only one of
+them. An ``unsigned`` or ``signed`` with a metavalue that is known is equal to nothing, and
+neither smaller nor larger, as in ``numeric_std``; one in a rotated value is not noticed. ``<``,
+``<=``, ``>`` and ``>=`` of a ``std_logic`` or ``std_logic_vector`` with a known metavalue are
+refused. A released signal reads as ``'0'``, or as its pull.
 
 A signal driven with ``'Z'`` keeps an initial value as one more driver, so one of ``'1'`` is
 never released. So does the value that a clocked process gives it at time zero, as in an

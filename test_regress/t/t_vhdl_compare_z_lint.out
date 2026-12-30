@@ -36,5 +36,6 @@
 %Warning-CMPCONST: t/t_vhdl_compare_z.vhdl:147:12: VHDL: 'Z' in a comparison or choice equals no value, as in synthesized logic
 %Warning-CMPCONST: t/t_vhdl_compare_z.vhdl:152:12: VHDL: 'Z' in a comparison or choice equals no value, as in synthesized logic
 %Warning-CMPCONST: t/t_vhdl_compare_z.vhdl:153:12: VHDL: 'Z' in a comparison or choice equals no value, as in synthesized logic
-%Warning-CMPCONST: t/t_vhdl_compare_z.vhdl:163:30: VHDL: 'Z' in a comparison or choice equals no value, as in synthesized logic
+%Warning-CMPCONST: t/t_vhdl_compare_z.vhdl:157:30: VHDL: 'Z' in a comparison or choice equals no value, as in synthesized logic
+%Warning-CMPCONST: t/t_vhdl_compare_z.vhdl:84:12: VHDL: 'Z' in a comparison or choice equals no value, as in synthesized logic
 %Error: Exiting due to

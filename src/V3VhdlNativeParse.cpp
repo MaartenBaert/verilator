@@ -4231,12 +4231,6 @@ StmtP Parser::matchingCaseToIf(Stmt& caseStmt) {
     stmt->flp = caseStmt.flp;
     caseStmt.selector->shared = true;
     stmt->alternatives = caseStmt.alternatives;
-    bool table = false;
-    for (const auto& item : caseStmt.caseItems) {
-        for (const ExprP& choice : item.first) {
-            table |= logicSpelling(*choice).find_first_of("UXW") != std::string::npos;
-        }
-    }
     for (auto& item : caseStmt.caseItems) {
         ExprP cond;
         for (ExprP& choice : item.first) {
@@ -4248,7 +4242,6 @@ StmtP Parser::matchingCaseToIf(Stmt& caseStmt) {
             match->flp = choice->flp;
             match->text = "?=";
             match->implied = true;
-            match->ofTable = table;
             match->a = cloneExpr(*caseStmt.selector);
             match->b = std::move(choice);
             if (!cond) {

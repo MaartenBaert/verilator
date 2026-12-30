@@ -1623,9 +1623,11 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         return nullptr;
     }
     if (isUnknownConst(selectorp)) {
+        unsupportedError(stmt.selector->flp,
+                         std::string{stmt.caseName()}
+                             + " on a constant with 'U', 'X', 'W', 'Z' or '-'");
         selectorp->deleteTree();
-        const int chosen = chosenArm(flp, *stmt.selector, armsOf(stmt.caseItems));
-        return chosen < 0 ? nullptr : lowerStmtList(stmt.caseItems[chosen].second);
+        return nullptr;
     }
     AstCaseItem* itemsp = nullptr;
     AstCaseItem* currentp = nullptr;  // The "others" alternative, if seen

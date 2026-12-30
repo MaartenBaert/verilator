@@ -44,7 +44,7 @@ architecture test of t is
   signal i : integer range 0 to 1 := 0;
   signal eq : bit_vector(0 to 22);
   signal ne : bit_vector(0 to 6);
-  signal c1, c2, c3, c4, c5, c6, c7, c8 : integer;
+  signal c1, c2, c3, c4, c7, c8 : integer;
   signal free : bit;
 
   function to_b(x : boolean) return bit is
@@ -61,7 +61,7 @@ architecture test of t is
   begin
     return x = 'Z';
   end function;
-  -- A table of the nine values has no warning
+  -- A table of the nine values has no warning, except with `case?`
   function convert(x : std_logic) return integer is
   begin
     case x is
@@ -153,15 +153,8 @@ begin
       when "Z0" => c8 <= 2;
       when others => c8 <= 3;
     end case;
-    -- A constant is known
-    case HIZ is
-      when '1' => c5 <= 1;
-      when 'Z' => c5 <= 5;
-      when others => c5 <= 3;
-    end case;
   end process;
   with s select c3 <= 1 when 'Z', 0 when '0', 2 when others;
-  with HIZ select c6 <= 1 when '1', 5 when 'Z', 2 when others;
   gen : case HIZ generate
     when '1' =>
       c7 <= 1;
@@ -179,7 +172,7 @@ begin
       assert ne = "1111111" report to_string(ne) severity failure;
       assert free = '0' severity failure;
       assert c1 = 2 * k and c2 = 0 and c3 = 2 * k and c4 = 0 severity failure;
-      assert c5 = 5 and c6 = 5 and c7 = 5 and c8 = 3 severity failure;
+      assert c7 = 5 and c8 = 3 severity failure;
       assert KNOWN = 5 and is_z('Z') and EXACT severity failure;
       assert convert(s) = 3 + k and convert_match(s) = 3 + k severity failure;
       en <= '1';
