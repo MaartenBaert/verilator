@@ -527,6 +527,18 @@ void Lowering::resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep) 
         type.boundsOfp = nullptr;
         return;
     }
+    if (!length && type.length()) {
+        // The source of the function indexes an element of its null operand
+        m_designp->lengthErrors.push_back(
+            {m_modp, call.flp,
+             "VHDL: '" + declaration.name + "' does not accept a null array here."});
+        type.setArrayWidth();
+        type.dtp = rangeDType(call.flp, type);
+        nodep->deleteTree();
+        nodep = new AstConst{call.flp, V3Number{call.flp, type.width, 0}};
+        nodep->dtypep(type.dtp);
+        return;
+    }
     // GHDL gives the result of every standard function and operator this range in a netlist
     const bool netlist = !type.ascending && type.low().offset() == 0;
     type.boundsOfp = length && !netlist ? &declaration : nullptr;

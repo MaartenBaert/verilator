@@ -2861,10 +2861,6 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
         }
         UASSERT_OBJ(fieldp, flp, "Constraint on an element that the record does not have");
         if (fieldp->type && fieldp->type->kind == VType::RECORD) {
-            if (member.nested.empty()) {
-                unsupportedError(flp, "range constraint on a record element");
-                return false;
-            }
             TypeSpec inner;
             inner.flp = flp;
             inner.mark = member.name;
@@ -2874,10 +2870,6 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
             fieldp->width = innerType.width;
             fieldp->type = std::make_shared<VType>(innerType);
             continue;
-        }
-        if (!member.nested.empty()) {
-            unsupportedError(flp, "record constraint on an element that is not a record");
-            return false;
         }
         VType bounds;
         if (member.open) {

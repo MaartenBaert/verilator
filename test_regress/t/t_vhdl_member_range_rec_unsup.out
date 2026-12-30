@@ -1,3 +1,3 @@
-%Error-UNSUPPORTED: t/t_vhdl_member_range_rec_unsup.vhdl:23:16: Unsupported: VHDL range constraint on a record element.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_member_range_rec_unsup.vhdl:23:22: VHDL: rtl.inner cannot be constrained like this.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

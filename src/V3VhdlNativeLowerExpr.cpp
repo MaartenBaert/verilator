@@ -4440,6 +4440,7 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
         const bool part = isArrayPart(value);
         // Elements from an offset on, the least significant one being 0
         const auto addElements = [&](int offset, int count) {
+            if (!count) return;  // A null array
             // An expression of the element type is evaluated for each element (IEEE 1076-2008
             // 9.3.3.3), from the left
             const int step = count > 1 && !part && hasEffects(value) ? 1 : count;

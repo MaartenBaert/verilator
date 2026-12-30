@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_constraint_scalar_bad.vhdl:15:26: VHDL: gp.e_t cannot be constrained like this.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_constraint_scalar_bad.vhdl:32:25: VHDL: integer cannot be constrained like this.
+%Error: t/t_vhdl_constraint_scalar_bad.vhdl:33:28: VHDL: integer cannot be constrained like this.
+%Error: t/t_vhdl_constraint_scalar_bad.vhdl:34:28: VHDL: integer cannot be constrained like this.
+%Error: t/t_vhdl_constraint_scalar_bad.vhdl:35:28: VHDL: bit_vector cannot be constrained like this.
+%Error: t/t_vhdl_constraint_scalar_bad.vhdl:36:32: VHDL: a.arr_t cannot be constrained like this.
+%Error: Exiting due to

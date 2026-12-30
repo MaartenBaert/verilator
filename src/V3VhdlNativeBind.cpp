@@ -1986,6 +1986,10 @@ class Binder final {
             if (!levelp || levelp->kind != TypeDef::ARRAY) return nullptr;
             return levelp->indexes[dimension++];
         };
+        // `(open)` leaves an index range to the use of the type
+        const auto isOpen = [](const TypeSpec& part) {
+            return !part.hasRange && part.constraintMark.empty() && part.memberConstraints.empty();
+        };
         const auto constrain = [&](TypeSpec& part, const bool outer) {
             for (TypeSpec::MemberConstraint& member : part.memberConstraints) {
                 if (levelp && levelp->kind == TypeDef::ARRAY) levelp = levelp->elementp;
@@ -2014,12 +2018,13 @@ class Binder final {
             }
         };
         constrain(type, true);
+        if (isOpen(type) && !type.indexConstraints.empty()) (void)nextIndex();
         for (TypeSpec& part : type.indexConstraints) {
-            if (!part.hasRange && part.constraintMark.empty() && part.memberConstraints.empty()) {
-                (void)nextIndex();  // `(open)`
-                continue;
+            if (isOpen(part)) {
+                (void)nextIndex();
+            } else {
+                constrain(part, false);
             }
-            constrain(part, false);
         }
     }
     void bindMember(TypeSpec::MemberConstraint& member, const TypeDef* const recordp) {
@@ -2033,9 +2038,12 @@ class Binder final {
                 return;
             }
         }
+        if (typep && typep->kind != (member.nested.empty() ? TypeDef::ARRAY : TypeDef::RECORD)) {
+            error(member.flp, typeName(typep) + " cannot be constrained like this");
+            return;
+        }
         for (TypeSpec::MemberConstraint& nested : member.nested) bindMember(nested, typep);
-        const TypeDef* const indexp
-            = typep && typep->kind == TypeDef::ARRAY ? typep->indexes[0] : nullptr;
+        const TypeDef* const indexp = typep && member.nested.empty() ? typep->indexes[0] : nullptr;
         if (member.range) {
             VL_RESTORER_CLEAR(m_options);
             (void)bindRangeName(*member.range, indexp);
