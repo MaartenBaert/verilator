@@ -2967,6 +2967,9 @@ List Of Warnings
    synthesis, where the code depends on it. Some of these, such as a latch, may
    be intended and synthesize well.
 
+   Also given once for each Verilog module that instantiates VHDL, as each of
+   these instances is checked on its own.
+
    Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLAUDIT``.
 
 

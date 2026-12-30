@@ -1,6 +1,11 @@
 %Warning-VHDLSENS: t/t_vhdl_verilog_top.vhdl:79:3: Process reads 'half', missing from its sensitivity list; simulated as if listed, as synthesis does
                    ... For warning description see https://verilator.org/warn/VHDLSENS?v=latest
                    ... Use "/* verilator lint_off VHDLSENS */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_verilog_top.v:29:30: The audit does not follow signals through Verilog: each instance of VHDL in module 't_vhdl_verilog_top' is audited on its own
+   29 |   t_vhdl_verilog_top_counter u_counter (
+      |                              ^~~~~~~~~
+                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
+                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
 %Warning-VHDLCLOCK: t/t_vhdl_verilog_top.vhdl:73:3: Register on derived clock 'half' samples 'r', which is not driven from that clock alone; delta cycles decide whether it gets the old or the new value
                     ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
                     ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.

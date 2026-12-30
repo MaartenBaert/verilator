@@ -563,8 +563,38 @@ void reportUnboundTop(const vhdlnative::EntityUnit& entity) {
           "under a wrapper entity.");
 }
 
-//! Report the values of a wrong length, and what may simulate unlike the synthesized logic, in
-//! the modules that are part of the design
+//! What each module instantiates, also by the binds that name it
+std::map<const AstNodeModule*, std::vector<vhdlnative::Design::Instance>>
+findInstances(AstNetlist* rootp, const std::map<std::string, AstNodeModule*>& byName) {
+    std::map<const AstNodeModule*, std::vector<vhdlnative::Design::Instance>> resultps;
+    const auto named = [&](const std::string& name) {
+        const auto it = byName.find(name);
+        return it == byName.end() ? nullptr : it->second;
+    };
+    std::unordered_set<const AstCell*> boundps;
+    rootp->foreach([&](const AstBind* bindp) {
+        const AstParseRef* const targetp = VN_CAST(bindp->targetp(), ParseRef);
+        const AstNodeModule* const parentp = targetp ? named(targetp->name()) : nullptr;
+        for (AstNode* nodep = bindp->cellsp(); nodep; nodep = nodep->nextp()) {
+            AstCell* const cellp = VN_CAST(nodep, Cell);
+            if (!cellp) continue;
+            boundps.insert(cellp);
+            if (parentp)
+                resultps[parentp].push_back({parentp, cellp, named(cellp->modName()), true});
+        }
+    });
+    for (const auto& entry : byName) {
+        const AstNodeModule* const parentp = entry.second;
+        entry.second->foreach([&](AstCell* cellp) {
+            if (boundps.count(cellp)) return;
+            resultps[parentp].push_back({parentp, cellp, named(cellp->modName()), false});
+        });
+    }
+    return resultps;
+}
+
+//! Find the instances of the design. Report the values of a wrong length, and what may simulate
+//! unlike the synthesized logic, in the modules that are part of it.
 void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
     std::map<std::string, AstNodeModule*> byName;
     for (AstNodeModule* modp = ctx.m_rootp->modulesp(); modp;
@@ -590,15 +620,19 @@ void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
         }
     }
     ctx.topps = pending;
+    const auto instances = findInstances(ctx.m_rootp, byName);
     std::set<const AstNode*> live{nullptr};  // A package has no module
     while (!pending.empty()) {
         AstNodeModule* const modp = pending.back();
         pending.pop_back();
         if (!live.insert(modp).second) continue;
-        modp->foreach([&](const AstCell* cellp) {
-            const auto it = byName.find(cellp->modName());
-            if (it != byName.end()) pending.push_back(it->second);
-        });
+        const auto it = instances.find(modp);
+        if (it == instances.end()) continue;
+        for (const vhdlnative::Design::Instance& instance : it->second) {
+            if (!instance.modp) continue;
+            ctx.design.instances.push_back(instance);
+            pending.push_back(instance.modp);
+        }
     }
     for (const vhdlnative::Design::LengthError& error : ctx.design.lengthErrors) {
         if (!live.count(error.modp)) continue;
@@ -1266,7 +1300,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     vhdlnative::checkDrivers(rootp, ctx.design);
     vhdlnative::checkDrivingValues(rootp, ctx.design);
     vhdlnative::removeSelfAssigns(rootp, vhdlModules);
-    vhdlnative::auditTiming(rootp, ctx.design, ctx.topps);
+    vhdlnative::auditTiming(ctx.design, ctx.topps);
     vhdlnative::lowerHighZVariables(rootp, ctx.design);
     vhdlnative::findResolvedSignals(rootp, ctx.design);
     vhdlnative::dropDefaults(rootp, ctx.design, ctx.topps);

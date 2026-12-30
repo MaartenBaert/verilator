@@ -144,6 +144,14 @@ struct Design final {
         bool unsupported = false;  // A limit of this frontend
     };
     std::vector<LengthError> lengthErrors;  // Reported once all instances are known
+    //! An instance in a module of the design. Only these count: a module may not be linked yet.
+    struct Instance final {
+        const AstNodeModule* parentp;  // The module that has it
+        AstCell* cellp;  // The instance
+        AstNodeModule* modp;  // What it is an instance of
+        bool bound;  // A bind adds it
+    };
+    std::vector<Instance> instances;  // Those of both languages, once all are known
     std::vector<AstNodeModule*> moduleps;  // Those of this frontend, once all are lowered
     // Constants without a value yet, whose declaration gives the index ranges
     std::unordered_map<const Declaration*, std::shared_ptr<VType>> deferredConstants;
@@ -277,8 +285,7 @@ void removeSelfAssigns(AstNetlist* rootp,
 
 //! Report the registers whose value may depend on the order of delta cycles, and processes that
 //! are not provably a function or a register
-void auditTiming(AstNetlist* rootp, const Design& design,
-                 const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
+void auditTiming(const Design& design, const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
 //! Turn each process that is provably combinational into a combinational block. Report any other
 //! one without a clock that a clock depends on.

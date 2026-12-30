@@ -3105,34 +3105,29 @@ class TimingAudit final {
     }
 
     //! The modules of this frontend that nothing audited instantiates: each top, and what a module
-    //! of another language instantiates
-    std::vector<AstNodeModule*> outermost(AstNetlist* rootp,
-                                          const std::vector<AstNodeModule*>& topps) const {
-        std::map<std::string, AstNodeModule*> allps;
-        for (AstNodeModule* const modp : rootp->modulespList()) allps[modp->name()] = modp;
+    //! or a bind of another language instantiates. With `report`, tell once for each of the latter
+    //! that nothing follows the signals there.
+    std::vector<AstNodeModule*> outermost(const std::vector<AstNodeModule*>& topps,
+                                          bool report) const {
         const auto isOurs = [&](const AstNodeModule* modp) {
             const auto it = m_moduleps.find(modp->name());
             return it != m_moduleps.end() && it->second == modp;
         };
         std::vector<AstNodeModule*> resultps;
         std::unordered_set<const AstNodeModule*> outerps;  // Those in resultps
-        std::unordered_set<const AstNodeModule*> seenps;
+        std::unordered_set<const AstNodeModule*> reportedps;  // Where the audit stops
         const auto add = [&](AstNodeModule* modp) {
             if (isOurs(modp) && outerps.insert(modp).second) resultps.push_back(modp);
         };
         for (AstNodeModule* const topp : topps) add(topp);
-        std::vector<AstNodeModule*> pendingps = topps;
-        while (!pendingps.empty()) {
-            AstNodeModule* const modp = pendingps.back();
-            pendingps.pop_back();
-            if (!seenps.insert(modp).second) continue;
-            const bool ours = isOurs(modp);
-            modp->foreach([&](const AstCell* cellp) {
-                const auto it = allps.find(cellp->modName());
-                if (it == allps.end()) return;
-                if (!ours) add(it->second);
-                pendingps.push_back(it->second);
-            });
+        for (const Design::Instance& instance : m_design.instances) {
+            if (!isOurs(instance.modp) || (isOurs(instance.parentp) && !instance.bound)) continue;
+            add(instance.modp);
+            if (!report || !reportedps.insert(instance.parentp).second) continue;
+            instance.cellp->v3warn(
+                VHDLAUDIT, "The audit does not follow signals through Verilog: each instance of "
+                           "VHDL in module "
+                               << instance.parentp->prettyNameQ() << " is audited on its own");
         }
         return resultps;
     }
@@ -3141,13 +3136,12 @@ public:
     // CONSTRUCTORS
     //! Audits the modules of this frontend in the design below `designTopps`, which may be of
     //! another language. With `latepsp`, only report those that a clock depends on.
-    TimingAudit(AstNetlist* rootp, const Design& design,
-                const std::vector<AstNodeModule*>& designTopps,
+    TimingAudit(const Design& design, const std::vector<AstNodeModule*>& designTopps,
                 const std::unordered_set<const AstNode*>* latepsp = nullptr)
         : m_design{design}
         , m_latepsp{latepsp} {
         for (AstNodeModule* const modp : design.moduleps) m_moduleps[modp->name()] = modp;
-        const std::vector<AstNodeModule*> topps = outermost(rootp, designTopps);
+        const std::vector<AstNodeModule*> topps = outermost(designTopps, !latepsp);
         const FileLine* const flp = topps.empty() ? nullptr : topps.front()->fileline();
         if (!latepsp
             && (!flp
@@ -3409,7 +3403,7 @@ class CombProcesses final {
                 lateps.insert(block.nodep);
             }
         }
-        if (!lateps.empty()) { TimingAudit{m_rootp, m_design, topps, &lateps}; }
+        if (!lateps.empty()) { TimingAudit{m_design, topps, &lateps}; }
     }
 
 public:
@@ -3431,9 +3425,8 @@ public:
 
 }  // namespace
 
-void auditTiming(AstNetlist* rootp, const Design& design,
-                 const std::vector<AstNodeModule*>& topps) {
-    TimingAudit{rootp, design, topps};
+void auditTiming(const Design& design, const std::vector<AstNodeModule*>& topps) {
+    TimingAudit{design, topps};
 }
 
 namespace {
