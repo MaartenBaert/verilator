@@ -136,8 +136,8 @@ void orderVisit(const std::string& name,
     if (entityIt != byName.end()) order.push_back(entityIt->second);
 }
 
-//! Entity name -> the last analyzed architecture implementing it
 using Foreign = vhdlnative::Design::Foreign;
+//! Entity name -> the last analyzed architecture implementing it
 using ArchByEntity = std::map<std::string, const vhdlnative::Architecture*>;
 
 //! State shared by the elaboration steps of one frontend run
