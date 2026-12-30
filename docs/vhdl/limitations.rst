@@ -261,7 +261,8 @@ refused. A released signal reads as ``'0'``, or as its pull.
 A signal that copies one that may be ``'Z'``, as in ``bus <= a``, is ``'Z'`` in VHDL while that one
 is released. Here it may drive ``'0'`` then, which gives way to every other driver but not to a
 pull. If the signal has a driver with a ``'Z'`` of its own or a pull, or is an ``inout`` port or
-connected to one, such a copy is refused if the value of a pull may reach the signal or its source.
+connected to one, such a copy is refused if the value of a pull may reach its source, and if the
+signal has a pull unless it copies a signal of the same kind directly, as in ``pad <= internal``.
 Any other signal must have no second driver of the same bits. The search takes all instances of an
 entity together, and a pull on one bit counts for the whole signal. A pull in Verilog, above an
 ``inout`` port, is not seen.

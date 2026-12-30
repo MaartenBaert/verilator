@@ -895,10 +895,16 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
     spread(weak);
     Vars uncertain = design.resolvedps;  // What may have that or be 'Z'
     spread(uncertain);
+    Vars zeros;  // What may be '0' instead of 'Z', like all that copies it
+    for (const AstVar* const varp : uncertain) {
+        if (!design.resolvedps.count(varp)) zeros.insert(varp);
+    }
+    spread(zeros);
     for (const Copy& copy : copies) {
         if (!uncertain.count(copy.fromp) || !design.signalTypes.count(copy.targetp)) continue;
         if (design.resolvedps.count(copy.targetp)) {
-            if (!weak.count(copy.fromp) && !pulled.count(copy.targetp)) continue;
+            const bool hidesPull = pulled.count(copy.targetp) && zeros.count(copy.fromp);
+            if (!weak.count(copy.fromp) && !hidesPull) continue;
         } else {
             const std::map<uint64_t, int>& counts = drivers.at(copy.targetp);
             if (std::none_of(

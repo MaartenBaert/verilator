@@ -19,7 +19,7 @@ entity t is
 end;
 
 architecture a of t is
-  signal one, two, pulled, step : std_logic;
+  signal one, two, pulled, step, relay, chained, plain : std_logic;
   signal both, clocked, mixed, idle, buffered, gated, good, parts : std_logic_vector(1 downto 0);
 begin
   one <= d when en = '1' else 'Z';
@@ -60,8 +60,16 @@ begin
     end if;
   end process;
 
-  good(0) <= step when en = '1' else 'Z';
-  good(0) <= d when en = '0' else 'Z';
+  relay <= step when en = '1' else 'Z';
+  chained <= relay;  -- Refused, may be '0' where the first signal is released
+  chained <= 'H';
+
+  plain <= step when en = '1' else 'Z';
+  plain <= d when en = '0' else 'Z';
+  good(0) <= one;  -- V3Tristate releases the copy
+  good(0) <= 'H';
+  good(1) <= one when en = '1' else 'Z';
+  good(1) <= 'H';
   parts(0) <= one;
   parts(1) <= two;
 end;

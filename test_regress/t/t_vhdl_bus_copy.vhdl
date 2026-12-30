@@ -21,11 +21,29 @@ end;
 library ieee;
 use ieee.std_logic_1164.all;
 
+-- Holds a line low, or releases it, through an internal signal
+entity device is
+  port (low : in std_logic; seen : out std_logic; line : inout std_logic);
+end;
+
+architecture a of device is
+  signal internal : std_logic;
+begin
+  internal <= '0' when low = '1' else 'Z';
+  line <= internal;
+  seen <= to_x01(line);
+end;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
 entity t is end;
 
 architecture a of t is
   signal clk, en, d : std_logic := '0';
   signal source, step, alone, joined, behind, through, sampled : std_logic;
+  signal sda, pad, seen0, seen1 : std_logic;
+  signal low0, low1, gate : std_logic := '0';
   signal first : std_logic := '0';
   signal last : std_logic_vector(1 downto 0) := "00";
 begin
@@ -42,6 +60,13 @@ begin
   behind <= d when en = '0' else 'Z';
   u_pad : entity work.pad port map (source, through);
   through <= d when en = '0' else 'Z';
+
+  -- Two devices on a line with a pull, and pads with one
+  u_device0 : entity work.device port map (low0, seen0, sda);
+  u_device1 : entity work.device port map (low1, seen1, sda);
+  sda <= 'H';
+  pad <= source when gate = '1' else 'Z';
+  pad <= 'H';
 
   -- A register takes the value that the source has, or a '0'
   process (clk)
@@ -68,7 +93,34 @@ begin
       wait for 1 ns;
       assert joined = value and behind = value and through = value severity failure;
     end;
+    procedure check_line(value : std_logic) is
+    begin
+      wait for 1 ns;
+      assert to_x01(sda) = value and seen0 = value and seen1 = value severity failure;
+    end;
   begin
+    check_line('1');
+    low0 <= '1';
+    check_line('0');
+    low1 <= '1';
+    check_line('0');
+    low0 <= '0';
+    check_line('0');
+    low1 <= '0';
+    check_line('1');
+
+    assert to_x01(pad) = '1' severity failure;
+    gate <= '1';
+    wait for 1 ns;
+    assert to_x01(pad) = '1' severity failure;
+    en <= '1';
+    wait for 1 ns;
+    assert to_x01(pad) = '0' severity failure;
+    gate <= '0';
+    wait for 1 ns;
+    assert to_x01(pad) = '1' severity failure;
+    en <= '0';
+
     check('0');
     d <= '1';
     check('1');

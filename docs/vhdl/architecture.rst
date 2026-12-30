@@ -530,8 +530,9 @@ signal an output enable. These steps make that fit VHDL:
   ``V3Tristate`` follows ports but no assignment from signal to signal, so a register that samples
   a bus is not one of them. A copy of a released signal drives 0, unless ``V3Tristate`` resolves
   both signals. It ORs the drivers, so only a pull shows the difference. ``refuseCopies`` therefore
-  refuses a copy to a resolved signal if a pull reaches either of the two, and to any other signal
-  if something else drives the same bits.
+  refuses a copy to a resolved signal if a pull reaches the source, or if the target has one and
+  the source may be 0 instead of ``'Z'``, and to any other signal if something else drives the same
+  bits.
 - ``dropDefaults`` removes the default of a resolved signal that has a driver, which ``V3Tristate``
   would take for one more driver, and refuses one that a register would have to start with. The
   ``inout`` ports of a top, and of an entity that Verilog instantiates, have a driver outside.
