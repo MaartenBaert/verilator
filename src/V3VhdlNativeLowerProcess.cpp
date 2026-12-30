@@ -3277,6 +3277,26 @@ void auditTiming(AstNetlist* rootp, const Design& design,
     TimingAudit{rootp, design, topps};
 }
 
-void makeCombProcesses(AstNetlist* rootp, Design& design) { CombProcesses{rootp, design}; }
+//! Make a process of a selected assignment with a case statement. It is one driver, while
+//! V3Tristate takes each continuous assignment as a driver that is always there.
+static void makeSelectedProcess(AstAlways* alwaysp) {
+    alwaysp->keyword(VAlwaysKwd::ALWAYS_STAR);
+    std::vector<AstAssignW*> assignps;
+    alwaysp->foreach([&](AstAssignW* assignp) { assignps.push_back(assignp); });
+    for (AstAssignW* const assignp : assignps) {
+        assignp->replaceWith(new AstAssign{assignp->fileline(), assignp->lhsp()->unlinkFrBack(),
+                                           assignp->rhsp()->unlinkFrBack()});
+        assignp->deleteTree();
+    }
+}
+
+void makeCombProcesses(AstNetlist* rootp, Design& design) {
+    CombProcesses{rootp, design};
+    rootp->foreach([&](AstAlways* alwaysp) {
+        if (alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN && VN_IS(alwaysp->stmtsp(), Case)) {
+            makeSelectedProcess(alwaysp);
+        }
+    });
+}
 
 }  // namespace vhdlnative

@@ -209,11 +209,11 @@ Value model
 ``'-'`` become X in constants but 0 or 1 at run time. A ``'Z'`` constant is
 preserved for a tristate driver and resolves to 0 elsewhere. There is no
 nine-state resolution: two enabled drivers with different values resolve to 1,
-where VHDL produces ``'X'``. A concurrent assignment of only ``'H'`` and ``'L'`` to a signal
-that another driver sets to ``'Z'`` is a pull, which any other value overrides. Beside drivers
-that are never ``'Z'``, or where a process or a conditional or selected assignment gives it, it
-counts as ``'1'`` or ``'0'``. A conditional one beside a process that waits is refused as
-``CONTASSINIT``.
+where VHDL produces ``'X'``. A concurrent assignment of only ``'H'`` and ``'L'`` is
+a pull, which any other driver overrides. An ``'H'`` from a process or from a conditional or
+selected assignment reads as ``'1'``, so it is refused for a signal with several drivers; an
+``'L'`` loses from any other value as a ``'0'`` does. The variables and constants that may hold
+the ``'H'`` are followed, but not the characters of a string or file that become one.
 
 A ``'-'`` in an operand of ``std_match``, ``?=``, ``?/=`` or in a choice of ``case?`` matches
 anything if elaboration knows where it is: in a literal, a constant, a generic, an element, field or
@@ -243,13 +243,21 @@ of such a pair, is refused; a constant ``'Z'`` takes its alternative.
 A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit by bit.
 Its ``'Z'`` is lost, and the signal driven to 0, when the signal also has an initial value other
 than ``'Z'`` or a clocked process assigns it in an asynchronous reset, and when the value is
-rotated. ``to_string``, ``'image`` and ``write`` print such a value as ``0``.
+rotated. A variable or a function result that may be ``'Z'`` can only be given to signals and
+other variables: any other use of the bits concerned, as in a condition, an operator or
+``to_string``, is refused, as a variable has two states. The order of the assignments does not
+matter for this, so a second variable helps where one is used for two purposes.
 
 Nothing equals ``'Z'``, as in synthesized logic, which has no such value to compare with:
 ``s = 'Z'`` is false, ``s /= 'Z'`` is true and a choice ``'Z'`` is never selected, also where
 ``s`` is released. A simulator of nine values can give another result, so there is a warning,
 ``CMPCONST``, except in a statement that also names ``'U'``, ``'X'`` or ``'W'``, as a conversion
-function does. Two values that elaboration knows are compared as written. A released signal reads
+function does. Two values that elaboration knows are compared as written, except that a ``'U'``,
+``'X'``, ``'W'`` and ``'-'`` are one value. If one is not known, a ``'Z'`` that is known makes them
+different, and so does another metavalue that is known in only one of them. An ``unsigned`` or
+``signed`` with a metavalue that is known is equal to nothing, and neither smaller nor larger, as
+in ``numeric_std``; one in a rotated value is not noticed. ``<``, ``<=``, ``>`` and ``>=`` of a
+``std_logic`` or ``std_logic_vector`` with a known metavalue are refused. A released signal reads
 as ``'0'``, or as its pull.
 
 A signal driven with ``'Z'`` keeps an initial value as one more driver, so one of ``'1'`` is
@@ -636,7 +644,6 @@ construct, or the model differs as said.
   the transaction that made it, so ``'transaction``, ``'active``, ``'quiet`` and ``'last_active``
   are refused for a signal that one of them drives.
 - ``V3Width`` takes no net of type ``real``, so an ``inout`` port of that type is refused.
-- ``CONTASSINIT`` refuses a conditional ``'H'`` or ``'L'`` beside a process that waits.
 - A concurrent ``x <= x;`` beside another driver of ``x`` is refused by ``V3Const``, which
   reports a wire that drives itself. Alone it is left out.
 - ``V3Delayed`` is quadratic in initial blocks that hold nonblocking assignments, which many

@@ -207,9 +207,7 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
     }
     if (!hasMetavalues(selType)) return true;
     const auto spelling = [this](const Expr& expr) {
-        std::string text;
-        if (expr.kind == Expr::CHAR_LIT) text = std::string(1, expr.charValue);
-        if (expr.kind == Expr::BITS_LIT || expr.kind == Expr::STRING_LIT) text = expr.spelling;
+        std::string text = logicSpelling(expr);
         if (text.empty() && !isRange(expr)) {
             // A constant with a 'Z' is that choice
             AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
@@ -220,13 +218,17 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
             if (constp) constp->deleteTree();
             if (valuep) valuep->deleteTree();
         }
-        for (char& c : text) c = std::toupper(static_cast<unsigned char>(c));
         return text;
     };
     std::map<std::string, std::size_t> written;  // Spelled choice -> its alternative
     for (std::size_t arm = 0; arm < arms.size(); ++arm) {
         for (const ExprP& choicep : *arms[arm]) {
             const std::string text = spelling(*choicep);
+            // The 'L' and 'H' of a constant are lost, so only one of 'Z' alone is as written
+            if (logicSpelling(*choicep).empty()
+                && text.find_first_not_of('Z') != std::string::npos) {
+                continue;
+            }
             if (!text.empty() && !written.emplace(text, arm).second) {
                 choicep->flp->v3error("VHDL: duplicate choice in a case or selected "
                                       "assignment (IEEE 1076-2008 10.9).");
@@ -264,8 +266,8 @@ bool Lowering::classifyChoices(const std::vector<const std::vector<ExprP>*>& arm
                 if (highZ && !fixed && !table) warnNeverHighZ(choicep->flp);
                 if ((highZ && !fixedHighZ) || (unknown && !fixedUnknown)) {
                     m_deadChoices.insert(choicep->serial);
+                    continue;
                 }
-                continue;
             }
             std::string strong = text;
             std::replace(strong.begin(), strong.end(), 'L', '0');
@@ -387,13 +389,12 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
     return true;
 }
 
-//! Whether a lowered value contains a high-impedance constant.
-bool astHasZ(AstNode* nodep) {
-    bool found = false;
-    nodep->foreach([&](AstConst* constp) {
-        if (constp->num().hasZ()) found = true;
+//! Whether a lowered value passes on a 'Z' of a constant
+bool astHasZ(const AstNode* nodep) {
+    return passesOn(nodep, [](const AstNode* partp) {
+        const AstConst* const constp = VN_CAST(partp, Const);
+        return constp && constp->num().hasZ();
     });
-    return found;
 }
 
 //! Whether a string may be shorter than its packed value: joining strings of different
@@ -411,6 +412,14 @@ bool Lowering::isPaddedString(const AstNodeExpr* valuep) const {
         return isPaddedString(concatp->lhsp()) || isPaddedString(concatp->rhsp());
     }
     return false;
+}
+
+//! Keep in mind the signal that a value goes to if it may hold an 'H', which the model loses
+void Lowering::noteWeakOne(const Expr& value, const AstNodeExpr* lhsp) {
+    if (!m_designp->metavalues->isWeakOne(value)) return;
+    lhsp->foreach([&](const AstVarRef* refp) {
+        if (refp->access().isWriteOrRW()) m_designp->weakOnes.emplace(refp->varp(), value.flp);
+    });
 }
 
 //! Assign a variable, which unlike a signal is no tristate driver (see HighZVariables)
@@ -615,22 +624,40 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
     };
     std::map<AstVar*, std::vector<Range>> ranges;
     int driver = 0;
+    // An 'H' reads as '1', which is wrong where another driver gives '0'. It reaches the actual of
+    // a port.
+    std::unordered_map<const AstVar*, FileLine*> weakOnes = design.weakOnes;
+    for (std::size_t before = SIZE_MAX; before != weakOnes.size();) {
+        before = weakOnes.size();
+        rootp->foreach([&](const AstPin* pinp) {
+            const auto it = weakOnes.find(pinp->modVarp());
+            if (it == weakOnes.end() || !pinp->modVarp()->isWritable() || !pinp->exprp()) return;
+            FileLine* const flp = it->second;
+            pinp->exprp()->foreach(
+                [&](const AstVarRef* refp) { weakOnes.emplace(refp->varp(), flp); });
+        });
+    }
     for (AstNodeModule* const modp : rootp->modulespList()) {
         for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-            if (VN_IS(stmtp, InitialStatic) || VN_IS(stmtp, Var) || VN_IS(stmtp, Cell)) continue;
+            if (VN_IS(stmtp, InitialStatic) || VN_IS(stmtp, Var)) continue;
             if (!VN_IS(stmtp, Always) && !VN_IS(stmtp, Initial) && !VN_IS(stmtp, AssignW)
-                && !VN_IS(stmtp, AssignDly) && !VN_IS(stmtp, Assign)) {
+                && !(VN_IS(stmtp, Cell) && !weakOnes.empty()) && !VN_IS(stmtp, AssignDly)
+                && !VN_IS(stmtp, Assign)) {
                 continue;
             }
             ++driver;
             stmtp->foreach([&](AstVarRef* refp) {
-                if (refp->access() != VAccess::WRITE) return;
+                if (!refp->access().isWriteOrRW()) return;
                 // A force overlays the signal's drivers; it is not one (IEEE 1076-2008 10.5.2.1)
                 for (AstNode* backp = refp; backp && backp != stmtp; backp = backp->backp()) {
                     if (VN_IS(backp, AssignForce) || VN_IS(backp, Release)) return;
+                    if (design.pulls.count(backp)) return;
                 }
                 AstVar* const varp = refp->varp();
-                if (!design.unresolvedSignals.count(varp)) return;
+                if (!weakOnes.count(varp)
+                    && (VN_IS(stmtp, Cell) || !design.unresolvedSignals.count(varp))) {
+                    return;
+                }
                 Range range;
                 range.driver = driver;
                 // A record element or array element covers only its own bits
@@ -647,8 +674,14 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
                 if (vec[i].driver == vec[j].driver) continue;
                 if (vec[i].lsb >= vec[j].lsb + vec[j].width) continue;
                 if (vec[j].lsb >= vec[i].lsb + vec[i].width) continue;
-                entry.first->v3error("VHDL: unresolved signal " + entry.first->prettyNameQ()
-                                     + " has more than one driver (IEEE 1076-2008 6.4.2.3).");
+                if (design.unresolvedSignals.count(entry.first)) {
+                    entry.first->v3error("VHDL: unresolved signal " + entry.first->prettyNameQ()
+                                         + " has more than one driver (IEEE 1076-2008 6.4.2.3).");
+                } else {
+                    unsupportedError(weakOnes[entry.first],
+                                     "'H' for a signal with several drivers, other than by a "
+                                     "concurrent assignment of only 'H' and 'L'");
+                }
                 reported = true;
                 break;
             }
@@ -735,16 +768,15 @@ static bool isUnknown(const V3Number& num, int bit, char value) {
     return value == 'z' ? num.bitIsZ(bit) : num.bitIsXZ(bit);
 }
 
-//! Make each 'z' of a value '0', or for an 'x' each of either
+//! Make each 'z' that reaches a value '0', or for an 'x' each of either
 void clearBits(AstNodeExpr* exprp, char value) {
-    if (AstConst* const constp = VN_CAST(exprp, Const)) {
-        for (int bit = 0; bit < constp->width(); ++bit) {
+    passesOn(exprp, [&](AstNode* partp) {
+        AstConst* const constp = VN_CAST(partp, Const);
+        for (int bit = 0; constp && bit < constp->width(); ++bit) {
             if (isUnknown(constp->num(), bit, value)) constp->num().setBit(bit, '0');
         }
-    }
-    for (AstNode* const operandp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
-        if (AstNodeExpr* const nodep = VN_CAST(operandp, NodeExpr)) clearBits(nodep, value);
-    }
+        return false;
+    });
 }
 
 //! Whether an expression passes on a 'Z', of a constant or of one of the signals
@@ -756,10 +788,11 @@ static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstV
         }
         if (VN_IS(partp, BufIf1)) return true;
         if (VN_IS(partp, NodeUniop) || VN_IS(partp, NodeBiop)) return false;
-        if (!VN_IS(partp, ParseRef)) return true;
         // An external name is not linked yet, so any signal of that name counts
-        return std::any_of(signalps.begin(), signalps.end(),
-                           [=](const AstVar* varp) { return varp->name() == partp->name(); });
+        return partp->exists([&](const AstParseRef* refp) {
+            return std::any_of(signalps.begin(), signalps.end(),
+                               [=](const AstVar* varp) { return varp->name() == refp->name(); });
+        });
     });
 }
 
@@ -807,39 +840,30 @@ static AstConst* newBits(AstNodeExpr* nodep, char value) {
 }
 
 //! Which bits of a value are 'z', or for an 'x' either, given the mask of each variable that has
-//! one. Only an operation that selects, joins or moves bits passes them on.
-AstNodeExpr* maskOf(AstNodeExpr* nodep, char value,
+//! one
+AstNodeExpr* maskOf(const AstNodeExpr* nodep, char value,
                     const std::unordered_map<const AstVar*, AstVar*>& maskps) {
-    FileLine* const flp = nodep->fileline();
-    const auto newMask = [&](AstNodeExpr* operandp) { return maskOf(operandp, value, maskps); };
-    AstNodeExpr* maskp = nullptr;
-    if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-        const auto it = maskps.find(refp->varp());
-        if (it != maskps.end()) maskp = new AstVarRef{flp, it->second, VAccess::READ};
-    } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
-        maskp = new AstSel{flp, newMask(selp->fromp()), selp->lsbp()->cloneTree(false),
-                           selp->widthConst()};
-    } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
-        maskp = new AstCond{flp, condp->condp()->cloneTree(false), newMask(condp->thenp()),
-                            newMask(condp->elsep())};
-    } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
-        maskp = new AstConcat{flp, newMask(concatp->lhsp()), newMask(concatp->rhsp())};
-    } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
-        maskp = new AstReplicate{flp, newMask(repp->srcp()), repp->countp()->cloneTree(false)};
-    } else if (VN_IS(nodep, Extend) || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed)
-               || VN_IS(nodep, Unsigned)) {
-        maskp = nodep->cloneTree(false);
-        AstNodeUniop* const unaryp = VN_AS(maskp, NodeUniop);
-        unaryp->lhsp()->unlinkFrBack()->deleteTree();
-        unaryp->lhsp(newMask(VN_AS(nodep, NodeUniop)->lhsp()));
-    } else if (VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)) {
-        maskp = nodep->cloneTree(false);
-        AstNodeBiop* const shiftp = VN_AS(maskp, NodeBiop);
-        shiftp->lhsp()->unlinkFrBack()->deleteTree();
-        shiftp->lhsp(newMask(VN_AS(nodep, NodeBiop)->lhsp()));
+    AstNodeExpr* maskp = const_cast<AstNodeExpr*>(nodep)->cloneTree(false);
+    std::vector<AstNodeExpr*> partps;
+    passesOn(maskp, [&](AstNode* partp) {
+        partps.push_back(VN_AS(partp, NodeExpr));
+        return false;
+    });
+    for (AstNodeExpr* const partp : partps) {
+        const AstVarRef* const refp = VN_CAST(partp, VarRef);
+        const auto it = refp ? maskps.find(refp->varp()) : maskps.end();
+        AstNodeExpr* const bitsp
+            = it != maskps.end() ? static_cast<AstNodeExpr*>(
+                                       new AstVarRef{partp->fileline(), it->second, VAccess::READ})
+                                 : newBits(partp, value);
+        bitsp->dtypeFrom(partp);
+        if (partp == maskp) {
+            maskp = bitsp;
+        } else {
+            partp->replaceWith(bitsp);
+        }
+        VL_DO_DANGLING(partp->deleteTree(), partp);
     }
-    if (!maskp) maskp = newBits(nodep, value);
-    maskp->dtypeFrom(nodep);
     return maskp;
 }
 
@@ -857,6 +881,7 @@ class HighZVariables final {
     std::vector<AstNodeAssign*> m_signalAssigns;  // Assignments of signals
     std::unordered_set<const AstVar*> m_highZps;  // Variables that may hold 'Z'
     std::unordered_map<const AstVar*, AstVar*> m_maskps;  // Mask of each variable that has one
+    std::unordered_map<const AstVar*, std::vector<bool>> m_highZBits;  // Which bits may hold it
 
     // METHODS
     static AstVar* targetp(const AstNodeAssign* assignp) {
@@ -910,6 +935,84 @@ class HighZVariables final {
             }
         }
     }
+    //! Which bits of a value may be 'Z'
+    std::vector<bool> highZBits(const AstNodeExpr* nodep) {
+        const int width = nodep->width();
+        std::vector<bool> bits(width);
+        const auto add = [&](const AstNodeExpr* partp, int from, int to) {
+            const std::vector<bool> part = highZBits(partp);
+            for (int bit = to; bit < width && from < static_cast<int>(part.size()); ++bit) {
+                if (part[from++]) bits[bit] = true;
+            }
+        };
+        const AstSel* const selp = VN_CAST(nodep, Sel);
+        if (!mayBeHighZ(nodep, m_highZps)) return bits;
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) {
+            for (int bit = 0; bit < width; ++bit) bits[bit] = constp->num().bitIsZ(bit);
+        } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            return m_highZBits[refp->varp()];
+        } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            add(condp->thenp(), 0, 0);
+            add(condp->elsep(), 0, 0);
+        } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            add(concatp->rhsp(), 0, 0);
+            add(concatp->lhsp(), 0, concatp->rhsp()->width());
+        } else if (selp && VN_IS(selp->lsbp(), Const)) {
+            add(selp->fromp(), selp->lsbConst(), 0);
+        } else {
+            bits.assign(width, true);
+        }
+        return bits;
+    }
+    //! A variable stores '0' for a 'Z', which only something that passes it on to a signal or
+    //! another variable knows
+    void checkReads() {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const AstAssign* const assignp : m_variableAssigns) {
+                AstVar* const varp = targetp(assignp);
+                if (!m_highZps.count(varp)) continue;
+                std::vector<bool>& held = m_highZBits[varp];
+                held.resize(varp->width());
+                const std::vector<bool> bits = highZBits(assignp->rhsp());
+                AstVarRef* const refp = VN_AS(assignp->lhsp()->baseFromp(true), VarRef);
+                int lsb;
+                int width;
+                const bool known = selectedBits(refp, lsb, width);
+                for (int bit = 0; bit < varp->width(); ++bit) {
+                    const bool highZ = !known ? std::count(bits.begin(), bits.end(), true) != 0
+                                              : bit >= lsb && bit < lsb + width && bits[bit - lsb];
+                    if (!highZ || held[bit]) continue;
+                    held[bit] = true;
+                    changed = true;
+                }
+            }
+        }
+        std::unordered_set<const AstNode*> passedps;
+        m_rootp->foreach([&](const AstNodeAssign* assignp) {
+            passesOn(assignp->rhsp(), [&](const AstNode* partp) {
+                passedps.insert(partp);
+                return false;
+            });
+        });
+        m_rootp->foreach([&](AstVarRef* refp) {
+            const auto it = m_highZBits.find(refp->varp());
+            if (it == m_highZBits.end() || refp->access().isWriteOrRW() || passedps.count(refp)) {
+                return;
+            }
+            int lsb;
+            int width;
+            if (!selectedBits(refp, lsb, width)) {
+                lsb = 0;
+                width = refp->varp()->width();
+            }
+            const auto firstIt = it->second.begin() + lsb;
+            if (std::find(firstIt, firstIt + width, true) == firstIt + width) return;
+            unsupportedError(refp->fileline(),
+                             "use of a variable or function result where it may be 'Z', other"
+                             " than to drive a signal");
+        });
+    }
     void lowerVariables() {
         // What an initial value drives is a second driver, which a release
         // would leave alone on the signal. Such a signal stays driven with '0'.
@@ -962,7 +1065,10 @@ public:
         : m_rootp{rootp}
         , m_design{design} {
         collect();
-        if (!m_highZps.empty()) lowerVariables();
+        if (!m_highZps.empty()) {
+            checkReads();
+            lowerVariables();
+        }
         for (const AstAssign* const assignp : m_variableAssigns) clearBits(assignp->rhsp(), 'z');
     }
     ~HighZVariables() = default;
@@ -997,55 +1103,38 @@ void makeInoutsFourState(AstNetlist* rootp) {
     });
 }
 
-//! Fit the drivers of a signal that may be 'Z' to V3Tristate, which resolves them
+//! Fit the drivers of a signal that several may drive to V3Tristate, which resolves them
 void resolveHighZDrivers(AstNetlist* rootp, const Design& design) {
+    // A process that waits is an initial block, which may drive such a signal along with a
+    // continuous assignment
     std::unordered_set<const AstVar*> signalps;
     addHighZSignals(rootp, signalps);
-    std::unordered_set<const AstVar*> strongps;  // With a weak driver that is modelled as strong
-    std::vector<AstAssignW*> weakps;
-    rootp->foreach([&](AstAssignW* assignp) {
-        const auto it = design.weakDrivers.find(assignp);
-        if (it == design.weakDrivers.end()) return;
-        assignp->lhsp()->foreach([&](const AstVarRef* refp) {
-            if (!refp->access().isWriteOrRW() || !signalps.count(refp->varp())) return;
-            const AstSel* const selp = VN_CAST(assignp->lhsp(), Sel);
-            const bool whole = refp == assignp->lhsp();
-            if (!it->second.empty()
-                && (whole || (selp && refp == selp->fromp() && VN_IS(selp->lsbp(), Const)))) {
-                weakps.push_back(assignp);
-            } else {
-                strongps.insert(refp->varp());
-            }
-        });
-    });
-    // A process that waits is an initial block, which may drive such a signal along with a
-    // continuous assignment, unless that one is weak without being a pull
     rootp->foreach([&](AstInitial* initialp) {
         initialp->foreach([&](AstVarRef* refp) {
-            if (!refp->access().isWriteOrRW() || !signalps.count(refp->varp())
-                || strongps.count(refp->varp())) {
-                return;
-            }
+            if (!refp->access().isWriteOrRW() || !signalps.count(refp->varp())) return;
             FileLine* const flp = new FileLine{refp->fileline()};
             flp->modifyWarnOff(V3ErrorCode::E_CONTASSINIT, true);
             refp->fileline(flp);
         });
     });
-    // Any other driver overrides a concurrent 'H' or 'L', so a pull takes the place of one
-    for (AstAssignW* const assignp : weakps) {
+    // Any other driver overrides a concurrent 'H' or 'L', also one that is never 'Z'
+    std::vector<AstAssignW*> assignps;
+    rootp->foreach([&](AstAssignW* assignp) {
+        if (design.pulls.count(assignp)) assignps.push_back(assignp);
+    });
+    for (AstAssignW* const assignp : assignps) {
         AstNode* const alwaysp = assignp->backp();
-        const std::string& levels = design.weakDrivers.at(assignp);  // Leftmost element first
+        const std::string& levels = design.pulls.at(assignp);  // Leftmost element first
         FileLine* const flp = assignp->fileline();
-        AstNodeExpr* basep = assignp->lhsp();
+        AstVarRef* const refp = VN_AS(assignp->lhsp()->baseFromp(true), VarRef);
         int lsb = 0;
-        if (const AstSel* const selp = VN_CAST(basep, Sel)) {
-            basep = selp->fromp();
-            lsb = selp->lsbConst();
-        }
-        for (int bit = 0; bit < assignp->width(); ++bit) {
+        int width = 0;
+        const bool fixed = selectedBits(refp, lsb, width);
+        UASSERT_OBJ(fixed, assignp, "Pull of an element that is only known at run time");
+        for (int bit = 0; bit < width; ++bit) {
             const char level = levels[levels.size() == 1 ? 0 : levels.size() - 1 - bit];
-            AstNodeExpr* lhsp = basep->cloneTree(false);
-            if (basep->width() > 1) lhsp = new AstSel{flp, lhsp, lsb + bit, 1};
+            AstNodeExpr* lhsp = refp->cloneTree(false);
+            if (refp->width() > 1) lhsp = new AstSel{flp, lhsp, lsb + bit, 1};
             alwaysp->addNextHere(new AstPull{flp, lhsp, level == 'H'});
         }
         alwaysp->unlinkFrBack()->deleteTree();
@@ -1360,6 +1449,7 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
         } else if (continuous) {
             assignp = new AstAssignW{flp, lhsp, partp};
         } else {
+            noteWeakOne(value, lhsp);
             assignp = new AstAssignDly{flp, lhsp, partp};
         }
         headp = headp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, assignp) : assignp;
@@ -1475,6 +1565,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool variable) {
         }
         return new AstAssignForce{stmt.flp, lhsp, rhsp};
     }
+    noteWeakOne(*stmt.value, lhsp);
     return new AstAssignDly{stmt.flp, lhsp, rhsp};
 }
 

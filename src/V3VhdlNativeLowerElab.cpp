@@ -1734,6 +1734,14 @@ bool Lowering::isConvertedName(const Expr& actual) {
                                                  && isObjectName(*exprp->args[0]);
 }
 
+//! Whether an expression is an object, or elements of one that are known at elaboration
+static bool isElement(AstNodeExpr* exprp) {
+    AstVarRef* const refp = VN_CAST(exprp->baseFromp(true), VarRef);
+    int lsb = 0;
+    int width = 0;
+    return refp && selectedBits(refp, lsb, width);
+}
+
 //! Lower the actual of an input. An expression that is no name of a signal is one with a signal
 //! of its own, which a concurrent assignment gives the value (IEEE 1076-2008 6.5.6.3).
 AstNodeExpr* Lowering::lowerInput(const Expr& actual, const VType& type) {
@@ -1748,19 +1756,13 @@ AstNodeExpr* Lowering::lowerInput(const Expr& actual, const VType& type) {
     const bool named = converted || isObjectName(actual);
     AstNodeExpr* const valuep = lowerExpr(actual, &type);
     AstNodeStmt* const pendingp = takePendingStmts();
-    const auto isName = [&]() {
-        AstVarRef* const refp = VN_CAST(valuep->baseFromp(true), VarRef);
-        int lsb = 0;
-        int width = 0;
-        return refp && selectedBits(refp, lsb, width);
-    };
     const auto isConstant = [&]() {
         return valuep->forall([](const AstNode* nodep) {
             const AstVarRef* const refp = VN_CAST(nodep, VarRef);
             return refp ? refp->varp()->isParam() : !VN_IS(nodep, Dot) && !VN_IS(nodep, ParseRef);
         });
     };
-    if (!valuep || (!pendingp && ((named && isName()) || isConstant()))) {
+    if (!valuep || (!pendingp && ((named && isElement(valuep)) || isConstant()))) {
         if (pendingp) pendingp->deleteTree();
         activation.deleteTree();
         return valuep;
@@ -2577,14 +2579,16 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         return;
     }
     if (!stmtsp) return;
-    const auto isWeak = [](const auto& alt) { return !weakLevels(*alt.first).empty(); };
     const std::string levels
         = stmt.kind == Concurrent::ASSIGN ? weakLevels(*stmt.value) : std::string{};
-    if (!levels.empty()
-        || std::any_of(stmt.alternatives.begin(), stmt.alternatives.end(), isWeak)) {
-        AstNode* lastp = stmtsp;
-        while (lastp->nextp()) lastp = lastp->nextp();
-        m_designp->weakDrivers.emplace(lastp, levels);
+    if (!levels.empty() && VN_IS(stmtsp, AssignW) && isElement(VN_AS(stmtsp, AssignW)->lhsp())) {
+        m_designp->pulls.emplace(stmtsp, levels);
+    } else {
+        stmtsp->foreachAndNext([&](const AstAssignW* assignp) {
+            if (stmt.kind == Concurrent::ASSIGN) noteWeakOne(*stmt.value, assignp->lhsp());
+            for (const auto& alt : stmt.alternatives) noteWeakOne(*alt.first, assignp->lhsp());
+            for (const auto& choice : stmt.choices) noteWeakOne(*choice.second, assignp->lhsp());
+        });
     }
     std::vector<AstNodeExpr*> signalps;
     addConcurrentSignals(stmt, signalps);

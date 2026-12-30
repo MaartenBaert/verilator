@@ -184,9 +184,11 @@ struct Design final {
     };
     std::vector<AuditNote> auditNotes;
     std::unordered_set<const FileLine*> notedRanges;  // Places with a note by noteRange
-    // Concurrent assignments of only 'H' and 'L' -> their levels, one for all or one a bit. None
-    // where they are given under a condition, which no pull can model.
-    std::unordered_map<const AstNode*, std::string> weakDrivers;
+    // Concurrent assignments of only 'H' and 'L', which are pulls -> their levels, one for all or
+    // one a bit
+    std::unordered_map<const AstNode*, std::string> pulls;
+    // Signals that may get an 'H' in another way, which reads as '1' -> where
+    std::unordered_map<const AstVar*, FileLine*> weakOnes;
     // Targets of variable assignments, which are no drivers as those of a signal are
     std::unordered_set<const AstVar*> variableps;
     // Subprograms that are declared in another one: the body, or the declaration if it has none

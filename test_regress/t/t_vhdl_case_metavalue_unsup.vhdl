@@ -15,14 +15,17 @@ use ieee.std_logic_1164.all;
 
 entity t is
   port (
+    a : in std_logic;
     y : out std_logic;
-    z : out std_logic
+    z : out std_logic;
+    w : out std_logic_vector(2 downto 0)
   );
 end entity;
 
 architecture rtl of t is
   constant cx : std_logic := 'X';
   constant cl : std_logic := 'L';
+  constant czl : std_logic_vector(1 downto 0) := "ZL";
 begin
   process
   begin
@@ -38,4 +41,8 @@ begin
     end case;
     wait;
   end process;
+  with czl select w(0) <= '1' when "ZL", '0' when "Z0", '0' when others;
+  -- The order of the nine values is not modelled either
+  w(1) <= '1' when a < 'Z' else '0';
+  w(2) <= '1' when a & a >= "X1" else '0';
 end architecture;

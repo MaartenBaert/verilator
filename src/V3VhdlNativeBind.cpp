@@ -3799,7 +3799,9 @@ void Metavalues::parts(const Expr& expr, const T_Func& func) const {
                                                                : expr.spelling;
         const bool dontCare = text.find('-') != std::string::npos;
         const bool unknown = text.find_first_of("UXWZuxwz") != std::string::npos;
-        func(nullptr, (dontCare ? DONT_CARE : 0) | (unknown ? UNKNOWN : 0));
+        const bool weakOne = text.find_first_of("Hh") != std::string::npos;
+        func(nullptr,
+             (dontCare ? DONT_CARE : 0) | (unknown ? UNKNOWN : 0) | (weakOne ? WEAK_ONE : 0));
         return;
     }
     case Expr::NAME: {
@@ -3859,12 +3861,12 @@ uint8_t Metavalues::heldBy(const Carrier carrier) const {
     const auto it = m_held.find(carrier);
     return it == m_held.end() ? 0 : it->second;
 }
-uint8_t Metavalues::of(const Expr& expr) const {
-    uint8_t held = 0;
+uint8_t Metavalues::held(const Expr& expr) const {
+    uint8_t result = 0;
     parts(expr, [&](const Carrier carrier, const uint8_t literal) {
-        held |= carrier ? heldBy(carrier) | heldBy(anywhere()) : literal;
+        result |= carrier ? heldBy(carrier) | heldBy(anywhere()) : literal;
     });
-    return held;
+    return result;
 }
 uint8_t Metavalues::ofType(const TypeDef* typep) const {
     while (typep && typep->kind == TypeDef::ARRAY) typep = typep->elementp;
@@ -3876,7 +3878,7 @@ uint8_t Metavalues::ofType(const TypeDef* typep) const {
     return held;
 }
 uint8_t Metavalues::of(const Declaration& decl) const {
-    return heldBy(carrierOf(decl)) | heldBy(anywhere()) | ofType(decl.typep);
+    return (heldBy(carrierOf(decl)) | heldBy(anywhere()) | ofType(decl.typep)) & ANY;
 }
 
 //! What an element of a record holds is not in what the record holds, so a value of the one cannot

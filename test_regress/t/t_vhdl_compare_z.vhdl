@@ -42,9 +42,9 @@ architecture test of t is
   signal u : unsigned(1 downto 0) := "00";
   signal r : rec_t := ('0', 0.0);
   signal i : integer range 0 to 1 := 0;
-  signal eq : bit_vector(0 to 20);
+  signal eq : bit_vector(0 to 22);
   signal ne : bit_vector(0 to 6);
-  signal c1, c2, c3, c4, c5, c6, c7 : integer;
+  signal c1, c2, c3, c4, c5, c6, c7, c8 : integer;
   signal free : bit;
 
   function to_b(x : boolean) return bit is
@@ -74,6 +74,21 @@ architecture test of t is
     end case;
   end function;
   constant KNOWN : integer := convert('Z');
+  function convert_match(x : std_logic) return integer is
+  begin
+    case? x is
+      when 'U' => return 1;
+      when 'X' => return 2;
+      when '0' => return 3;
+      when '1' => return 4;
+      when 'Z' => return 5;
+      when others => return 6;
+    end case?;
+  end function;
+  -- Both sides are known, or a part of one, wherever the 'Z' is
+  constant EXACT : boolean := TBL = "0Z" and TBL /= "0X"
+    and std_logic_vector'(HIZ & 'X') /= HIZ & HIZ;
+  constant ZL : std_logic_vector(1 downto 0) := "ZL";
 begin
   s <= 'Z' when en = '0' else '1';
   u1 : entity work.pad port map (s, free);
@@ -96,6 +111,8 @@ begin
   eq(18) <= to_b(u = ('Z' & u(0)));
   eq(19) <= to_b(u = ('X' & u(0)));
   eq(20) <= to_b(u <= "ZZ");
+  eq(21) <= to_b(std_logic_vector'(v(0) & 'Z') = v(1) & 'Z');
+  eq(22) <= to_b((v = "ZZ") = (en = en));
   process (all)
     variable x : std_logic;
   begin
@@ -131,6 +148,11 @@ begin
       when "0-" => c4 <= 0;
       when others => c4 <= 2;
     end case?;
+    case v is
+      when ZL => c8 <= 1;
+      when "Z0" => c8 <= 2;
+      when others => c8 <= 3;
+    end case;
     -- A constant is known
     case HIZ is
       when '1' => c5 <= 1;
@@ -153,12 +175,13 @@ begin
   begin
     for k in 0 to 1 loop
       wait for 1 ns;
-      assert eq = (0 to 20 => '0') report to_string(eq) severity failure;
+      assert eq = (0 to 22 => '0') report to_string(eq) severity failure;
       assert ne = "1111111" report to_string(ne) severity failure;
       assert free = '0' severity failure;
       assert c1 = 2 * k and c2 = 0 and c3 = 2 * k and c4 = 0 severity failure;
-      assert c5 = 5 and c6 = 5 and c7 = 5 and KNOWN = 5 and is_z('Z') severity failure;
-      assert convert(s) = 3 + k severity failure;
+      assert c5 = 5 and c6 = 5 and c7 = 5 and c8 = 3 severity failure;
+      assert KNOWN = 5 and is_z('Z') and EXACT severity failure;
+      assert convert(s) = 3 + k and convert_match(s) = 3 + k severity failure;
       en <= '1';
     end loop;
     report "*-* All Finished *-*";

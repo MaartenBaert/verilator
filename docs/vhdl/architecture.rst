@@ -499,21 +499,29 @@ lowering. What an association adds to the model is recorded as such in ``Design:
 top configuration only picks the architecture of its entity, and the module of that entity
 takes the configuration's name once everything is lowered.
 
-**Comparisons with 'Z'.** A comparison of something that elaboration does not know with a constant
-that has a ``'U'``, ``'X'``, ``'W'`` or ``'Z'`` is lowered to a constant (``comparesHighZ``,
-``compareNumbers``, ``classifyChoices``), so ``V3Tristate`` gets none. ``warnNeverHighZ`` gives the
-warning for a ``'Z'``.
+**Metavalues in expressions.** Constants keep an ``x`` or ``z``, variables and signals do not.
+``passesOn`` is the one place that says which operations hand the bits of an operand on to the
+result: a selection, concatenation, extension, shift or condition. ``maskOf``, ``clearBits``,
+``astHasZ`` and ``mayBeHighZ`` all use it. ``takeMetavalues`` makes of the masks of two operands
+an expression that tells whether the metavalues alone set them apart, for ``identical`` and
+``compareNumbers``. Where a ``'Z'`` decides, there is a warning, but not from a ``case`` or
+``case?`` that also names ``'U'``, ``'X'`` or ``'W'``.
 
 **Tristate drivers.** ``V3Tristate`` gives every statement that assigns a ``'Z'`` to a
-signal an output enable. These steps make that fit VHDL, and none touches the signals of a
-design without such a statement:
+signal an output enable. These steps make that fit VHDL, and only the last touches the signals
+of a design without such a statement:
 
 - A variable stores 0 for ``'Z'``. ``lowerHighZVariables`` follows the ``'Z'`` constants
   through the variables; one whose value reaches a signal gets a
   mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
-  assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask.
+  assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask. ``checkReads`` refuses
+  any use of such a bit that does not hand it on to a signal or variable.
 - ``resolveHighZDrivers`` turns a concurrent ``'H'`` or ``'L'`` into an ``AstPull``, and lets a
   process that waits, which is an initial block, drive a signal beside a continuous assignment.
+  ``Metavalues`` also follows each other ``'H'``, for ``checkDrivers`` to refuse beside another
+  driver.
+- ``makeCombProcesses`` makes a process of a selected assignment, whose ``case`` has a continuous
+  assignment for each choice: ``V3Tristate`` would take each for a driver that is always there.
 
 An ``inout`` port is a net, which has to be four-state, so ``makeInoutsFourState`` gives one of
 an integer or a bit type a logic data type of the same width.

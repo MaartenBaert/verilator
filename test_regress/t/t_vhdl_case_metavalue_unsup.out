@@ -1,4 +1,7 @@
-%Error-UNSUPPORTED: t/t_vhdl_case_metavalue_unsup.vhdl:30:12: Unsupported: VHDL metavalue in a case or selected choice.
+%Error-UNSUPPORTED: t/t_vhdl_case_metavalue_unsup.vhdl:33:12: Unsupported: VHDL metavalue in a case or selected choice.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_case_metavalue_unsup.vhdl:36:12: Unsupported: VHDL case on a fixed value with separate alternatives for '0' and 'L', or '1' and 'H'.
+%Error-UNSUPPORTED: t/t_vhdl_case_metavalue_unsup.vhdl:39:12: Unsupported: VHDL case on a fixed value with separate alternatives for '0' and 'L', or '1' and 'H'.
+%Error-UNSUPPORTED: t/t_vhdl_case_metavalue_unsup.vhdl:44:36: Unsupported: VHDL case on a fixed value with separate alternatives for '0' and 'L', or '1' and 'H'.
+%Error-UNSUPPORTED: t/t_vhdl_case_metavalue_unsup.vhdl:46:22: Unsupported: VHDL ordering of a std_logic or std_logic_vector with 'U', 'X', 'W', 'Z' or '-'.
+%Error-UNSUPPORTED: t/t_vhdl_case_metavalue_unsup.vhdl:47:26: Unsupported: VHDL ordering of a std_logic or std_logic_vector with 'U', 'X', 'W', 'Z' or '-'.
 %Error: Exiting due to

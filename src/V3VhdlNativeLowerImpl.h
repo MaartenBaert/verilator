@@ -1829,6 +1829,7 @@ class Lowering final {
     }
 
     bool isPaddedString(const AstNodeExpr* valuep) const;
+    void noteWeakOne(const Expr& value, const AstNodeExpr* lhsp);
     AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerExprKind(const Expr& expr, const VType* contextp);
@@ -2139,7 +2140,9 @@ class Lowering final {
     AstNodeExpr* lowerCond(const Expr& expr);
     bool mayBeDontCare(const Expr& expr, const AstNodeExpr* nodep) const;
     bool passesDontCare(const AstNodeExpr* nodep) const;
-    static bool comparesHighZ(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp);
+    AstNodeExpr* takeMetavalues(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp,
+                                bool numbers) const;
+    AstNodeExpr* unlessApart(AstNodeExpr* apartp, AstNodeExpr* resultp, bool negated) const;
     AstNodeExpr* identical(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, bool negated) const;
     bool orderKnown(const Expr& expr, const AstNodeExpr* nodep) const;
     bool isPattern(const Expr& expr, const AstNodeExpr* nodep) const;
@@ -2651,7 +2654,7 @@ VType cloneArrayChain(const VType& type);
 V3Number realBits(FileLine* flp, double value);
 std::string stringTextOfConst(AstConst* constp);
 std::string logicTextOfConst(const AstConst* constp);
-bool astHasZ(AstNode* nodep);
+bool astHasZ(const AstNode* nodep);
 bool hasMetavalues(const VType& type);
 AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp);
@@ -2665,33 +2668,30 @@ bool isBooleanType(const TypeDef* typep);
 bool isBitType(const TypeDef* typep);
 bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);
 bool unconstrainedVectorSpec(const TypeSpec& spec);
-//! Whether an expression passes on the value of a part for which `func` holds: a constant, a
-//! variable, or anything else without operands. A logical operator or a comparison never does, so
-//! it is a part itself.
+//! Whether `func` holds for a part of an expression whose bits reach its value unchanged. Only an
+//! operation that selects, joins, extends or moves bits passes on those of an operand. Anything
+//! else, such as a comparison, is a part itself. Nothing else tells where a 'Z' or '-' goes.
 template <typename T_Func>
-bool passesOn(const AstNode* nodep, const T_Func& func) {
-    if (VN_IS(nodep, Const) || VN_IS(nodep, VarRef) || VN_IS(nodep, ParseRef)
-        || VN_IS(nodep, BufIf1)) {
-        return func(nodep);
-    }
+bool passesOn(AstNode* nodep, const T_Func& func) {
     if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
         return passesOn(condp->thenp(), func) || passesOn(condp->elsep(), func);
     }
-    if (const AstSel* const selp = VN_CAST(nodep, Sel)) return passesOn(selp->fromp(), func);
-    if (VN_IS(nodep, Concat) || VN_IS(nodep, Replicate) || VN_IS(nodep, Extend)
+    if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+        return passesOn(concatp->lhsp(), func) || passesOn(concatp->rhsp(), func);
+    }
+    if (VN_IS(nodep, Sel) || VN_IS(nodep, Replicate) || VN_IS(nodep, Cast) || VN_IS(nodep, Extend)
         || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed) || VN_IS(nodep, Unsigned)
-        || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)
-        || !(VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop))) {
-        for (const AstNode* const operandp :
-             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
-            if (operandp && passesOn(operandp, func)) return true;
-        }
-        return false;
+        || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)) {
+        return passesOn(nodep->op1p(), func);  // The others are a position or a count
     }
     return func(nodep);
 }
+template <typename T_Func>
+bool passesOn(const AstNode* nodep, const T_Func& func) {
+    return passesOn(const_cast<AstNode*>(nodep), func);
+}
 void clearBits(AstNodeExpr* exprp, char value);
-AstNodeExpr* maskOf(AstNodeExpr* nodep, char value,
+AstNodeExpr* maskOf(const AstNodeExpr* nodep, char value,
                     const std::unordered_map<const AstVar*, AstVar*>& maskps);
 bool isBuiltinGenericMark(const std::string& mark);
 

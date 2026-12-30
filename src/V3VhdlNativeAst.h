@@ -292,6 +292,7 @@ struct Expr final {
     // UNARY/BINARY: the predefined operator, not a user's. STRING_LIT: of type string
     bool predefined = false;
     bool implied = false;  // UNARY/BINARY: made for a choice, which has the predefined operator
+    bool ofTable = false;  // BINARY: of a `case?` that also has a choice with 'U', 'X' or 'W'
     // The names before the type mark of a QUAL or a CONVERSION, before an operator called as a
     // function, and those of the whole mark in a SLICE `v(mark range 3 downto 0)`
     std::vector<std::string> prefix;
@@ -368,6 +369,15 @@ bool anyValue(const Expr& expr, const T_Func& func) {
            || std::any_of(expr.args.begin(), expr.args.end(), any);
 }
 
+//! The elements of a literal as written, in upper case, or nothing for any other expression
+inline std::string logicSpelling(const Expr& expr) {
+    std::string text;
+    if (expr.kind == Expr::CHAR_LIT) text = std::string(1, expr.charValue);
+    if (expr.kind == Expr::BITS_LIT || expr.kind == Expr::STRING_LIT) text = expr.spelling;
+    for (char& c : text) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return text;
+}
+
 //! Deep copy of an expression
 inline ExprP cloneExpr(const Expr& expr) {
     ExprP out = std::make_unique<Expr>(expr.kind);
@@ -385,6 +395,7 @@ inline ExprP cloneExpr(const Expr& expr) {
     out->source = expr.source;
     out->shared = expr.shared;
     out->implied = expr.implied;
+    out->ofTable = expr.ofTable;
     out->prefix = expr.prefix;
     out->place = expr.place;
     out->role = expr.role;

@@ -1046,20 +1046,7 @@ AstNodeExpr* Lowering::makeComparison(FileLine* flp, const std::string& op, AstN
 //! A comparison by value of two vectors that are numbers, or of one and an integer
 AstNodeExpr* Lowering::compareNumbers(FileLine* flp, const Expr& expr, const std::string& cmpOp,
                                       BinaryOperands& ops) {
-    // The packages take a number with a metavalue for equal to nothing, itself included, nor is it
-    // smaller or larger
-    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
-    AstNodeExpr* unknownp = nullptr;
-    if (passesDontCare(ops.lp) || passesDontCare(ops.rp)) {
-        comparesHighZ(flp, ops.lp, ops.rp);
-        for (AstNodeExpr* const nodep : {ops.lp, ops.rp}) {
-            AstNodeExpr* const anyp = new AstRedOr{flp, maskOf(nodep, 'x', m_designp->dontCareps)};
-            anyp->dtypep(bitDtp);
-            clearBits(nodep, 'x');
-            unknownp = unknownp ? new AstOr{flp, unknownp, anyp} : anyp;
-            unknownp->dtypep(bitDtp);
-        }
-    }
+    AstNodeExpr* const apartp = takeMetavalues(flp, ops.lp, ops.rp, true);
     if (ops.lt.isInt() != ops.rt.isInt()) {
         const bool lhsInt = ops.lt.isInt();
         AstNodeExpr*& intp = lhsInt ? ops.lp : ops.rp;
@@ -1103,17 +1090,7 @@ AstNodeExpr* Lowering::compareNumbers(FileLine* flp, const Expr& expr, const std
             (*nodepp)->dtypep(type.dtp);
         }
     }
-    AstNodeExpr* resultp = makeComparison(flp, cmpOp, ops.lp, ops.rp, sign);
-    if (!unknownp) return resultp;
-    if (cmpOp == "/=") {
-        resultp = new AstOr{flp, unknownp, resultp};
-    } else {
-        unknownp = new AstNot{flp, unknownp};
-        unknownp->dtypep(bitDtp);
-        resultp = new AstAnd{flp, unknownp, resultp};
-    }
-    resultp->dtypep(bitDtp);
-    return resultp;
+    return unlessApart(apartp, makeComparison(flp, cmpOp, ops.lp, ops.rp, sign), cmpOp == "/=");
 }
 
 //! Whether two values of one record type have every array element at the same length, so
@@ -1189,51 +1166,85 @@ void Lowering::warnNeverHighZ(FileLine* flp) {
                           " synthesized logic");
 }
 
-//! Whether one of two values is a constant with a 'Z', and the other one is not known. They are
-//! never equal then. A warning if either has a 'Z'.
-bool Lowering::comparesHighZ(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp) {
-    if (!astHasZ(lp) && !astHasZ(rp)) return false;
-    AstConst* const lconstp = foldStatic(lp);
-    AstConst* const rconstp = foldStatic(rp);
-    const bool fixed = lconstp && rconstp;
-    const AstConst* const knownp = lconstp ? lconstp : rconstp;
-    const bool never = !fixed && knownp && knownp->num().hasZ();
-    if (lconstp) lconstp->deleteTree();
-    if (rconstp) rconstp->deleteTree();
-    if (!fixed) warnNeverHighZ(flp);
-    return never;
+//! Take the metavalues that elaboration knows out of two values. Returns whether these alone set
+//! the values apart, null if there are none. A number with one is equal to nothing in the
+//! packages, itself included, nor is it smaller or larger. Another element is equal to the same
+//! metavalue, except a 'Z', which nothing in synthesized logic equals.
+AstNodeExpr* Lowering::takeMetavalues(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp,
+                                      const bool numbers) const {
+    if (!passesDontCare(lp) && !passesDontCare(rp)) return nullptr;
+    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    AstNodeExpr* apartp = nullptr;
+    const auto addAny = [&](AstNodeExpr* maskp) {
+        AstNodeExpr* const anyp = new AstRedOr{flp, maskp};
+        anyp->dtypep(bitDtp);
+        apartp = apartp ? new AstOr{flp, apartp, anyp} : anyp;
+        apartp->dtypep(bitDtp);
+    };
+    const auto maskFor = [&](AstNodeExpr* nodep) {  //
+        return maskOf(nodep, 'x', m_designp->dontCareps);
+    };
+    if (!numbers) {
+        AstNodeExpr* const differp = new AstXor{flp, maskFor(lp), maskFor(rp)};
+        differp->dtypeFrom(lp);
+        addAny(differp);
+    }
+    for (AstNodeExpr* const nodep : {lp, rp}) {
+        const bool highZ = astHasZ(nodep);
+        if (highZ) warnNeverHighZ(flp);
+        if (numbers || highZ) addAny(numbers ? maskFor(nodep) : maskOf(nodep, 'z', {}));
+        clearBits(nodep, 'x');
+    }
+    return apartp;
 }
 
-//! Whether two values of one length have the same elements, or not. A '-' that elaboration knows
-//! has no bit at run time, so a value of which it is only a part has a mask to compare too.
-AstNodeExpr* Lowering::identical(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp,
-                                 const bool negated) const {
-    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
-    const auto compare = [&](AstNodeExpr* const ap, AstNodeExpr* const bp) {
-        AstNodeExpr* const resultp = negated
-                                         ? static_cast<AstNodeExpr*>(new AstNeqCase{flp, ap, bp})
-                                         : new AstEqCase{flp, ap, bp};
-        resultp->dtypep(bitDtp);
-        return resultp;
-    };
-    if (comparesHighZ(flp, lp, rp)) {
-        lp->deleteTree();
-        rp->deleteTree();
+//! A comparison of two values, given what takeMetavalues returned for them
+AstNodeExpr* Lowering::unlessApart(AstNodeExpr* apartp, AstNodeExpr* resultp,
+                                   const bool negated) const {
+    if (!apartp) return resultp;
+    FileLine* const flp = resultp->fileline();
+    if (AstConst* const constp = foldStatic(apartp)) {
+        const bool apart = !constp->num().isEqZero();
+        constp->deleteTree();
+        apartp->deleteTree();
+        if (!apart) return resultp;
+        resultp->deleteTree();
         return bitConst(flp, negated ? '1' : '0');
     }
-    const auto isPartial
-        = [&](const AstNodeExpr* nodep) { return !VN_IS(nodep, Const) && passesDontCare(nodep); };
-    if (!isPartial(lp) && !isPartial(rp)) return compare(lp, rp);
-    AstNodeExpr* const masksp
-        = compare(maskOf(lp, 'x', m_designp->dontCareps), maskOf(rp, 'x', m_designp->dontCareps));
-    clearBits(lp, 'x');
-    clearBits(rp, 'x');
-    AstNodeExpr* const valuesp = compare(lp, rp);
-    AstNodeExpr* const resultp = negated
-                                     ? static_cast<AstNodeExpr*>(new AstOr{flp, masksp, valuesp})
-                                     : new AstAnd{flp, masksp, valuesp};
-    resultp->dtypep(bitDtp);
+    AstNodeDType* const dtp = resultp->dtypep();
+    if (negated) {
+        resultp = new AstOr{flp, apartp, resultp};
+    } else {
+        apartp = new AstNot{flp, apartp};
+        apartp->dtypep(dtp);
+        resultp = new AstAnd{flp, apartp, resultp};
+    }
+    resultp->dtypep(dtp);
     return resultp;
+}
+
+//! Whether two values of one length have the same elements, or not
+AstNodeExpr* Lowering::identical(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp,
+                                 const bool negated) const {
+    if (passesDontCare(lp) || passesDontCare(rp)) {
+        // Elaboration compares what it knows as written
+        AstConst* const lconstp = foldStatic(lp);
+        AstConst* const rconstp = foldStatic(rp);
+        const bool known = lconstp && rconstp;
+        const bool same = known && lconstp->num().isCaseEq(rconstp->num());
+        if (lconstp) lconstp->deleteTree();
+        if (rconstp) rconstp->deleteTree();
+        if (known) {
+            lp->deleteTree();
+            rp->deleteTree();
+            return bitConst(flp, same != negated ? '1' : '0');
+        }
+    }
+    AstNodeExpr* const apartp = takeMetavalues(flp, lp, rp, false);
+    AstNodeExpr* const resultp = negated ? static_cast<AstNodeExpr*>(new AstNeqCase{flp, lp, rp})
+                                         : new AstEqCase{flp, lp, rp};
+    resultp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    return unlessApart(apartp, resultp, negated);
 }
 
 AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std::string& cmpOp,
@@ -1263,6 +1274,14 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
         return ip;
     }
     if (isNumber(lt) || isNumber(rt)) return compareNumbers(flp, expr, cmpOp, ops);
+    if (cmpOp != "=" && cmpOp != "/=" && (passesDontCare(lp) || passesDontCare(rp))) {
+        // The order in the declaration of the type, where 'Z' is more than '1', is not modelled
+        unsupportedError(flp, "ordering of a std_logic or std_logic_vector with 'U', 'X', 'W', "
+                              "'Z' or '-'");
+        lp->deleteTree();
+        rp->deleteTree();
+        return nullptr;
+    }
     // Equality is elementwise, so two records or arrays with elements of different lengths
     // are unequal whatever their packed values (IEEE 1076-2008 9.2.3)
     const bool differ = (lt.kind == VType::RECORD && rt.kind == VType::RECORD)
@@ -4730,7 +4749,9 @@ bool Lowering::mayBeDontCare(const Expr& expr, const AstNodeExpr* nodep) const {
     return passesOn(nodep, [&](const AstNode* partp) {
         if (VN_IS(partp, Const)) return false;
         if (const AstVarRef* const refp = VN_CAST(partp, VarRef)) return lost(refp);
-        if (!VN_IS(partp, NodeUniop) && !VN_IS(partp, NodeBiop)) return true;
+        if (!VN_IS(partp, NodeUniop) && !VN_IS(partp, NodeBiop)) {
+            return partp->exists([](const AstParseRef*) { return true; });
+        }
         // Such as a rotation, which moves the elements by shifts and an "or"
         return partp->exists([&](const AstNodeExpr* const nodep) {
             if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
@@ -4822,7 +4843,7 @@ AstNodeExpr* Lowering::lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeE
         join(maskp, ownp);
         join(unknownp, ownUnknownp);
     }
-    if (unknownp && (astHasZ(lp) || astHasZ(rp))) warnNeverHighZ(flp);
+    if (unknownp && !expr.ofTable && (astHasZ(lp) || astHasZ(rp))) warnNeverHighZ(flp);
     if (unknownp && !function && !expr.implied) {
         // The operator gives 'X', but std_match and a choice of `case?` just do not match
         unsupportedError(flp, "matching with a value that has 'U', 'X', 'W' or 'Z'");

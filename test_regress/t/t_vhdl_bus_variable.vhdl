@@ -50,8 +50,7 @@ architecture rtl of t is
   signal bits, joined, by_local : nibble;
   -- Shared by two processes, and by two entities
   signal two, two_direct, net : std_logic;
-  signal is_low : boolean;
-  signal converted, no_z : std_logic_vector(5 downto 0);
+  signal converted : std_logic_vector(5 downto 0);
 
   function gate(e, x : std_logic) return std_logic is
     variable r : std_logic := 'Z';
@@ -92,8 +91,6 @@ begin
   joined <= "HHHH";
   by_local <= "HHHH";
   converted <= "HHHHHH";
-  no_z <= "HHHHHH";
-  no_z <= (others => 'Z');
 
   process (en, d)
     variable v, w : std_logic;
@@ -117,7 +114,6 @@ begin
     -- Through other variables
     x := (others => w);
     joined <= x(1 downto 0) & '0' & d;
-    is_low <= v = '0';
   end process;
 
   -- Each bit has its own enable
@@ -155,7 +151,7 @@ begin
   end process;
   two_direct <= '1' when nen = '1' else 'Z';
 
-  -- Conversions, resize and shifts move the 'Z', and to_x01 takes it away
+  -- Conversions, resize and shifts move the 'Z'
   process (en, d)
     variable v : signed(3 downto 0);
   begin
@@ -164,7 +160,6 @@ begin
       v(0) := d;
     end if;
     converted <= std_logic_vector(shift_left(resize(unsigned(v), 6), 1));
-    no_z <= to_x01(std_logic_vector(resize(v, 6)));
   end process;
 
   u_a : entity work.drv port map (en => en, d => d, q => net);
@@ -212,7 +207,7 @@ begin
         e := "1111";
         e(i) := x;
         assert to_x01(bits) = e and to_x01(converted) = "0111" & x & '0' severity failure;
-        assert to_x01(joined) = x & x & '0' & x and is_low = (x = '0') severity failure;
+        assert to_x01(joined) = x & x & '0' & x severity failure;
         assert two = x and two_direct = x and net = x severity failure;
       end if;
       assert to_x01(direct) = x and to_x01(by_var) = x and to_x01(by_function) = x
@@ -220,7 +215,7 @@ begin
       assert to_x01(by_procedure) = x and to_x01(by_wait) = x and to_x01(delayed) = x
         severity failure;
       assert to_x01(clocked) = x and to_x01(by_local) = '1' & x & x & '1' severity failure;
-      assert to_x01(always_z) = '1' and no_z(4 downto 1) /= "1111" severity failure;
+      assert to_x01(always_z) = '1' severity failure;
     end procedure;
   begin
     wait for 1 ns;
