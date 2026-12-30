@@ -2487,19 +2487,16 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
     };
     std::size_t nextType = 0;
     std::size_t nextAlias = 0;
-    const auto registerBefore = [&](int lineno) {
+    const auto registerBefore = [&](const FileLine* flp) {
         while (true) {
             const TypeDecl* const typep
                 = nextType < subp.types.size() ? &subp.types[nextType] : nullptr;
             const AliasDecl* const aliasp
                 = nextAlias < subp.aliases.size() ? &subp.aliases[nextAlias] : nullptr;
             const bool typeFirst
-                = typep
-                  && (!aliasp
-                      || std::make_pair(typep->flp->lineno(), typep->flp->firstColumn())
-                             < std::make_pair(aliasp->flp->lineno(), aliasp->flp->firstColumn()));
+                = typep && (!aliasp || typep->flp->operatorCompare(*aliasp->flp) < 0);
             if (!typep && !aliasp) return;
-            if ((typeFirst ? typep->flp : aliasp->flp)->lineno() > lineno) return;
+            if (flp && (typeFirst ? typep->flp : aliasp->flp)->operatorCompare(*flp) > 0) return;
             if (typeFirst) {
                 ++nextType;
                 m_types.erase(typep->declp);  // Of an outer call
@@ -2513,7 +2510,7 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
     };
     registerSubprograms(subp.subprograms, static_cast<int>(m_inlineFrames.size() - 1));
     for (const Decl& decl : subp.decls) {
-        registerBefore(decl.flp->lineno());
+        registerBefore(decl.flp);
         frame.liveScope = saveScope();  // For a nested function that this one calls
         if (decl.kind == Decl::CONSTANT) {
             std::vector<RuntimeConst> runtimeConsts;
@@ -2569,7 +2566,7 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
         }
     }
     // A type or alias no declaration follows still belongs to the part
-    registerBefore(INT_MAX);
+    registerBefore(nullptr);
     frame.liveScope = saveScope();  // A nested subprogram sees all of this part
     return true;
 }

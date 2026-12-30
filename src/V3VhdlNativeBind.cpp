@@ -1961,7 +1961,7 @@ class Binder final {
             if (!part.rangeMark.empty()) (void)findMark(part.rangeMark, part.flp);
             const TypeDef* const wantp
                 = outer && levelp && levelp->isScalar() ? levelp : nextIndex();
-            if (wantp && !wantp->isDiscrete()) {  // A range of a real or physical type
+            if (wantp && !wantp->isDiscrete() && part.right) {  // Of a real or physical type
                 bindRead(part.left, wantp);
                 bindRead(part.right, wantp);
             } else if (wantp || !typep) {
@@ -2209,7 +2209,7 @@ class Binder final {
         return defp;
     }
     const TypeDef* bindIndex(TypeSpec& index) {
-        if (index.mark.empty()) return bindRange(index.left, index.right, nullptr);
+        if (!index.isGiven()) return bindRange(index.left, index.right, nullptr);
         index.declp = findMark(joined(index.prefix, index.mark), index.flp);
         const TypeDef* const typep = baseOf(index.declp);
         index.basep = typep;
@@ -2233,16 +2233,15 @@ class Binder final {
             const bool operation = isOperatorName(name);
             if (!alias.hasSignature && !operation) pending.add(name);
             Expr& designator = *alias.designator;
-            const TypeDef* typep = alias.mark.mark.empty() ? nullptr : bindType(alias.mark);
+            const TypeDef* typep = alias.mark.isGiven() ? bindType(alias.mark) : nullptr;
             const bool converse = designator.kind == Expr::ATTR && designator.text == "converse";
             const Denoted denoted = denote(converse ? *designator.a : designator);
             VL_RESTORER_CLEAR(m_options);
             if (alias.hasSignature) {
                 std::vector<const TypeDef*> formals;
                 for (TypeSpec& type : alias.signature) formals.push_back(bindType(type));
-                const TypeDef* const resultp = alias.signatureReturn.mark.empty()
-                                                   ? nullptr
-                                                   : bindType(alias.signatureReturn);
+                const TypeDef* const resultp
+                    = alias.signatureReturn.isGiven() ? bindType(alias.signatureReturn) : nullptr;
                 const Declaration* const targetp
                     = findProfile(denoted.decls, formals, resultp,
                                   resultp ? NameClass::FUNCTION : NameClass::PROCEDURE);
@@ -2677,8 +2676,9 @@ class Binder final {
                 Declaration::Formal out;
                 if (port.isView) {
                     const Declaration* const viewp = viewDeclp(port.viewMark);
-                    out.typep = port.type.mark.empty() ? (viewp ? viewp->typep : nullptr)
-                                                       : bindType(port.type);
+                    out.typep = port.type.isGiven() ? bindType(port.type)
+                                : viewp             ? viewp->typep
+                                                    : nullptr;
                 } else {
                     out.typep = bindType(port.type);
                 }

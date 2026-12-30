@@ -3427,12 +3427,8 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
             // element, not the inner array
             VType current = prefixType;
             for (const ExprP& argp : expr.args) {
-                if (!argp || argp->kind == Expr::SLICE
-                    || (argp->kind == Expr::ATTR
-                        && (argp->text == "range" || argp->text == "reverse_range"))
-                    || discreteRangeType(*argp)) {
-                    return false;  // A sliced dimension keeps its structure in the selection
-                }
+                // A sliced dimension keeps its structure in the selection
+                if (argp->role == Expr::ROLE_TYPE) return false;
                 if (!current.isVector()) return false;
                 current = elementType(current, expr.flp);
             }
@@ -4209,7 +4205,8 @@ Lowering::AliasScope::AliasScope(const Lowering& lowering, const Object& alias)
 
 Lowering::AliasScope::~AliasScope() { m_lowering.restoreScope(m_saved); }
 
-//! An alias takes the index bounds its mark declares; the bits come from the designator.
+//! An alias takes the index bounds its mark declares, or those of its object where the mark leaves
+//! them open; the bits come from the designator.
 void Lowering::registerAlias(const AliasDecl& alias) {
     if (!alias.designator) return;
     if (alias.hasSignature || !alias.declp->isObject())
@@ -4217,11 +4214,13 @@ void Lowering::registerAlias(const AliasDecl& alias) {
     Object info;
     info.kind = Object::ALIAS;
     info.designatorp = alias.designator.get();
-    if (alias.mark.flp && resolveType(alias.mark, info.type)) {
+    VType object;
+    const bool known = alias.mark.isGiven() && typeOfDesignator(*alias.designator, object);
+    if (alias.mark.isGiven()
+        && resolveOpenType(alias.mark, known ? &object : nullptr, info.type)) {
         info.typed = true;
         // The subtype has the base type of the object, and an element for each of its elements
-        VType object;
-        if (typeOfDesignator(*alias.designator, object)) {
+        if (known) {
             UASSERT_OBJ(info.type.basep == object.basep, alias.flp,
                         "Alias without the type of its object");
             if (!m_maybeDead && !sameShape(info.type, object)) {
@@ -4238,6 +4237,18 @@ void Lowering::registerAlias(const AliasDecl& alias) {
         info.typed = true;
     }
     declareObject(alias.declp, std::move(info));
+}
+
+//! Register the aliases of a declarative part from the one at `next` that come before `flp`, or
+//! all if that is null. Whether there are any. An alias may take its type from an object declared
+//! before it, and a later declaration may use the alias.
+bool Lowering::registerAliasesBefore(const std::vector<AliasDecl>& aliases, std::size_t& next,
+                                     const FileLine* flp) {
+    const std::size_t first = next;
+    while (next < aliases.size() && !(flp && aliases[next].flp->operatorCompare(*flp) > 0)) {
+        registerAlias(aliases[next++]);
+    }
+    return next != first;
 }
 
 //! Lower a use of an alias by lowering the designator it renames

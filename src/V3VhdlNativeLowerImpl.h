@@ -1469,6 +1469,7 @@ class Lowering final {
                         VType& out);
     //! Take each index range that `type` leaves open from `from`
     void constrainType(FileLine* flp, VType& type, const VType& from) const;
+    bool resolveOpenType(const TypeSpec& spec, const VType* boundsp, VType& out);
     //! Resolve a generic type association such as `std_logic_vector(3 downto 0)`
     bool resolveTypeActual(const Expr& actual, VType& out);
     //! The assignment of an initial value to `varp`, or null with the reason reported
@@ -2214,6 +2215,8 @@ class Lowering final {
     bool typeOfPrefix(const Expr& prefix, VType& out) const;
     AstNodeExpr* lowerAlias(const Object& alias, bool write);
     void registerAlias(const AliasDecl& alias);
+    bool registerAliasesBefore(const std::vector<AliasDecl>& aliases, std::size_t& next,
+                               const FileLine* flp);
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);

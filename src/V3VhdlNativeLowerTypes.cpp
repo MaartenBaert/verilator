@@ -1463,7 +1463,7 @@ bool Lowering::readsObject(const Expr& expr) const {
 //! variable with no data type. An object whose type stayed unconstrained (null data type) is
 //! rejected too; ports defer their width to a binding, so they opt out.
 bool Lowering::rejectUnmodelledObject(const VType& type, FileLine* flp, bool allowUnconstrained) {
-    if (!allowUnconstrained && !type.dtp) {
+    if (!allowUnconstrained && !type.isConstrained()) {
         unsupportedError(flp, "object of an unconstrained array type");
         return true;
     }
@@ -2043,7 +2043,7 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
     for (size_t k = 0; k < specs.size(); ++k) {
         VType indexType;
         const bool known = predefinedIntegerType(flp, standardMark(*specs[k]), indexType)
-                           || (!specs[k]->mark.empty() && formalType(*specs[k], indexType));
+                           || (specs[k]->isGiven() && formalType(*specs[k], indexType));
         if (known) {
             if (!isDiscrete(indexType)) {
                 flp->v3error("VHDL: array index type '" + specs[k]->mark
@@ -2507,7 +2507,7 @@ bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out) {
 }
 
 bool Lowering::arrayWidthFits(FileLine* flp, const VType& type) {
-    if (static_cast<int64_t>(type.elemWidth) * type.length() <= MAX_TYPE_WIDTH) return true;
+    if (type.elemWidth * type.rangeLength() <= MAX_TYPE_WIDTH) return true;
     unsupportedError(flp, "array of more than " + std::to_string(MAX_TYPE_WIDTH) + " bits");
     return false;
 }
@@ -2938,11 +2938,11 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
             } else if (!typeOfObject(spec, base)) {
                 return false;
             }
-            if (!base.isVector() || !base.elemp) {
+            if (!base.isVector()) {
                 unsupportedError(flp, "'element of a type that is not an array");
                 return false;
             }
-            out = *base.elemp;
+            out = elementType(base, flp);
             return true;
         }
         return typeOfObject(spec, out);

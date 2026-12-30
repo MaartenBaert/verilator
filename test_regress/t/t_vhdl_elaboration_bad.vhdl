@@ -111,6 +111,8 @@ begin
   end process;
 
   p_actual : process
+    variable here : std_logic_vector(3 downto 0);
+    alias shorter : std_logic_vector(2 downto 0) is here;
   begin
     drive_input(s);
     assert count((others => '0')) = 4;

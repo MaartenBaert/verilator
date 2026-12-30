@@ -7,5 +7,6 @@
 %Error: t/t_vhdl_elaboration_bad.vhdl:104:25: VHDL: 'c' in a sensitivity list is not a signal.
 %Error: t/t_vhdl_elaboration_bad.vhdl:108:26: VHDL: 'sh' in a sensitivity list is not a signal.
 %Error: t/t_vhdl_elaboration_bad.vhdl:97:11: VHDL: cannot assign to formal argument 'x'.
-%Error: t/t_vhdl_elaboration_bad.vhdl:116:29: VHDL: 'others' in an aggregate of an unconstrained type.
+%Error: t/t_vhdl_elaboration_bad.vhdl:118:29: VHDL: 'others' in an aggregate of an unconstrained type.
+%Error: t/t_vhdl_elaboration_bad.vhdl:115:11: VHDL: alias 'shorter' does not have the length of its object (IEEE 1076-2008 6.6.2).
 %Error: Exiting due to

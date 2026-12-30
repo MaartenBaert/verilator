@@ -10,6 +10,7 @@ entity t is end entity;
 architecture a of t is
   signal m : integer := 7;
   signal k : integer := 0;
+  signal whole : bit_vector(natural);  -- More elements than an integer counts
 begin
   p : process (m)
     variable big : string(1 to 50331648);

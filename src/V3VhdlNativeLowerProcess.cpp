@@ -1497,10 +1497,9 @@ void Lowering::restoreScope(const ScopeSave& saved) {
 //! Declare the types, constants and variables of a process declarative part
 void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
     emitLocalTypes(part, process.decls, process.types, process.subprograms);
-    // An alias names a designator, which may be a signal the loop below declares
-    for (const AliasDecl& alias : process.aliases) registerAlias(alias);
-    part.declared();
+    std::size_t nextAlias = 0;
     for (const Decl& decl : process.decls) {
+        if (registerAliasesBefore(process.aliases, nextAlias, decl.flp)) part.declared();
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "__Vprc_");
             part.declared();
@@ -1531,6 +1530,7 @@ void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
         }
     }
     finishDeferredTypes();
+    registerAliasesBefore(process.aliases, nextAlias, nullptr);
     part.declared();
 }
 

@@ -549,6 +549,8 @@ struct TypeSpec final {
     // A nested-array subtype indication `t(r1)(r2, ...)` beyond the first index range
     // (which lives in this spec's own hasRange/left/right), outermost first, innermost last
     std::vector<TypeSpec> indexConstraints;
+    //! Whether a type is written, by its mark or as the subtype of an object
+    bool isGiven() const { return !mark.empty() || !objectName.empty(); }
 };
 
 struct PortDecl final {
