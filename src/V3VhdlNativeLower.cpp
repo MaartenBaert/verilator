@@ -250,7 +250,7 @@ void collectUnconstrainedPorts(const DesignLibrary& library, AstNetlist* rootp,
     const Lowering lowering{rootp, &table.impl(), nullptr, &design};
     for (const EntityUnit& entity : library.entities) {
         for (const PortDecl& port : entity.ports) {
-            if (port.isView || !lowering.unconstrainedPort(entity, port)) continue;
+            if (port.isView || !lowering.leavesRangeOpen(port.type)) continue;
             design.unconstrainedPorts.emplace(&entity, &port);
             break;
         }

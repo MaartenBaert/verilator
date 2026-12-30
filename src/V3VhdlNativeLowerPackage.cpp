@@ -72,6 +72,12 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     if (!initp) {
         // A package body completes the constants its specification deferred
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");
+        // Its declaration may give its index ranges to an alias
+        if (leavesRangeOpen(type)) return;
+        const Speculation speculation;  // The body reports what is wrong
+        const auto typep = std::make_shared<VType>();
+        if (!resolveType(type, *typep)) return;
+        for (const DeclaredName& name : names) m_designp->deferredConstants[name.declp] = typep;
         return;
     }
     // An attribute specification may name nothing

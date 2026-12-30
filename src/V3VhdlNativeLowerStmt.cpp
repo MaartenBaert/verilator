@@ -3110,6 +3110,11 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
         return true;
     }
     if (stmt.b && namedRange(*stmt.b, range) && range.hasBounds()) return true;
+    VType prefix;
+    if (stmt.b && stmt.b->kind == Expr::ATTR && typeOfDesignator(*stmt.b->a, prefix)
+        && lineAttribute(stmt.b->flp, stmt.b->text, prefix)) {
+        return false;
+    }
     unsupportedError(flp, "loop range whose bounds are not static");
     return false;
 }

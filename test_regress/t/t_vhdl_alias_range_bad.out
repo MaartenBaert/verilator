@@ -1,0 +1,8 @@
+%Error-UNSUPPORTED: t/t_vhdl_alias_range_bad.vhdl:12:18: Unsupported: VHDL unconstrained type 'int_array_t'.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_alias_range_bad.vhdl:32:35: VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error-UNSUPPORTED: t/t_vhdl_alias_range_bad.vhdl:35:18: Unsupported: VHDL unconstrained type 'int_array_t'.
+%Error-UNSUPPORTED: t/t_vhdl_alias_range_bad.vhdl:37:12: Unsupported: VHDL attribute 'length' of an unresolved name.
+%Error: t/t_vhdl_alias_range_bad.vhdl:31:9: VHDL: alias 'short' does not have the length of its object (IEEE 1076-2008 6.6.2).
+%Error: Exiting due to

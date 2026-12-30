@@ -2107,6 +2107,7 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
         arr.indexLeft = arr.left();
         arr.indexAscending = arr.ascending;
         arr.indexp = indexTypes[k];
+        if (!arrayWidthFits(flp, arr)) return false;
         arr.width = cur.width * arr.length();
         arr.dtp = findVectorWidth(flp, arr.kwd, VSigning::NOSIGN, arr.width);
         cur = arr;
@@ -2137,9 +2138,10 @@ bool Lowering::registerRecordType(const TypeDecl& decl, VType& type) {
             field.width = memberType.width;
             field.type = std::make_shared<VType>(memberType);
             fields.push_back(std::move(field));
-            total += memberType.width;
         }
     }
+    if (!recordWidthFits(flp, fields)) return false;
+    for (const VField& field : fields) total += field.width;
     // Declaration order is most significant first
     int offset = total;
     for (VField& field : fields) {
@@ -2344,7 +2346,7 @@ void Lowering::finishDeferredTypes() {
 //! contributes the bounds and direction of its prefix
 //! Bounds of a loop range written as an integer or enumeration type mark, `mid` or
 //! `mid'range`; an enumeration is counted by literal position. False for anything else.
-bool Lowering::discreteTypeRange(const Expr& rangeExpr, VType& range) {
+bool Lowering::discreteTypeRange(const Expr& rangeExpr, VType& range) const {
     const bool attr = rangeExpr.kind == Expr::ATTR
                       && (rangeExpr.text == "range" || rangeExpr.text == "reverse_range");
     const Expr* const namep = attr ? rangeExpr.a.get() : &rangeExpr;
@@ -2357,22 +2359,36 @@ bool Lowering::discreteTypeRange(const Expr& rangeExpr, VType& range) {
     return true;
 }
 
-//! The range that a name stands for: that of a discrete subtype, or `prefix'range`
-bool Lowering::namedRange(const Expr& name, VType& range) {
+//! The range that a name stands for if its declaration tells it: that of a discrete subtype, or
+//! `prefix'range` of an array
+bool Lowering::knownRange(const Expr& name, VType& range) const {
     if (discreteTypeRange(name, range)) return true;
     if (name.kind != Expr::ATTR || (name.text != "range" && name.text != "reverse_range")) {
         return false;
     }
     VType prefix;
-    if (!typeOfDesignator(*name.a, prefix) && !typeOfCall(*name.a, prefix)) {
+    if (!typeOfDesignator(*name.a, prefix)) {
         // A range attribute's prefix may be a type mark rather than an object, which only a
         // plain name can name
         const VType* const typep = findType(name.a->declp);
         if (!typep) return false;
         prefix = *typep;
     }
+    return attributeRange(name, prefix, range);
+}
+
+//! The same, also of the result of a call
+bool Lowering::namedRange(const Expr& name, VType& range) {
+    if (knownRange(name, range)) return true;
+    VType prefix;
+    return name.kind == Expr::ATTR && typeOfCall(*name.a, prefix)
+           && attributeRange(name, prefix, range);
+}
+
+//! The bounds that `prefix'range` or `prefix'reverse_range` gives for a prefix of this type
+bool Lowering::attributeRange(const Expr& name, const VType& prefix, VType& range) const {
     const VType* const levelp = indexRangeLevel(name, prefix);
-    if (!levelp) return false;
+    if (!levelp || !levelp->isVector()) return false;
     range.takeBounds(*levelp);
     if (name.text == "reverse_range") range.reverseBounds();
     return true;
@@ -2493,6 +2509,7 @@ bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out) {
         if (level.kind == VType::ARRAY && level.elemp) {
             level.elemWidth = level.elemp->width;
             if (level.dtp) {  // Its own range is in its type
+                if (!arrayWidthFits(flp, level)) return false;
                 level.width = level.elemWidth * level.length();
                 level.dtp = findVectorWidth(flp, level.kwd, level.signing, level.width);
             }
@@ -2509,6 +2526,15 @@ bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out) {
 bool Lowering::arrayWidthFits(FileLine* flp, const VType& type) {
     if (type.elemWidth * type.rangeLength() <= MAX_TYPE_WIDTH) return true;
     unsupportedError(flp, "array of more than " + std::to_string(MAX_TYPE_WIDTH) + " bits");
+    return false;
+}
+
+//! The same for a record of these fields
+bool Lowering::recordWidthFits(FileLine* flp, const std::vector<VField>& fields) const {
+    int64_t width = 0;
+    for (const VField& field : fields) width += field.width;
+    if (width <= MAX_TYPE_WIDTH) return true;
+    unsupportedError(flp, "record of more than " + std::to_string(MAX_TYPE_WIDTH) + " bits");
     return false;
 }
 
@@ -2663,7 +2689,9 @@ void Lowering::setRecordField(FileLine* flp, VField& field, const VType& range) 
 void Lowering::finalizeRecordFields(FileLine* flp, VType& rec) const {
     std::vector<VField>& fields = rec.fields.mutate();
     int total = 0;
-    for (const VField& f : fields) total += f.width;
+    if (recordWidthFits(flp, fields)) {
+        for (const VField& f : fields) total += f.width;
+    }
     int offset = total;
     for (VField& f : fields) {
         offset -= f.width;
@@ -2904,9 +2932,13 @@ bool Lowering::notATypeView(FileLine* flp, const std::string& mark) {
     return false;
 }
 
-//! The type of the object a `'subtype` or `'element` indication names
+//! The type of the object that a `'subtype` or `'element` indication names
 bool Lowering::typeOfObject(const TypeSpec& spec, VType& out) {
-    return typeOfDesignator(*spec.objectPrefix, out);
+    if (typeOfDesignator(*spec.objectPrefix, out)) return true;
+    if (!Speculation::errorCount()) {
+        unsupportedError(spec.flp, "subtype of a name whose range is not known here");
+    }
+    return false;
 }
 
 //! Whether an indication gives an array type that has its index range another one
@@ -2938,11 +2970,13 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
             } else if (!typeOfObject(spec, base)) {
                 return false;
             }
-            if (!base.isVector()) {
-                unsupportedError(flp, "'element of a type that is not an array");
-                return false;
+            if (lineAttribute(flp, "element", base)) return false;
+            UASSERT_OBJ(base.basep && base.isVector(), flp, "Element of a type without elements");
+            // Each dimension is an array of the next one
+            out = base;
+            for (std::size_t i = 0; i < base.basep->indexes.size(); ++i) {
+                out = elementType(out, flp);
             }
-            out = elementType(base, flp);
             return true;
         }
         return typeOfObject(spec, out);

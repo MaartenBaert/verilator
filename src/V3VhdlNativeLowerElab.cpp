@@ -364,7 +364,11 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
 
     // Entity declarative items are visible to every architecture of the entity
     int entityVarSeq = 0;
+    std::size_t nextAlias = 0;
     for (const Decl& decl : entity.decls) {
+        if (registerAliasesBefore(entity.aliases, nextAlias, decl.flp)) {
+            m_moduleScope = saveScope();
+        }
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "__Vext_");
             // A subprogram of this declarative part evaluates against what the unit has
@@ -390,6 +394,7 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
         }
     }
     finishDeferredTypes();
+    registerAliasesBefore(entity.aliases, nextAlias, nullptr);
 
     // The architecture's own types come after the entity's items, because a constraint may
     // name one of the entity's constants and the loop above emits them. A constraint may
@@ -840,8 +845,9 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
         }
     }
     if (!emitPrelude(entity, arch, bindingsp)) return false;
-    emitEntityDecls(entity, arch);
+    m_moduleScope = saveScope();
     emitPorts(entity, portBoundsp);
+    emitEntityDecls(entity, arch);
     m_actualDirection
         = portBoundsp
           || std::any_of(entity.generics.begin(), entity.generics.end(),
@@ -850,7 +856,6 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
                              const VType* const typep = objectp ? objectp->typep() : nullptr;
                              return !gen.type.hasRange && typep && typep->isVector();
                          });
-    for (const AliasDecl& alias : entity.aliases) registerAlias(alias);
     emitArchitectureDecls(arch);
     declareInnerPackages();
 
@@ -1287,11 +1292,11 @@ static bool constrainsType(const VType& type, const std::vector<const TypeSpec*>
     return !type.elemp || constrainsType(*type.elemp, levels, level + 1);
 }
 
-bool Lowering::unconstrainedPort(const EntityUnit& entity, const PortDecl& port) const {
+bool Lowering::leavesRangeOpen(const TypeSpec& spec) const {
     VType base;
-    if (!port.type.objectName.empty() || !formalType(port.type, base)) return false;
-    std::vector<const TypeSpec*> levels{&port.type};
-    for (const TypeSpec& element : port.type.indexConstraints) levels.push_back(&element);
+    if (!spec.objectName.empty() || !formalType(spec, base)) return false;
+    std::vector<const TypeSpec*> levels{&spec};
+    for (const TypeSpec& element : spec.indexConstraints) levels.push_back(&element);
     return !constrainsType(base, levels);
 }
 
@@ -1631,7 +1636,7 @@ bool Lowering::specializeInstancePorts(const Concurrent& conc, const EntityUnit*
     }
     if (entityp) {
         for (const PortDecl& port : entityp->ports) {
-            if (port.isView || !unconstrainedPort(*entityp, port)) continue;
+            if (port.isView || !leavesRangeOpen(port.type)) continue;
             const auto typep = std::make_shared<VType>();
             if (!derivePortType(*entityp, conc, port, *typep)) return false;
             for (const auto& name : port.names) portBounds[name.first] = typep;

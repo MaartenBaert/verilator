@@ -1245,7 +1245,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     orderEntities(ctx);
     elaborateEntities(ctx);
     finishElaboration(ctx);
-    std::vector<AstNodeModule*> vhdlModules;
+    std::vector<AstNodeModule*>& vhdlModules = ctx.design.moduleps;
     for (AstNodeModule* modp = rootp->modulesp(); modp; modp = VN_AS(modp->nextp(), NodeModule)) {
         if (!otherModules.count(modp)) vhdlModules.push_back(modp);
     }

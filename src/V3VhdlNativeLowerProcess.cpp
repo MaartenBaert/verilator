@@ -936,7 +936,9 @@ static AstVarRef* newStartRef(AstNetlist* rootp, Design& design, FileLine* flp) 
     AstPackage* const packagep = rootp->dollarUnitPkgp();
     AstVar*& startp = design.startVarp;
     if (!startp) {
-        startp = new AstVar{flp, VVarType::VAR, "__Vstart",
+        FileLine* const quietFlp = new FileLine{flp};  // It is only in sensitivity lists
+        quietFlp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
+        startp = new AstVar{quietFlp, VVarType::VAR, "__Vstart",
                             rootp->typeTablep()->findBasicDType(flp, VBasicDTypeKwd::BIT)};
         const auto newAssign = [&](bool value) {
             AstVarRef* const lhsp = new AstVarRef{flp, startp, VAccess::WRITE};
@@ -2258,7 +2260,7 @@ class TimingAudit final {
     // STATE
     const Design& m_design;  // What the lowering found
     const std::unordered_set<const AstNode*>* const m_latepsp;  // Only see findLate for these
-    std::map<std::string, AstNodeModule*> m_moduleps;  // Modules by name
+    std::map<std::string, AstNodeModule*> m_moduleps;  // Modules of this frontend by name
     std::unordered_map<const AstVar*, AstNodeModule*> m_ownerps;  // Module declaring a variable
     std::unordered_map<AstNodeModule*, Module> m_modules;  // Summary of each module
     std::vector<int> m_parent;  // Union-find of the nets
@@ -2362,9 +2364,9 @@ class TimingAudit final {
             if (!block.writeps.empty()) module.blocks.push_back(std::move(block));
             return;
         }
-        UASSERT_OBJ(it != m_design.processes.end() || m_latepsp, alwaysp,
+        UASSERT_OBJ(it != m_design.processes.end(), alwaysp,
                     "Block is not classified, so it is not part of the audit");
-        if (it == m_design.processes.end() || it->second.kind == Design::ProcessInfo::OTHER) {
+        if (it->second.kind == Design::ProcessInfo::OTHER) {
             addOutside(module, alwaysp);
             return;
         }
@@ -3102,13 +3104,50 @@ class TimingAudit final {
         }
     }
 
+    //! The modules of this frontend that nothing audited instantiates: each top, and what a module
+    //! of another language instantiates
+    std::vector<AstNodeModule*> outermost(AstNetlist* rootp,
+                                          const std::vector<AstNodeModule*>& topps) const {
+        std::map<std::string, AstNodeModule*> allps;
+        for (AstNodeModule* const modp : rootp->modulespList()) allps[modp->name()] = modp;
+        const auto isOurs = [&](const AstNodeModule* modp) {
+            const auto it = m_moduleps.find(modp->name());
+            return it != m_moduleps.end() && it->second == modp;
+        };
+        std::vector<AstNodeModule*> resultps;
+        std::unordered_set<const AstNodeModule*> outerps;  // Those in resultps
+        std::unordered_set<const AstNodeModule*> seenps;
+        const auto add = [&](AstNodeModule* modp) {
+            if (isOurs(modp) && outerps.insert(modp).second) resultps.push_back(modp);
+        };
+        for (AstNodeModule* const topp : topps) add(topp);
+        std::vector<AstNodeModule*> pendingps = topps;
+        while (!pendingps.empty()) {
+            AstNodeModule* const modp = pendingps.back();
+            pendingps.pop_back();
+            if (!seenps.insert(modp).second) continue;
+            const bool ours = isOurs(modp);
+            modp->foreach([&](const AstCell* cellp) {
+                const auto it = allps.find(cellp->modName());
+                if (it == allps.end()) return;
+                if (!ours) add(it->second);
+                pendingps.push_back(it->second);
+            });
+        }
+        return resultps;
+    }
+
 public:
     // CONSTRUCTORS
-    //! With `latepsp`, only report those that a clock depends on
-    TimingAudit(AstNetlist* rootp, const Design& design, const std::vector<AstNodeModule*>& topps,
+    //! Audits the modules of this frontend in the design below `designTopps`, which may be of
+    //! another language. With `latepsp`, only report those that a clock depends on.
+    TimingAudit(AstNetlist* rootp, const Design& design,
+                const std::vector<AstNodeModule*>& designTopps,
                 const std::unordered_set<const AstNode*>* latepsp = nullptr)
         : m_design{design}
         , m_latepsp{latepsp} {
+        for (AstNodeModule* const modp : design.moduleps) m_moduleps[modp->name()] = modp;
+        const std::vector<AstNodeModule*> topps = outermost(rootp, designTopps);
         const FileLine* const flp = topps.empty() ? nullptr : topps.front()->fileline();
         if (!latepsp
             && (!flp
@@ -3116,7 +3155,6 @@ public:
                     && flp->warnIsOff(V3ErrorCode::VHDLCLOCK)))) {
             return;
         }
-        for (AstNodeModule* const modp : rootp->modulespList()) m_moduleps[modp->name()] = modp;
         std::vector<AstNodeModule*> pending = topps;
         while (!pending.empty()) {
             AstNodeModule* const modp = pending.back();
@@ -3371,9 +3409,7 @@ class CombProcesses final {
                 lateps.insert(block.nodep);
             }
         }
-        if (!lateps.empty()) {
-            TimingAudit{m_rootp, m_design, outerModules(m_rootp, topps), &lateps};
-        }
+        if (!lateps.empty()) { TimingAudit{m_rootp, m_design, topps, &lateps}; }
     }
 
 public:

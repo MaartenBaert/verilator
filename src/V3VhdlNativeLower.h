@@ -142,6 +142,9 @@ struct Design final {
         std::string message;  // What to report
     };
     std::vector<LengthError> lengthErrors;  // Reported once all instances are known
+    std::vector<AstNodeModule*> moduleps;  // Those of this frontend, once all are lowered
+    // Constants without a value yet, whose declaration gives the index ranges
+    std::unordered_map<const Declaration*, std::shared_ptr<VType>> deferredConstants;
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
     // First port of each entity whose index ranges are those of the actual, not the entity's
     std::unordered_map<const EntityUnit*, const PortDecl*> unconstrainedPorts;

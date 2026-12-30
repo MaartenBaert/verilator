@@ -1,4 +1,6 @@
-%Error-UNSUPPORTED: t/t_vhdl_size_limit_unsup.vhdl:13:18: Unsupported: VHDL array of more than 268435456 bits.
+%Error-UNSUPPORTED: t/t_vhdl_size_limit_unsup.vhdl:11:8: Unsupported: VHDL array of more than 268435456 bits.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_size_limit_unsup.vhdl:16:20: Unsupported: VHDL array of more than 268435456 bits.
+%Error-UNSUPPORTED: t/t_vhdl_size_limit_unsup.vhdl:13:8: Unsupported: VHDL record of more than 268435456 bits.
+%Error-UNSUPPORTED: t/t_vhdl_size_limit_unsup.vhdl:22:18: Unsupported: VHDL array of more than 268435456 bits.
+%Error-UNSUPPORTED: t/t_vhdl_size_limit_unsup.vhdl:25:20: Unsupported: VHDL array of more than 268435456 bits.
 %Error: Exiting due to

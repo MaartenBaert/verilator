@@ -1502,6 +1502,7 @@ class Lowering final {
     bool applyRange(const TypeSpec& spec, VType& type);
     //! Whether an array of this length and element width stays within MAX_TYPE_WIDTH
     bool arrayWidthFits(FileLine* flp, const VType& type);
+    bool recordWidthFits(FileLine* flp, const std::vector<VField>& fields) const;
     //! Constrain a nested-array subtype `t(r1)(r2, ...)` by descending one level per
     //! constraint; a fresh copy, and any residual unconstrained level is rejected
     bool applyIndexConstraints(const TypeSpec& spec, VType& out);
@@ -1524,8 +1525,14 @@ class Lowering final {
     bool indexPosition(const Expr& expr, const VType* indexp, int64_t& position);
     bool indexBounds(const ExprP& leftp, const ExprP& rightp, const VType* indexp, int64_t& left,
                      int64_t& right);
-    bool discreteTypeRange(const Expr& rangeExpr, VType& range);
+    bool discreteTypeRange(const Expr& rangeExpr, VType& range) const;
+    bool knownRange(const Expr& name, VType& range) const;
     bool namedRange(const Expr& name, VType& range);
+    bool attributeRange(const Expr& name, const VType& prefix, VType& range) const;
+    //! Whether `name(...)` is a slice by a range that has a name: `v(some_range_t)`, `v(x'range)`
+    static bool isNamedSlice(const Expr& expr) {
+        return expr.args.size() == 1 && expr.args[0]->role == Expr::ROLE_TYPE;
+    }
     //! Whether a choice is a range or a subtype, and not one value
     static bool isRange(const Expr& choice) {
         return choice.role == Expr::ROLE_TYPE || (choice.kind == Expr::SLICE && !choice.a);
@@ -1940,8 +1947,6 @@ class Lowering final {
     AstNodeExpr* lowerRealBinary(FileLine* flp, const std::string& op, BinaryOperands& ops);
     AstNodeExpr* lowerDesignator(const Expr& expr, bool write);
     AstNodeExpr* lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
-    AstNodeExpr* lowerRangeAttrSlice(const Expr& expr, const Expr& rangeExpr, AstNodeExpr* basep,
-                                     const VType& baseType);
     AstNodeExpr* lowerSliceOf(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
                               const VType& range);
     AstNodeExpr* lowerIndexChain(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
@@ -2171,6 +2176,7 @@ class Lowering final {
     AstNodeExpr* lowerAttrWithArgs(FileLine* flp, const Expr& expr, const std::string& attribute,
                                    const VType& type);
     AstNodeExpr* lowerRangeAttr(FileLine* flp, const std::string& attribute, const VType& type);
+    bool lineAttribute(FileLine* flp, const std::string& attribute, const VType& prefix);
     AstNodeExpr* lowerAttr(const Expr& expr);
     static bool isDrivingValue(const Expr& expr) {
         return expr.kind == Expr::ATTR && expr.text == "driving_value";
@@ -2205,7 +2211,6 @@ class Lowering final {
     AstNodeExpr* repeatValue(FileLine* flp, AstNodeExpr* valuep, int count, AstNodeDType* dtp);
     AstNodeExpr* lowerSelectedExpr(const Expr& expr);
     const VType* typeOfName(const Expr& expr) const;
-    const VType* discreteRangeType(const Expr& expr) const;
     AstNodeExpr* elementOffset(FileLine* flp, AstNodeExpr* indexp, const VType& arrayType);
     bool dynamicSliceType(const Expr& slice, const VType& baseType, VType& out) const;
     const Expr& indexedPrefix(const Expr& expr) const;
@@ -2215,6 +2220,7 @@ class Lowering final {
     bool typeOfPrefix(const Expr& prefix, VType& out) const;
     AstNodeExpr* lowerAlias(const Object& alias, bool write);
     void registerAlias(const AliasDecl& alias);
+    void checkAlias(const AliasDecl& alias, const VType& type, const VType* objectp);
     bool registerAliasesBefore(const std::vector<AliasDecl>& aliases, std::size_t& next,
                                const FileLine* flp);
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
@@ -2504,8 +2510,8 @@ class Lowering final {
     static InlineEnv cloneInlineEnv(const InlineEnv& env);
 
 public:
-    //! Whether an index range of a port comes from the instance rather than the entity
-    bool unconstrainedPort(const EntityUnit& entity, const PortDecl& port) const;
+    //! Whether an index range comes from elsewhere, such as the actual of a port
+    bool leavesRangeOpen(const TypeSpec& spec) const;
     //! Fold a static expression to a constant, or null when one operand is not static
     static AstConst* foldStatic(AstNodeExpr* exprp);
     explicit Lowering(AstNetlist* rootp, const PackageTable::Impl* packagesp = nullptr,

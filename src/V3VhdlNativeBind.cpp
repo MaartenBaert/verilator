@@ -912,7 +912,8 @@ class Binder final {
     }
     //! The type of the prefix of an attribute, and whether the prefix is that type itself
     struct Prefix final {
-        const TypeDef* typep = nullptr;
+        const TypeDef* typep = nullptr;  // Of an access value, what it designates
+        const TypeDef* accessp = nullptr;  // Type of the access value itself
         bool isType = false;
         const Declaration* declp = nullptr;
     };
@@ -952,7 +953,10 @@ class Binder final {
         }
         settle(expr, nullptr);
         out.typep = expr.basep;
-        if (out.typep && out.typep->kind == TypeDef::ACCESS) out.typep = out.typep->elementp;
+        if (out.typep && out.typep->kind == TypeDef::ACCESS) {
+            out.accessp = out.typep;
+            out.typep = out.typep->elementp;
+        }
         return out;
     }
 
@@ -1594,7 +1598,11 @@ class Binder final {
                 if (value.kind == Expr::AGG_OTHERS || value.kind == Expr::AGG_POSITIONAL
                     || value.kind == Expr::AGG_NAMED) {
                     settleAggregate(value, type, dimension + 1);
-                } else if (value.kind != Expr::BITS_LIT && value.kind != Expr::STRING_LIT) {
+                } else if (dimension + 2 == type.indexes.size() && type.elementp
+                           && type.elementp->isCharacter()
+                           && (value.kind == Expr::BITS_LIT || value.kind == Expr::STRING_LIT)) {
+                    checkString(value, type);
+                } else {
                     error(value.flp, "a dimension of an array aggregate is not an aggregate");
                 }
                 return;
@@ -1890,7 +1898,8 @@ class Binder final {
                 type.objectPrefix = std::move(namep);
             }
             VL_RESTORER_CLEAR(m_options);
-            typep = attributePrefix(*objectp).typep;
+            const Prefix prefix = attributePrefix(*objectp);
+            typep = prefix.accessp && !type.elementMark ? prefix.accessp : prefix.typep;
             if (type.elementMark && typep) {
                 if (typep->kind != TypeDef::ARRAY) {
                     error(type.flp, "'element of " + typeName(typep) + ", which is no array");

@@ -1,0 +1,9 @@
+%Error: t/t_vhdl_array_string_bad.vhdl:20:56: VHDL: the character 'Q' is not a value of bit.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_array_string_bad.vhdl:21:63: VHDL: the character 'Z' is not a value of bit.
+%Error: t/t_vhdl_array_string_bad.vhdl:22:58: VHDL: the character 'Y' is not a value of bit.
+%Error: t/t_vhdl_array_string_bad.vhdl:23:54: VHDL: the character 'a' is not a value of bit.
+%Error: t/t_vhdl_array_string_bad.vhdl:24:28: VHDL: a dimension of an array aggregate is not an aggregate.
+%Error: t/t_vhdl_array_string_bad.vhdl:25:28: VHDL: a dimension of an array aggregate is not an aggregate.
+%Error: t/t_vhdl_array_string_bad.vhdl:26:40: VHDL: a dimension of an array aggregate is not an aggregate.
+%Error: Exiting due to
