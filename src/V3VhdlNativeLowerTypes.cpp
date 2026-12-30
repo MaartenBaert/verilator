@@ -1833,7 +1833,7 @@ void Lowering::registerType(const TypeDecl& decl) {
         }
         // An unconstrained vector type has no index range to resolve
         if (unconstrainedVectorSpec(decl.base) ? !formalType(decl.base, type)
-                                               : !resolveType(decl.base, type)) {
+                                               : !resolveDeclaredType(decl.base, type)) {
             return;
         }
         break;
@@ -1868,7 +1868,7 @@ void Lowering::registerType(const TypeDecl& decl) {
 //! a nested view or array of views spliced in, so a view is flattened once where it is declared
 bool Lowering::registerViewType(const TypeDecl& decl, VType& type) {
     FileLine* const flp = decl.flp;
-    if (!resolveType(decl.base, type)) return false;
+    if (!resolveDeclaredType(decl.base, type)) return false;
     if (type.kind != VType::RECORD || type.viewp) {
         flp->v3error("VHDL: view '" + decl.spelling + "' is not of a record type.");
         return false;
@@ -1977,7 +1977,7 @@ bool Lowering::resolveArrayElement(const TypeDecl& decl, VType& elem) {
     if (unconstrainedVectorSpec(decl.base)) {
         // An array of an unconstrained vector; a use supplies the element's range
         elem = unconstrainedVectorType(decl.base.declp);
-    } else if (!resolveType(decl.base, elem)) {
+    } else if (!resolveDeclaredType(decl.base, elem)) {
         return false;
     }
     return true;
@@ -2107,8 +2107,7 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
         arr.indexLeft = arr.left();
         arr.indexAscending = arr.ascending;
         arr.indexp = indexTypes[k];
-        if (!arrayWidthFits(flp, arr)) return false;
-        arr.width = cur.width * arr.length();
+        arr.setArrayWidth();
         arr.dtp = findVectorWidth(flp, arr.kwd, VSigning::NOSIGN, arr.width);
         cur = arr;
     }
@@ -2119,7 +2118,6 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
 //! Register a record as MSB-first fields in a packed vector
 bool Lowering::registerRecordType(const TypeDecl& decl, VType& type) {
     FileLine* const flp = decl.flp;
-    int total = 0;
     VBasicDTypeKwd kwd = VBasicDTypeKwd::BIT;
     std::vector<VField> fields;
     for (const TypeDecl::Member& member : decl.members) {
@@ -2127,7 +2125,7 @@ bool Lowering::registerRecordType(const TypeDecl& decl, VType& type) {
         if (unconstrainedVectorSpec(member.type)) {
             // An unconstrained element: its width comes from a subtype or port binding
             memberType = unconstrainedVectorType(member.type.declp);
-        } else if (!resolveType(member.type, memberType)) {
+        } else if (!resolveDeclaredType(member.type, memberType)) {
             return false;
         }
         if (memberType.kwd == VBasicDTypeKwd::LOGIC) kwd = VBasicDTypeKwd::LOGIC;
@@ -2140,23 +2138,15 @@ bool Lowering::registerRecordType(const TypeDecl& decl, VType& type) {
             fields.push_back(std::move(field));
         }
     }
-    if (!recordWidthFits(flp, fields)) return false;
-    for (const VField& field : fields) total += field.width;
-    // Declaration order is most significant first
-    int offset = total;
-    for (VField& field : fields) {
-        offset -= field.width;
-        field.offset = offset;
-    }
     type.kind = VType::RECORD;
-    type.width = total;
     type.kwd = kwd;
     type.signing = VSigning::NOSIGN;
     type.fields.assign(std::move(fields));
+    type.layOutFields();
     // An unconstrained record (no fixed width) has no packed dtype until constrained
-    type.dtp = total > 0 ? findVectorWidth(flp, kwd, VSigning::NOSIGN, total)
-                         : findBasic(flp, kwd == VBasicDTypeKwd::BIT ? VBasicDTypeKwd::BIT
-                                                                     : VBasicDTypeKwd::LOGIC);
+    type.dtp = type.width ? findVectorWidth(flp, kwd, VSigning::NOSIGN, type.width)
+                          : findBasic(flp, kwd == VBasicDTypeKwd::BIT ? VBasicDTypeKwd::BIT
+                                                                      : VBasicDTypeKwd::LOGIC);
     return true;
 }
 
@@ -2509,8 +2499,7 @@ bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out) {
         if (level.kind == VType::ARRAY && level.elemp) {
             level.elemWidth = level.elemp->width;
             if (level.dtp) {  // Its own range is in its type
-                if (!arrayWidthFits(flp, level)) return false;
-                level.width = level.elemWidth * level.length();
+                level.setArrayWidth();
                 level.dtp = findVectorWidth(flp, level.kwd, level.signing, level.width);
             }
         }
@@ -2523,19 +2512,45 @@ bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out) {
     return true;
 }
 
-bool Lowering::arrayWidthFits(FileLine* flp, const VType& type) {
-    if (type.elemWidth * type.rangeLength() <= MAX_TYPE_WIDTH) return true;
-    unsupportedError(flp, "array of more than " + std::to_string(MAX_TYPE_WIDTH) + " bits");
-    return false;
+//! Leave at most so many elements of every array in a type
+void Lowering::cutType(FileLine* flp, VType& type, int count) const {
+    if (type.kind == VType::RECORD) {
+        for (VField& field : type.fields.mutate()) {
+            VType part = *field.type;
+            cutType(flp, part, count);
+            field.width = part.width;
+            field.type = std::make_shared<VType>(part);
+        }
+        finalizeRecordFields(flp, type);
+        return;
+    }
+    if (!type.isVector() || !type.isConstrained()) return;
+    if (type.kind == VType::ARRAY && type.elemp) {
+        VType elem = *type.elemp;
+        cutType(flp, elem, count);
+        type.elemWidth = elem.width;
+        type.elemp = std::make_shared<VType>(elem);
+    }
+    if (type.rangeLength() > count) {
+        if (type.hasBounds()) {
+            type.setBounds(type.left(), type.ascending, count);
+        } else {
+            type.setLength(count, type.ascending, !type.hasDirection());
+        }
+    }
+    constrainArray(flp, type, type);
 }
 
-//! The same for a record of these fields
-bool Lowering::recordWidthFits(FileLine* flp, const std::vector<VField>& fields) const {
-    int64_t width = 0;
-    for (const VField& field : fields) width += field.width;
-    if (width <= MAX_TYPE_WIDTH) return true;
-    unsupportedError(flp, "record of more than " + std::to_string(MAX_TYPE_WIDTH) + " bits");
-    return false;
+//! Report the type of an object or a value that is too large, and make it one that can be lowered:
+//! the error does not count in a module that is not part of the design. The elements that most
+//! constant indexes name are still there, as an index out of range would count.
+void Lowering::limitSize(FileLine* flp, VType& type) const {
+    if (!type.isTooLarge()) return;
+    m_designp->lengthErrors.push_back(
+        {m_modp, flp,
+         "Unsupported: VHDL object of more than " + std::to_string(MAX_TYPE_WIDTH) + " bits.",
+         true});
+    for (int count = 1024; type.isTooLarge(); count /= 2) cutType(flp, type, count);
 }
 
 //! Position in std_ulogic, whose literals are U X 0 1 Z W L H -, or in bit and boolean
@@ -2569,12 +2584,10 @@ int scalarValue(const VType& type, int position) {
 }
 
 //! Give an array type the bounds of a range
-bool Lowering::constrainArray(FileLine* flp, VType& type, const VType& range) {
+void Lowering::constrainArray(FileLine* flp, VType& type, const VType& range) const {
     type.takeBounds(range);
-    if (!arrayWidthFits(flp, type)) return false;
-    type.width = type.elemWidth * type.length();
-    type.dtp = type.length() ? rangeDType(flp, type) : nullArrayDType(flp, type.kwd, type.signing);
-    return true;
+    type.setArrayWidth();
+    type.dtp = rangeDType(flp, type);
 }
 
 bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
@@ -2606,7 +2619,10 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
             unsupportedError(flp, "non-static range constraint");
             return false;
         }
-        if (type.isVector()) return constrainArray(flp, type, range);
+        if (type.isVector()) {
+            constrainArray(flp, type, range);
+            return true;
+        }
         if (!range.hasStaticBounds()) {
             // The values that a choice or a default takes from a subtype are constants, so those
             // stay the ones of the base type. The bounds themselves are expressions.
@@ -2648,7 +2664,10 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         // integer subtype gives an array's index range, as `unsigned(Addr_c)` uses it
         VType range;
         range.takeBounds(index);
-        if (type.isVector()) return constrainArray(flp, type, range);
+        if (type.isVector()) {
+            constrainArray(flp, type, range);
+            return true;
+        }
         type.takeBounds(range);
         if (type.kind == VType::INT) {
             type.intLow = index.intLow;
@@ -2678,7 +2697,7 @@ void Lowering::setRecordField(FileLine* flp, VField& field, const VType& range) 
     }
     constrained.elemWidth = elemWidth;
     constrained.takeBounds(range);
-    constrained.width = constrained.length() * elemWidth;
+    constrained.setArrayWidth();
     constrained.dtp
         = findVectorWidth(flp, constrained.kwd, constrained.signing, constrained.width);
     field.type = std::make_shared<VType>(constrained);
@@ -2687,18 +2706,8 @@ void Lowering::setRecordField(FileLine* flp, VField& field, const VType& range) 
 
 //! Recompute a record's total width, MSB-first element offsets and packed dtype
 void Lowering::finalizeRecordFields(FileLine* flp, VType& rec) const {
-    std::vector<VField>& fields = rec.fields.mutate();
-    int total = 0;
-    if (recordWidthFits(flp, fields)) {
-        for (const VField& f : fields) total += f.width;
-    }
-    int offset = total;
-    for (VField& f : fields) {
-        offset -= f.width;
-        f.offset = offset;
-    }
-    rec.width = total;
-    if (total > 0) rec.dtp = findVectorWidth(flp, rec.kwd, VSigning::UNSIGNED, total);
+    rec.layOutFields();
+    if (rec.width) rec.dtp = findVectorWidth(flp, rec.kwd, VSigning::UNSIGNED, rec.width);
 }
 
 std::vector<TypeSpec::MemberConstraint>
@@ -2833,7 +2842,7 @@ void Lowering::sizeAggregateType(const Expr& agg, VType& type) {
         type.elemWidth = type.elemp->width;
     }
     if (type.dtp) {  // The type has its own range
-        type.width = type.elemWidth * type.length();
+        type.setArrayWidth();
         type.dtp = findVectorWidth(agg.flp, type.kwd, type.signing, type.width);
     } else {
         constrainAggregateType(agg, type);
@@ -2950,7 +2959,15 @@ bool Lowering::constrainedTwice(const TypeSpec& spec, const VType& type) {
     return true;
 }
 
+//! The type of an object or a value
 bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
+    if (!resolveDeclaredType(spec, out)) return false;
+    limitSize(spec.flp, out);
+    return true;
+}
+
+//! The type of a subtype indication, which may be too large for an object
+bool Lowering::resolveDeclaredType(const TypeSpec& spec, VType& out) {
     FileLine* const flp = spec.flp;
     if (!flp) return false;
     // std_logic is the one resolved subtype the model knows: `resolved std_ulogic`

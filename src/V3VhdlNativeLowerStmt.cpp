@@ -148,7 +148,7 @@ void Lowering::constrainAggregateType(const Expr& agg, VType& type) {
     VType range;
     if (!aggregateRange(agg, type, range)) return;
     type.takeBounds(range);
-    type.width = type.elemWidth * type.length();
+    type.setArrayWidth();
     type.dtp = rangeDType(agg.flp, type);
 }
 

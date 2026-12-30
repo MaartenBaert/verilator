@@ -54,8 +54,6 @@ static constexpr int MAX_LOCAL_VALUE_NODES = 32;
 static constexpr std::size_t MAX_KNOWN_TERMS = 16;
 //! Maximum width of a constant folded into a memory image
 static constexpr int MAX_FOLD_CONST_WIDTH = 1 << 20;
-//! Maximum width of one array object, so a size the model cannot hold fails at its declaration
-static constexpr int64_t MAX_TYPE_WIDTH = 1 << 28;
 //! Maximum number of values an integer choice range expands to; a wider one is a comparison,
 //! so a design with many wide ranges does not turn into that many case items. A range of another
 //! type has at most the literals that the source writes out.
@@ -1369,6 +1367,7 @@ class Lowering final {
     //! The value of a physical unit used as a name, such as the `ns` of `n * ns`
     bool unitValue(const Expr& expr, int64_t& value) const;
     bool resolveType(const TypeSpec& spec, VType& out);
+    bool resolveDeclaredType(const TypeSpec& spec, VType& out);
     static bool constrainedTwice(const TypeSpec& spec, const VType& type);
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);
     bool resolveStandardType(const TypeSpec& spec, const std::string& mark, VType& out);
@@ -1504,11 +1503,10 @@ class Lowering final {
     AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
     AstNodeDType* enumDType(FileLine* flp, const TypeDecl& decl, int width);
     bool scalarPosition(const Expr& bound, const VType& type, int& position);
-    bool constrainArray(FileLine* flp, VType& type, const VType& range);
+    void constrainArray(FileLine* flp, VType& type, const VType& range) const;
     bool applyRange(const TypeSpec& spec, VType& type);
-    //! Whether an array of this length and element width stays within MAX_TYPE_WIDTH
-    bool arrayWidthFits(FileLine* flp, const VType& type);
-    bool recordWidthFits(FileLine* flp, const std::vector<VField>& fields) const;
+    void cutType(FileLine* flp, VType& type, int count) const;
+    void limitSize(FileLine* flp, VType& type) const;
     //! Constrain a nested-array subtype `t(r1)(r2, ...)` by descending one level per
     //! constraint; a fresh copy, and any residual unconstrained level is rejected
     bool applyIndexConstraints(const TypeSpec& spec, VType& out);

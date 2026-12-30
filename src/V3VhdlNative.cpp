@@ -601,7 +601,12 @@ void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
         });
     }
     for (const vhdlnative::Design::LengthError& error : ctx.design.lengthErrors) {
-        if (live.count(error.modp)) error.flp->v3error(error.message);
+        if (!live.count(error.modp)) continue;
+        if (error.unsupported) {
+            error.flp->v3warn(E_UNSUPPORTED, error.message);
+        } else {
+            error.flp->v3error(error.message);
+        }
     }
     for (const vhdlnative::Design::AuditNote& note : ctx.design.auditNotes) {
         if (!live.count(note.modp)) continue;

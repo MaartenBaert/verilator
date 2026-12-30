@@ -160,6 +160,7 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr) {
         unsupportedError(flp, "qualification with type '" + expr.spelling + "'");
         return nullptr;
     }
+    limitSize(flp, target);
     AstNodeExpr* valuep = lowerExpr(*expr.a, &target);
     if (!valuep) return nullptr;
     if (!target.isConstrained()) {
@@ -3135,7 +3136,7 @@ AstNodeExpr* Lowering::lowerSliceOf(const Expr& expr, AstNodeExpr* basep, const 
     if (slicep) {
         VType type = baseType;
         type.takeBounds(range);
-        type.width = type.elemWidth * type.length();
+        type.setArrayWidth();
         type.dtp = slicep->dtypep();
         m_exprTypes[expr.serial] = LoweredType{slicep, type};
     }
@@ -3391,7 +3392,7 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
         }
         out = prefixType;
         out.takeBounds(range);
-        out.width = out.elemWidth * out.length();
+        out.setArrayWidth();
         out.dtp = findVectorWidth(expr.flp, out.kwd, out.signing, out.width);
         return true;
     }

@@ -134,12 +134,14 @@ struct Design final {
     std::unordered_set<const AstNodeDType*> nullDtypes;
     // The declared type of every signal, whose AST data type is a flat vector
     std::unordered_map<const AstVar*, std::shared_ptr<VType>> signalTypes;
-    // A value without the length of its target. It is an error only in a module that is part
-    // of the design: a module lowered with the defaults of its generics may not be.
+    // A value without the length of its target, or an object that is too large. It is an error
+    // only in a module that is part of the design: a module lowered with the defaults of its
+    // generics may not be.
     struct LengthError final {
         const AstNode* modp;  // Module of the value, null in a package
         FileLine* flp;  // Source location
         std::string message;  // What to report
+        bool unsupported = false;  // A limit of this frontend
     };
     std::vector<LengthError> lengthErrors;  // Reported once all instances are known
     std::vector<AstNodeModule*> moduleps;  // Those of this frontend, once all are lowered

@@ -23,6 +23,7 @@
 #include "V3VhdlNativeBind.h"
 #include "V3VhdlNativeLower.h"
 
+#include <climits>
 #include <map>
 #include <memory>
 #include <string>
@@ -127,6 +128,10 @@ public:
     AstNodeExpr* originp() const { return m_originp; }
     VBound plus(int64_t distance) const { return VBound{m_offset + distance, m_originp}; }
 };
+
+//! Maximum width of an object or a value. V3Undriven counts two flags for each bit in an int, so
+//! nothing in the model can be larger.
+static constexpr int MAX_TYPE_WIDTH = (1 << 30) - 1;
 
 //! VHDL type as it survives into the committed AST
 class VType final {
@@ -301,7 +306,28 @@ public:
         return std::max<int64_t>((ascending ? distance : -distance) + 1, 0);
     }
     //! Number of elements of an array, or 1 for a scalar
-    int length() const { return isVector() ? static_cast<int>(rangeLength()) : 1; }
+    int length() const {
+        return isVector() ? static_cast<int>(std::min<int64_t>(rangeLength(), INT_MAX)) : 1;
+    }
+    //! Set the width to so many bits, or to one more than a value can have. A type may be larger
+    //! than that as long as nothing has it, so only limitSize reports it.
+    void setWidth(int64_t bits) {
+        width = static_cast<int>(std::min<int64_t>(bits, MAX_TYPE_WIDTH + 1));
+    }
+    //! Set the width of an array from those of its elements and its index range
+    void setArrayWidth() { setWidth(elemWidth * rangeLength()); }
+    //! Give the elements of a record their places, the first one most significant, and set its
+    //! width
+    void layOutFields() {
+        int64_t bits = 0;
+        std::vector<VField>& elements = fields.mutate();
+        for (auto it = elements.rbegin(); it != elements.rend(); ++it) {
+            it->offset = static_cast<int>(bits);
+            bits += it->width;
+        }
+        setWidth(bits);
+    }
+    bool isTooLarge() const { return width > MAX_TYPE_WIDTH; }
     //! Whether an object may have this type: every array in it has an index range
     bool isConstrained() const {
         if (kind == RECORD) {

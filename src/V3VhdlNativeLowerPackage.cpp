@@ -189,7 +189,7 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
             valuep = foldedp;
         }
         holdOrigins(range);
-        if (!constrainArray(flp, constType, range)) return false;
+        constrainArray(flp, constType, range);
         intConstant = false;
     } else {
         if (!resolveType(type, constType)) return false;

@@ -1244,14 +1244,14 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
 }
 
 bool Lowering::resolveTypeActual(const Expr& actual, VType& out) {
-    if (actual.declp) return resolveType(specOf(actual, actual.flp), out);
+    if (actual.declp) return resolveDeclaredType(specOf(actual, actual.flp), out);
     if (actual.kind == Expr::SLICE && actual.a->declp) {
         TypeSpec spec = specOf(*actual.a, actual.flp);
         spec.hasRange = true;
         spec.ascending = actual.text == "to";
         spec.left = cloneExpr(*actual.b);
         spec.right = cloneExpr(*actual.c);
-        return resolveType(spec, out);
+        return resolveDeclaredType(spec, out);
     }
     return false;
 }
@@ -1324,7 +1324,7 @@ void Lowering::constrainType(FileLine* flp, VType& type, const VType& from) cons
     } else if (!type.dtp) {
         type.takeBounds(from);
     }
-    type.width = type.elemWidth * type.length();
+    type.setArrayWidth();
     type.dtp = rangeDType(flp, type);
 }
 
@@ -1336,6 +1336,7 @@ bool Lowering::resolveOpenType(const TypeSpec& spec, const VType* boundsp, VType
         return false;
     }
     if (boundsp) constrainType(spec.flp, out, *boundsp);
+    limitSize(spec.flp, out);
     return true;
 }
 
@@ -1903,7 +1904,7 @@ bool Lowering::resolveFormalPart(const AstVar* portp, const PortAssoc& assoc, co
         } else {
             elem = type;
             elem.setBounds(left, right, ascending);
-            elem.width = elem.elemWidth * elem.length();
+            elem.setArrayWidth();
             elem.dtp = findVectorWidth(assoc.flp, elem.kwd, elem.signing, elem.width);
         }
         const int offsetLeft = type.indexOffset(VBound{left});
