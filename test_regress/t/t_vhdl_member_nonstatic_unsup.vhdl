@@ -19,7 +19,7 @@ architecture rtl of t is
   end record;
   type outer is record
     r : inner;
-    f : bit_vector(0 to 7);
+    f : bit_vector;
   end record;
   signal x : outer(f(n to 3));
 begin

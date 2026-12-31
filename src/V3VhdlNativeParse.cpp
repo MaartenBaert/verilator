@@ -1585,7 +1585,7 @@ bool Parser::parseMemberList(const TypeSpec& type, std::vector<TypeSpec::MemberC
 
 //! One group in parentheses after a type mark, which constrains an array, or a record
 bool Parser::parseConstraint(TypeSpec& type, TypeSpec& part) {
-    part.flp = m_cur.flp;
+    if (!part.flp) part.flp = m_cur.flp;  // Else that of the mark
     advance();  // The '('
     if (isId("open")) {  // The index range stays as unconstrained as the plain mark has it
         advance();
