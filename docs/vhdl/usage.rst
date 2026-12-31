@@ -348,7 +348,8 @@ its own hierarchy, so a VHDL entity may instantiate further VHDL entities
 below the SystemVerilog top. Delays on either side, a SystemVerilog testbench clock or a VHDL
 ``wait for`` or ``after``, need :vlopt:`--timing`.
 Name every VHDL file on the command line. Files of SystemVerilog modules can also
-be found with :vlopt:`-y` or :vlopt:`-v`.
+be found with :vlopt:`-y` or :vlopt:`-v`; :doc:`limitations` tells which file names are tried for a
+component of VHDL.
 
 The other way around, a component declaration stands for a SystemVerilog module if no
 entity has its name:

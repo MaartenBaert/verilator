@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_vhdl_foreign_library_bad.vhdl:25:3: Unsupported: VHDL component 'in_both' for a Verilog module that is in several libraries: 'other', 'work'.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vhdl_foreign_library_bad.vhdl:24:3: VHDL: 'Two_Names' may be any of 'Two_Names', 'two_names' in Verilog, which differ only in case; write an extended identifier such as \Two_Names\ to choose one.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

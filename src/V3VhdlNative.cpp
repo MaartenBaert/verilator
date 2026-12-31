@@ -1320,12 +1320,14 @@ class ForeignModules final {
     std::set<const AstNodeModule*>& m_otherModules;  // Those that are no VHDL
     VerilogNames m_names;  // Of all Verilog modules
     std::map<std::string, AstNodeModule*> m_modules;  // By exact name
+    std::map<std::string, std::set<std::string>> m_libraries;  // That have each exact name
     std::map<const AstNodeModule*, Module> m_ports;  // Of each module that is used
     std::set<std::string> m_tried;  // Names that were looked for in the libraries
 
     // METHODS
     void add(AstNodeModule* modp) {
         m_otherModules.insert(modp);
+        if (VN_IS(modp, Module)) m_libraries[modp->name()].insert(modp->libname());
         // As in V3LinkCells, the first one of a name counts
         if (VN_IS(modp, Module) && m_modules.emplace(modp->name(), modp).second) {
             m_names.add(modp->name());
@@ -1338,11 +1340,13 @@ class ForeignModules final {
             add(VN_AS(nodep, NodeModule));
         }
     }
-    //! Read the file of the module, by the name as VHDL writes it or in lower case
+    //! Read the files of the module, by the name as VHDL writes it and in lower case. With both,
+    //! the name is ambiguous.
     void load(const Foreign& foreign) {
+        if (!m_names.find(foreign.name).empty()) return;
         const std::string name = VerilogNames::literal(foreign.name);
         for (const std::string& tryName : {name, VString::downcase(name)}) {
-            if (!m_names.find(foreign.name).empty() || !m_tried.insert(tryName).second) return;
+            if (!m_tried.insert(tryName).second) continue;
             const std::string path = v3Global.opt.filePath(foreign.flp, tryName, "", "");
             if (path.empty() || v3Global.opt.fileSourceLang(path) == V3SourceLang::VHDL) continue;
             if (!m_ctx.m_rootp->stdPackagep() && v3Global.opt.stdPackage()) {
@@ -1440,6 +1444,16 @@ public:
             const std::set<std::string> found = m_names.find(foreign.name);
             if (found.size() > 1) {
                 VerilogNames::ambiguous(foreign.flp, "'" + foreign.name + "'", found);
+            } else if (!found.empty() && m_libraries.at(*found.begin()).size() > 1) {
+                // V3LinkCells chooses by the library of each instance
+                std::string list;
+                for (const std::string& libname : m_libraries.at(*found.begin())) {
+                    list += (list.empty() ? "" : ", ") + AstNode::prettyNameQ(libname);
+                }
+                vhdlnative::unsupportedError(
+                    foreign.flp,
+                    "component '" + foreign.name
+                        + "' for a Verilog module that is in several libraries: " + list);
             } else if (!found.empty()) {
                 foreign.modp = m_modules.at(*found.begin());
                 matchNames(foreign);

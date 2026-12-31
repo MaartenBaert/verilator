@@ -204,7 +204,12 @@ work.name``. A component stands for a module if no entity has its name:
   parameters of the same name. Others are refused. A parameter that the component does not declare
   keeps its default. A generic of a VHDL entity cannot be set from SystemVerilog.
 - Names match in any case. If the module or two of its ports differ only in case from another, an
-  extended identifier such as ``\Name\`` chooses one, as it has to match exactly.
+  extended identifier such as ``\Name\`` chooses one, as it has to match exactly. A module that is in
+  several libraries is refused.
+- A module that no file on the command line has is looked for in the directories of :vlopt:`-y`, in the
+  files with the name as VHDL writes it and with that name in lower case, each with the extensions of
+  ``+libext``. For ``LibLeaf`` these are :file:`LibLeaf.v` and :file:`libleaf.v`, for example, but not
+  :file:`LIBLEAF.v`. If both exist and have different modules, the name is ambiguous.
 - Each port has the direction and the number of bits that the module has; the bounds do not matter. A
   port that only one of the two has is an error, but a missing output is the warning
   :option:`PINMISSING`, and a missing input with a default is accepted.
@@ -284,7 +289,10 @@ signal has a pull unless it copies a signal of the same kind directly, as in ``p
 register or latch stores ``'0'`` or ``'1'``, so what it drives is no such copy. A copy through
 ``to_x01`` drives ``'0'`` or ``'1'`` like a buffer, and is accepted. Any other signal must have no
 second driver of the same bits. The search takes all instances of an entity together, and a pull on
-one bit counts for the whole signal. A pull in Verilog, above an ``inout`` port, is not seen.
+one bit counts for the whole signal. A pull in Verilog is not seen, neither above an ``inout`` port
+nor on an output of a Verilog module, such as an ``output tri1``. A copy that VHDL releases under a
+condition, as in ``pad <= r when en = '1' else 'Z'``, then drives nothing while only the pull drives
+``r``.
 
 The default of a signal or port is the initial value of each of its drivers (IEEE 1076-2008
 14.7.3), not one more driver. For a signal that is driven with ``'Z'`` or has a pull, and for an
