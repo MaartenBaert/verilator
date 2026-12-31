@@ -129,7 +129,13 @@ void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
         // Only the modules this frontend emitted are subject to its contract; a mixed design
         // also holds SystemVerilog modules, whose nodes the width pass has not seen yet
         for (AstNodeModule* const modp : vhdlModules) {
-            modp->foreach([](AstNode* np) {
+            std::set<const AstNode*> boundps;  // SystemVerilog too: what a bind has put here
+            modp->foreach([&](const AstCell* cellp) {
+                if (!cellp->fromBind()) return;
+                cellp->foreach([&](const AstNode* np) { boundps.insert(np); });
+            });
+            modp->foreach([&](AstNode* np) {
+                if (boundps.count(np)) return;
                 UASSERT_OBJ(!np->getChildDTypep(), np, "childDTypep in committed VHDL AST");
                 if (VN_IS(np, ParseRef) || VN_IS(np, Dot)) {
                     // An external name, which is linked later. As a whole it has its type.
