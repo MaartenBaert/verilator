@@ -253,8 +253,7 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     switch (objectp->kind) {
     case Object::VARIABLE:
     case Object::ALIAS: return m_readsKnown && valueOfName(expr, true).isConstant(value);
-    case Object::INTEGER:
-    case Object::EARLY: value = objectp->intValue; return true;
+    case Object::INTEGER: value = objectp->intValue; return true;
     case Object::LITERAL:
         value = static_cast<int64_t>(objectp->valuep->num().toUInt());
         return true;
@@ -2153,176 +2152,28 @@ bool aggregateHasOthers(const Expr& expr) {
     return false;
 }
 
-//! Whether one of the type's own or members' constraints names any of `names`
+//! Whether a subtype indication names any of `names`, as its mark or in a constraint
+bool Lowering::specNamesAny(const TypeSpec& spec, const DeclSet& names) {
+    const auto marks = [&names](const Declaration* declp) {
+        return declp && names.count(declp->targetp()) != 0;
+    };
+    const auto uses = [&names](const auto& exprp) { return exprp && dependsOn(*exprp, names); };
+    if (marks(spec.declp) || marks(spec.constraintDeclp)) return true;
+    if (uses(spec.left) || uses(spec.right) || uses(spec.objectPrefix)) return true;
+    return std::any_of(spec.memberConstraints.begin(), spec.memberConstraints.end(),
+                       [&](const TypeSpec::MemberConstraint& member) {
+                           return uses(member.lo) || uses(member.hi);
+                       })
+           || std::any_of(spec.indexConstraints.begin(), spec.indexConstraints.end(),
+                          [&](const TypeSpec& nested) { return specNamesAny(nested, names); });
+}
+
 bool Lowering::typeDeclNamesAny(const TypeDecl& decl, const DeclSet& names) {
-    const auto specNames = [&names](const TypeSpec& spec) {
-        if (spec.left && dependsOn(*spec.left, names)) return true;
-        if (spec.right && dependsOn(*spec.right, names)) return true;
-        for (const TypeSpec::MemberConstraint& member : spec.memberConstraints) {
-            if (member.lo && dependsOn(*member.lo, names)) return true;
-            if (member.hi && dependsOn(*member.hi, names)) return true;
-        }
-        return false;
-    };
-    std::vector<const TypeSpec*> specs;
-    specs.push_back(&decl.base);
-    specs.push_back(&decl.index);
-    for (const TypeSpec& extra : decl.indexes) specs.push_back(&extra);
-    for (const TypeDecl::Member& member : decl.members) specs.push_back(&member.type);
-    for (const TypeSpec* const specp : specs) {
-        if (specNames(*specp)) return true;
-        for (const TypeSpec& nested : specp->indexConstraints) {
-            if (specNames(nested)) return true;
-        }
-    }
-    return false;
-}
-
-//! Whether one of the type's own or members' marks names any of `marks`
-bool Lowering::typeDeclMarksAny(const TypeDecl& decl, const DeclSet& marks) {
-    const auto among = [&marks](const Declaration* declp) {
-        return declp && marks.count(declp->targetp()) != 0;
-    };
-    const auto specMarks = [&among](const TypeSpec& spec) {
-        if (among(spec.declp) || among(spec.constraintDeclp)) return true;
-        for (const TypeSpec& nested : spec.indexConstraints) {
-            if (among(nested.constraintDeclp)) return true;
-        }
-        return false;
-    };
-    std::vector<const TypeSpec*> specs;
-    specs.push_back(&decl.base);
-    specs.push_back(&decl.index);
-    for (const TypeSpec& extra : decl.indexes) specs.push_back(&extra);
-    for (const TypeDecl::Member& member : decl.members) specs.push_back(&member.type);
-    for (const TypeSpec* const specp : specs) {
-        if (specMarks(*specp)) return true;
-    }
-    return false;
-}
-
-//! Whether an expression reads the range of a name that is not in scope yet. A type in a
-//! declarative part is registered before that part's objects exist, so
-//! `array (...) of std_logic_vector(sig'range)` has to wait for `sig`
-bool Lowering::exprNeedsLaterObject(const Expr& expr) const {
-    if (expr.kind == Expr::ATTR && expr.a && expr.a->kind == Expr::NAME
-        && (expr.text == "range" || expr.text == "reverse_range" || expr.text == "low"
-            || expr.text == "high" || expr.text == "left" || expr.text == "right"
-            || expr.text == "length" || expr.text == "ascending")) {
-        const bool known = findBinding(*expr.a) || findObject(*expr.a) || findType(expr.a->declp)
-                           || !standardMark(expr.a->declp).empty();
-        if (!known) return true;
-    }
-    if (expr.a && exprNeedsLaterObject(*expr.a)) return true;
-    if (expr.b && exprNeedsLaterObject(*expr.b)) return true;
-    if (expr.c && exprNeedsLaterObject(*expr.c)) return true;
-    for (const ExprP& argp : expr.args) {
-        if (argp && exprNeedsLaterObject(*argp)) return true;
-    }
-    return false;
-}
-
-bool Lowering::typeDeclNeedsLaterObject(const TypeDecl& decl) const {
-    const auto specNeeds = [this](const TypeSpec& spec) {
-        // `object'subtype` and `object'element` read an object declared after the types
-        VType object;
-        if (spec.objectPrefix && !typeOfDesignator(*spec.objectPrefix, object)
-            && !findType(spec.objectPrefix->declp)) {
-            return true;
-        }
-        if (spec.left && exprNeedsLaterObject(*spec.left)) return true;
-        if (spec.right && exprNeedsLaterObject(*spec.right)) return true;
-        for (const TypeSpec::MemberConstraint& member : spec.memberConstraints) {
-            if (member.lo && exprNeedsLaterObject(*member.lo)) return true;
-            if (member.hi && exprNeedsLaterObject(*member.hi)) return true;
-        }
-        return false;
-    };
-    std::vector<const TypeSpec*> specs;
-    specs.push_back(&decl.base);
-    specs.push_back(&decl.index);
-    for (const TypeSpec& extra : decl.indexes) specs.push_back(&extra);
-    for (const TypeDecl::Member& member : decl.members) specs.push_back(&member.type);
-    for (const TypeSpec* const specp : specs) {
-        if (specNeeds(*specp)) return true;
-        for (const TypeSpec& nested : specp->indexConstraints) {
-            if (specNeeds(nested)) return true;
-        }
-    }
-    return false;
-}
-
-Lowering::DeclSet Lowering::unknownConstants(const std::vector<Decl>& decls,
-                                             const TypeDecl& type) const {
-    DeclSet unknown;
-    for (const Decl& decl : decls) {
-        if (decl.kind != Decl::CONSTANT || decl.flp->lineno() > type.flp->lineno()) continue;
-        for (const DeclaredName& name : decl.names) {
-            const Object* const objectp = findObject(name.declp);
-            const bool known = objectp && !objectp->isVariable() && objectp->kind != Object::REAL;
-            if (!known) unknown.insert(name.declp);
-        }
-    }
-    return unknown;
-}
-
-void Lowering::registerTypes(const std::vector<TypeDecl>& types, const std::vector<Decl>& decls) {
-    ++m_deferSeq;  // A part inlined while this one is emitted defers types of its own
-    DeclSet deferredTypes;
-    for (const TypeDecl& typeDecl : types) {
-        // The pre-scan published the constants of the part it could fold; a constraint
-        // naming one of the rest has to wait for the value the emitter computes for it
-        const DeclSet unpublished = unknownConstants(decls, typeDecl);
-        // A type naming a type this part already deferred cannot be resolved either: the
-        // deferred one is registered only once the part's constants have values
-        if ((!unpublished.empty() && typeDeclNamesAny(typeDecl, unpublished))
-            || (!deferredTypes.empty() && typeDeclMarksAny(typeDecl, deferredTypes))
-            || typeDeclNeedsLaterObject(typeDecl)) {
-            m_deferredTypes[typeDecl.declp] = DeferredType{&typeDecl, m_deferSeq};
-            deferredTypes.insert(typeDecl.declp);
-            continue;
-        }
-        registerType(typeDecl);
-    }
-}
-
-void Lowering::registerReadyDeferredTypes(const std::vector<Decl>& decls) {
-    bool progress = true;
-    while (progress) {
-        progress = false;
-        for (auto it = m_deferredTypes.begin(); it != m_deferredTypes.end(); ++it) {
-            if (it->second.seq != m_deferSeq) continue;
-            const TypeDecl& typeDecl = *it->second.declp;
-            const DeclSet unpublished = unknownConstants(decls, typeDecl);
-            DeclSet otherDeferred;
-            for (const auto& other : m_deferredTypes) {
-                if (other.first != typeDecl.declp) otherDeferred.insert(other.first);
-            }
-            if ((!unpublished.empty() && typeDeclNamesAny(typeDecl, unpublished))
-                || typeDeclMarksAny(typeDecl, otherDeferred)
-                || typeDeclNeedsLaterObject(typeDecl)) {
-                continue;
-            }
-            const TypeDecl* const declp = it->second.declp;
-            m_deferredTypes.erase(it);
-            registerType(*declp);
-            progress = true;
-            break;
-        }
-    }
-}
-
-void Lowering::finishDeferredTypes() {
-    for (auto it = m_deferredTypes.begin(); it != m_deferredTypes.end();) {
-        if (it->second.seq != m_deferSeq) {
-            ++it;
-            continue;
-        }
-        const TypeDecl* const declp = it->second.declp;
-        it = m_deferredTypes.erase(it);
-        registerType(*declp);
-    }
-    --m_deferSeq;
+    const auto namesAny = [&names](const TypeSpec& spec) { return specNamesAny(spec, names); };
+    return namesAny(decl.base) || namesAny(decl.index)
+           || std::any_of(decl.indexes.begin(), decl.indexes.end(), namesAny)
+           || std::any_of(decl.members.begin(), decl.members.end(),
+                          [&](const TypeDecl::Member& member) { return namesAny(member.type); });
 }
 
 //! Bounds of an index constraint; a discrete range attribute such as `sig'range`
@@ -2986,18 +2837,7 @@ bool Lowering::resolveDeclaredType(const TypeSpec& spec, VType& out) {
     const Declaration* const targetp = spec.declp ? spec.declp->targetp() : nullptr;
     if (!targetp) return false;  // Reported when it was bound
     if (targetp->cls == NameClass::VIEW) return notATypeView(flp, spec.mark);
-    const VType* typep = findType(targetp);
-    if (!typep && m_inlineFrames.empty()) {
-        // The part deferred this type because its constraint named a constant with no value
-        // yet; at a use outside an inlining the part's items are all visible
-        const auto deferred = m_deferredTypes.find(targetp);
-        if (deferred != m_deferredTypes.end() && deferred->second.seq == m_deferSeq) {
-            const TypeDecl* const declp = deferred->second.declp;
-            m_deferredTypes.erase(deferred);
-            registerType(*declp);
-            typep = findType(targetp);
-        }
-    }
+    const VType* const typep = findType(targetp);
     if (!typep) {
         if (targetp->standard) return resolveTypePredefined(spec, standardMark(targetp), out);
         // Its declaration was reported, unless it comes after this use

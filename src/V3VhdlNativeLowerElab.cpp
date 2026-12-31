@@ -168,28 +168,62 @@ static void mergePackageInfo(PackageInfo& dest, PackageInfo& info) {
     for (const auto& subp : info.subprograms) dest.subprograms[subp.first] = subp.second;
 }
 
-//! Complete the constants this unit deferred because a call had no body yet. They run
-//! after the unit's own constants, because the call may name one of them, and only the
-//! unit that declared one completes it: the scope of another unit is not its own
-void Lowering::completeDeferredConsts() {
-    std::vector<DeferredConst> owned;
-    std::vector<DeferredConst> others;
-    for (const DeferredConst& deferred : m_deferredConsts) {
+Lowering::DeclSet Lowering::deferredNames() const {
+    DeclSet names;
+    for (const DeferredDecl& deferred : m_deferred) {
+        if (deferred.ownerp != m_unitp) continue;
+        if (deferred.typep) {
+            names.insert(deferred.typep->declp);
+        } else {
+            for (const DeclaredName& name : deferred.constp->names) names.insert(name.declp);
+        }
+    }
+    return names;
+}
+
+//! A constant of a package may call a function whose body is in the package body. Only the pass
+//! of the body has its value, so the constant waits for that, and so does what names it.
+bool Lowering::deferConstant(const Decl& decl) {
+    if (!decl.init) return false;
+    bool waits = anyPart(*decl.init, [&](const Expr& expr) {
+        if (expr.kind != Expr::CALL) return false;
+        const SubprogramRef ref = calledRef(expr);
+        return ref.declp && !ref.declp->hasBody;
+    });
+    if (!waits && !m_deferred.empty()) {
+        const DeclSet names = deferredNames();
+        waits = dependsOn(*decl.init, names) || specNamesAny(decl.type, names);
+    }
+    if (waits) m_deferred.push_back(DeferredDecl{&decl, nullptr, m_unitp});
+    return waits;
+}
+
+bool Lowering::deferType(const TypeDecl& decl) {
+    if (m_deferred.empty() || !typeDeclNamesAny(decl, deferredNames())) return false;
+    m_deferred.push_back(DeferredDecl{nullptr, &decl, m_unitp});
+    return true;
+}
+
+//! Complete what this unit deferred, after its own constants, as the function may name one of
+//! them. Only the unit that declared it can do so: the scope of another unit is not its own.
+void Lowering::completeDeferred() {
+    std::vector<DeferredDecl> owned;
+    std::vector<DeferredDecl> others;
+    for (const DeferredDecl& deferred : m_deferred) {
         (deferred.ownerp == m_unitp ? owned : others).push_back(deferred);
     }
-    m_deferredConsts = std::move(others);
-    for (const DeferredConst& deferred : owned) {
-        // The package body may declare it
-        const Object* const objectp = findObject(deferred.names.front().declp);
-        if (objectp && objectp->kind != Object::EARLY) continue;
-        emitConstant(deferred.names, *deferred.typep, deferred.initp, deferred.flp, true);
+    m_deferred = std::move(others);
+    for (const DeferredDecl& deferred : owned) {
+        if (deferred.typep) {
+            if (!deferType(*deferred.typep)) registerType(*deferred.typep);
+            continue;
+        }
+        const Decl& decl = *deferred.constp;
+        if (findObject(decl.names.front().declp)) continue;  // The package body declares it
+        if (!deferConstant(decl)) {
+            emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, true);
+        }
     }
-    // A type that names a constant this unit could not complete waits for the pass that
-    // does complete it, rather than reporting the name as unknown
-    const bool stillDeferred
-        = std::any_of(m_deferredConsts.begin(), m_deferredConsts.end(),
-                      [&](const DeferredConst& d) { return d.ownerp == m_unitp; });
-    if (!stillDeferred) finishDeferredTypes();
 }
 
 //! Declare a signal of a package specification, as a variable in a package of its own
@@ -241,7 +275,6 @@ PackageInfo Lowering::publishedInfo() {
     PackageInfo info;
     m_types.forEach([&](const auto& entry) { info.types[entry.first] = entry.second; });
     m_objects.forEach([&](const auto& entry) {
-        if (entry.second.kind == Object::EARLY) return;  // Its declaration is yet to come
         Object& object = info.objects[entry.first] = entry.second;
         object.unitp = m_unitp;
     });
@@ -281,34 +314,19 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
     m_moduleScope = saveScope();
     // A generic package is emitted once per instance, with its generics already bound
     if (bindingsp) registerGenerics(pkg.generics, bindingsp, false);
-    // Integer constants are folded first so a type range (a record element, an array
-    // bound, an integer subtype) that names one resolves during type registration,
-    // exactly as an entity or architecture prescans before registering its types.
-    preScanIntConstants(pkg.decls);
-    for (const AliasDecl& alias : pkg.aliases) {
-        if (!alias.hasSignature && !alias.mark.isGiven()) registerAlias(alias);
-    }
-    registerTypes(pkg.types, pkg.decls);
-    // Subprograms are visible to the declarative items below, including deferred constants
     registerSubprograms(pkg.subprograms, -1);
-    // Preliminary snapshot: a constant's value may already call a subprogram, whose body
-    // evaluates against this scope and not against whatever the caller has
+    // The body of a subprogram evaluates against what this unit has declared before it, and not
+    // against whatever the caller has (IEEE 1076-2008 12.2)
     m_moduleScope = saveScope();
-    std::size_t nextAlias = 0;
-    for (const Decl& decl : pkg.decls) {
-        if (registerAliasesBefore(pkg.aliases, nextAlias, decl.flp)) m_moduleScope = saveScope();
+    const auto emitDecl = [&](const Decl& decl) {
         if (decl.kind == Decl::SIGNAL) {
             emitPackageSignal(pkg, decl, pubName);
-            continue;
+        } else if (!deferConstant(decl)) {
+            emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, !pkg.isBody);
         }
-        emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, !pkg.isBody);
-        // A subprogram of this unit evaluates against what the unit has declared before
-        // it, so a body that reads a constant declared earlier in the same package body
-        // sees it (IEEE 1076-2008 12.2)
-        m_moduleScope = saveScope();
-    }
-    if (registerAliasesBefore(pkg.aliases, nextAlias, nullptr)) m_moduleScope = saveScope();
-    completeDeferredConsts();
+    };
+    elaborateInOrder(pkg, emitDecl, [this]() { m_moduleScope = saveScope(); });
+    completeDeferred();
 
     PackageInfo info = publishedInfo();
     info.instance = !instanceName.empty();
@@ -326,52 +344,32 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
 bool Lowering::emitPrelude(const EntityUnit& entity, const Architecture& arch,
                            const GenericBindings* bindingsp) {
     m_subprograms.clear();
-    // A type's range may call a pure function, so make the subprograms visible
-    // before registering any type
+    // The binder has checked what is visible where, so these may be there from the start
     registerSubprograms(entity.subprograms, -1);
     registerSubprograms(arch.subprograms, -1);
     // The scope an inlined body evaluates against, taken before the first item that may
     // call a subprogram -- a type's range or a generic default -- and taken again below
-    // once the generics and the architecture's types are registered as well
+    // after each item
     m_moduleScope = saveScope();
-
-    // Types are visible to the whole declarative part. A type's range may depend on
-    // an integer constant, which may in turn depend on a generic, so register the
-    // pieces in dependency order.
-    preScanIntConstants(entity.decls);
-    registerTypes(entity.types, entity.decls);
 
     // Generics are constants visible to the port clause and the architecture
     if (registerGenerics(entity.generics, bindingsp, false)) return true;
     m_modp = nullptr;
     m_objects.clear();
     m_types.clear();
-    m_deferredTypes.clear();
     return false;
 }
 
-void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arch) {
-    // With generics bound, integer constants can size the architecture's types
-    preScanIntConstants(entity.decls);
-    preScanIntConstants(arch.decls);
-
-    // Entity declarative items are visible to every architecture of the entity
+void Lowering::emitEntityDecls(const EntityUnit& entity) {
     int entityVarSeq = 0;
-    std::size_t nextAlias = 0;
-    for (const Decl& decl : entity.decls) {
-        if (registerAliasesBefore(entity.aliases, nextAlias, decl.flp)) {
-            m_moduleScope = saveScope();
-        }
+    const auto emitDecl = [&](const Decl& decl) {
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "__Vext_");
-            // A subprogram of this declarative part evaluates against what the unit has
-            // declared before it (IEEE 1076-2008 12.2)
-            m_moduleScope = saveScope();
-            continue;
+            return;
         }
         VType type;
-        if (!resolveType(decl.type, type)) continue;
-        if (rejectUnmodelledObject(type, decl.flp)) continue;
+        if (!resolveType(decl.type, type)) return;
+        if (rejectUnmodelledObject(type, decl.flp)) return;
         for (const DeclaredName& name : decl.names) {
             const std::string mangled
                 = "__Vext_" + std::to_string(++entityVarSeq) + "__" + name.first;
@@ -385,25 +383,10 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
             }
             emitInitialValue(m_modp, varp, type, decl.init.get());
         }
-    }
-    finishDeferredTypes();
-    registerAliasesBefore(entity.aliases, nextAlias, nullptr);
-
-    // The architecture's own types come after the entity's items, because a constraint may
-    // name one of the entity's constants and the loop above emits them. A constraint may
-    // call a subprogram of this unit, which reads the generics bound above.
-    for (const AliasDecl& alias : arch.aliases) {
-        if (!alias.hasSignature && !alias.mark.isGiven()) registerAlias(alias);
-    }
-    m_moduleScope = saveScope();
-    registerTypes(arch.types, arch.decls);
-    // A subprogram alias has to exist before the declarations, whose initializers may call it
-    for (const AliasDecl& alias : arch.aliases) {
-        if (!alias.hasSignature) continue;
-        registerAlias(alias);
-    }
-    // Preliminary snapshot: declarative items may already call subprograms
-    m_moduleScope = saveScope();
+    };
+    // A subprogram of this declarative part evaluates against what the unit has declared before
+    // it (IEEE 1076-2008 12.2)
+    elaborateInOrder(entity, emitDecl, [this]() { m_moduleScope = saveScope(); });
 }
 
 void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoundsp) {
@@ -740,19 +723,14 @@ const std::vector<PortAssoc>& Lowering::instanceAssocs(const Concurrent& conc) c
 }
 
 void Lowering::emitArchitectureDecls(const Architecture& arch) {
-    std::size_t nextAlias = 0;
-    for (const Decl& decl : arch.decls) {
-        registerAliasesBefore(arch.aliases, nextAlias, decl.flp);
+    const auto emitDecl = [&](const Decl& decl) {
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "");
-            registerReadyDeferredTypes(arch.decls);
-            // A subprogram of the architecture sees the constants declared before it
-            m_moduleScope = saveScope();
-            continue;
+            return;
         }
         VType type;
-        if (!resolveType(decl.type, type)) continue;
-        if (rejectUnmodelledObject(type, decl.flp)) continue;
+        if (!resolveType(decl.type, type)) return;
+        if (rejectUnmodelledObject(type, decl.flp)) return;
         for (const DeclaredName& name : decl.names) {
             m_memberNames.insert(name.first);
             AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, name.first, type.dtp};
@@ -774,9 +752,8 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
             }
             emitInitialValue(m_modp, varp, type, decl.init.get());
         }
-    }
-    finishDeferredTypes();
-    registerAliasesBefore(arch.aliases, nextAlias, nullptr);
+    };
+    elaborateInOrder(arch, emitDecl, [this]() { m_moduleScope = saveScope(); });
 }
 
 //! Declare a constant outside a subprogram. One whose value is not static is a variable that
@@ -842,7 +819,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     if (!emitPrelude(entity, arch, bindingsp)) return false;
     m_moduleScope = saveScope();
     emitPorts(entity, portBoundsp);
-    emitEntityDecls(entity, arch);
+    emitEntityDecls(entity);
     m_actualDirection
         = portBoundsp
           || std::any_of(entity.generics.begin(), entity.generics.end(),
@@ -2229,33 +2206,18 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     return cellp;
 }
 
-//! Register the types and subprograms of a nested part, ahead of the part's constants
-void Lowering::emitLocalTypes(LocalPart& part, const std::vector<Decl>& decls,
-                              const std::vector<TypeDecl>& types,
-                              const std::vector<SubprogramDecl>& subprograms) {
-    // Not what an earlier elaboration of the part gave
-    for (const TypeDecl& type : types) m_types.erase(type.declp);
-    // A type or subtype in the same declarative part may name a constant declared there
-    preScanIntConstants(decls);
-    registerSubprograms(subprograms, -1, part.index());
-    part.declared();
-    registerTypes(types, decls);
-}
-
 //! Declare what a block or generate declares
 void Lowering::emitLocalDecls(LocalPart& part, const LocalDecls& items, const char* prefix) {
-    emitLocalTypes(part, items.decls, items.types, items.subprograms);
-    std::size_t nextAlias = 0;
-    for (const Decl& decl : items.decls) {
-        if (registerAliasesBefore(items.aliases, nextAlias, decl.flp)) part.declared();
+    registerSubprograms(items.subprograms, -1, part.index());
+    part.declared();
+    const auto emitDecl = [&](const Decl& decl) {
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, prefix);
-            part.declared();
-            continue;
+            return;
         }
         VType type;
-        if (!resolveType(decl.type, type)) continue;
-        if (rejectUnmodelledObject(type, decl.flp)) continue;
+        if (!resolveType(decl.type, type)) return;
+        if (rejectUnmodelledObject(type, decl.flp)) return;
         for (const DeclaredName& name : decl.names) {
             const std::string mangled
                 = std::string{prefix} + std::to_string(++m_loopSeq) + "__" + name.first;
@@ -2266,10 +2228,8 @@ void Lowering::emitLocalDecls(LocalPart& part, const LocalDecls& items, const ch
             if (decl.kind == Decl::VARIABLE) addSharedVariable(varp);
             emitInitialValue(m_modp, varp, type, decl.init.get());
         }
-    }
-    finishDeferredTypes();
-    registerAliasesBefore(items.aliases, nextAlias, nullptr);
-    part.declared();
+    };
+    elaborateInOrder(items, emitDecl, [&part]() { part.declared(); });
 }
 
 //! The first association of a generic or a port of a block

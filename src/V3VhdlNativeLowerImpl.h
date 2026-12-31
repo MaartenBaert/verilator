@@ -64,7 +64,6 @@ struct Object final {
     enum Kind : uint8_t {
         VARIABLE,  // A signal, a variable, or a constant with a value that elaboration gives
         INTEGER,  // A constant of an integer or enumeration type, or a loop parameter
-        EARLY,  // The same, before the declaration is lowered, for the types that need it
         REAL,  // A constant
         CONSTANT,  // Any other constant
         LITERAL,  // An enumeration literal
@@ -75,7 +74,7 @@ struct Object final {
     bool constant = false;  // VARIABLE: it is a constant
     AstVar* varp = nullptr;  // VARIABLE
     const Expr* initp = nullptr;  // VARIABLE: the value of a constant
-    int64_t intValue = 0;  // INTEGER, EARLY
+    int64_t intValue = 0;  // INTEGER
     double realValue = 0.0;  // REAL
     std::shared_ptr<AstConst> valuep;  // CONSTANT, LITERAL
     // ALIAS: what it is another name for. The type is the one of the subtype indication.
@@ -89,7 +88,7 @@ struct Object final {
         , varp{varp_} {}
     bool isVariable() const { return kind == VARIABLE; }
     bool isAlias() const { return kind == ALIAS; }
-    bool isInteger() const { return kind == INTEGER || kind == EARLY; }
+    bool isInteger() const { return kind == INTEGER; }
     //! Its type, null if that is not known
     const VType* typep() const { return typed && kind != ALIAS ? &type : nullptr; }
 };
@@ -748,14 +747,11 @@ class Lowering final {
     AstNodeExpr* useKnownValues(AstNodeExpr* exprp) const;
     KnownValue valueOf(const Expr& expr, bool recorded, bool discrete) const;
     KnownValue valueOfPart(const Expr& expr, bool recorded, bool discrete) const;
-    //! A package specification constant whose initializer calls a subprogram with no body
-    //! yet: the body's pass completes it
-    struct DeferredConst final {
-        DeclaredNames names;
-        const TypeSpec* typep = nullptr;  // Declared subtype indication
-        const Expr* initp = nullptr;  // Initial value expression
-        FileLine* flp = nullptr;  // Source location
-        const Region* ownerp;  // Package that declared it, or null: only that completes it
+    //! A constant or a type of a package that only the pass of its body can complete
+    struct DeferredDecl final {
+        const Decl* constp;  // Null for a type
+        const TypeDecl* typep;
+        const Region* ownerp;  // Package that declared it
     };
     //! An object whose value before its first driver depends on what drives it
     struct DefaultObject final {
@@ -764,8 +760,7 @@ class Lowering final {
         AstNodeStmt* initp;  // Assignment of a port's declared default, null for the implicit one
     };
     std::vector<DefaultObject> m_defaultObjects;  // Of the module, until its drivers are known
-    // Package constants whose initialization is deferred
-    std::vector<DeferredConst> m_deferredConsts;
+    std::vector<DeferredDecl> m_deferred;  // In the order of the declarations
     const Region* m_unitp = nullptr;  // Package being emitted, which owns its deferred constants
     //! Counts the packages emitted into the table, so a frozen inline visibility of one
     //! knows whether the package exports changed after it was taken
@@ -776,15 +771,6 @@ class Lowering final {
     //! The types, subtypes and views of this unit and of the parts around what is lowered, like
     //! the objects in m_objects, see findType
     LayeredMap<TypeMap> m_types;
-    //! A type the declarative part deferred, with the sequence number of the part that
-    //! deferred it: `resolveType` registers one at its first use, once the emitter has
-    //! computed the constant its constraint names, and only its own part may finish it
-    struct DeferredType final {
-        const TypeDecl* declp;  // Type declaration that was deferred
-        size_t seq;  // Sequence number of the part that deferred it
-    };
-    std::map<const Declaration*, DeferredType> m_deferredTypes;
-    size_t m_deferSeq = 0;  // Sequence number of the part being registered
     //! The generic bindings of the instance whose port map lowers, so a port default
     //! that names the entity's own generics sees the values this instance binds
     GenericBindings m_instanceBindings;
@@ -1411,23 +1397,43 @@ class Lowering final {
     bool resolveArrayElement(const TypeDecl& decl, VType& elem);
     bool registerArrayType(const TypeDecl& decl, VType& type);
     bool registerRecordType(const TypeDecl& decl, VType& type);
-    //! Register a declarative part's types, deferring one whose constraint names a constant
-    //! of the same part written above it that the pre-scan did not fold: the part's
-    //! constants are emitted after all of its types, so only a first use can see the value
-    void registerTypes(const std::vector<TypeDecl>& types, const std::vector<Decl>& decls);
-    //! Register the deferred types, reporting one whose constraint still cannot resolve
-    void finishDeferredTypes();
-    //! Register the deferred types whose constants have values now, so a declaration that
-    //! follows, such as an initializer calling a subprogram, can use them
-    void registerReadyDeferredTypes(const std::vector<Decl>& decls);
+    //! Elaborate the types, aliases and objects of a declarative part in the order in which they
+    //! are written, as each may need the value or the bounds of those before it (IEEE 1076-2008
+    //! 14.4.2). `emitDecl` declares an object; `declared` follows each item, for the scope that
+    //! the subprograms of the part see.
+    template <typename T_Part>
+    void elaborateInOrder(const T_Part& part, const std::function<void(const Decl&)>& emitDecl,
+                          const std::function<void()>& declared) {
+        std::vector<std::pair<SourcePlace, std::function<void()>>> items;
+        for (const TypeDecl& type : part.types) {
+            items.emplace_back(type.place.begin, [this, &type]() {
+                if (deferType(type)) return;
+                m_types.erase(type.declp);  // What an earlier elaboration of the part gave
+                registerType(type);
+            });
+        }
+        for (const AliasDecl& alias : part.aliases) {
+            items.emplace_back(alias.place.begin, [this, &alias]() { registerAlias(alias); });
+        }
+        for (const Decl& decl : part.decls) {
+            items.emplace_back(decl.place.begin, [&emitDecl, &decl]() { emitDecl(decl); });
+        }
+        std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
+            return a.first.isBefore(b.first);
+        });
+        for (const auto& item : items) {
+            item.second();
+            declared();
+        }
+    }
     using DeclSet = std::set<const Declaration*>;
+    static bool specNamesAny(const TypeSpec& spec, const DeclSet& names);
     static bool typeDeclNamesAny(const TypeDecl& decl, const DeclSet& names);
-    //! The constants before a type that have no value yet
-    DeclSet unknownConstants(const std::vector<Decl>& decls, const TypeDecl& type) const;
-    static bool typeDeclMarksAny(const TypeDecl& decl, const DeclSet& marks);
-    //! Whether a range attribute of the type names an object the part has not declared yet
-    bool typeDeclNeedsLaterObject(const TypeDecl& decl) const;
-    bool exprNeedsLaterObject(const Expr& expr) const;
+    //! What this package declares, but only its body can complete
+    DeclSet deferredNames() const;
+    bool deferConstant(const Decl& decl);
+    bool deferType(const TypeDecl& decl);
+    void completeDeferred();
     //! What the bodies of a package or package instance see
     const PackageInfo* packageOf(const Declaration& decl) const;
     bool elaborateInner(InnerPackage& package, bool report);
@@ -1446,8 +1452,6 @@ class Lowering final {
         AliasScope(const Lowering& lowering, const Object& alias);
         ~AliasScope();
     };
-    //! Record integer constants that a type declaration may depend on
-    void preScanIntConstants(const std::vector<Decl>& decls);
     //! A constant whose value is known only at run time, such as one initialized from a
     //! subprogram's formal: the caller declares it as a variable set on entry
     struct RuntimeConst final {
@@ -1471,8 +1475,6 @@ class Lowering final {
         bool realConstant = false;  // The constant has type real
         AstNodeExpr* valuep = nullptr;  // A value lowered early, when the type needed it
     };
-    bool deferUnresolvedConstant(const DeclaredNames& names, const TypeSpec& type,
-                                 const Expr& init, FileLine* flp);
     bool resolveConstantType(const TypeSpec& type, const Expr& init, FileLine* flp,
                              ConstantTypeInfo& info);
     void checkIntRange(FileLine* flp, const char* what, const TypeSpec& spec, const VType& type,
@@ -2256,8 +2258,6 @@ class Lowering final {
     AstNodeExpr* lowerAlias(const Object& alias, bool write);
     void registerAlias(const AliasDecl& alias);
     void checkAlias(const AliasDecl& alias, const VType& type, const VType& object);
-    bool registerAliasesBefore(const std::vector<AliasDecl>& aliases, std::size_t& next,
-                               const FileLine* flp);
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);
@@ -2265,9 +2265,6 @@ class Lowering final {
     //! Values of a block's generic actuals, evaluated in the enclosing scope
     using GenericValues = std::map<const Declaration*, int64_t>;
     bool bindBlockGenericActuals(const Concurrent& conc, GenericValues& values);
-    void emitLocalTypes(LocalPart& part, const std::vector<Decl>& decls,
-                        const std::vector<TypeDecl>& types,
-                        const std::vector<SubprogramDecl>& subprograms);
     //! Declare a block's generics in its scope, taking unassociated ones from their defaults
     bool declareBlockGenerics(const Concurrent& conc, const GenericValues& values);
     //! Check a block port's index range against its actual, which the port then is
@@ -2594,7 +2591,7 @@ public:
 
     bool emitPrelude(const EntityUnit& entity, const Architecture& arch,
                      const GenericBindings* bindingsp);
-    void emitEntityDecls(const EntityUnit& entity, const Architecture& arch);
+    void emitEntityDecls(const EntityUnit& entity);
     void emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoundsp);
     //! Declare a view port: the record as an internal signal and one port per element
     void emitViewPort(const EntityUnit& entity, const PortDecl& port, int& pinNum);
@@ -2657,7 +2654,6 @@ public:
                      const GenericBindings* bindingsp = nullptr,
                      const std::string& instanceName = {});
     void emitPackageSignal(const PackageUnit& pkg, const Decl& decl, const std::string& pubName);
-    void completeDeferredConsts();
     PackageInfo publishedInfo();
     //! What one instance of a generic package consists of
     struct PackageParts final {

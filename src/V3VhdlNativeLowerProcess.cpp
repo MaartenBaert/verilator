@@ -1501,18 +1501,16 @@ void Lowering::restoreScope(const ScopeSave& saved) {
 
 //! Declare the types, constants and variables of a process declarative part
 void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
-    emitLocalTypes(part, process.decls, process.types, process.subprograms);
-    std::size_t nextAlias = 0;
-    for (const Decl& decl : process.decls) {
-        if (registerAliasesBefore(process.aliases, nextAlias, decl.flp)) part.declared();
+    registerSubprograms(process.subprograms, -1, part.index());
+    part.declared();
+    const auto emitDecl = [&](const Decl& decl) {
         if (decl.kind == Decl::CONSTANT) {
             emitModuleConstant(decl, "__Vprc_");
-            part.declared();
-            continue;
+            return;
         }
         VType type;
-        if (!resolveType(decl.type, type)) continue;
-        if (rejectUnmodelledObject(type, decl.flp)) continue;
+        if (!resolveType(decl.type, type)) return;
+        if (rejectUnmodelledObject(type, decl.flp)) return;
         for (const DeclaredName& name : decl.names) {
             // Mangle so the same variable name in two processes stays distinct
             const std::string mangled = "__Vvar_" + std::to_string(++m_varSeq) + "__" + name.first;
@@ -1533,10 +1531,8 @@ void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
             }
             emitInitialValue(m_modp, varp, type, decl.init.get());
         }
-    }
-    finishDeferredTypes();
-    registerAliasesBefore(process.aliases, nextAlias, nullptr);
-    part.declared();
+    };
+    elaborateInOrder(process, emitDecl, [&part]() { part.declared(); });
 }
 
 //######################################################################

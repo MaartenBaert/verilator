@@ -43,29 +43,6 @@
 
 namespace vhdlnative {
 
-void Lowering::preScanIntConstants(const std::vector<Decl>& decls) {
-    for (const Decl& decl : decls) {
-        if (decl.kind != Decl::CONSTANT || !decl.init) continue;
-        // The subprograms of this declarative part are not known yet
-        const bool early = anyPart(*decl.init, [&](const Expr& expr) {
-            if (expr.kind != Expr::CALL) return false;
-            const SubprogramRef ref = calledRef(*expr.declp);
-            return !ref.declp && !ref.standardp;
-        });
-        if (early) continue;
-        if (!isPredefinedIntegerMark(standardMark(decl.type))) {
-            const VType* const typep = findType(decl.type.declp);
-            if (!typep || typep->kind != VType::INT) continue;
-        }
-        int64_t value = 0;
-        if (!evalInt(*decl.init, value)) continue;
-        Object object;
-        object.kind = Object::EARLY;
-        object.intValue = value;
-        for (const DeclaredName& name : decl.names) declareObject(name.declp, Object{object});
-    }
-}
-
 void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, const Expr* initp,
                             FileLine* flp, bool deferredOk,
                             std::vector<RuntimeConst>* runtimeOut) {
@@ -82,7 +59,6 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     }
     // An attribute specification may name nothing
     if (names.empty() || isUnreadAttribute(names.front().first)) return;
-    if (deferredOk && deferUnresolvedConstant(names, type, *initp, flp)) return;
     ConstantTypeInfo info;
     if (!resolveConstantType(type, *initp, flp, info)) return;
     VType& constType = info.type;
@@ -142,21 +118,6 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
         const bool last = i + 1 == names.size();
         declareConstant(names[i].declp, last ? constp : constp->cloneTree(false), &constType);
     }
-}
-
-//! Defer a constant initialized by a call whose body is not available yet
-bool Lowering::deferUnresolvedConstant(const DeclaredNames& names, const TypeSpec& type,
-                                       const Expr& init, FileLine* flp) {
-    // A call whose body this pass cannot read: the body's pass completes the constant
-    // rather than reporting the call. Only a function of the package itself has none yet.
-    const bool lacksBody = anyPart(init, [&](const Expr& expr) {
-        if (expr.kind != Expr::CALL) return false;
-        const SubprogramRef ref = calledRef(expr);
-        return ref.declp && !ref.declp->hasBody;
-    });
-    if (!lacksBody) return false;
-    m_deferredConsts.push_back(DeferredConst{names, &type, &init, flp, m_unitp});
-    return true;
 }
 
 //! Fix a constant's type from its declaration and initializer, lowering a value early

@@ -2497,33 +2497,8 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
         noteWrites(assignp, sourcep);
         addInit(takePendingFor(assignp));
     };
-    std::size_t nextType = 0;
-    std::size_t nextAlias = 0;
-    const auto registerBefore = [&](const FileLine* flp) {
-        while (true) {
-            const TypeDecl* const typep
-                = nextType < subp.types.size() ? &subp.types[nextType] : nullptr;
-            const AliasDecl* const aliasp
-                = nextAlias < subp.aliases.size() ? &subp.aliases[nextAlias] : nullptr;
-            const bool typeFirst
-                = typep && (!aliasp || typep->flp->operatorCompare(*aliasp->flp) < 0);
-            if (!typep && !aliasp) return;
-            if (flp && (typeFirst ? typep->flp : aliasp->flp)->operatorCompare(*flp) > 0) return;
-            if (typeFirst) {
-                ++nextType;
-                m_types.erase(typep->declp);  // Of an outer call
-                registerType(*typep);
-                addInit(takePendingStmts());  // What its bounds count from
-            } else {
-                ++nextAlias;
-                registerAlias(*aliasp);
-            }
-        }
-    };
     registerSubprograms(subp.subprograms, static_cast<int>(m_inlineFrames.size() - 1));
-    for (const Decl& decl : subp.decls) {
-        registerBefore(decl.flp);
-        frame.liveScope = saveScope();  // For a nested function that this one calls
+    const auto emitDecl = [&](const Decl& decl) {
         if (decl.kind == Decl::CONSTANT) {
             std::vector<RuntimeConst> runtimeConsts;
             emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, false,
@@ -2537,15 +2512,14 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
                              decl.init.get());
                 }
             }
-            addInit(takePendingStmts());  // Of a constant whose value is static
-            continue;
+            return true;
         }
         VType type;
         if (!resolveType(decl.type, type)) return false;
         if (evaluated && type.kind == VType::LINE && !decl.init) {
             // The text that the body collects is not kept
             for (const DeclaredName& name : decl.names) m_foldedLines.insert(name.declp);
-            continue;
+            return true;
         }
         if (evaluated && (type.kind == VType::LINE || type.kind == VType::FILE)) {
             unsupportedError(decl.flp, "textio object, where elaboration needs the value");
@@ -2576,11 +2550,16 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
             bindName(env, name.declp,
                      InlineBinding{nullptr, false, type, std::make_shared<EvalVar>(constp)});
         }
-    }
-    // A type or alias no declaration follows still belongs to the part
-    registerBefore(nullptr);
-    frame.liveScope = saveScope();  // A nested subprogram sees all of this part
-    return true;
+        return true;
+    };
+    const auto declared = [&]() {
+        addInit(takePendingStmts());  // Of a constant with a static value, or the bounds of a type
+        frame.liveScope = saveScope();  // For a nested function that this one calls
+    };
+    declared();
+    bool ok = true;
+    elaborateInOrder(subp, [&](const Decl& decl) { ok = ok && emitDecl(decl); }, declared);
+    return ok;
 }
 
 //! Expand a subprogram body as statements, once its formals are bound in `env`, which is

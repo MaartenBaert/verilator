@@ -4262,15 +4262,6 @@ void Lowering::checkAlias(const AliasDecl& alias, const VType& type, const VType
 //! Register the aliases of a declarative part from the one at `next` that come before `flp`, or
 //! all if that is null. Whether there are any. An alias may take its type from an object declared
 //! before it, and a later declaration may use the alias.
-bool Lowering::registerAliasesBefore(const std::vector<AliasDecl>& aliases, std::size_t& next,
-                                     const FileLine* flp) {
-    const std::size_t first = next;
-    while (next < aliases.size() && !(flp && aliases[next].flp->operatorCompare(*flp) > 0)) {
-        registerAlias(aliases[next++]);
-    }
-    return next != first;
-}
-
 //! Lower a use of an alias by lowering the designator it renames
 AstNodeExpr* Lowering::lowerAlias(const Object& alias, bool write) {
     const Object info = alias;  // The table may change
