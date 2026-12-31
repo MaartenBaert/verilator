@@ -1,0 +1,5 @@
+%Error: t/t_vhdl_verilog_generics_loop_bad.v:8:17: VHDL entity 'down' and Verilog instantiate each other with new generics at each of 100 levels, which does not seem to end. The last ones: down n=99
+    8 |   down #(.n(n)) u (.q(q));
+      |                 ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

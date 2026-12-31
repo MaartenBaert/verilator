@@ -1,0 +1,30 @@
+%Error: t/t_vhdl_verilog_generics.v:58:20: VHDL entity 'counter' is not in the list with these generics: counter step=-3 width=8
+                                         : ... Add that line to the file of --vhdl-instances, or leave the option out
+   58 |   counter #(8, -3) u8 (
+      |                    ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_verilog_generics.v:62:11: VHDL entity 'counter' is not in the list with these generics: counter step=5 width=6
+                                         : ... Add that line to the file of --vhdl-instances, or leave the option out
+   62 |   counter u6 (
+      |           ^~
+%Error: t/t_vhdl_verilog_generics.v:73:7: VHDL entity 'counter' is not in the list with these generics: counter width=3
+                                        : ... Add that line to the file of --vhdl-instances, or leave the option out
+   73 |     ) u (
+      |       ^
+%Error: t/t_vhdl_verilog_generics.v:73:7: VHDL entity 'counter' is not in the list with these generics: counter width=4
+                                        : ... Add that line to the file of --vhdl-instances, or leave the option out
+   73 |     ) u (
+      |       ^
+%Error: t/t_vhdl_verilog_generics.v:29:5: VHDL entity 'kinds' is not in the list with these generics: kinds b=1'h1 i=-12000 l=1'h1 n=12 r=3.0 s=-2 t="a b" v=12'hfff
+                                        : ... Add that line to the file of --vhdl-instances, or leave the option out
+   29 |   ) u (
+      |     ^
+%Error: t/t_vhdl_verilog_generics.v:29:5: VHDL entity 'kinds' is not in the list with these generics: kinds b=1'h0 i=-3000 l=1'h1 n=3 r=0.75 s=-2 t="\x22\x5c" v=3'h7
+                                        : ... Add that line to the file of --vhdl-instances, or leave the option out
+   29 |   ) u (
+      |     ^
+%Error: t/t_vhdl_verilog_generics.v:41:18: VHDL entity 'level' is not in the list with these generics: level n=2
+                                         : ... Add that line to the file of --vhdl-instances, or leave the option out
+   41 |   level #(.n(n)) u (
+      |                  ^
+%Error: Exiting due to

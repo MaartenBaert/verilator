@@ -1,0 +1,4 @@
+%Error: t/t_vhdl_verilog_generics_list_value_bad.dat:9:1: VHDL: entity 'counter' has no generic 'depth'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_verilog_generics_list_value_bad.dat:10:1: VHDL: generic 'WIDTH' is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: Exiting due to

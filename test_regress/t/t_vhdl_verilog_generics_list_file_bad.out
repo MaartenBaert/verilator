@@ -1,0 +1,3 @@
+%Error: Cannot open the file of --vhdl-instances: t/t_vhdl_verilog_generics_none.dat
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

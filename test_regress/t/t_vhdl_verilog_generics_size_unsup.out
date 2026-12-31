@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_vhdl_verilog_generics_unsup.v:12:33: Unsupported: type or size of 'q' in an instance of VHDL entity 'sub' with generics that Verilog sets. Declare a parameter for the size, and use it here and in the instance.
+   12 |   localparam SIZE = $bits(u_sub.q);
+      |                                 ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

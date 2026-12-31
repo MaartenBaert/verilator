@@ -1,29 +1,22 @@
-%Warning-USERERROR: t/t_vhdl_verilog_needs_generic_bad.v:14:3: Unsupported: VHDL entity 'sub' with #(...) in a Verilog module. Its generics keep their defaults there.
-                                                             : ... note: In instance 't'
-   14 |   sub #(.Width(5)) u_sub (.*);
-      |   ^~~
-                    ... For warning description see https://verilator.org/warn/USERERROR?v=latest
-                    ... Use "/* verilator lint_off USERERROR */" and lint_on around source to disable this message.
-%Error-MODMISSING: t/t_vhdl_verilog_needs_generic_bad.v:14:3: Cannot find file containing module: 'sub #(...)'
-   14 |   sub #(.Width(5)) u_sub (.*);
-      |   ^~~
-                   ... For error description see https://verilator.org/warn/MODMISSING?v=latest
-                   ... Looked in:
-                        t/sub #(...)
-                        t/sub #(...).v
-                        t/sub #(...).sv
-                        sub #(...)
-                        sub #(...).v
-                        sub #(...).sv
-                        obj_vlt/t_vhdl_verilog_needs_generic_bad/sub #(...)
-                        obj_vlt/t_vhdl_verilog_needs_generic_bad/sub #(...).v
-                        obj_vlt/t_vhdl_verilog_needs_generic_bad/sub #(...).sv
-                   ... With current working directory '...'
 %Warning-USERERROR: t/t_vhdl_verilog_needs_generic_bad.v:15:3: Unsupported: VHDL entity 'sub' in a Verilog module, as it has generic 'Width' without a default value.
                                                              : ... note: In instance 't'
    15 |   sub u_default (.a(a), .q(r));
       |   ^~~
+                    ... For warning description see https://verilator.org/warn/USERERROR?v=latest
+                    ... Use "/* verilator lint_off USERERROR */" and lint_on around source to disable this message.
 %Error-MODMISSING: t/t_vhdl_verilog_needs_generic_bad.v:15:3: Cannot find file containing module: 'sub'
    15 |   sub u_default (.a(a), .q(r));
       |   ^~~
+                   ... For error description see https://verilator.org/warn/MODMISSING?v=latest
+                   ... Looked in:
+                        t/sub
+                        t/sub.v
+                        t/sub.sv
+                        sub
+                        sub.v
+                        sub.sv
+                        obj_vlt/t_vhdl_verilog_needs_generic_bad/sub
+                        obj_vlt/t_vhdl_verilog_needs_generic_bad/sub.v
+                        obj_vlt/t_vhdl_verilog_needs_generic_bad/sub.sv
+                   ... With current working directory '...'
 %Error: Exiting due to

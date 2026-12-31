@@ -1,0 +1,12 @@
+# VHDL entities with the generics that Verilog sets, for --vhdl-instances
+counter step=-3 width=8
+counter step=5 width=6
+counter width=2
+counter width=3
+counter width=4
+kinds b=1'h0 i=-3000 l=1'h1 n=3 r=0.75 s=-2 t="\x22\x5c" v=3'h7
+kinds b=1'h1 i=-12000 l=1'h1 n=12 r=3.0 s=-2 t="a b" v=12'hfff
+level n=0
+level n=1
+level n=2
+level n=3

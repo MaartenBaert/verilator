@@ -1,4 +1,4 @@
-// DESCRIPTION: Verilator: a Verilog module cannot give a generic a value
+// DESCRIPTION: Verilator: a generic without a value in a Verilog module
 //
 // This program is free software; you can redistribute it and/or modify it
 // under the terms of either the GNU Lesser General Public License Version 3,

@@ -1,0 +1,16 @@
+# DESCRIPTION: Verilator: list for --vhdl-instances
+#
+# This file ONLY is placed under the Creative Commons Public Domain.
+# SPDX-FileCopyrightText: 2026 Wilson Snyder
+# SPDX-License-Identifier: CC0-1.0
+
+# Lines that are no list
+counter width
+counter width=
+counter width=abc
+counter width=32'q5
+counter width=8'
+counter width=99999999999
+kinds t="no end
+kinds t="a"b
+kinds t="\q"

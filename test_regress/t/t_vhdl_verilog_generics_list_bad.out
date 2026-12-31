@@ -1,0 +1,11 @@
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:8:1: Syntax error in the file of --vhdl-instances: counter width
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:9:1: Syntax error in the file of --vhdl-instances: counter width=
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:10:1: Syntax error in the file of --vhdl-instances: counter width=abc
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:11:1: Syntax error in the file of --vhdl-instances: counter width=32'q5
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:12:1: Syntax error in the file of --vhdl-instances: counter width=8'
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:13:1: Syntax error in the file of --vhdl-instances: counter width=99999999999
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:14:1: Syntax error in the file of --vhdl-instances: kinds t="no end
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:15:1: Syntax error in the file of --vhdl-instances: kinds t="a"b
+%Error: t/t_vhdl_verilog_generics_list_bad.dat:16:1: Syntax error in the file of --vhdl-instances: kinds t="\q"
+%Error: Exiting due to
