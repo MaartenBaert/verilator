@@ -1,0 +1,27 @@
+%Error: <command-line>:1:5: VHDL: constant value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+    1 | -Gm=e0
+      |     ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:64:24: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:70:25: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:71:28: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:72:21: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:73:22: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:74:28: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:75:43: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:76:26: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:77:25: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:78:24: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:79:47: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:80:12: VHDL: constant value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:81:12: VHDL: constant value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:82:12: VHDL: constant value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:83:12: VHDL: constant value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:87:7: VHDL: generic actual is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:88:7: VHDL: generic actual is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:89:7: VHDL: generic actual is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:90:7: VHDL: generic actual is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:91:7: VHDL: generic actual is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:92:7: VHDL: generic actual is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: t/t_vhdl_subtype_range_static_bad.vhdl:96:28: VHDL: initial value is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+%Error: Exiting due to

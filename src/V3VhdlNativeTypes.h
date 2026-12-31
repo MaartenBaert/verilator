@@ -170,7 +170,7 @@ public:
     const Declaration* boundsOfp = nullptr;
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
     // A bit, boolean, character or std_logic subtype has a range constraint: its bounds, as
-    // positions in the type
+    // positions in the type. A real one has static bounds, `leftValue` and `rightValue`.
     bool scalarRange = false;
     int intLow = 0;  // INTEGER subtype bounds
     int intHigh = 0;  // Upper bound of the INTEGER subtype

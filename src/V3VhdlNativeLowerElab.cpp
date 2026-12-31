@@ -422,7 +422,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             traceDeclared(varp);
             const VDirection direction = port.dir == PortMode::INPUT    ? VDirection::INPUT
                                          : port.dir == PortMode::OUTPUT ? VDirection::OUTPUT
-                                                                     : VDirection::INOUT;
+                                                                        : VDirection::INOUT;
             varp->direction(direction);
             // V3Tristate distinguishes a converted tristate input from an input that was
             // declared as one by comparing against the declared direction.
@@ -1029,12 +1029,11 @@ bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& it
     bool bound = false;
     if (declared.isInt()) {
         bound = evalInt(*assoc.actual, binding.intValue);
-        if (bound) {
-            checkIntRange(assoc.flp, "generic actual", gen.type, declared, binding.intValue);
-        }
+        if (bound) { checkRange(assoc.flp, "generic actual", declared, binding.intValue); }
         binding.isInt = bound;
     } else if (declared.kind == VType::REAL) {
         bound = staticRealFold(*assoc.actual, binding.realValue);
+        if (bound) checkRange(assoc.flp, "generic actual", declared, binding.realValue);
         binding.isReal = bound;
     }
     if (!bound) {
@@ -1048,7 +1047,8 @@ bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& it
                 return false;
             }
             valuep->deleteTree();
-            binding.valuep = foldedp;
+            binding.valuep
+                = VN_AS(checkRange(assoc.flp, "generic actual", declared, foldedp), Const);
             bound = true;
         } else {
             if (valuep) valuep->deleteTree();

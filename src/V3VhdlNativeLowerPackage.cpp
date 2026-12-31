@@ -73,6 +73,7 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     double realVal = 0.0;
     const bool staticReal = info.realConstant && staticRealFold(*initp, realVal);
     if (staticReal) {
+        checkRange(flp, "constant value", constType, realVal);
         for (const DeclaredName& name : names) declareReal(name.declp, realVal, &constType);
         return;
     }
@@ -101,6 +102,8 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
         valuep->deleteTree();
         return;
     }
+    constp = VN_AS(checkRange(flp, "constant value", constType, constp), Const);
+    valuep = constp;
     // IEEE 1076-2008 5.3.2.2: an explicit value must have the declared type's length. The
     // checks above do not see the width of a literal or a simple designator; an
     // operator expression takes its width from the context instead.
@@ -183,24 +186,76 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     return true;
 }
 
-//! Store an integer constant's folded value, including its subtype range check
-//! IEEE 1076-2008 5.2.1: a value is within the bounds of the subtype that it is given to. What
-//! follows takes one that is, as after an integer overflow.
-void Lowering::checkIntRange(FileLine* flp, const char* what, const TypeSpec& spec,
-                             const VType& type, int64_t& value) {
-    if (!type.isInt() || type.isPhysical()) return;  // The bounds of a physical one are not known
-    if (value >= type.intLow && value <= type.intHigh) return;
-    m_designp->lengthErrors.push_back({m_modp, flp,
-                                       "VHDL: "s + what + " is out of the range of subtype '"
-                                           + spec.mark + "' (IEEE 1076-2008 5.2.1)."});
-    value = type.intLow;
+//! Whether a number is in the range of its subtype (IEEE 1076-2008 5.2.1), as far as that is known
+static bool fitsNumeric(const VType& type, double value) {
+    if (type.isInt() && !type.isPhysical()) return value >= type.intLow && value <= type.intHigh;
+    if (type.kind == VType::REAL && !type.scalarRange) return true;
+    return value >= std::min(type.leftValue, type.rightValue)
+           && value <= std::max(type.leftValue, type.rightValue);
 }
 
+//! Whether a value of any scalar type is in the range of its subtype
+static bool fitsSubtype(const VType& type, const AstConst& constant) {
+    int64_t number = 0;
+    if (type.kind == VType::REAL) return fitsNumeric(type, constant.num().toDouble());
+    if (type.isInt()) return !constValue(constant, number) || fitsNumeric(type, number);
+    if (!type.scalarRange && type.kind != VType::ENUM) return true;
+    const bool logic = type.kind == VType::LOGIC && !type.isBoolean();
+    for (int64_t i = 0; i < type.rangeLength(); ++i) {
+        const int position = static_cast<int>(type.indexAt(i).offset());
+        // The model does not tell which value of std_logic it is that is not a level
+        const bool level
+            = !logic || std::string{"01LH"}.find("UX01ZWLH-"[position]) != std::string::npos;
+        if (!level) return true;
+        if (!constant.num().isFourState()
+            && constant.num().toUInt() == static_cast<uint32_t>(scalarValue(type, position))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//! Report a value that is out of the range of its subtype. If it may never be computed, that is
+//! only an error of the simulation that computes it.
+bool Lowering::checkFits(FileLine* flp, const char* what, bool fits) {
+    if (fits) return true;
+    const std::string message
+        = "VHDL: "s + what + " is out of the range of its subtype (IEEE 1076-2008 5.2.1)";
+    if (mayNotRun()) {
+        addPendingStmt(makeRuntimeErrorStmt(flp, new AstConst{flp, AstConst::BitTrue{}}, message));
+        return true;
+    }
+    m_designp->lengthErrors.push_back({m_modp, flp, message + "."});
+    return false;
+}
+
+//! Check the value that a declaration gives an object, if elaboration knows it. What follows an
+//! error takes one that fits, as after an integer overflow.
+AstNodeExpr* Lowering::checkRange(FileLine* flp, const char* what, const VType& type,
+                                  AstNodeExpr* valuep) {
+    if (!valuep || !(isDiscrete(type) || type.isPhysical() || type.kind == VType::REAL)) {
+        return valuep;
+    }
+    AstConst* const constp = foldStatic(valuep);
+    const bool fits = !constp || checkFits(flp, what, fitsSubtype(type, *constp));
+    if (constp) constp->deleteTree();
+    if (fits) return valuep;
+    valuep->deleteTree();
+    return makeDefaultValue(flp, type);
+}
+void Lowering::checkRange(FileLine* flp, const char* what, const VType& type, int64_t& value) {
+    if (!checkFits(flp, what, fitsNumeric(type, static_cast<double>(value)))) value = type.intLow;
+}
+void Lowering::checkRange(FileLine* flp, const char* what, const VType& type, double& value) {
+    if (!checkFits(flp, what, fitsNumeric(type, value))) value = type.leftValue;
+}
+
+//! Store an integer constant's folded value
 bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type, const Expr& init,
                                 FileLine* flp, const VType& constType) {
     int64_t value = 0;
     if (!evalInt(init, value)) return false;
-    checkIntRange(flp, "constant value", type, constType, value);
+    checkRange(flp, "constant value", constType, value);
     for (const DeclaredName& name : names) declareInteger(name.declp, value, &constType);
     return true;
 }

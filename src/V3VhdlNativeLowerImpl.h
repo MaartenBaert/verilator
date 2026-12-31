@@ -1419,9 +1419,8 @@ class Lowering final {
         for (const Decl& decl : part.decls) {
             items.emplace_back(decl.place.begin, [&emitDecl, &decl]() { emitDecl(decl); });
         }
-        std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
-            return a.first.isBefore(b.first);
-        });
+        std::stable_sort(items.begin(), items.end(),
+                         [](const auto& a, const auto& b) { return a.first.isBefore(b.first); });
         for (const auto& item : items) {
             item.second();
             declared();
@@ -1478,8 +1477,11 @@ class Lowering final {
     };
     bool resolveConstantType(const TypeSpec& type, const Expr& init, FileLine* flp,
                              ConstantTypeInfo& info);
-    void checkIntRange(FileLine* flp, const char* what, const TypeSpec& spec, const VType& type,
-                       int64_t& value);
+    bool checkFits(FileLine* flp, const char* what, bool fits);
+    AstNodeExpr* checkRange(FileLine* flp, const char* what, const VType& type,
+                            AstNodeExpr* valuep);
+    void checkRange(FileLine* flp, const char* what, const VType& type, int64_t& value);
+    void checkRange(FileLine* flp, const char* what, const VType& type, double& value);
     bool storeIntConstant(const DeclaredNames& names, const TypeSpec& type, const Expr& init,
                           FileLine* flp, const VType& constType);
     bool registerGenerics(const std::vector<GenericDecl>& generics,

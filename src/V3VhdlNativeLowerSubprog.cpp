@@ -1021,7 +1021,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         VL_RESTORER(m_order);
         if (copiesp) m_order = Order::UNKNOWN;
         EvalPlace place;  // Of a variable that is evaluated
-        AstNodeExpr* actualp = backsp && formalp->mode != PortMode::INPUT ? evalPlace(actual, place)
+        AstNodeExpr* actualp = backsp && formalp->mode != PortMode::INPUT
+                                   ? evalPlace(actual, place)
                                : asLvalue && copiesp ? lowerDesignator(actual, true)
                                                      : lowerExpr(actual, ctxp);
         if (!actualp) return false;
@@ -1634,7 +1635,8 @@ bool Lowering::evalFormal(const Expr& actual, InlineBinding& binding, PortMode m
     binding.exprp = nullptr;
     binding.evalp = std::make_shared<EvalVar>(constp);
     // As copyActual does
-    if (mode == PortMode::OUTPUT && !binding.type.isVector() && binding.type.kind != VType::RECORD) {
+    if (mode == PortMode::OUTPUT && !binding.type.isVector()
+        && binding.type.kind != VType::RECORD) {
         AstConst* const startp
             = evalConst(actual.flp, resizeExpr(makeDefaultValue(actual.flp, binding.type),
                                                binding.type, actual.flp));
@@ -2534,8 +2536,10 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
             if (decl.init) {
                 CallCheck check{*this, {decl.init.get()}};
                 // What a file declaration has is the name of the file, not a value
-                valuep = decl.kind == Decl::FILE ? lowerExpr(*decl.init, &type)
-                                                 : lowerValue(*decl.init, type, "initial value");
+                valuep = decl.kind == Decl::FILE
+                             ? lowerExpr(*decl.init, &type)
+                             : checkRange(decl.flp, "initial value", type,
+                                          lowerValue(*decl.init, type, "initial value"));
                 if (!valuep && evaluated) return false;
                 check.add(m_pendingStmtp);
                 check.finish();

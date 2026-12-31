@@ -1660,7 +1660,8 @@ AstVar* Lowering::newInternalVar(FileLine* flp, const std::string& name, AstNode
 
 AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const Expr& init) {
     FileLine* const flp = varp->fileline();
-    AstNodeExpr* const valuep = lowerValue(init, type, "initial value");
+    AstNodeExpr* const valuep
+        = checkRange(init.flp, "initial value", type, lowerValue(init, type, "initial value"));
     if (!valuep) return nullptr;
     AstNodeExpr* const lhsp = new AstVarRef{flp, varp, VAccess::WRITE};
     if (m_variables.count(varp)) return newVariableAssign(flp, lhsp, valuep);
@@ -2449,10 +2450,13 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         return true;
     }
     if (type.kind == VType::REAL) {
-        // Only for the default value and the attributes; the range is not checked
+        // For the default value, the attributes and static values; other values are not checked
         if (!spec.left || !spec.right) return true;
-        if (!staticRealFold(*spec.left, type.leftValue)) type.leftValue = 0;
-        if (!staticRealFold(*spec.right, type.rightValue)) type.rightValue = 0;
+        const bool left = staticRealFold(*spec.left, type.leftValue);
+        const bool right = staticRealFold(*spec.right, type.rightValue);
+        if (!left) type.leftValue = 0;
+        if (!right) type.rightValue = 0;
+        type.scalarRange = left && right;
         return true;
     }
     if (spec.hasRange) {
