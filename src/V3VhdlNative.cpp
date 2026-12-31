@@ -1171,8 +1171,8 @@ void postponeEntity(EmitContext& ctx, const vhdlnative::EntityUnit& entity,
     }
 }
 
-//! Lower the postponed modules that Verilog instantiates, and those that no VHDL instance names,
-//! as each can be a top. True if there were any.
+//! Lower the postponed modules that Verilog instantiates, and without --top-module those that no
+//! VHDL instance names, as each can be a top. True if there were any.
 bool lowerPostponed(EmitContext& ctx) {
     bool any = false;
     // Parents first: they tell what their children are
@@ -1183,7 +1183,8 @@ bool lowerPostponed(EmitContext& ctx) {
         if (postponedIt == ctx.design.postponed.end()) continue;
         if (ctx.verilogBases.count(entity.name)) {
             ctx.design.baseUsed.insert(entity.name);
-        } else if (ctx.design.instantiated.count(entity.name)) {
+        } else if (ctx.design.instantiated.count(entity.name)
+                   || !v3Global.opt.topModule().empty()) {
             continue;
         }
         any = true;
