@@ -29,6 +29,7 @@ class AstNodeModule;
 class AstPin;
 class FileLine;
 class VDirection;
+class VSymEnt;
 
 //! VHDL-specific check of the AST the frontend emitted.
 //!
@@ -38,11 +39,49 @@ class VDirection;
 //! since a mixed design also holds SystemVerilog modules still in parse shape.
 class V3VhdlLink final {
 public:
+    //! The names of an instance that are not written as the other language declares them
+    class Spellings final {
+        std::string m_list;  // Of these names
+
+    public:
+        void add(const std::string& written, const std::string& declared);
+        //! The report of them, or "" if there are none
+        std::string message(const std::string& what, const std::string& where) const;
+        //! Report them, if there are any
+        void warn(FileLine* flp, const std::string& what, const std::string& where) const;
+    };
+    //! What an instance in Verilog has to do with VHDL
+    struct Boundary final {
+        struct Use final {
+            FileLine* flp = nullptr;  // Where to report it, null if there is no entity
+            std::string what;  // The instance or the bind, for a message
+            std::string entity;  // As declared
+            Spellings spellings;  // Of the names that are known already
+        };
+        Use instance;  // It is one of this entity, so `.*` finds the names there in any case
+        Use bound;  // A bind puts it into this entity, so it finds all names there in any case
+    };
     //! What stands for an entity that has no module, so that nothing else takes its place. `why`
     //! is reported at each instance of it in the design.
     static AstNodeModule* newAbsent(FileLine* flp, const std::string& name,
                                     const std::string& libname,
                                     const std::string& why) VL_MT_DISABLED;
+    //! What AstNode::encodeName or encodedName made this name from. AstNode::prettyName is only
+    //! for messages: it also leaves out things like `TOP.`, which an identifier may have.
+    static std::string identifier(const std::string& name);
+    //! The characters that an extended identifier stands for, or any other name itself
+    static std::string literal(const std::string& name);
+    //! How a declaration writes a name, which the AST has in lower case
+    static void addSpelling(const FileLine* flp, const std::string& name,
+                            const std::string& spelling) VL_MT_DISABLED;
+    //! A name that VHDL declares in a module, which may have no object there
+    static void addDeclared(const std::string& module, const std::string& name,
+                            const FileLine* flp, bool isLabel) VL_MT_DISABLED;
+    //! That of an instance, to be filled in
+    static Boundary& boundaryOf(AstCell* cellp) VL_MT_DISABLED;
+    //! Write the names that such an instance connects as the scope around it, or one further out,
+    //! declares them. V3LinkDot calls this before it looks them up.
+    static void findNames(AstCell* cellp, const VSymEnt* scopep) VL_MT_DISABLED;
     static void link(const std::set<AstNodeModule*>& vhdlModules) VL_MT_DISABLED;
     //! Connect a pin to a port of a component, for an instance of a Verilog module. `what` names
     //! the port in a message.

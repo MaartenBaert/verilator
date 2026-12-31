@@ -817,6 +817,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     m_modp = modp;
     m_entityName = entity.name;
     m_archName = arch.name;
+    m_designp->regionps[modp->origName()] = arch.regionp;
     m_innerPackages.clear();
     for (const auto* const packagesp : {&entity.packages, &arch.packages}) {
         for (const PackageInstance* const instp : *packagesp) {

@@ -26,9 +26,4 @@
 %Error: t/t_vhdl_verilog_generics_bad.v:9:10: VHDL: generic 'n' is out of the range of its subtype (IEEE 1076-2008 5.2.1).
     9 |   sub #(.n(0)) range (q);
       |          ^
-%Warning-VHDLCASE: t/t_vhdl_verilog_generics_bad.v:18:3: Instance 'fine' does not write all names as VHDL entity 'sub' does: 'N' for 'n'. Other tools may not find these.
-   18 |   sub #(.N(4)) fine (q);
-      |   ^~~
-                   ... For warning description see https://verilator.org/warn/VHDLCASE?v=latest
-                   ... Use "/* verilator lint_off VHDLCASE */" and lint_on around source to disable this message.
 %Error: Exiting due to

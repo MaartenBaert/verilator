@@ -3231,6 +3231,7 @@ class Binder final {
                                        + "' was not analyzed (IEEE 1076-2008 13.5)");
         Region* const regionp = m_all.newRegion(arch.name, infop->declp->regionp);
         regionp->extendsp = infop->declp->regionp;
+        arch.regionp = regionp;
         const UnitScope scope{*this, regionp, arch};
         bindContextOf(arch);
         declareLabels(arch.stmts);

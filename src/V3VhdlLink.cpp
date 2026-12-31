@@ -20,8 +20,11 @@
 
 #include "V3Ast.h"
 #include "V3Global.h"
+#include "V3String.h"
+#include "V3SymTable.h"
 
 #include <map>
+#include <set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -38,6 +41,22 @@ struct ComponentPort final {
 std::map<const FileLine*, ComponentPort> s_componentPorts;
 //! The generics of the component, by the location of the instance, in the same way
 std::map<const FileLine*, std::vector<V3VhdlLink::ComponentGeneric>> s_componentGenerics;
+
+//! How VHDL writes each name, by the location of the declaration and the name in lower case
+std::map<std::string, std::string> s_spellings;
+std::string spellingKey(const FileLine* flp, const std::string& name) {
+    return flp->asciiLineCol() + ' ' + flp->filename() + ' ' + name;
+}
+//! What a name in the scope of an instance stands for
+struct Found final {
+    const FileLine* flp;  // Its declaration
+    bool isObject;  // The symbol table has it
+    bool isLabel;  // For VHDL without an object: it is a label, as in a hierarchical name
+};
+//! What the entity and the architecture of each module declare, with an object or not
+std::map<std::string, std::map<std::string, Found>> s_declared;
+//! By the location of the instance, which is one of its own and stays when a module is cloned
+std::map<const FileLine*, V3VhdlLink::Boundary> s_boundaries;
 
 //! What to report for each entity without a module, by name
 std::map<std::string, std::string> s_absent;
@@ -83,7 +102,285 @@ void checkGeneric(const V3VhdlLink::ComponentGeneric& generic, const AstVar* var
     if (!problem.empty()) misfit(generic.flp, generic.what, problem, "parameter", varp);
 }
 
+//! Finds the names that an instance connects, in any case where one side is VHDL. These are the
+//! names that `.*` stands for in an instance of an entity, and all names in an instance that a
+//! bind puts into an entity.
+class NameFinder final : public VNVisitor {
+    // TYPES
+    //! A name to find
+    struct Wanted final {
+        AstParseRef* refp;
+        std::string text;  // As written, or as the port that `.*` connects is declared
+        bool anyCase;  // It is a name of VHDL, and no extended identifier
+        bool inPath;  // More names follow it, as in a hierarchical name
+        std::map<std::string, Found> found;  // By the name in the symbol table
+    };
+
+    // STATE
+    AstCell* const m_cellp;  // The instance
+    V3VhdlLink::Boundary m_boundary;  // What that has to do with VHDL
+    std::multimap<std::string, Wanted> m_wanted;  // By the text in lower case
+    std::set<const AstParseRef*> m_starps;  // What `.*` connects to an entity
+    bool m_later = false;  // Below a dot, on the right: a name that is looked up in what is before
+    bool m_inPath = false;  // Below a dot, on the left
+
+    // METHODS
+    static bool isExtended(const std::string& name) {
+        return V3VhdlLink::identifier(name)[0] == '\\';
+    }
+    //! A name as the declaration writes it, but without the backslashes of VHDL
+    static std::string declaredText(const FileLine* flp, const std::string& name, bool vhdl) {
+        const std::string text = V3VhdlLink::identifier(name);
+        if (!vhdl) return text;
+        const auto it = s_spellings.find(spellingKey(flp, text));
+        return V3VhdlLink::literal(it == s_spellings.end() ? text : it->second);
+    }
+    void want(AstParseRef* refp, const std::string& text, bool anyCase) {
+        m_wanted.emplace(VString::downcase(text), Wanted{refp, text, anyCase, m_inPath, {}});
+    }
+    void wantAll() {
+        if (m_boundary.instance.flp) {
+            std::map<std::string, const AstVar*> portps;
+            for (const AstNode* np = m_cellp->modp()->stmtsp(); np; np = np->nextp()) {
+                const AstVar* const varp = VN_CAST(np, Var);
+                if (varp && varp->isIO()) portps.emplace(varp->name(), varp);
+            }
+            for (const AstPin* pinp = m_cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                // V3LinkCells makes the pins of `.*`, and gives these no number
+                if (!pinp->svImplicit() || pinp->pinNum()) continue;
+                const auto it = portps.find(pinp->name());
+                AstParseRef* const refp = VN_CAST(pinp->exprp(), ParseRef);
+                if (it == portps.end() || !refp) continue;
+                want(refp, declaredText(it->second->fileline(), it->first, true),
+                     !isExtended(it->first));
+                m_starps.insert(refp);
+            }
+        }
+        if (m_boundary.bound.flp) iterateChildren(m_cellp);
+    }
+    //! Compare something in the symbol table of a scope with all names
+    void consider(const std::string& name, const Found& found, bool vhdl) {
+        const bool anyCase = vhdl && !isExtended(name);
+        const std::string identifier = V3VhdlLink::identifier(name);
+        const std::string text = vhdl ? V3VhdlLink::literal(identifier) : identifier;
+        const auto range = m_wanted.equal_range(VString::downcase(text));
+        for (auto it = range.first; it != range.second; ++it) {
+            Wanted& wanted = it->second;
+            if (found.isLabel && wanted.inPath) continue;
+            if (anyCase || wanted.anyCase || text == wanted.text) {
+                wanted.found.emplace(name, found);
+            }
+        }
+    }
+    void consider(const std::string& name, const VSymEnt* symp, bool vhdl) {
+        const AstNode* const nodep = symp->nodep();
+        if (!VN_IS(nodep, Var) && !VN_IS(nodep, EnumItem)) return;
+        consider(name, Found{nodep->fileline(), true, false}, vhdl);
+    }
+    void ambiguous(const Wanted& wanted, bool vhdl) const {
+        std::string list;
+        std::size_t left = wanted.found.size();
+        for (const auto& found : wanted.found) {
+            const std::string text = declaredText(found.second.flp, found.first, vhdl);
+            list += "'" + (vhdl && isExtended(found.first) ? '\\' + text + '\\' : text) + "'";
+            if (--left) list += left == 1 ? " or " : ", ";
+        }
+        const std::string what
+            = vhdl ? "'" + wanted.text + "' of VHDL entity '" + m_boundary.bound.entity + "'"
+                   : "the signal for port '" + wanted.text + "' of VHDL entity '"
+                         + m_boundary.instance.entity + "' in .*";
+        wanted.refp->v3error("VHDL: " << what << " may be " << list
+                                      << ", which differ at most in case; "
+                                      << (vhdl ? "rename one of them." : "connect it by name."));
+    }
+    //! Use what a scope has for the names, and forget these
+    void take(bool vhdl) {
+        for (auto it = m_wanted.begin(); it != m_wanted.end();) {
+            const Wanted& wanted = it->second;
+            if (wanted.found.empty()) {
+                ++it;
+                continue;
+            }
+            const auto& found = *wanted.found.begin();
+            const std::string declared = declaredText(found.second.flp, found.first, vhdl);
+            if (wanted.found.size() > 1) {
+                ambiguous(wanted, vhdl);
+            } else if (!found.second.isObject) {
+                wanted.refp->v3error("VHDL: a bind cannot connect '"
+                                     << wanted.text << "' of VHDL entity '"
+                                     << m_boundary.bound.entity
+                                     << "', as only ports, and signals and variables of the"
+                                        " architecture, are in the model; connect one of these.");
+            } else if (vhdl) {
+                m_boundary.bound.spellings.add(wanted.text, declared);
+            } else {  // VHDL declares the port that this name in Verilog is for
+                m_boundary.instance.spellings.add(declared, wanted.text);
+            }
+            if (found.second.isObject) {
+                wanted.refp->name(found.first);
+            } else {  // So that V3LinkDot does not report it too
+                AstNode* exprp = wanted.refp;
+                while (VN_IS(exprp->backp(), NodeExpr)) exprp = exprp->backp();
+                if (exprp->backp()) {  // Else another name in it has replaced it already
+                    exprp->replaceWith(new AstConst{exprp->fileline(), AstConst::BitFalse{}});
+                    pushDeletep(exprp);
+                }
+            }
+            it = m_wanted.erase(it);
+        }
+    }
+
+    // VISITORS
+    void visit(AstParseRef* nodep) override {
+        if (!m_later && !m_starps.count(nodep)) {
+            want(nodep, V3VhdlLink::identifier(nodep->name()), false);
+        }
+        iterateOthers(nodep);
+    }
+    void visit(AstDot* nodep) override {
+        {
+            VL_RESTORER(m_inPath);
+            m_inPath = true;
+            iterate(nodep->lhsp());
+        }
+        VL_RESTORER(m_later);
+        m_later = true;
+        iterate(nodep->rhsp());
+    }
+    // The first operand continues the path. The parser makes a dot for the call of a method.
+    void visit(AstNodePreSel* nodep) override {
+        iterate(nodep->fromp());
+        VL_RESTORER(m_later);
+        VL_RESTORER(m_inPath);
+        m_later = m_inPath = false;
+        iterate(nodep->rhsp());
+        iterateNull(nodep->thsp());
+    }
+    // The expressions of the `with` have a scope of their own, so the names there stay exact
+    void visit(AstWithParse* nodep) override { iterate(nodep->funcrefp()); }
+    void visit(AstNode* nodep) override { iterateOthers(nodep); }
+    void iterateOthers(AstNode* nodep) {
+        VL_RESTORER(m_later);
+        VL_RESTORER(m_inPath);
+        m_later = m_inPath = false;
+        iterateChildren(nodep);
+    }
+
+public:
+    // CONSTRUCTORS
+    NameFinder(AstCell* cellp, const V3VhdlLink::Boundary& boundary)
+        : m_cellp{cellp}
+        , m_boundary{boundary} {
+        wantAll();
+    }
+    ~NameFinder() = default;
+
+    // METHODS
+    //! Look in the scopes as V3LinkDot does, from the innermost one on
+    void find(const VSymEnt* scopep) {
+        bool vhdl = m_boundary.bound.flp;  // Only the module that has the instance can be
+        for (; scopep && !m_wanted.empty(); scopep = scopep->fallbackp()) {
+            for (const auto& entry : *scopep) {
+                if (entry.second->wildImported()) continue;  // Depends on earlier lookups
+                consider(entry.first, entry.second, vhdl);
+            }
+            if (vhdl) {
+                const AstNode* modp = m_cellp;
+                while (!VN_IS(modp, NodeModule)) modp = modp->backp();
+                for (const auto& entry : s_declared[VN_AS(modp, NodeModule)->origName()]) {
+                    consider(entry.first, entry.second, true);
+                }
+            }
+            take(vhdl);
+            for (const VSymEnt* const packagep : scopep->wildImportps()) {
+                for (const auto& entry : *packagep) {
+                    if (!entry.second->exported()) continue;
+                    consider(entry.first, entry.second, false);
+                }
+            }
+            take(false);
+            vhdl = false;
+        }
+    }
+    void warn() const {
+        for (const V3VhdlLink::Boundary::Use* const usep :
+             {&m_boundary.instance, &m_boundary.bound}) {
+            if (!usep->flp) continue;
+            usep->spellings.warn(usep->flp, usep->what, "VHDL entity '" + usep->entity + "'");
+        }
+    }
+};
+
 }  // namespace
+
+void V3VhdlLink::Spellings::add(const std::string& written, const std::string& declared) {
+    if (written == declared) return;
+    const std::string item = "'" + written + "' for '" + declared + "'";
+    if (m_list.find(item) != std::string::npos) return;
+    m_list += (m_list.empty() ? "" : ", ") + item;
+}
+
+std::string V3VhdlLink::Spellings::message(const std::string& what,
+                                           const std::string& where) const {
+    if (m_list.empty()) return "";
+    return what + " does not write all names as " + where + " does: " + m_list
+           + ". Other tools may not find these.";
+}
+
+void V3VhdlLink::Spellings::warn(FileLine* flp, const std::string& what,
+                                 const std::string& where) const {
+    if (!m_list.empty()) flp->v3warn(VHDLCASE, message(what, where));
+}
+
+std::string V3VhdlLink::identifier(const std::string& name) {
+    const std::string encoded = VName::dehash(name);
+    std::string result;
+    for (std::size_t i = 0; i < encoded.size(); ++i) {
+        if (encoded.compare(i, 3, "__0") == 0 && i + 5 <= encoded.size()
+            && std::isxdigit(encoded[i + 3]) && std::isxdigit(encoded[i + 4])) {
+            result += static_cast<char>(std::stoi(encoded.substr(i + 3, 2), nullptr, 16));
+            i += 4;
+        } else {
+            result += encoded[i];
+        }
+    }
+    return result;
+}
+
+std::string V3VhdlLink::literal(const std::string& name) {
+    if (name[0] != '\\') return name;
+    std::string result;
+    for (std::size_t i = 1; i + 1 < name.size(); ++i) {
+        result += name[i];
+        if (name[i] == '\\') ++i;  // Doubled
+    }
+    return result;
+}
+
+void V3VhdlLink::addSpelling(const FileLine* flp, const std::string& name,
+                             const std::string& spelling) {
+    if (spelling != name) s_spellings.emplace(spellingKey(flp, name), spelling);
+}
+
+void V3VhdlLink::addDeclared(const std::string& module, const std::string& name,
+                             const FileLine* flp, bool isLabel) {
+    s_declared[module].emplace(name, Found{flp, false, isLabel});
+}
+
+V3VhdlLink::Boundary& V3VhdlLink::boundaryOf(AstCell* cellp) {
+    if (!s_boundaries.count(cellp->fileline())) {
+        cellp->fileline(new FileLine{cellp->fileline()});
+    }
+    return s_boundaries[cellp->fileline()];
+}
+
+void V3VhdlLink::findNames(AstCell* cellp, const VSymEnt* scopep) {
+    const auto it = s_boundaries.find(cellp->fileline());
+    if (it == s_boundaries.end()) return;
+    NameFinder finder{cellp, it->second};
+    finder.find(scopep);
+    finder.warn();
+}
 
 AstNodeModule* V3VhdlLink::newAbsent(FileLine* flp, const std::string& name,
                                      const std::string& libname, const std::string& why) {

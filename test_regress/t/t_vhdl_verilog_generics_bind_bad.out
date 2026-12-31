@@ -1,0 +1,11 @@
+%Error: t/t_vhdl_verilog_generics_bind_bad.v:21:28: VHDL: a bind cannot connect 'limit' of VHDL entity 'sub', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
+   21 |   bind sub check a (.value(limit));
+      |                            ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_verilog_generics_bind_bad.v:22:28: VHDL: a bind cannot connect 'WIDTH' of VHDL entity 'sub', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
+   22 |   bind sub check b (.value(WIDTH + value));
+      |                            ^~~~~
+%Error: t/t_vhdl_verilog_generics_bind_bad.v:23:37: VHDL: a bind cannot connect 'width' of VHDL entity 'only_verilog', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
+   23 |   bind only_verilog check c (.value(width));
+      |                                     ^~~~~
+%Error: Exiting due to

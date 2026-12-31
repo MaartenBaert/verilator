@@ -202,9 +202,16 @@ void normalizeBitSelects(AstNetlist* rootp) {
 
 std::string encodedName(const std::string& name) {
     std::string out;
+    bool extended = false;  // In an extended identifier: before it may be a prefix of ours
     for (const char c : name) {
-        out += std::isalnum(static_cast<unsigned char>(c)) || c == '_' ? std::string{c}
-                                                                       : AstNode::encodeName({c});
+        if (c == '\\') extended = !extended;
+        if (extended && c == '_' && !out.empty() && out.back() == '_') {
+            out += "__05F";  // As AstNode::encodeName, so that it cannot be a name like __DOT__
+        } else {
+            out += std::isalnum(static_cast<unsigned char>(c)) || c == '_'
+                       ? std::string{c}
+                       : AstNode::encodeName({c});
+        }
     }
     return out;
 }

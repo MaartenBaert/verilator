@@ -3017,11 +3017,11 @@ List Of Warnings
    finds them in any case, but an extended identifier of VHDL, such as
    ``\Name\``, has to match exactly. A name that may mean two things is an error.
 
-   In Verilog, the names of an instance of an entity, of its ports and of its generics are
+   In Verilog, the names of an instance of an entity and of its ports are
    compared with the declarations in the entity, and so are the names in a ``bind`` to an
-   entity. In VHDL, this is the declaration of a component that stands for a Verilog module; how
-   an instance of that component is written does not matter. There is one message for each
-   instance or component, which lists the names.
+   entity, and the signals that ``.*`` finds for the ports. In VHDL, this is the declaration
+   of a component that stands for a Verilog module; how an instance of that component is written
+   does not matter. There is one message for each instance or component, which lists the names.
 
    To resolve, write the names as they are declared.
 

@@ -76,6 +76,7 @@
 #include "V3String.h"
 #include "V3SymTable.h"
 #include "V3VhdlGenerics.h"
+#include "V3VhdlLink.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -1452,6 +1453,7 @@ class LinkDotFindVisitor final : public VNVisitor {
             VL_RESTORER(m_modSymp);
             m_modSymp
                 = m_statep->insertBlock(m_statep->rootEntp(), modp->name() + "::", modp, nullptr);
+            m_modSymp->fallbackp(m_statep->dunitEntp());  // As insertCell
             VL_RESTORER(m_curSymp);
             m_curSymp = m_modSymp;
             iterate(modp);
@@ -4479,6 +4481,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 UINFO(4, indent() << "(Backto) visit " << nodep);
                 // UINFOTREE(1, nodep, "", "linkcell");
                 // UINFOTREE(1, nodep->modp(), "", "linkcemd");
+                if (m_statep->forPrimary()) V3VhdlLink::findNames(nodep, m_curSymp);
                 iterateChildren(nodep);
 
                 if (m_statep->forPrimary())
