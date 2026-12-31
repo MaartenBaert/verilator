@@ -40,11 +40,13 @@
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <numeric>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -2846,13 +2848,18 @@ private:
         uint64_t lo, hi;  // The bits
         const std::vector<V3GraphVertex*>* vertexps;  // One for all bits, or one for each
         uint64_t origin;  // The bit that the first of vertexps is for
+        std::size_t id;  // Of vertexps
         V3GraphVertex* at(uint64_t bit) const {
             return (*vertexps)[vertexps->size() == 1 ? 0 : bit - origin];
         }
         bool operator==(const Value& that) const {
-            return lo == that.lo && hi == that.hi && vertexps == that.vertexps;
+            return id == that.id && lo == that.lo && hi == that.hi;
+        }
+        bool operator<(const Value& that) const {
+            return std::tie(id, lo, hi) < std::tie(that.id, that.lo, that.hi);
         }
     };
+    //! In ascending order
     using Values = std::unordered_map<AstVar*, std::vector<Value>>;
     struct State final {
         Values variables;  // What a read of each variable may give
@@ -2862,11 +2869,11 @@ private:
                                      std::make_pair(&signals, &that.signals)}) {
                 for (const auto& entry : *pair.second) {
                     std::vector<Value>& values = (*pair.first)[entry.first];
-                    for (const Value& value : entry.second) {
-                        if (std::find(values.begin(), values.end(), value) == values.end()) {
-                            values.push_back(value);
-                        }
-                    }
+                    if (values == entry.second) continue;
+                    std::vector<Value> joined;
+                    std::set_union(values.begin(), values.end(), entry.second.begin(),
+                                   entry.second.end(), std::back_inserter(joined));
+                    values = std::move(joined);
                 }
             }
         }
@@ -3044,6 +3051,9 @@ private:
             value.lo = std::max(value.lo, hi);
             if (value.lo < value.hi) kept.push_back(value);
         }
+        // Different parts of a value may have left the same one
+        std::sort(kept.begin(), kept.end());
+        kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
         values = std::move(kept);
     }
     void assign(AstNodeAssign* assignp) {
@@ -3077,7 +3087,7 @@ private:
                 readWhole(assignp->rhsp(), vertexps[0]);
                 readAll(assignp->lhsp(), vertexps[0]);
             }
-            newValues.emplace_back(refp->varp(), Value{lo, hi, &vertexps, lo});
+            newValues.emplace_back(refp->varp(), Value{lo, hi, &vertexps, lo, m_vertexps.size()});
             if (exact) forget(values[refp->varp()], lo, hi);
         }
         for (const auto& entry : newValues) values[entry.first].push_back(entry.second);
@@ -3129,7 +3139,8 @@ private:
                 std::vector<V3GraphVertex*>& vertexps = m_vertexps.back();
                 const uint64_t count = hi - lo <= MAX_BITS ? hi - lo : 1;
                 for (uint64_t i = 0; i < count; ++i) vertexps.push_back(newVertex());
-                carried.emplace_back(entry.first.first, Value{lo, hi, &vertexps, lo});
+                carried.emplace_back(entry.first.first,
+                                     Value{lo, hi, &vertexps, lo, m_vertexps.size()});
                 varps.push_back(varp);
                 valuesOf(entry.first.first, varp).push_back(carried.back().second);
             });
