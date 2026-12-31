@@ -13,8 +13,6 @@ test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_case_edge.vhdl'
 
 # A register, and no latch that misses its input in the sensitivity list
-test.lint(verilator_flags2=[
-    '--language', 'vhdl', '--top-module', 't', '-Wwarn-VHDLAUDIT', '-Wwarn-VHDLSENS'
-])
+test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'])
 
 test.passes()

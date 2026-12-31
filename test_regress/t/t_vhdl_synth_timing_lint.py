@@ -12,10 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_synth_timing.vhdl'
 
-test.lint(verilator_flags2=[
-    '--language', 'vhdl', '--top-module', 't', '-Wwarn-VHDLSENS', '-Wwarn-VHDLCLOCK',
-    '-Wwarn-VHDLAUDIT'
-],
+test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '-Wwarn-VHDLUNCHECKED'],
           fails=True,
           expect_filename=test.golden_filename)
 

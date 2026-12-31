@@ -138,7 +138,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr) {
 
 //! `std.standard.now`, the current time as a count of femtoseconds
 AstNodeExpr* Lowering::makeNow(FileLine* flp) {
-    auditNote(flp, "The simulation time has no hardware");
+    auditNote(flp, V3ErrorCode::VHDLUNCHECKED, "The simulation time has no hardware");
     // The time is only known in the module's timeunit, and one second imported into that unit
     // says how long it is, both filled in after this frontend
     AstTimeImport* const secondp
@@ -3932,7 +3932,12 @@ AstNodeExpr* Lowering::lowerHistoryAttr(const Expr& expr) {
             return nullptr;
         }
     }
-    auditNote(flp, "Attribute '" + attribute + "' of a signal has no hardware");
+    // Those about time belong to test benches
+    const bool timed = !expr.args.empty() || attribute == "delayed" || attribute == "last_event"
+                       || attribute == "last_active";
+    auditNote(flp, timed ? V3ErrorCode::VHDLUNCHECKED : V3ErrorCode::VHDLAUDIT,
+              "Attribute '" + attribute + "' of a signal has no hardware"
+                  + (timed ? "" : "; compare the signal with a copy of it in a register"));
     const auto read = [&](AstVar* readp) { return new AstVarRef{flp, readp, VAccess::READ}; };
     const bool transaction = attribute == "transaction" || attribute == "quiet"
                              || attribute == "active" || attribute == "last_active";

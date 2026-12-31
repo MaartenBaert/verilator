@@ -14,7 +14,9 @@ test.top_filename = 't/t_vhdl_pkg_signal_drv_bad.vhdl'
 
 # IEEE 1076-2008 6.4.2.3: several sources on an unresolved signal are an error
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't_vhdl_pkg_signal_drv_bad'],
+test.lint(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't_vhdl_pkg_signal_drv_bad', '-Wno-VHDLAUDIT'
+],
           fails=True,
           expect_filename=test.golden_filename)
 

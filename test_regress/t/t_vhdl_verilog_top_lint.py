@@ -14,7 +14,7 @@ test.top_filename = 't/t_vhdl_verilog_top.v'
 
 test.lint(verilator_flags2=[
     't/t_vhdl_verilog_top.vhdl', '--top-module', 't_vhdl_verilog_top', '-Wall',
-    '-Wno-DECLFILENAME', '-Wwarn-VHDLSENS', '-Wwarn-VHDLCLOCK', '-Wwarn-VHDLAUDIT'
+    '-Wno-DECLFILENAME', '-Wwarn-VHDLUNCHECKED'
 ],
           fails=True,
           expect_filename=test.golden_filename)

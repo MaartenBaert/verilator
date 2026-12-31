@@ -16,7 +16,7 @@ test.pli_filename = 't/t_vhdl_comb_inputs.cpp'
 test.compile(make_top_shell=False,
              make_main=False,
              verilator_flags2=[
-                 '--language', 'vhdl', '--exe', test.pli_filename, '--stats'
+                 '--language', 'vhdl', '--exe', test.pli_filename, '--stats', '-Wno-VHDLCLOCK'
              ])
 
 test.execute()

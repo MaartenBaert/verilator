@@ -12,7 +12,9 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_process_all_nba_read.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary'])
+test.compile(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't', '--binary', '-Wno-VHDLAUDIT', '-Wno-VHDLSENS'
+])
 
 test.execute()
 

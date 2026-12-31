@@ -12,8 +12,10 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_comb_process_delta.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary', '--stats',
-                               '-Wno-UNOPTFLAT'])
+test.compile(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't', '--binary', '--stats', '-Wno-UNOPTFLAT',
+    '-Wno-VHDLAUDIT', '-Wno-VHDLCLOCK'
+])
 
 test.execute()
 

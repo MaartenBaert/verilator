@@ -490,7 +490,7 @@ audit does not see this: it compares VHDL with the synthesized logic, and takes 
 latter.
 
 **Timing audit.** ``auditTiming`` looks for what a VHDL simulator may show differently from the
-synthesized logic, if ``VHDLCLOCK`` or ``VHDLAUDIT`` is enabled. It takes every block of the
+synthesized logic, unless ``VHDLCLOCK``, ``VHDLAUDIT`` and ``VHDLUNCHECKED`` are off. It takes every block of the
 elaborated design from ``Design::processes``, and reports one that is not there. It connects them
 into a graph of nets, where a register is two nodes: what it does on its clock, and what its
 asynchronous controls do. For each net it finds the clocks and inputs that may change it and the
@@ -504,6 +504,17 @@ An input port is connected to its actual without a delta if the source has a nam
 conversion of one, and otherwise gets a signal of its own (IEEE 1076-2008 6.5.6.3). ``lowerInput``
 decides that from the source, since a name may be all that is left of an expression after
 lowering. What an association adds to the model is recorded as such in ``Design::processes``.
+
+Loops are first searched by net. What is left of the graph is searched again by bit, and there
+``BitFlow`` follows a process: which bits of each value come from which bits of others, through
+variables, parts, conditions and loops. A statement that it does not know connects all bits that it
+reads with all that it writes, which may give a false alarm but no miss.
+
+``ActivationEmitter::noteEdges`` finds registers without one clock: it follows the process once for
+each edge, and compares what each run assigns that a run without an edge does not.
+``Lowering::noteOperands`` finds operands with effects on each other, in the syntax tree, as the
+lowering has already put the calls in an order. ``effectsOf`` collects what a subprogram reads and
+changes outside of itself.
 
 **Self-assignments.** ``V3Const`` refuses a wire that drives itself, so
 ``removeSelfAssigns`` leaves out a concurrent ``x <= x`` that is the only driver of ``x``.

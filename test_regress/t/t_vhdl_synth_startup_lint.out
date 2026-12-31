@@ -1,10 +1,10 @@
-%Warning-VHDLAUDIT: t/t_vhdl_synth_startup_lint.vhdl:125:7: Variable 'v' takes the value of other signals outside of a clock edge, but not on every path, which infers a latch
+%Warning-VHDLAUDIT: t/t_vhdl_synth_startup_lint.vhdl:125:7: Variable 'v' takes the value of other signals outside of a clock edge, but not on every path, which infers a latch; assign it on every path, or at the edge only
                     ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
                     ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
 %Warning-VHDLSENS: t/t_vhdl_synth_startup_lint.vhdl:131:3: Process reads 'v0', 'v1', missing from its sensitivity list; simulated as if listed, as synthesis does
                    ... For warning description see https://verilator.org/warn/VHDLSENS?v=latest
                    ... Use "/* verilator lint_off VHDLSENS */" and lint_on around source to disable this message.
-%Warning-VHDLAUDIT: t/t_vhdl_synth_startup_lint.vhdl:58:10: Signal 'v0' may depend on itself without a clock between
+%Warning-VHDLAUDIT: t/t_vhdl_synth_startup_lint.vhdl:58:10: Signal 'v1' depends on itself without a clock between; put a register in the loop
 %Warning-VHDLCLOCK: t/t_vhdl_synth_startup_lint.vhdl:101:3: Register samples 'flags', which is or depends on the level of a clock
                     ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
                     ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.

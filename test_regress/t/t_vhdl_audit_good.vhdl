@@ -1,0 +1,181 @@
+-- DESCRIPTION: Verilator: VHDL that simulates as synthesized gives no message
+--
+-- This file ONLY is placed under the Creative Commons Public Domain.
+-- SPDX-FileCopyrightText: 2026 Wilson Snyder
+-- SPDX-License-Identifier: CC0-1.0
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity pad_cell is
+  port (io : inout std_logic; en, d : in std_logic; q : out std_logic);
+end;
+architecture a of pad_cell is
+begin
+  io <= d when en = '1' else 'Z';
+  q <= io;
+end;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity t is
+  port (
+    clk, clk2, rst, en, sel : in std_logic;
+    a, b : in unsigned(3 downto 0);
+    addr, addr2 : in unsigned(1 downto 0);
+    pad : inout std_logic;
+    q_ready, q_valid, q_carry, q_part, q_pads : out std_logic;
+    q_ddr : out std_logic;
+    q_sum, q_mem, q_mem2, q_port, q_port2, q_calls, q_file : out unsigned(3 downto 0));
+end;
+
+architecture a of t is
+  type rec_t is record
+    valid, ready : std_logic;
+    data : unsigned(3 downto 0);
+  end record;
+  type memory_t is array (0 to 3) of unsigned(3 downto 0);
+
+  impure function start_values return memory_t is
+    variable result : memory_t;
+  begin
+    for i in result'range loop
+      result(i) := to_unsigned(i * 3, 4);
+    end loop;
+    return result;
+  end;
+
+  signal x, y : rec_t;
+  signal ready, grant : std_logic;
+  signal carry : std_logic_vector(4 downto 0);
+  signal rise, fall : std_logic;
+  signal mem : memory_t;
+  shared variable ram : memory_t := start_values;
+  constant rom : memory_t := start_values;
+  signal wire_or : std_logic;
+begin
+  -- Two processes that use fields of each other, but no field depends on itself
+  process (all)
+    variable v : rec_t;
+  begin
+    v := y;
+    v.valid := en;
+    v.data := a;
+    x.valid <= v.valid;
+    x.data <= v.data;
+    x.ready <= y.ready and sel;
+  end process;
+  process (all)
+    variable v : rec_t;
+  begin
+    v.ready := en;
+    v.valid := x.valid;
+    v.data := x.data + b;
+    if x.valid = '0' then
+      v.data := (others => '0');
+    end if;
+    y <= v;
+  end process;
+  q_valid <= y.valid;
+  q_ready <= x.ready;
+  q_sum <= y.data;
+
+  -- One process computes two things that do not depend on each other
+  process (all) begin
+    ready <= en or sel;
+    grant <= '0';
+    if q_part = '1' then
+      grant <= en;
+    end if;
+  end process;
+  q_part <= ready and sel;
+
+  -- A chain through one vector
+  process (all) begin
+    carry(0) <= en;
+    for i in 0 to 3 loop
+      carry(i + 1) <= (a(i) and b(i)) or (carry(i) and (a(i) xor b(i)));
+    end loop;
+  end process;
+  q_carry <= carry(4) xor grant;
+
+  -- A register for each edge, in one process
+  process (clk) begin
+    if rising_edge(clk) then
+      rise <= a(0);
+    elsif falling_edge(clk) then
+      fall <= a(1);
+    end if;
+  end process;
+  q_ddr <= rise when clk = '1' else fall;
+
+  -- Memories with two ports, each on its clock
+  process (clk, clk2) begin
+    if rising_edge(clk) then
+      if en = '1' then
+        mem(to_integer(addr)) <= a;
+      end if;
+      q_mem <= mem(to_integer(addr));
+    end if;
+    if rising_edge(clk2) then
+      if sel = '1' then
+        mem(to_integer(addr2)) <= b;
+      end if;
+      q_mem2 <= mem(to_integer(addr2));
+    end if;
+  end process;
+  process (clk) begin
+    if rising_edge(clk) then
+      if en = '1' then
+        ram(to_integer(addr)) := a;
+      end if;
+      q_port <= ram(to_integer(addr));
+    end if;
+  end process;
+  process (clk2) begin
+    if rising_edge(clk2) then
+      if sel = '1' then
+        ram(to_integer(addr2))(1 downto 0) := b(1 downto 0);
+      end if;
+      q_port2 <= ram(to_integer(addr2));
+    end if;
+  end process;
+
+  -- A constant that a function computes is not an input
+  process (addr) begin
+    q_file <= rom(to_integer(addr));
+  end process;
+
+  -- Drivers that release a signal
+  wire_or <= a(0) when en = '1' else 'Z';
+  wire_or <= a(1) when sel = '1' else 'Z';
+  u_pad0 : entity work.pad_cell port map (pad, en, a(2), open);
+  u_pad1 : entity work.pad_cell port map (pad, sel, wire_or, q_pads);
+
+  -- One call with an effect in each statement, or calls whose effects are apart
+  process (clk)
+    variable n, m : unsigned(3 downto 0) := "0000";
+    impure function next_n return unsigned is
+    begin
+      n := n + 1;
+      return n;
+    end;
+    impure function next_m return unsigned is
+    begin
+      m := m + 3;
+      return m;
+    end;
+  begin
+    if rising_edge(clk) then
+      if rst = '1' then
+        n := "0000";
+        m := "0000";
+      else
+        q_calls <= (next_n xor next_m) + a;
+      end if;
+    end if;
+  end process;
+end;

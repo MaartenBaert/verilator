@@ -204,6 +204,7 @@ public:
         VHDLAUDIT,      // VHDL construct that may simulate unlike the synthesized logic
         VHDLCLOCK,      // VHDL register whose sampling may depend on delta cycles
         VHDLSENS,       // VHDL process reads a signal its sensitivity list does not name
+        VHDLUNCHECKED,  // VHDL construct that the audit of the timing does not cover
         WAITCONST,      // Wait condition is constant
         WIDTH,          // Width mismatch
         WIDTHCONCAT,    // Unsized numbers/parameters in concatenations
@@ -263,7 +264,8 @@ public:
             "UNOPTFLAT", "UNOPTPUBLIC", "UNOPTTHREADS", "UNPACKED", "UNSATCONSTR", "UNSIGNED",
             "UNUSED", "UNUSEDGENVAR", "UNUSEDLOOP", "UNUSEDPARAM", "UNUSEDSIGNAL", "USEBEFOREDECL",
             "USERERROR", "USERFATAL", "USERINFO", "USERWARN", "VARHIDDEN", "VHDLAUDIT",
-            "VHDLCLOCK", "VHDLSENS", "WAITCONST", "WIDTH", "WIDTHCONCAT", "WIDTHDIGITS",
+            "VHDLCLOCK", "VHDLSENS", "VHDLUNCHECKED",
+            "WAITCONST", "WIDTH", "WIDTHCONCAT", "WIDTHDIGITS",
             "WIDTHEXPAND", "WIDTHTRUNC", "WIDTHXZEXPAND", "ZERODLY", "ZEROREPL", " MAX"};
         return names[m_e];
     }
@@ -304,7 +306,7 @@ public:
     // Warnings that are lint only; includes all style warnings
     bool lintError() const VL_MT_SAFE {
         return (styleError() || m_e == BLKSEQRACE || m_e == MULTIDRIVENPROC || m_e == SENSINIT
-                || m_e == SENSMISSING
+                || m_e == SENSMISSING || m_e == VHDLAUDIT || m_e == VHDLCLOCK || m_e == VHDLSENS
                 || m_e == ALWCOMBORDER || m_e == ASCRANGE || m_e == ASSIGNEQEXPR
                 || m_e == BSSPACE || m_e == CASEINCOMPLETE || m_e == CASEOVERLAP
                 || m_e == CASEWITHX || m_e == CASEX || m_e == CASTCONST || m_e == CMPCONST
@@ -323,7 +325,7 @@ public:
                 || m_e == PROCASSINIT || m_e == SIMILARNAME || m_e == SYNCASYNCNET
                 || m_e == UNDRIVEN || m_e == UNUSEDGENVAR || m_e == UNUSEDLOOP
                 || m_e == UNUSEDPARAM || m_e == UNUSEDSIGNAL || m_e == VARHIDDEN
-                || m_e == VHDLAUDIT || m_e == VHDLCLOCK || m_e == VHDLSENS);
+                || m_e == VHDLUNCHECKED);
     }
     bool isNamed() const { return m_e >= EC_FIRST_NAMED; }
 

@@ -18,7 +18,9 @@ test.top_filename = 't/t_vhdl_logic_resolved.vhdl'
 test.compile(
     make_top_shell=False,
     make_main=False,
-    verilator_flags2=['--language', 'vhdl', '-Wno-MULTIDRIVEN', '--exe', test.pli_filename])
+    verilator_flags2=[
+        '--language', 'vhdl', '-Wno-MULTIDRIVEN', '--exe', test.pli_filename, '-Wno-VHDLAUDIT'
+    ])
 
 test.execute()
 

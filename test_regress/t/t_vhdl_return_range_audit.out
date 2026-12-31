@@ -1,4 +1,4 @@
-%Warning-VHDLAUDIT: t/t_vhdl_return_range_audit.vhdl:36:12: The index range of 'v' is that of the value that a function returned, which depends on the return statement, but a netlist has one range
+%Warning-VHDLAUDIT: t/t_vhdl_return_range_audit.vhdl:36:12: The index range of 'v' is that of the value that a function returned, which depends on the return statement, but a netlist has one range; use an object with a declared range
                     ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
                     ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
 %Error: Exiting due to

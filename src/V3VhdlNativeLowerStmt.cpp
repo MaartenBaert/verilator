@@ -2002,6 +2002,7 @@ AstNodeStmt* Lowering::lowerNoted(const Stmt& stmt, AstNodeStmt*& pendingp) {
     {
         const KnownScope scope{*this};
         CallCheck check{*this, expressionsOf(stmt)};
+        noteOperands(stmt);
         stmtp = lowerStmt(stmt);
         pendingp = takePendingStmts();
         check.add(pendingp);
@@ -2231,7 +2232,8 @@ void Lowering::lowerWaitProcess(const Process& process) {
         m_suspendFlagp = newFlag(flp, "__Vwait_" + std::to_string(++m_loopSeq) + "__done");
     }
     if (ctx.waitp && ctx.waitp->delay) {
-        auditNote(flp, "Process waits for a time, which has no hardware");
+        auditNote(flp, V3ErrorCode::VHDLUNCHECKED,
+                  "Process waits for a time, which has no hardware");
         lowerTimedWaitProcess(ctx);
     } else {
         lowerWaitActivation(ctx);
@@ -2431,7 +2433,7 @@ bool Lowering::needsSequentialWaits(const Process& process) {
 void Lowering::lowerSequentialWaitProcess(const Process& process) {
     FileLine* const flp = process.flp;
     if (!process.hasSensitivity) {
-        auditNote(flp,
+        auditNote(flp, V3ErrorCode::VHDLUNCHECKED,
                   "Process suspends in a way that has no single clocked or combinational form");
     }
     EventTests tests;

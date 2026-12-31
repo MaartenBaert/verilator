@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_default_reset.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--binary'])
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '-Wno-VHDLCLOCK'])
 
 test.execute(all_run_flags=['+verilator+rand+reset+2', '+verilator+seed+22'])
 

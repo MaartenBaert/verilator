@@ -12,9 +12,6 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_synth_ended_lint.vhdl'
 
-test.lint(verilator_flags2=[
-    '--language', 'vhdl', '--top-module', 't', '-Wwarn-VHDLSENS', '-Wwarn-VHDLCLOCK',
-    '-Wwarn-VHDLAUDIT'
-])
+test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '-Wwarn-VHDLUNCHECKED'])
 
 test.passes()

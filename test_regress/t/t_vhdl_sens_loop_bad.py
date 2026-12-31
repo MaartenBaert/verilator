@@ -12,8 +12,10 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_sens_loop_bad.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary',
-                               '-Wno-UNOPTFLAT', '--converge-limit', '5'])
+test.compile(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't', '--binary', '-Wno-UNOPTFLAT', '--converge-limit',
+    '5', '-Wno-VHDLAUDIT', '-Wno-VHDLSENS'
+])
 
 test.execute(fails=True, expect_filename=test.golden_filename)
 

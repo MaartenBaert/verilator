@@ -4,10 +4,10 @@
 %Warning-VHDLSENS: t/t_vhdl_synth_timing.vhdl:63:3: Process reads 'rst', missing from its sensitivity list; simulated as if listed, as synthesis does
 %Warning-VHDLSENS: t/t_vhdl_synth_timing.vhdl:70:3: Process reads 'driven', 'a', missing from its sensitivity list; simulated as if listed, as synthesis does
 %Warning-VHDLSENS: t/t_vhdl_synth_timing.vhdl:73:3: Concurrent statement reads 'b' only inside a subprogram, so VHDL does not run it when that changes; simulated as if it did, as synthesis does
-%Warning-VHDLAUDIT: t/t_vhdl_synth_timing.vhdl:128:3: Process without a clock does not assign 'latched' on every path, which infers a latch
+%Warning-VHDLAUDIT: t/t_vhdl_synth_timing.vhdl:128:3: Process without a clock does not assign 'latched' on every path, which infers a latch; give it a value at the start of the process
                     ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
                     ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
-%Warning-VHDLAUDIT: t/t_vhdl_synth_timing.vhdl:37:10: Signal 'driven' may depend on itself without a clock between
+%Warning-VHDLAUDIT: t/t_vhdl_synth_timing.vhdl:37:10: Signal 'driven' depends on itself without a clock between; put a register in the loop
 %Warning-VHDLCLOCK: t/t_vhdl_synth_timing.vhdl:120:3: Asynchronous control 'arst' is the output of logic, which may pulse between delta cycles
                     ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
                     ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.

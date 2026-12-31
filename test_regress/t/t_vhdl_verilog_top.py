@@ -12,7 +12,10 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_verilog_top.v'
 
-test.compile(verilator_flags2=['t/t_vhdl_verilog_top.vhdl'])
+test.compile(verilator_flags2=[
+    't/t_vhdl_verilog_top.vhdl', '-Wno-VHDLAUDIT', '-Wno-VHDLCLOCK', '-Wno-VHDLSENS',
+    '-Wno-VHDLUNCHECKED'
+])
 
 test.execute()
 
