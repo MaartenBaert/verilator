@@ -315,6 +315,12 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
     // A generic package is emitted once per instance, with its generics already bound
     if (bindingsp) registerGenerics(pkg.generics, bindingsp, false);
     registerSubprograms(pkg.subprograms, -1);
+    if (bindingsp) {
+        // Those of the body call each other by their declarations in the generic package
+        for (const SubprogramDecl& decl : pkg.subprograms) {
+            m_designp->unpublishedSubprograms[decl.declp] = &decl;
+        }
+    }
     // The body of a subprogram evaluates against what this unit has declared before it, and not
     // against whatever the caller has (IEEE 1076-2008 12.2)
     m_moduleScope = saveScope();

@@ -109,7 +109,7 @@ SubprogramRef Lowering::calledRef(const Expr& call) const {
 void Lowering::noteNested(const std::vector<SubprogramDecl>& decls) {
     for (const SubprogramDecl& decl : decls) {
         for (const SubprogramDecl& nested : decl.subprograms) {
-            m_designp->nestedSubprograms[nested.declp] = &nested;
+            m_designp->unpublishedSubprograms[nested.declp] = &nested;
         }
         noteNested(decl.subprograms);
     }
@@ -118,8 +118,8 @@ void Lowering::noteNested(const std::vector<SubprogramDecl>& decls) {
 //! What a call calls, null for one of a standard package. It may be in a body that is not being
 //! lowered.
 const SubprogramDecl* Lowering::calledDecl(const Expr& call) const {
-    const auto it = m_designp->nestedSubprograms.find(call.declp->targetp());
-    return it == m_designp->nestedSubprograms.end() ? calledRef(call).declp : it->second;
+    const auto it = m_designp->unpublishedSubprograms.find(call.declp->targetp());
+    return it == m_designp->unpublishedSubprograms.end() ? calledRef(call).declp : it->second;
 }
 
 const Expr* Lowering::actualOf(const Expr& call, std::size_t formal) {
@@ -300,8 +300,8 @@ void Lowering::addCall(const Expr& call, const Caller* callerp, Effects& effects
     const Declaration& decl = *call.declp->targetp();
     SubprogramRef ref = calledRef(decl, callerp ? &declaredScope(callerp->ref) : nullptr);
     if (ref.standardp) return;
-    const auto nestedIt = m_designp->nestedSubprograms.find(&decl);
-    if (!ref.declp && nestedIt != m_designp->nestedSubprograms.end()) {
+    const auto nestedIt = m_designp->unpublishedSubprograms.find(&decl);
+    if (!ref.declp && nestedIt != m_designp->unpublishedSubprograms.end()) {
         // It is written in the caller, and sees what that does
         if (callerp) ref = callerp->ref;
         if (!callerp) ref.unitp = m_unitp;
