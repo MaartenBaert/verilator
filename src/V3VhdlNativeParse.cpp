@@ -1908,6 +1908,7 @@ void Parser::parseEntity(FileLine* flp) {
         if (isId("constant")) {
             advance();
             parseDeclInto(entity.decls, Decl::CONSTANT);
+            single.sameAsLast = &name != &generic.names.front();
             continue;
         }
         if (isId("type")) {

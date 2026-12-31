@@ -619,6 +619,7 @@ struct SubprogramDecl;
 //! One entity generic: a constant with an optional default value
 struct GenericDecl final {
     FileLine* flp = nullptr;  // Source location
+    bool sameAsLast = false;  // In one declaration with the generic before it, as in `a, b : t`
     bool isType = false;  // A generic type parameter; type and init are unused
     bool isSubprogram = false;  // A generic subprogram parameter; only names is modelled
     // Declared names as (folded, spelling)

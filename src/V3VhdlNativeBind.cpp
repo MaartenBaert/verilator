@@ -2686,7 +2686,44 @@ class Binder final {
         generic.init = std::move(valuep);
     }
     void declareGenerics(std::vector<GenericDecl>& generics, Declaration& decl) {
-        for (GenericDecl& generic : generics) declareGeneric(generic, decl);
+        for (auto it = generics.begin(); it != generics.end();) {
+            const auto endIt
+                = std::find_if(it + 1, generics.end(),
+                               [](const GenericDecl& generic) { return !generic.sameAsLast; });
+            if (it->isType || it->isSubprogram) {
+                declareGeneric(*it, decl);
+            } else {
+                declareConstants(it, endIt, decl);
+            }
+            it = endIt;
+        }
+    }
+    //! Declare the generics of one declaration, which may not name each other
+    void declareConstants(std::vector<GenericDecl>::iterator begin,
+                          std::vector<GenericDecl>::iterator end, Declaration& decl) {
+        std::vector<std::pair<const TypeDef*, const Expr*>> bound;  // Type and default of each
+        {
+            Pending pending{m_regionp};
+            for (auto it = begin; it != end; ++it) pending.add(it->names[0].first);
+            for (auto it = begin; it != end; ++it) {
+                const TypeDef* const typep = bindType(it->type);
+                if (it->givenFlp && typep) takeGiven(*it, *typep);
+                bound.emplace_back(typep, bindValue(it->init, typep));
+            }
+        }
+        for (auto it = begin; it != end; ++it) {
+            const auto& typeAndValue = bound[it - begin];
+            DeclaredName& name = it->names[0];
+            Declaration::Formal out;
+            out.typep = typeAndValue.first;
+            out.hasDefault = it->init != nullptr;
+            out.name = name.first;
+            out.flp = it->flp;
+            name.declp = declare(NameClass::CONSTANT, name.first, it->flp, out.typep);
+            out.objectp = name.declp;
+            decl.generics.push_back(out);
+            giveDefault(typeAndValue.second, it->names);
+        }
     }
     void declareGeneric(GenericDecl& generic, Declaration& decl) {
         Declaration::Formal out;
@@ -2710,47 +2747,27 @@ class Binder final {
             }
             return;
         }
-        if (generic.isSubprogram) {
-            const std::string name = foldedName(generic.names[0].first);
-            Declaration* const declp = m_all.newDecl(generic.spec->kind == SubprogramDecl::FUNCTION
-                                                         ? NameClass::FUNCTION
-                                                         : NameClass::PROCEDURE,
-                                                     name);
-            declp->flp = generic.flp;
-            declareSpecification(*generic.spec, *declp, m_all.newRegion(name, m_regionp));
-            TypeMap types;
-            declp->generic = true;
-            if (generic.defaultName.size() == 1 && generic.defaultName[0] != "<>") {
-                const std::vector<std::string> names{foldedName(generic.defaultName[0])};
-                out.defaultp = conforming(denote(names).decls, *declp, types);
-                if (!out.defaultp) errorNoActual(generic.flp, *declp, names, types);
-            }
-            add(declp);
-            out.kind = Declaration::Formal::SUBPROGRAM;
-            out.name = name;
-            out.declp = declp;
-            out.hasDefault = !generic.defaultName.empty();
-            decl.generics.push_back(out);
-            generic.subprogramps.push_back(declp);
-            return;
+        const std::string name = foldedName(generic.names[0].first);
+        Declaration* const declp
+            = m_all.newDecl(generic.spec->kind == SubprogramDecl::FUNCTION ? NameClass::FUNCTION
+                                                                           : NameClass::PROCEDURE,
+                            name);
+        declp->flp = generic.flp;
+        declareSpecification(*generic.spec, *declp, m_all.newRegion(name, m_regionp));
+        TypeMap types;
+        declp->generic = true;
+        if (generic.defaultName.size() == 1 && generic.defaultName[0] != "<>") {
+            const std::vector<std::string> names{foldedName(generic.defaultName[0])};
+            out.defaultp = conforming(denote(names).decls, *declp, types);
+            if (!out.defaultp) errorNoActual(generic.flp, *declp, names, types);
         }
-        const Expr* valuep = nullptr;
-        {
-            Pending pending{m_regionp};
-            for (const auto& name : generic.names) pending.add(name.first);
-            out.typep = bindType(generic.type);
-            if (generic.givenFlp && out.typep) takeGiven(generic, *out.typep);
-            valuep = bindValue(generic.init, out.typep);
-        }
-        out.hasDefault = generic.init != nullptr;
-        for (DeclaredName& name : generic.names) {
-            out.name = name.first;
-            out.flp = generic.flp;
-            name.declp = declare(NameClass::CONSTANT, name.first, generic.flp, out.typep);
-            out.objectp = name.declp;
-            decl.generics.push_back(out);
-        }
-        giveDefault(valuep, generic.names);
+        add(declp);
+        out.kind = Declaration::Formal::SUBPROGRAM;
+        out.name = name;
+        out.declp = declp;
+        out.hasDefault = !generic.defaultName.empty();
+        decl.generics.push_back(out);
+        generic.subprogramps.push_back(declp);
     }
     void declarePorts(std::vector<PortDecl>& ports, Declaration& decl) {
         std::vector<Declaration*> signals;

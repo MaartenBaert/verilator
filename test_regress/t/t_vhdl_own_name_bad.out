@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_own_name_bad.vhdl:58:30: VHDL: 'a' is not visible within its own declaration.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_own_name_bad.vhdl:16:30: VHDL: 'a' is not visible within its own declaration.
+%Error: t/t_vhdl_own_name_bad.vhdl:28:30: VHDL: 'a' is not visible within its own declaration.
+%Error: t/t_vhdl_own_name_bad.vhdl:34:33: VHDL: 'a' is not visible within its own declaration.
+%Error: t/t_vhdl_own_name_bad.vhdl:45:32: VHDL: 'a' is not visible within its own declaration.
+%Error: t/t_vhdl_own_name_bad.vhdl:49:32: VHDL: 'a' is not visible within its own declaration.
+%Error: Exiting due to
