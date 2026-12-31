@@ -122,6 +122,7 @@
 #include "V3Unknown.h"
 #include "V3Unroll.h"
 #include "V3VariableOrder.h"
+#include "V3VhdlCopy.h"
 #include "V3VhdlGenerics.h"
 #include "V3Waiver.h"
 #include "V3Width.h"
@@ -976,7 +977,8 @@ int main(int argc, char** argv) {
     v3Global.shutdown();
 
     if (!v3Global.opt.quietStats() && !v3Global.opt.preprocOnly()) {
-        V3Stats::addStatPerf(V3Stats::STAT_CPUTIME, cpuTimeTotal.deltaTime());
+        V3Stats::addStatPerf(V3Stats::STAT_CPUTIME,
+                             cpuTimeTotal.deltaTime() + v3VhdlOtherCpuTime());
         V3Stats::addStatPerf(V3Stats::STAT_WALLTIME, wallTimeTotal.deltaTime());
         V3Stats::summaryReport();
     }

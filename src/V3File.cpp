@@ -415,7 +415,7 @@ private:
     // cppcheck-suppress functionConst
     void checkFilter(bool hang) {
 #ifdef INFILTER_PIPE
-        if (!m_pidExited && waitpid(m_pid, &m_pidStatus, hang ? 0 : WNOHANG)) {
+        if (!m_pidExited && waitpid(m_pid, &m_pidStatus, hang ? 0 : WNOHANG) > 0) {
             UINFO(1, "--pipe-filter: Exited, status "
                          << m_pidStatus << " exit=" << WEXITSTATUS(m_pidStatus) << " err"
                          << std::strerror(errno));

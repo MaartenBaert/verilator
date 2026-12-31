@@ -33,10 +33,13 @@ class VNDeleter;
 //! V3Param knows the values, so it works from a list of the entities and values that Verilog
 //! needs.
 //!
-//! The list comes from a file.
+//! The list comes from a file, or from copies of this process. A copy runs up to the end of
+//! V3Param and reports what it misses there. Then another copy starts, with a longer list. The
+//! first one that misses nothing goes on as the real run, and the others leave nothing behind. The
+//! original only waits for them.
 //!
-//! Until V3Param, such an instance is one of a stand-in: a module with the ports of the entity and
-//! an untyped parameter for each generic, and nothing else.
+//! Until V3Param, such an instance is one of a stand-in: a module with the ports and signals of the
+//! entity, without their types, and an untyped parameter for each generic.
 class V3VhdlGenerics final {
 public:
     struct Value final {
@@ -58,10 +61,11 @@ public:
     //! after an error. The deleter is for nodes that V3Param may still have a pointer to.
     static AstNodeModule* choose(AstCell* cellp, AstNodeModule* srcModp,
                                  VNDeleter& deleter) VL_MT_DISABLED;
-    //! V3Param is done, so all values are known.
+    //! V3Param is done, so all values are known. A copy that misses something ends here.
     static void finish() VL_MT_DISABLED;
 
-    //! For the frontend: get the list. False after an error.
+    //! For the frontend: get the list, which may return in a copy of the process. There must be no
+    //! error so far. False after one.
     static bool findVariants(VInFilter* filterp) VL_MT_DISABLED;
     static std::map<std::string, Variant>& variants() VL_MT_DISABLED;
     static void addVariant(AstNodeModule* modp) VL_MT_DISABLED;

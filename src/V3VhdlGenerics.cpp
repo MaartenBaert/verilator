@@ -21,6 +21,7 @@
 #include "V3File.h"
 #include "V3Global.h"
 #include "V3Stats.h"
+#include "V3VhdlCopy.h"
 
 #include <cctype>
 #include <cerrno>
@@ -173,6 +174,97 @@ void writeList(const std::string& filename) {
     }
 }
 
+//######################################################################
+// Copies of the process
+
+#ifndef _WIN32
+
+std::unique_ptr<V3VhdlCopy> s_copyp;  // The last one
+
+//! Where the instances that may need another list are, so that messages can show their lines
+class Places final {
+    std::map<std::string, FileLine*> m_flps;  // By what textOf gives
+
+public:
+    Places() {
+        v3Global.rootp()->foreach([&](const AstNode* nodep) {
+            if (VN_IS(nodep, Cell) || VN_IS(nodep, Pin) || VN_IS(nodep, DefParam)) {
+                m_flps.emplace(textOf(nodep->fileline()), nodep->fileline());
+            }
+        });
+    }
+    static std::string textOf(const FileLine* flp) {
+        return std::to_string(flp->lineno()) + ' ' + std::to_string(flp->firstColumn()) + ' '
+               + std::to_string(flp->lastColumn()) + ' ' + flp->filename();
+    }
+    FileLine* find(const std::string& text) {
+        FileLine*& flpr = m_flps[text];
+        if (!flpr) {  // In a file that only the copy has read
+            std::istringstream in{text};
+            int lineno = 0;
+            int first = 0;
+            int last = 0;
+            in >> lineno >> first >> last;
+            in.get();
+            std::string filename;
+            std::getline(in, filename);
+            flpr = new FileLine{filename};
+            flpr->lineno(lineno);
+            flpr->column(first, last);
+        }
+        return flpr;
+    }
+};
+
+//! What is missing as text: for each entity the line, its place, and those of the values
+std::string reportMissing() {
+    std::string out;
+    for (const auto& entry : s_missing) {
+        out += entry.first + '\n' + Places::textOf(entry.second.flp) + '\n';
+        for (const auto& value : entry.second.values) {
+            out += Places::textOf(value.second.flp) + '\n';
+        }
+    }
+    return out;
+}
+
+//! Run copies until one misses nothing. Returns in that, or with false after an error.
+bool findInCopies(VInFilter* filterp) {
+    Places places;
+    const int maxCopies = std::max(v3Global.opt.moduleRecursionDepth(), 1);
+    for (int copies = 1;; ++copies) {
+        s_copyp.reset(new V3VhdlCopy);
+        if (s_copyp->isCopy()) {
+            V3Stats::addStat("VHDL, Runs up to V3Param to find generics", copies - 1);
+            return true;
+        }
+        std::istringstream in{s_copyp->wait(filterp)};
+        std::string line;
+        std::string place;
+        const Variant* lastp = nullptr;
+        while (std::getline(in, line)) {
+            std::getline(in, place);
+            Variant variant = parseLine(line, places.find(place));
+            for (auto& entry : variant.values) {
+                std::getline(in, place);
+                entry.second.flp = places.find(place);
+            }
+            lastp = &(s_variants[line] = variant);
+        }
+        UASSERT(lastp, "Copy of the process misses nothing, but gave up");
+        UINFO(1, "Copy " << copies << " of the process misses " << lineOf(*lastp));
+        if (copies < maxCopies) continue;
+        lastp->flp->v3error("VHDL entity '"
+                            << AstNode::prettyName(lastp->entity)
+                            << "' and Verilog instantiate each other with new generics at each of "
+                            << maxCopies << " levels, which does not seem to end. The last ones: "
+                            << lineOf(*lastp));
+        return false;
+    }
+}
+
+#endif
+
 }  // namespace
 
 //######################################################################
@@ -188,13 +280,17 @@ void V3VhdlGenerics::addStandIn(const AstNodeModule* modp, const std::string& en
     s_standInps.emplace(modp, entity);
 }
 
-bool V3VhdlGenerics::findVariants(VInFilter*) {
+bool V3VhdlGenerics::findVariants(VInFilter* filterp) {
     if (!v3Global.opt.vhdlInstances().empty()) {
         const int errors = V3Error::errorCount();
         readList(v3Global.opt.vhdlInstances());
         return V3Error::errorCount() == errors;
     }
+#ifdef _WIN32
     return true;  // choose() tells what to do
+#else
+    return findInCopies(filterp);
+#endif
 }
 
 void V3VhdlGenerics::check() {
@@ -255,7 +351,13 @@ AstNodeModule* V3VhdlGenerics::choose(AstCell* cellp, AstNodeModule* srcModp, VN
     }
     s_failed = true;
     if (!s_missing.emplace(line, variant).second) return nullptr;
+#ifndef _WIN32
+    if (s_copyp) return nullptr;
+#endif
     std::string wayOut = "... Add that line to the file of --vhdl-instances";
+#ifndef _WIN32
+    wayOut += ", or leave the option out";
+#endif
     variant.flp->v3error("VHDL entity '" << AstNode::prettyName(variant.entity)
                                          << "' is not in the list with these generics: " << line
                                          << '\n'
@@ -275,6 +377,13 @@ void V3VhdlGenerics::finish() {
         }
     }
     s_standInps.clear();
+#ifndef _WIN32
+    if (s_copyp) {
+        if (!s_missing.empty()) s_copyp->giveUp(reportMissing());
+        s_copyp->goOn();
+        s_copyp.reset();
+    }
+#endif
     if (s_failed) V3Error::abortIfErrors();  // Their cells still have a stand-in
     const std::string& output = v3Global.opt.vhdlInstancesOutput();
     if (!output.empty()) writeList(output);

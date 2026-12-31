@@ -155,7 +155,8 @@ public:
     V3LibMap* libMapp() const VL_PURE { return m_libMapp; }
     V3ThreadPool* threadPoolp() const VL_PURE { return m_threadPoolp; }
     void threadPoolp(V3ThreadPool* threadPoolp) {
-        UASSERT(!m_threadPoolp, "attempted to create multiple threadPool singletons");
+        UASSERT(!m_threadPoolp || !threadPoolp,
+                "attempted to create multiple threadPool singletons");
         m_threadPoolp = threadPoolp;
     }
     VWidthMinUsage widthMinUsage() const VL_PURE { return m_widthMinUsage; }
