@@ -204,7 +204,7 @@ struct Design final {
     //! instances are known, as lengthErrors.
     struct AuditNote final {
         const AstNode* modp;  // Module of the place, null in a package
-        V3ErrorCode code;  // VHDLAUDIT, VHDLCASE, VHDLSENS or VHDLUNCHECKED
+        V3ErrorCode code;  // VHDLAUDIT, VHDLSENS or VHDLUNCHECKED
         FileLine* flp;  // Source location
         std::string message;  // What to report
     };

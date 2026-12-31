@@ -75,6 +75,7 @@
 #include "V3Stats.h"
 #include "V3String.h"
 #include "V3SymTable.h"
+#include "V3VhdlLink.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -4468,6 +4469,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 UINFO(4, indent() << "(Backto) visit " << nodep);
                 // UINFOTREE(1, nodep, "", "linkcell");
                 // UINFOTREE(1, nodep->modp(), "", "linkcemd");
+                if (m_statep->forPrimary()) V3VhdlLink::findNames(nodep, m_curSymp);
                 iterateChildren(nodep);
 
                 if (m_statep->forPrimary())

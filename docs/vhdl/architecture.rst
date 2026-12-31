@@ -611,10 +611,13 @@ display and a fatal ``AstStop`` at the statement. A process whose only stopper
 is such a failure runs once, at time zero.
 
 **VHDL entities in Verilog.** ``V3LinkCells`` and ``V3LinkDot`` link by exact names, and the modules and ports
-of VHDL have their folded ones. So ``VerilogModules`` writes these into the instances and binds of Verilog, with an
-explicit pin for each port that ``.*`` finds in another case. It does so before anything else looks at them, and
-reads the files from the library directories that ``V3LinkCells`` would read later, so that it sees all of them. What an
-instance may mean besides the entity is checked at the end, by ``checkUses``, when all modules are known.
+of VHDL have their folded ones. So ``VerilogModules`` writes these into the instances and binds of Verilog. It does so
+before anything else looks at them, and reads the files from the library directories that ``V3LinkCells`` would read
+later, so that it sees all of them. What an instance may mean besides the entity is checked at the end, by
+``checkUses``, when all modules are known.
+What ``.*`` or a bind connects depends on the scopes around the instance, which only ``V3LinkDot`` knows. For an instance
+that ``V3VhdlLink::boundaryOf`` has marked, it calls ``V3VhdlLink::findNames`` with the scope of the instance, which writes
+each name as the first scope declares it that has it in any case. ``VHDLCASE`` for the whole instance is reported there too.
 
 **Verilog modules in VHDL.** An instance of a component that no entity has becomes an instance of a
 stand-in: an empty module with the ports of the component, made by ``newForeignModule`` and listed in

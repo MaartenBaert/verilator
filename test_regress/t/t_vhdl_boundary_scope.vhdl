@@ -80,3 +80,33 @@ begin
     end if;
   end process;
 end architecture;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity watch_tap is
+  port (\HIDDEN\, q : in std_logic);
+end entity;
+
+architecture rtl of watch_tap is
+begin
+  process (all) is
+  begin
+    if q = '1' then
+      assert \HIDDEN\ = '1' report "The bind connects something else" severity failure;
+    end if;
+  end process;
+end architecture;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity add is
+  port (d, q : in std_logic_vector(3 downto 0); sum : out std_logic_vector(3 downto 0));
+end entity;
+
+architecture rtl of add is
+begin
+  sum <= std_logic_vector(unsigned(d) + unsigned(q));
+end architecture;

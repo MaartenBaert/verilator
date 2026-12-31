@@ -1,0 +1,26 @@
+%Error: t/t_vhdl_boundary_scope_bad.v:74:33: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
+   74 |   bind target leaf entity_star (.*);
+      |                                 ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_boundary_scope_bad.v:75:34: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
+   75 |   bind target watch module_star (.*);
+      |                                  ^~
+%Error: t/t_vhdl_boundary_scope_bad.v:76:38: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
+   76 |   bind target watch module_named (.d(d));
+      |                                      ^
+%Error: t/t_vhdl_boundary_scope_bad.v:63:14: Can't find definition of variable: '\d\'
+   63 |   exact bad (.*);   
+      |              ^~
+%Error: t/t_vhdl_boundary_scope_bad.v:47:15: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
+   47 |     leaf bad (.*);
+      |               ^~
+%Error: t/t_vhdl_boundary_scope_bad.v:41:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
+   41 |   leaf bad (.*);
+      |             ^~
+%Error: t/t_vhdl_boundary_scope_bad.v:35:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
+   35 |   leaf bad (.*);
+      |             ^~
+%Error: t/t_vhdl_boundary_scope_bad.v:29:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
+   29 |   leaf bad (.*);
+      |             ^~
+%Error: Exiting due to

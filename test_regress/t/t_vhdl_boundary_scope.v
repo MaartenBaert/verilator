@@ -33,8 +33,26 @@ module Target (
   end
 endmodule
 
+package pkg;
+  localparam [3:0] D = 4'd5;
+  localparam [3:0] Q = 4'd6;
+endpackage
+
+module imports (
+    output [3:0] sum
+);
+  import pkg::D;
+  wire [3:0] Q;
+  if (1) begin : inner
+    import pkg::*;  // Its Q comes before the one of the module
+    add add (.SUM(sum), .*);
+  end
+endmodule
+
 module t;
   reg d = 1'b0;
+  wire [3:0] sum;
+  imports imports (.sum(sum));
   wire [3:0] r;
   wire [2:0] s;
 
@@ -67,11 +85,12 @@ module t;
   bind leaf Observe observe (.HIDDEN(HIDDEN), .*);
   bind value State states (.STATE(STATE[0]), .*);
   bind Target watch watch (.*);
+  bind leaf watch_tap watch_tap (.*);  // An entity in an entity
 
   initial begin
     repeat (4) begin
       #5;
-      if (r !== {d, d, !d, d} || s !== {3{d}}) $stop;
+      if (sum !== 4'd11 || r !== {d, d, !d, d} || s !== {3{d}}) $stop;
       d = !d;
     end
     $display("*-* All Finished *-*");

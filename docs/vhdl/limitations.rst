@@ -249,13 +249,15 @@ module that nothing uses or in a generate branch that is not built, which is not
 An instance, or a ``bind`` to an entity, finds the names of the other language in any case, also with ``.*``:
 
 - The warning :option:`VHDLCASE` tells which ones are not written as they are declared.
-- ``.*`` finds the signals that the instance can name: those of its module, or of the module that it is bound
-  to, and of the generate blocks around it. A ``bind`` to an entity finds the names of the architecture of
-  each instance, so what another architecture declares does not matter.
+- ``.*`` looks in the scopes that SystemVerilog has around the instance, from the innermost one on, and takes the
+  first one that has the name in any case. A name that is only visible through ``import pkg::*`` comes after those
+  that the same scope declares.
+- A ``bind`` to an entity finds the names of the architecture of each instance, so what another architecture declares
+  does not matter. It cannot connect a constant or a generic of the entity.
 - An extended identifier of VHDL has to match exactly, by its text without the backslashes: ``\Ext-Q\`` is
   ``\Ext-Q`` in SystemVerilog, and ``\Ext\`` is ``Ext`` but not ``ext``.
-- A name that fits two modules, two ports, or an entity and a module is an error, also if one of them has exactly
-  that name. In VHDL, ``entity work.name`` or a configuration chooses the entity, and an extended identifier a module.
+- A name that fits two modules, two ports, two signals of one scope, or an entity and a module is an error, also if
+  one of them has exactly that name. In VHDL, ``entity work.name`` or a configuration chooses the entity, and an extended identifier a module.
   In SystemVerilog, one of the two needs another name. A module in a library directory only counts if its file is read
   for something else, as such a file is only looked for if nothing else has the name.
 - In the model, waveforms and hierarchical names, a name of VHDL is in lower case, or an extended identifier as written.

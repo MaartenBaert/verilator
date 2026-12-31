@@ -39,7 +39,6 @@ module t (
   Ext_only good0 (.a(a));
   two_ports b4 (.Q(a));
   two_ports good1 (.q(a));
-  two_ports b5 (.*);
   Only good2 (.a(a));  // Within Verilog, the case decides
   only good3 (.a(a));
   parent good4 (.a(a));

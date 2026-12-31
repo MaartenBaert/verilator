@@ -2,9 +2,6 @@
    40 |   two_ports b4 (.Q(a));
       |                  ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_boundary_case_bad.v:42:17: VHDL: the signal for port 'a' of VHDL entity 'two_ports' in .* may be 'A' or 'a', which differ at most in case; connect it by name.
-   42 |   two_ports b5 (.*);
-      |                 ^~
 %Error: t/t_vhdl_boundary_case_bad.v:28:3: VHDL: 'Both' may be VHDL entity 'both' or Verilog module 'Both', which differ at most in case; rename one of them.
    28 |   Both not_reported (.a(1'b0));
       |   ^~~~
