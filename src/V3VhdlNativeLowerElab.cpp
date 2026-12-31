@@ -503,6 +503,7 @@ void Lowering::emitViewPort(const EntityUnit& entity, const PortDecl& port, int&
             const std::string portName = viewLeafName(name.first, leaf);
             AstVar* const varp = new AstVar{flp, VVarType::PORT, portName, leaf.dtp};
             traceDeclared(varp);
+            if (leaf.type) noteBoundaryType(varp, *leaf.type);
             varp->direction(leaf.dir);
             varp->declDirection(leaf.dir);
             m_modp->addStmtsp(new AstPort{flp, ++pinNum, portName});
@@ -1689,11 +1690,10 @@ AstModule* Lowering::newForeignModule(const Concurrent& conc) {
         const std::string typeName = "port of type '" + port.type.mark + "'";
         if (leavesRangeOpen(port.type)) return refuse(typeName + " without a range");
         if (!resolveType(port.type, type)) return nullptr;
-        if ((type.kind != VType::LOGIC && type.kind != VType::BIT && type.kind != VType::VECTOR)
-            || type.isBoolean()) {
+        if (type.isNull()) return refuse(typeName + " without elements");
+        if (!type.isInVerilog() || type.isBoolean() || type.isInt() || type.kind == VType::REAL) {
             return refuse(typeName);
         }
-        if (type.isNull()) return refuse(typeName + " without elements");
         const VDirection direction = port.dir == PortMode::INPUT    ? VDirection::INPUT
                                      : port.dir == PortMode::OUTPUT ? VDirection::OUTPUT
                                                                     : VDirection::INOUT;

@@ -339,6 +339,26 @@ public:
         return !isVector() || (dtp && (!elemp || elemp->isConstrained()));
     }
     //! An array without bits: its range is null (IEEE 1076-2008 5.3.2.2), or that of its element
+    //! Whether Verilog has such a type too, with the same values, sign, number of bits and index
+    //! range. This decides what crosses the boundary, see V3VhdlLink::checkTypes.
+    bool isInVerilog() const {
+        switch (kind) {
+        case LOGIC:
+        case BIT:
+        case BOOLEAN:
+        case REAL: return true;
+        case INT: return !isPhysical();
+        case VECTOR: return !isCharacter() && hasStaticBounds() && !isNull();
+        default: return false;
+        }
+    }
+    //! The type for a message
+    std::string describe() const {
+        if (basep && !basep->name.empty()) return "type '" + basep->name + "'";
+        return kind == RECORD ? "a record type"
+               : kind == ENUM ? "an enumeration type"
+                              : "an array type";
+    }
     bool isNull() const { return isVector() && !width && isConstrained(); }
     //! Everything that code may take from a subtype, as text: two that differ in anything, at any
     //! depth, have another one. For the keys of what depends on a type.
@@ -421,6 +441,7 @@ struct ViewInfo final {
         int offset = 0;  // Bit offset of the leaf in the viewed object
         int width = 1;  // Bit width of the leaf
         AstNodeDType* dtp = nullptr;  // Data type of the leaf, null when it is unconstrained
+        VTypeP type;  // Of the leaf
     };
     std::vector<Leaf> leaves;  // In the order the view declares them
     //! The view seen from the other end of the connection

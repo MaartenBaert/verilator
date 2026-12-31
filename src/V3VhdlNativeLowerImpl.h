@@ -1328,9 +1328,15 @@ class Lowering final {
         return objectp && (objectp->isVariable() || objectp->isAlias());
     }
     //! A new entry for a declaration, which replaces what an earlier elaboration of it gave
+    void noteBoundaryType(const AstVar* varp, const VType& type) {
+        if (!type.isInVerilog()) m_designp->notInVerilog.emplace(varp, type.describe());
+    }
     Object& declareObject(const Declaration* declp, Object&& object) {
         if (object.typed) noteRange("'" + declp->name + "'", declp->rangeUsep, object.type);
-        if (object.isVariable()) m_designp->declarationps[object.varp] = declp;
+        if (object.isVariable()) {
+            m_designp->declarationps[object.varp] = declp;
+            if (object.typed) noteBoundaryType(object.varp, object.type);
+        }
         return m_objects[declp] = std::move(object);
     }
     void declareInteger(const Declaration* declp, int64_t value, const VType* typep) {
@@ -1521,6 +1527,7 @@ class Lowering final {
     //! A new variable may have the address of one that was deleted
     void forgetVar(const AstVar* varp) {
         m_designp->declarationps.erase(varp);
+        m_designp->notInVerilog.erase(varp);
         m_designp->dontCareps.erase(varp);
     }
     AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);

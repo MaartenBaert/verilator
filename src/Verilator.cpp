@@ -124,6 +124,7 @@
 #include "V3VariableOrder.h"
 #include "V3VhdlCopy.h"
 #include "V3VhdlGenerics.h"
+#include "V3VhdlLink.h"
 #include "V3Waiver.h"
 #include "V3Width.h"
 #include "V3WidthCommit.h"
@@ -193,6 +194,7 @@ static void process() {
         V3VhdlGenerics::finish();
 
         V3LinkDot::linkDotParamed(v3Global.rootp());  // Cleanup as made new modules
+        V3VhdlLink::checkTypes(false);
         V3Param::finalizeDeferredParams(v3Global.rootp());
         V3LinkLValue::linkLValue(v3Global.rootp());  // Resolve new VarRefs
 

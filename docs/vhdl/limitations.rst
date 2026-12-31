@@ -216,8 +216,7 @@ reported once a design has no other error.
 
 Mixed-language designs are partially supported: SystemVerilog may instantiate a VHDL entity,
 and VHDL a SystemVerilog module, in one invocation and in any nesting. A VHDL hierarchy can also be
-built as a ``--lib-create`` library and instantiated from SystemVerilog. No types, packages or
-hierarchical references cross that boundary.
+built as a ``--lib-create`` library and instantiated from SystemVerilog. No types or packages cross that boundary.
 
 VHDL instantiates a SystemVerilog module through a component declaration, not with ``entity
 work.name``. A component stands for a module if no entity has its name:
@@ -246,6 +245,20 @@ SystemVerilog sets the generics of an entity with ``#(...)`` or ``defparam``, se
 without these has the defaults, which then have to fit the architecture. That is also so for an instance in a module that
 nothing uses or in a generate branch that is not built, which is not known yet at that point.
 
+SystemVerilog reaches ports, and signals and variables of the architecture, with the pins of an instance, in a
+``bind``, and by hierarchical names such as ``u.count``. Only these types are the same in both languages:
+
+- ``std_logic``, ``std_ulogic`` and ``bit``, and vectors of these such as ``unsigned``, with the index range of the
+  declaration.
+- ``boolean``, as one bit that is 1 for ``true``.
+- Integer types, also with a range, as a signed number of 32 bits. A value from SystemVerilog is not
+  compared with the range.
+- ``real``.
+
+Any other type, such as a record, an array of vectors, an array type of the design with bits as elements, an enumeration,
+``character``, ``string`` or ``time``, is an error where SystemVerilog uses the object, also in ``$bits``. Connect a
+signal of one of the types above to it. An object that SystemVerilog does not use may have any type.
+
 An instance, or a ``bind`` to an entity, finds the names of the other language in any case, also with ``.*``:
 
 - The warning :option:`VHDLCASE` tells which ones are not written as they are declared.
@@ -261,6 +274,8 @@ An instance, or a ``bind`` to an entity, finds the names of the other language i
 - The iterator of an array method, as in ``a.sum(x) with (x)``, hides all other things with exactly that name. ``randomize() with``
   is an error in such a ``bind``.
 - A type parameter that a ``bind`` to an entity sets finds the port or signal of VHDL with the name of the type, if there is one, which is an error.
+- A path in a ``bind`` to an entity cannot start with the name of that entity, and the instance of a ``bind`` cannot have the
+  name of something that the architecture declares, in any case. Both are errors.
 - An extended identifier of VHDL has to match exactly, by its text without the backslashes: ``\Ext-Q\`` is
   ``\Ext-Q`` in SystemVerilog, and ``\Ext\`` is ``Ext`` but not ``ext``.
 - A name that fits two modules, two ports, two signals of one scope, or an entity and a module is an error, also if
@@ -306,8 +321,8 @@ These are not supported, and give an error:
 - The size or type of something in such an instance, such as ``$bits(u.q)`` or ``type(u.q)``. It would have to be
   known before the generics are. Declare a parameter for the size, and use it in both places.
 - Hierarchical names of generics, and of what is below a block, a generate statement or an instance in the entity.
-  Only those of ports, and of signals of the entity and of the declarative part of its architecture work, such as
-  ``u.count``, if they are scalars or vectors. An array or a record may be one long vector there, also without generics.
+  Only those of ports, and of signals and variables of the declarative part of its architecture work, such as
+  ``u.count``.
 - A design in which an entity and a module instantiate each other with new generics on every level, without an end. This is found
   at 100 levels.
 

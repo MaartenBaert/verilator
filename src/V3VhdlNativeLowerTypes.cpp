@@ -1892,8 +1892,8 @@ bool Lowering::registerViewType(const TypeDecl& decl, VType& type) {
                 const VDirection dir = member.mode == PortMode::INPUT    ? VDirection::INPUT
                                        : member.mode == PortMode::OUTPUT ? VDirection::OUTPUT
                                                                          : VDirection::INOUT;
-                info->leaves.push_back(
-                    ViewInfo::Leaf{{step}, dir, fieldp->offset, fieldp->width, fieldp->type->dtp});
+                info->leaves.push_back(ViewInfo::Leaf{
+                    {step}, dir, fieldp->offset, fieldp->width, fieldp->type->dtp, fieldp->type});
                 continue;
             }
             VType inner;

@@ -22,6 +22,7 @@
 #include "V3Global.h"
 #include "V3Stats.h"
 #include "V3VhdlCopy.h"
+#include "V3VhdlLink.h"
 
 #include <cctype>
 #include <cerrno>
@@ -294,6 +295,7 @@ bool V3VhdlGenerics::findVariants(VInFilter* filterp) {
 }
 
 void V3VhdlGenerics::check() {
+    V3VhdlLink::checkTypes(true);
     if (s_standInps.empty()) return;
     std::map<const AstVar*, std::string> varps;  // To the name of the entity
     for (const auto& entry : s_standInps) {
@@ -302,16 +304,13 @@ void V3VhdlGenerics::check() {
     v3Global.rootp()->foreach([&](const AstVarXRef* refp) {
         const auto it = varps.find(refp->varp());
         if (it == varps.end()) return;
-        for (const AstNode* nodep = refp->aboveLoopp(); nodep; nodep = nodep->aboveLoopp()) {
-            if (!VN_IS(nodep, AttrOf) && !VN_IS(nodep, NodeDType)) continue;
-            refp->v3warn(E_UNSUPPORTED,
-                         "Unsupported: type or size of "
-                             << refp->prettyNameQ() << " in an instance of VHDL entity '"
-                             << AstNode::prettyName(it->second)
-                             << "' with generics that Verilog sets. Declare a parameter for the"
-                                " size, and use it here and in the instance.");
-            return;
-        }
+        if (!V3VhdlLink::isForType(refp)) return;
+        refp->v3warn(E_UNSUPPORTED,
+                     "Unsupported: type or size of "
+                         << refp->prettyNameQ() << " in an instance of VHDL entity '"
+                         << AstNode::prettyName(it->second)
+                         << "' with generics that Verilog sets. Declare a parameter for the"
+                            " size, and use it here and in the instance.");
     });
 }
 

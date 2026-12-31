@@ -1,0 +1,16 @@
+%Error: t/t_vhdl_boundary_bind_bad.v:21:19: VHDL: a bind cannot add instance 'check' to VHDL entity 'Target', which declares 'Check' itself; rename the instance.
+   21 |   bind target chk check (.x(1'b0));
+      |                   ^~~~~
+        t/t_vhdl_boundary_bind_bad.vhdl:19:3: ... Location of that
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_boundary_bind_bad.v:22:19: VHDL: a bind cannot add instance 'PLAIN' to VHDL entity 'Target', which declares 'plain' itself; rename the instance.
+   22 |   bind target chk PLAIN (.x(1'b0));
+      |                   ^~~~~
+        t/t_vhdl_boundary_bind_bad.vhdl:16:10: ... Location of that
+%Error: t/t_vhdl_boundary_bind_bad.v:24:26: VHDL: a path in a bind to VHDL entity 'Target' cannot start with its name; leave 'Target.' out.
+   24 |   bind target chk c1 (.x(Target.plain));
+      |                          ^~~~~~
+%Error: t/t_vhdl_boundary_bind_bad.v:25:26: VHDL: a path in a bind to VHDL entity 'Target' cannot start with its name; leave 'target.' out.
+   25 |   bind target chk c2 (.x(target.plain));
+      |                          ^~~~~~
+%Error: Exiting due to

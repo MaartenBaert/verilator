@@ -20,11 +20,13 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 class AstCell;
+class AstNode;
 class AstNodeModule;
 class AstPin;
 class FileLine;
@@ -77,6 +79,14 @@ public:
     //! A name that VHDL declares in a module, which may have no object there
     static void addDeclared(const std::string& module, const std::string& name,
                             const FileLine* flp, bool isLabel) VL_MT_DISABLED;
+    //! A module of VHDL, with its variables whose type Verilog does not have, and what these are
+    static void addTypes(const std::string& module,
+                         const std::map<std::string, std::string>& types) VL_MT_DISABLED;
+    //! Report where Verilog uses one of these, by a hierarchical name or a pin. Before V3Param
+    //! only for the type itself, such as $bits, as that may become a parameter.
+    static void checkTypes(bool beforeParam) VL_MT_DISABLED;
+    //! Whether the type of a reference is all that is used
+    static bool isForType(const AstNode* refp) VL_MT_DISABLED;
     //! That of an instance, to be filled in
     static Boundary& boundaryOf(AstCell* cellp) VL_MT_DISABLED;
     //! Write the names that such an instance connects as the scope around it, or one further out,

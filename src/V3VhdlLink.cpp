@@ -58,6 +58,9 @@ std::map<std::string, std::map<std::string, Found>> s_declared;
 //! By the location of the instance, which is one of its own and stays when a module is cloned
 std::map<const FileLine*, V3VhdlLink::Boundary> s_boundaries;
 
+//! For each module of VHDL, by origName, the variables whose type Verilog does not have, and that
+std::map<std::string, std::map<std::string, std::string>> s_types;
+
 //! What to report for each entity without a module, by name
 std::map<std::string, std::string> s_absent;
 
@@ -129,6 +132,12 @@ class NameFinder final : public VNVisitor {
     // METHODS
     static bool isExtended(const std::string& name) {
         return V3VhdlLink::identifier(name)[0] == '\\';
+    }
+    //! What the module around the instance declares, if that is of VHDL
+    const std::map<std::string, Found>& declaredAround() const {
+        const AstNode* modp = m_cellp;
+        while (!VN_IS(modp, NodeModule)) modp = modp->backp();
+        return s_declared[VN_AS(modp, NodeModule)->origName()];
     }
     //! A name as the declaration writes it, but without the backslashes of VHDL
     static std::string declaredText(const FileLine* flp, const std::string& name, bool vhdl) {
@@ -211,6 +220,32 @@ class NameFinder final : public VNVisitor {
                                       << ", which differ at most in case; "
                                       << (vhdl ? "rename one of them." : "connect it by name."));
     }
+    //! Remove an expression after an error, so that V3LinkDot does not report it too
+    void drop(const Wanted& wanted) {
+        AstNode* exprp = wanted.refp;
+        while (VN_IS(exprp->backp(), NodeExpr)) exprp = exprp->backp();
+        if (!exprp->backp()) return;  // Another name in it has replaced it already
+        exprp->replaceWith(new AstConst{exprp->fileline(), AstConst::BitFalse{}});
+        pushDeletep(exprp);
+    }
+    //! Refuse the paths that start with the name of the entity around the instance. V3LinkDot
+    //! only knows the names of modules, and those of an entity with generics have others.
+    void refuseEntity() {
+        const auto range = m_wanted.equal_range(VString::downcase(m_boundary.bound.entity));
+        for (auto it = range.first; it != range.second;) {
+            const Wanted& wanted = it->second;
+            if (!wanted.inPath) {
+                ++it;
+                continue;
+            }
+            wanted.refp->v3error("VHDL: a path in a bind to VHDL entity '"
+                                 << m_boundary.bound.entity
+                                 << "' cannot start with its name; leave '" << wanted.text
+                                 << ".' out.");
+            drop(wanted);
+            it = m_wanted.erase(it);
+        }
+    }
     //! Use what a scope has for the names, and forget these
     void take(const VSymEnt* scopep, bool vhdl) {
         for (auto it = m_wanted.begin(); it != m_wanted.end();) {
@@ -245,13 +280,8 @@ class NameFinder final : public VNVisitor {
             }
             if (!object.empty() && !captured) {
                 wanted.refp->name(object);
-            } else {  // So that V3LinkDot does not report it too
-                AstNode* exprp = wanted.refp;
-                while (VN_IS(exprp->backp(), NodeExpr)) exprp = exprp->backp();
-                if (exprp->backp()) {  // Else another name in it has replaced it already
-                    exprp->replaceWith(new AstConst{exprp->fileline(), AstConst::BitFalse{}});
-                    pushDeletep(exprp);
-                }
+            } else {
+                drop(wanted);
             }
             it = m_wanted.erase(it);
         }
@@ -315,6 +345,27 @@ public:
     ~NameFinder() = default;
 
     // METHODS
+    //! Report a bound instance with the name of something else in the entity, as a path that
+    //! starts with this could mean both
+    void checkInstance() const {
+        if (!m_boundary.bound.flp) return;
+        const std::string name = V3VhdlLink::identifier(m_cellp->origName());
+        for (const auto& entry : declaredAround()) {
+            const std::string declared = V3VhdlLink::literal(V3VhdlLink::identifier(entry.first));
+            if (isExtended(entry.first) ? declared != name : declared != VString::downcase(name)) {
+                continue;
+            }
+            m_cellp->v3error("VHDL: a bind cannot add instance '"
+                             << name << "' to VHDL entity '" << m_boundary.bound.entity
+                             << "', which declares '"
+                             << declaredText(entry.second.flp, entry.first, true)
+                             << "' itself; rename the instance.\n"
+                             << m_cellp->warnContextPrimary() << '\n'
+                             << entry.second.flp->warnOther() << "... Location of that\n"
+                             << entry.second.flp->warnContextSecondary());
+            return;
+        }
+    }
     //! Look in the scopes as V3LinkDot does, from the innermost one on
     void find(const VSymEnt* scopep) {
         bool vhdl = m_boundary.bound.flp;  // Only the module that has the instance can be
@@ -324,13 +375,12 @@ public:
                 consider(entry.first, entry.second, vhdl);
             }
             if (vhdl) {
-                const AstNode* modp = m_cellp;
-                while (!VN_IS(modp, NodeModule)) modp = modp->backp();
-                for (const auto& entry : s_declared[VN_AS(modp, NodeModule)->origName()]) {
+                for (const auto& entry : declaredAround()) {
                     consider(entry.first, entry.second, true);
                 }
             }
             take(scopep, vhdl);
+            if (vhdl) refuseEntity();
             for (const VSymEnt* const packagep : scopep->wildImportps()) {
                 for (const auto& entry : *packagep) {
                     if (!entry.second->exported()) continue;
@@ -406,6 +456,60 @@ void V3VhdlLink::addDeclared(const std::string& module, const std::string& name,
     s_declared[module].emplace(name, Found{flp, false, isLabel});
 }
 
+void V3VhdlLink::addTypes(const std::string& module,
+                          const std::map<std::string, std::string>& types) {
+    s_types.emplace(module, types);
+}
+
+bool V3VhdlLink::isForType(const AstNode* refp) {
+    for (const AstNode* nodep = refp->aboveLoopp(); nodep; nodep = nodep->aboveLoopp()) {
+        if (VN_IS(nodep, AttrOf) || VN_IS(nodep, NodeDType)) return true;
+    }
+    return false;
+}
+
+void V3VhdlLink::checkTypes(bool beforeParam) {
+    std::map<const AstVar*, std::string> varps;
+    std::vector<AstNode*> verilogps;  // What is written in Verilog
+    for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        if (modp->dead() || modp->parameterizedTemplate()) continue;
+        const auto it = s_types.find(modp->origName());
+        if (it == s_types.end()) {
+            verilogps.push_back(modp);
+            continue;
+        }
+        modp->foreach([&](const AstVar* varp) {
+            const auto typeIt = it->second.find(varp->name());
+            if (typeIt != it->second.end()) varps.emplace(varp, typeIt->second);
+        });
+        modp->foreach([&](AstCell* cellp) {
+            const auto boundaryIt = s_boundaries.find(cellp->fileline());
+            if (boundaryIt != s_boundaries.end() && boundaryIt->second.bound.flp) {
+                verilogps.push_back(cellp);
+            }
+        });
+    }
+    if (varps.empty()) return;
+    const auto check = [&](const AstNode* nodep, const AstVar* varp) {
+        const auto it = varps.find(varp);
+        if (it == varps.end() || (beforeParam && !isForType(nodep))) return;
+        nodep->v3error(
+            "VHDL: " << varp->prettyNameQ() << " is of " << it->second
+                     << ", which Verilog cannot use; connect a signal of type std_logic,"
+                        " std_ulogic or bit or a vector of these, or of type boolean or"
+                        " real or an integer type.\n"
+                     << nodep->warnContextPrimary() << '\n'
+                     << varp->warnOther() << "... Location of the declaration\n"
+                     << varp->warnContextSecondary());
+    };
+    for (AstNode* const nodep : verilogps) {
+        nodep->foreach([&](const AstNodeVarRef* refp) { check(refp, refp->varp()); });
+        nodep->foreach([&](const AstPin* pinp) {
+            if (pinp->exprp()) check(pinp, pinp->modVarp());
+        });
+    }
+}
+
 V3VhdlLink::Boundary& V3VhdlLink::boundaryOf(AstCell* cellp) {
     if (!s_boundaries.count(cellp->fileline())) {
         cellp->fileline(new FileLine{cellp->fileline()});
@@ -417,6 +521,7 @@ void V3VhdlLink::findNames(AstCell* cellp, const VSymEnt* scopep) {
     const auto it = s_boundaries.find(cellp->fileline());
     if (it == s_boundaries.end()) return;
     NameFinder finder{cellp, it->second};
+    finder.checkInstance();
     finder.find(scopep);
     finder.warn();
 }

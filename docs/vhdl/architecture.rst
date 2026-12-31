@@ -620,6 +620,10 @@ that ``V3VhdlLink::boundaryOf`` has marked, it calls ``V3VhdlLink::findNames`` w
 each name as the first scope declares it that has it in any case. ``VHDLCASE`` for the whole instance is reported there too.
 ``bindToAll`` tells it with ``V3VhdlLink::addDeclared`` what each module declares, as a constant or a generic has no variable
 there. All of this compares names with ``V3VhdlLink::identifier``: ``AstNode::prettyName`` is for messages.
+What Verilog may use of these objects depends on their type. ``VType::isInVerilog`` has the rule, also for the ports of a
+component below, which are a part of these types. ``declareObject`` notes any other type in ``Design::notInVerilog``. The
+references of Verilog and their variables are only linked for good after ``V3Param``, so ``V3VhdlLink::checkTypes`` reports the
+uses then. What is in ``$bits`` or ``type`` may have become a number by that time, and is checked before.
 
 **Verilog modules in VHDL.** An instance of a component that no entity has becomes an instance of a
 stand-in: an empty module with the ports of the component, made by ``newForeignModule`` and listed in

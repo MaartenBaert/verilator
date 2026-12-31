@@ -1292,19 +1292,21 @@ void makeStandIns(EmitContext& ctx) {
                 modp->addStmtsp(varp);
             }
         }
-        // The signals that a hierarchical name in Verilog may be for
-        const auto addSignals = [&](const std::vector<vhdlnative::Decl>& decls) {
+        // The signals and variables that a hierarchical name in Verilog may be for
+        const auto addObjects = [&](const std::vector<vhdlnative::Decl>& decls) {
             for (const vhdlnative::Decl& decl : decls) {
-                if (decl.kind != vhdlnative::Decl::SIGNAL) continue;
+                if (decl.kind != vhdlnative::Decl::SIGNAL
+                    && decl.kind != vhdlnative::Decl::VARIABLE) {
+                    continue;
+                }
                 for (const vhdlnative::DeclaredName& name : decl.names) {
                     modp->addStmtsp(
                         new AstVar{decl.flp, VVarType::VAR, name.first, modp->findLogicDType()});
                 }
             }
         };
-        addSignals(entity.decls);
         const auto archIt = ctx.archByEntity.find(entity.name);
-        if (archIt != ctx.archByEntity.end()) addSignals(archIt->second->decls);
+        if (archIt != ctx.archByEntity.end()) addObjects(archIt->second->decls);
         ctx.m_rootp->addModulesp(modp);
         V3VhdlGenerics::addStandIn(modp, vhdlnative::encodedName(entity.name));
     }
@@ -2317,6 +2319,19 @@ void linkForeignModules(EmitContext& ctx) {
     }
 }
 
+//! Tell which variables of each module have a type that Verilog does not have
+void addTypes(const EmitContext& ctx, const std::set<const AstNodeModule*>& otherModules) {
+    for (AstNodeModule* const modp : ctx.m_rootp->modulespList()) {
+        if (otherModules.count(modp)) continue;
+        std::map<std::string, std::string> types;
+        modp->foreach([&](const AstVar* varp) {
+            const auto it = ctx.design.notInVerilog.find(varp);
+            if (it != ctx.design.notInVerilog.end()) types.emplace(varp->name(), it->second);
+        });
+        V3VhdlLink::addTypes(modp->origName(), types);
+    }
+}
+
 }  // namespace
 
 std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
@@ -2398,6 +2413,7 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
     if (ctx.topConfigp && ctx.modules[ctx.topName]) {
         ctx.modules[ctx.topName]->name(ctx.topConfigp->name);
     }
+    addTypes(ctx, otherModules);
     std::set<AstNodeModule*> resultps{vhdlModules.begin(), vhdlModules.end()};
     for (const auto& entry : ctx.design.foreigns) resultps.erase(entry.second.standInp);
     return resultps;

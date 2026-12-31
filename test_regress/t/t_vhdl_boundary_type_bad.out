@@ -1,0 +1,61 @@
+%Error: t/t_vhdl_boundary_type_bad.v:22:30: VHDL: 'both' is of type 'pair', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+   22 |   localparam SIZE = $bits(u1.both);
+      |                              ^~~~
+        t/t_vhdl_boundary_type_bad.vhdl:32:10: ... Location of the declaration
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_boundary_type_bad.v:24:26: VHDL: 'data' is of type 'words', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   24 |     $display("%x %x", u1.data[2], u2.data);
+      |                          ^~~~
+        t/t_vhdl_boundary_type_bad.vhdl:31:10: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:24:38: VHDL: 'data' is of type 'words', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   24 |     $display("%x %x", u1.data[2], u2.data);
+      |                                      ^~~~
+        t/t_vhdl_boundary_type_bad.vhdl:31:10: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:25:23: VHDL: 'both' is of type 'pair', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   25 |     $display("%x", u1.both.a);
+      |                       ^~~~
+        t/t_vhdl_boundary_type_bad.vhdl:32:10: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:26:26: VHDL: 'now_in' is of type 'state', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   26 |     $display("%x %x", u2.now_in, u1.now_in == 1);
+      |                          ^~~~~~
+        t/t_vhdl_boundary_type_bad.vhdl:33:10: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:26:37: VHDL: 'now_in' is of type 'state', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   26 |     $display("%x %x", u2.now_in, u1.now_in == 1);
+      |                                     ^~~~~~
+        t/t_vhdl_boundary_type_bad.vhdl:33:10: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:27:26: VHDL: 'letter' is of type 'character', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   27 |     $display("%x %t", u1.letter, u1.delay);
+      |                          ^~~~~~
+        t/t_vhdl_boundary_type_bad.vhdl:34:10: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:27:37: VHDL: 'delay' is of type 'time', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   27 |     $display("%x %t", u1.letter, u1.delay);
+      |                                     ^~~~~
+        t/t_vhdl_boundary_type_bad.vhdl:35:10: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:28:8: VHDL: 'data' is of type 'words', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                         : ... note: In instance 't'
+   28 |     u1.data[1] = 0;
+      |        ^~~~
+        t/t_vhdl_boundary_type_bad.vhdl:31:10: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:19:26: VHDL: 'mem' is of type 'words', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   19 |   target u1 (.clk(clk), .mem(mem));
+      |                          ^~~
+        t/t_vhdl_boundary_type_bad.vhdl:26:5: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:20:23: VHDL: 'mem' is of type 'words', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't'
+   20 |   target #(.n(2)) u2 (.*);
+      |                       ^~
+        t/t_vhdl_boundary_type_bad.vhdl:26:5: ... Location of the declaration
+%Error: t/t_vhdl_boundary_type_bad.v:30:26: VHDL: 'data' is of type 'words', which Verilog cannot use; connect a signal of type std_logic, std_ulogic or bit or a vector of these, or of type boolean or real or an integer type.
+                                          : ... note: In instance 't.u3'
+   30 |   bind target chk c1 (.x(data[1]));
+      |                          ^~~~
+        t/t_vhdl_boundary_type_bad.vhdl:31:10: ... Location of the declaration
+%Error: Exiting due to
