@@ -85,12 +85,15 @@ Changes of files that belong to Verilator, against the official commit that each
 | | Lines | Files |
 |---|---|---|
 | hun, `3e67d1e2d` | +206 -50 | 11 |
-| Attila | +372 -107 | 29 |
+| Attila | +434 -113 | 34 |
 
 Added for Verilog, in files of their own:
 
 - `V3LintRace`: the warnings `SENSMISSING`, `SENSINIT` and `BLKSEQRACE` about code on which tools disagree. `MULTIDRIVENPROC` is on by default.
-- `V3FirstChange`: an `always @(list)` block that stays event-driven runs at the start, unless its list has values from the start.
+- `V3FirstChange`: an `always @(list)` block that stays event-driven runs at the start, unless its list has values from the start. A register with an asynchronous reset
+  that is active from the start has its reset value there. `V3SchedStart` adds that to the logic that settles at the start.
+
+For both languages, a clock has no edge at the start, neither rising nor falling (`V3SchedTrigger`). The first evaluation of a hierarchical block or a library sees its clocks and resets too (`V3ProtectLib`).
 
 The other changes are mostly small fixes of errors that ordinary Verilog runs into. Some of them have been sent to the official project.
 
@@ -114,7 +117,6 @@ null ranges and `'range` as a choice, which are rare. Attila also accepts an ele
 
 - The frontend has grown, from about 37,600 to 41,300 lines, of which 2,400 are the generated table.
 - More code is refused, on purpose.
-- An edge of a derived clock at time zero is still possible (see `README.rst`). We are working on that.
 - A Verilog module inside VHDL is not possible yet in either version.
 - Attila has not been run on the corpus of open-source projects that hun's fork is tested with. That would be a very useful check.
 

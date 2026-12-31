@@ -3004,9 +3004,9 @@ List Of Warnings
       ...
       clk_n <= not clk;
 
-   ``clk_n`` rises at time zero if ``clk`` starts as ``'0'``. In hardware, logic
-   has no initial value, so there is no such edge. A clock or an asynchronous
-   reset is reported if the declared initial value of a signal that logic
+   ``clk_n`` rises at time zero in a VHDL simulator if ``clk`` starts as ``'0'``.
+   In hardware, logic has no initial value, so there is no such edge, and there is
+   none here. A clock or an asynchronous reset is reported if the declared initial value of a signal that logic
    drives may differ from what the logic gives. To resolve, remove the initial
    value. A clock that nothing changes after startup is also reported.
 

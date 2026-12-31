@@ -383,6 +383,7 @@ set(COMMON_SOURCES
     V3SchedCovergroup.cpp
     V3SchedPartition.cpp
     V3SchedReplicate.cpp
+    V3SchedStart.cpp
     V3SchedTiming.cpp
     V3SchedTimingPrep.cpp
     V3SchedTrigger.cpp

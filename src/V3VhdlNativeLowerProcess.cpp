@@ -23,6 +23,7 @@
 #include "V3Container.h"
 #include "V3Error.h"
 #include "V3FileLine.h"
+#include "V3FirstChange.h"
 #include "V3Graph.h"
 #include "V3Stats.h"
 #include "V3VhdlNativeLower.h"
@@ -1232,7 +1233,9 @@ struct Lowering::ActivationEmitter final {
         }
         for (AstNodeExpr* const controlp : controlps) {
             // One that is active from the start has no edge
-            addItem(VEdgeType::ET_POSEDGE, newLogic(new AstAnd{m_flp, controlp, start()}));
+            m_itemsp = AstNode::addNextNull(
+                m_itemsp, V3FirstChange::newResetMark(m_flp, controlp->cloneTree(false)));
+            addItem(VEdgeType::ET_POSEDGE, controlp);
         }
         const int level = rising && falling ? -1 : rising ? 1 : 0;
         m_lower.resolveTest(test, m_act.bodyp, m_lower.bitConst(m_flp, '1'), levelOf(test, level));

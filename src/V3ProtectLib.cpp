@@ -58,9 +58,11 @@ class ProtectVisitor final : public VNVisitor {
     AstTextBlock* m_nbAssignsp = nullptr;  // Non-blocking assignment list
     AstTextBlock* m_seqAssignsp = nullptr;  // Sequential assignment list
     AstTextBlock* m_comboAssignsp = nullptr;  // Combo assignment list
+    AstTextBlock* m_firstAssignsp = nullptr;  // First clock assignment list
     // C text blocks
     AstTextBlock* m_cHashValuep = nullptr;  // CPP hash value
     AstTextBlock* m_cComboParamsp = nullptr;  // Combo function parameter list
+    AstTextBlock* m_cComboFirstsp = nullptr;  // Combo first clock copy list
     AstTextBlock* m_cComboInsp = nullptr;  // Combo input copy list
     AstTextBlock* m_cComboOutsp = nullptr;  // Combo output copy list
     AstTextBlock* m_cSeqParamsp = nullptr;  // Sequential parameter list
@@ -285,6 +287,16 @@ class ProtectVisitor final : public VNVisitor {
         if (m_hasClk) txtp->add("init__V = 1'b1;\n");
         txtp->add("end\n\n");
 
+        // The first evaluation has to see the clocks too. Verilator runs this before it.
+        if (m_hasClk) {
+            addComment(txtp, fl, "Values of the clocks at the start");
+            txtp->add("bit start__V = 1'b1;\n");
+            txtp->add("always @(posedge init__V or posedge start__V) if (start__V) begin\n");
+            m_firstAssignsp = new AstTextBlock{fl};
+            txtp->add(m_firstAssignsp);
+            txtp->add("end\n\n");
+        }
+
         // Combinatorial process
         addComment(txtp, fl, "Combinatorially evaluate changes to inputs");
         txtp->add("always_comb begin\n");
@@ -420,6 +432,8 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add(m_cComboParamsp);
         m_cComboInsp = new AstTextBlock{fl};
         castPtr(fl, m_cComboInsp);
+        m_cComboFirstsp = new AstTextBlock{fl, "if (!handlep__V->m_seqnum) {\n", "", "}\n"};
+        m_cComboInsp->add(m_cComboFirstsp);
         txtp->add(m_cComboInsp);
         txtp->add("handlep__V->eval();\n");
         m_cComboOutsp = new AstTextBlock{fl};
@@ -513,6 +527,13 @@ class ProtectVisitor final : public VNVisitor {
             const std::string pname = svPortName(varp);
             m_seqParamsp->add(pname);
             m_clkSensp->add(pname);
+            const std::string firstName = AstNode::verilogIdent(varp->name() + "_first__V");
+            addLocalVariable(m_seqDeclsp, varp, "_first__V");
+            m_firstAssignsp->add(firstName + " <= " + pname + ";\n");
+            m_comboPortsp->add(varp->cloneTree(false));
+            m_comboParamsp->add(firstName);
+            m_cComboParamsp->add(varp->dpiArgType(true, false));
+            m_cComboFirstsp->add(cInputConnection(varp));
         }
         m_cSeqParamsp->add(varp->dpiArgType(true, false));
         m_cSeqClksp->add(cInputConnection(varp));

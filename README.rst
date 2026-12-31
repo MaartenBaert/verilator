@@ -60,13 +60,13 @@ Experimental. Options, messages and the supported subset can change.
   AI coding agents under the direction of the authors of the forks. In this fork, each
   change was reviewed by a second model and tested against GHDL.
 
+A clock has no edge at time zero, neither rising nor falling, whether it gets its first value
+from logic or from an ``initial`` block. A register with an asynchronous reset that is active
+from the start has its reset value from the start. Both hold for VHDL and Verilog, and
+differ from the official Verilator.
+
 Known errors, which give **no message**:
 
-- A clock that comes from logic can have an edge at time zero, when the logic settles,
-  for example ``nclk <= not clk`` with ``clk`` = 0. Whether it does depends on the
-  optimizer. Registers on such a clock should have a reset.
-- In Verilog, an asynchronous reset that is active from the start has no effect until
-  its next edge, as in the official Verilator. In VHDL it works.
 - The default ``'H'`` of an ``inout`` port is ignored if nothing in the entity drives
   the port, and the default is an element of a constant vector.
 
@@ -114,10 +114,10 @@ Source
 
 The frontend is in ``src/V3Vhdl*``; `docs/vhdl/architecture.rst
 <docs/vhdl/architecture.rst>`_ describes it. It adds nothing to the AST or the runtime
-library of Verilator. Outside it there are two new files for Verilog,
-``src/V3LintRace.cpp`` (warnings) and ``src/V3FirstChange.cpp`` (blocks at the start),
-and changes of 363 lines in 28 files of Verilator, so that new versions of Verilator are
-easy to merge.
+library of Verilator. Outside it there are three new files for Verilog,
+``src/V3LintRace.cpp`` (warnings), ``src/V3FirstChange.cpp`` and ``src/V3SchedStart.cpp``
+(blocks and resets at the start), and changes of 434 lines in 34 files of Verilator, so
+that new versions of Verilator are easy to merge.
 
 The branch ``attila`` holds this fork. Other branches of this repository are for the
 official project and have nothing to do with it. The README of the official project is in

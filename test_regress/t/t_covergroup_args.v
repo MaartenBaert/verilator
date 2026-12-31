@@ -520,6 +520,7 @@ module t;
         = new(.st(mixed_ref_state), .value(mixed_ref_value), .bias(mixed_ref_bias));
     i = 3;
     x();  // samples cov1 with i=3 -> lo bin hit
+    #1;  // As a clock has no edge at the start
     clk = 1;  // posedge: samples cov_clocked with i=3 -> lo bin hit
     // Sample-arg coverpoint: the passed value must reach the coverpoint.  Sampling 0 then 3
     // must hit b0 and b3 respectively; if the argument were dropped (member left at its

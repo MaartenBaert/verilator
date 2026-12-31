@@ -21,12 +21,19 @@
 #include "verilatedos.h"
 
 class AstNetlist;
+class AstNodeExpr;
+class AstSenItem;
+class FileLine;
 
 //============================================================================
 
 class V3FirstChange final {
 public:
     static void firstChangeAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static void resetStartAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static void resetLogicAll(AstNetlist* nodep, bool readsOnly) VL_MT_DISABLED;
+    // The item of a list that says that the block has a reset, which is active if 'condp' is true
+    static AstSenItem* newResetMark(FileLine* flp, AstNodeExpr* condp) VL_MT_DISABLED;
 };
 
 #endif  // Guard

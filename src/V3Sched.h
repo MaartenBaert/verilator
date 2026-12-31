@@ -180,6 +180,7 @@ struct LogicClasses final {
     ProcessList m_observed;  // Observed logic (contains AstAlwaysObserved)
     ProcessList m_reactive;  // Reactive logic (contains AstAlwaysReactive)
     ProcessList m_rtmdComb;  // Combinational logic only read by the RTMD (rtmdOnlyComb)
+    ProcessList m_start;  // Asynchronous resets, as logic for the 'settle' region only
 };
 
 // Combinational (including hybrid) logic, and clocked logic in partitioned to compute all clock
@@ -288,6 +289,8 @@ private:
     // It is used to accumulate triggers that were found fired and cleared in beforeTrigger's
     // in current 'act' region iteration
     AstVarScope* m_vscAccp = nullptr;
+    // The AstVarScope that is set once the triggers have been computed
+    AstVarScope* m_didInitp = nullptr;
     // The AstCFunc that computes the current active base triggers
     AstCFunc* m_compVecp = nullptr;
     // The AstCFunc that computes the current active extended triggers
@@ -356,6 +359,7 @@ public:
     // ACCESSORS
     AstVarScope* vscp() const { return m_vscp; }
     AstVarScope* vscAccp() const { return m_vscAccp; }
+    AstVarScope* didInitp() const { return m_didInitp; }
     size_t senItem2TrigIdx(const AstSenItem* senItemp) const {
         return m_senItem2TrigIdx.at(*senItemp);
     }
@@ -519,6 +523,8 @@ void schedule(AstNetlist*) VL_MT_DISABLED;
 
 // Sub-steps
 void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses) VL_MT_DISABLED;
+void addStart(AstNetlist* netlistp, ProcessList& comb, ProcessList& hybrid,
+              ProcessList& start) VL_MT_DISABLED;
 LogicRegions partition(LogicClasses& logicClasses) VL_MT_DISABLED;
 LogicReplicas replicateLogic(LogicRegions&) VL_MT_DISABLED;
 
