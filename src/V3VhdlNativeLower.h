@@ -229,7 +229,7 @@ struct Design final {
         FileLine* flp;  // Of the instance
         std::map<std::string, int32_t> generics;  // Value of each generic of the component
         AstNodeModule* modp = nullptr;  // The Verilog module
-        std::map<std::string, std::string> names;  // Its name for each generic and port
+        std::map<std::string, std::string> names{};  // Its name for each generic and port
     };
     std::map<std::string, Foreign> foreigns;  // By the name of the module that stands for it
     int specSeq = 0;  // Disambiguates the specialized module names
