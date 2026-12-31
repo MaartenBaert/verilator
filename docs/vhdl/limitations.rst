@@ -124,7 +124,8 @@ An index of the result, ``"not"(v)(7)``, is refused.
 
 An impure function may change the variables of the process or the subprogram that declares it. It
 runs once per call. The operands of an expression are evaluated from left to right, and the actuals
-in the order of the formals; VHDL leaves both open, and other tools may differ. The right operand
+in the order of the formals; VHDL leaves both open, and other tools may differ, so :option:`VHDLAUDIT`
+reports an expression whose parts have effects on each other. The right operand
 of ``and``, ``or``, ``nand`` and ``nor`` on ``bit`` and ``boolean`` is only evaluated if it decides
 the result. So ``i /= 0 and 100 / i > 10`` never divides by zero. The message
 and the severity of an assertion are only evaluated if it fails. A function that changes a signal
@@ -414,7 +415,23 @@ another simulator. ``postponed`` on a process or an assertion is accepted and ig
 statement runs with the others, not at the end of the time step.
 
 The warnings :option:`VHDLSENS`, :option:`VHDLCLOCK` and :option:`VHDLAUDIT` report code whose
-VHDL simulation may differ from the synthesized logic. They are disabled by default.
+VHDL simulation may differ from the synthesized logic, or that synthesis tools may each read in
+another way. They are enabled by default. :option:`VHDLUNCHECKED` reports waits, delays and other
+code for test benches, and what the search for the others leaves out, and is disabled by default.
+``-- verilator lint_off CODE`` and ``-- verilator lint_on CODE`` in a VHDL file disable a warning
+for the lines in between.
+
+These cases have no warning:
+
+- A memory with two ports on two clocks, where one port writes the word that the other one uses in
+  the same time step.
+- The order of two calls of impure functions that only affect each other by a file or a report.
+- A register that needs edges of two clocks at the same instant and also has asynchronous controls.
+
+:option:`VHDLAUDIT` also reports some good code, for which ``lint_off`` is meant: parts of an
+expression that use different fields of one record or different elements of one array, ports of a
+memory that always use different addresses, and logic that passes from one bit to another of a
+signal of more than 4096 bits.
 
 Logic has no delay, whatever it drives, so a register behind a gated clock samples what the
 registers in front had before the edge. A process that is more than logic, such as one with a

@@ -1,6 +1,6 @@
-%Warning-VHDLAUDIT: t/t_vhdl_foreign_audit_lint.vhdl:25:3: The audit does not follow signals through Verilog module 'divider': what it drives may change at any time
-                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
-                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
+%Warning-VHDLUNCHECKED: t/t_vhdl_foreign_audit_lint.vhdl:25:3: The audit does not follow signals through Verilog module 'divider': what it drives may change at any time
+                        ... For warning description see https://verilator.org/warn/VHDLUNCHECKED?v=latest
+                        ... Use "/* verilator lint_off VHDLUNCHECKED */" and lint_on around source to disable this message.
 %Warning-VHDLCLOCK: t/t_vhdl_foreign_audit_lint.vhdl:34:3: Clock 'never' never changes after startup
                     ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
                     ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.

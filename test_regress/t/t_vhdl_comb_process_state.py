@@ -12,7 +12,10 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_comb_process_state.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary', '--stats'])
+test.compile(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't', '--binary', '--stats', '-Wno-VHDLAUDIT',
+    '-Wno-VHDLSENS'
+])
 
 test.execute()
 

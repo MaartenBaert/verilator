@@ -12,7 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_bus_default_unsup.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--timing', '--top-module', 't'],
+test.lint(verilator_flags2=[
+    '--language', 'vhdl', '--timing', '--top-module', 't', '-Wno-VHDLAUDIT'
+],
           fails=True,
           expect_filename=test.golden_filename)
 

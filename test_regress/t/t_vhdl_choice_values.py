@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_choice_values.vhdl'
 
-test.compile(verilator_flags2=['--binary', '--language', 'vhdl'])
+test.compile(verilator_flags2=['--binary', '--language', 'vhdl', '-Wno-VHDLAUDIT'])
 
 test.execute()
 

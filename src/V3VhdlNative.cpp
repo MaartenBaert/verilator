@@ -930,11 +930,7 @@ void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
     }
     for (const vhdlnative::Design::AuditNote& note : ctx.design.auditNotes) {
         if (!live.count(note.modp)) continue;
-        if (note.sensitivity) {
-            note.flp->v3warn(VHDLSENS, note.message);
-        } else {
-            note.flp->v3warn(VHDLAUDIT, note.message);
-        }
+        note.flp->v3warnCode(note.code, note.message);
     }
 }
 

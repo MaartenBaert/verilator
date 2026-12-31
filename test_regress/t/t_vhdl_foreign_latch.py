@@ -13,7 +13,8 @@ test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_foreign_latch.v'
 
 test.compile(verilator_flags2=[
-    't/t_vhdl_foreign_latch.vhdl', '--top-module', 't', '--binary', '-Wno-LATCH', '-Wno-UNOPTFLAT'
+    't/t_vhdl_foreign_latch.vhdl', '--top-module', 't', '--binary', '-Wno-LATCH', '-Wno-UNOPTFLAT',
+    '-Wno-VHDLAUDIT'
 ])
 
 test.execute()

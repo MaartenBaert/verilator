@@ -500,7 +500,7 @@ audit does not see this: it compares VHDL with the synthesized logic, and takes 
 latter.
 
 **Timing audit.** ``auditTiming`` looks for what a VHDL simulator may show differently from the
-synthesized logic, if ``VHDLCLOCK`` or ``VHDLAUDIT`` is enabled. It takes every block of the
+synthesized logic, unless ``VHDLCLOCK``, ``VHDLAUDIT`` and ``VHDLUNCHECKED`` are off. It takes every block of the
 elaborated design from ``Design::processes``, and reports one that is not there. It connects them
 into a graph of nets, where a register is two nodes: what it does on its clock, and what its
 asynchronous controls do. For each net it finds the clocks and inputs that may change it and the
@@ -514,6 +514,31 @@ An input port is connected to its actual without a delta if the source has a nam
 conversion of one, and otherwise gets a signal of its own (IEEE 1076-2008 6.5.6.3). ``lowerInput``
 decides that from the source, since a name may be all that is left of an expression after
 lowering. What an association adds to the model is recorded as such in ``Design::processes``.
+
+The codes are only a reason to skip the audit if they are off for the whole run. A ``lint_off`` in a
+file disables messages at its own lines, and those of a loop or a signal may be anywhere.
+
+Loops are first searched by net. The nets and processes of each loop, and only those, are searched
+again by bit. There ``BitFlow`` follows a process: which bits of each value come from which bits of
+others, through variables, parts, conditions and loops. A loop in the code carries what one
+iteration leaves to the next, both in variables and in signals. A statement that it does not know
+connects all bits that it reads with all that it writes, which may give a false alarm but no miss.
+
+``BitFlow`` also tells how strongly a driver drives each bit of a signal, by following the values
+back to constants: held if it is never ``'Z'``, or released if it may be. ``auditDrivers`` reports
+a bit that one driver holds and another one drives. A copy of a signal releases what that releases. An
+input port is such a copy too, so a driver behind one is followed per instance.
+
+``ActivationEmitter::noteEdges`` finds registers without one clock, and those that do not keep their
+value. That a run without an edge gets to an assignment too does not mean that the edge has no part
+in it: ``if rst = '1' or rising_edge(clk) then``. So ``EdgeFlow`` follows two runs of the process
+side by side for each edge, with the same values and with only that edge as the difference, and
+finds the assignments that only one of them does or that give another value.
+
+``Lowering::noteOperands`` finds operands with effects on each other, in the syntax tree, as the
+lowering has already put the calls in an order. ``addCall`` collects what a subprogram reads and
+changes outside of itself, including by the subprograms inside of it. A call whose body it does not
+find counts as one that may change anything.
 
 **Self-assignments.** ``V3Const`` refuses a wire that drives itself, so
 ``removeSelfAssigns`` leaves out a concurrent ``x <= x`` that is the only driver of ``x``.

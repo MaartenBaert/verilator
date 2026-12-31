@@ -117,6 +117,8 @@ class Lexer final {
     bool m_prevId = false;  // The last token was an identifier: `mark'(` needs one
     std::string m_prevText;  // The last identifier, to tell a mark from a keyword
     int m_translateOff = 0;  // Comment pragma translate_off regions still open
+    std::set<int>
+        m_lintOffs;  // Codes of the warnings that a comment `verilator lint_off` disables
 
     FileLine* newFileLine() const {
         FileLine* const flp = new FileLine{m_filename};
@@ -124,6 +126,7 @@ class Lexer final {
         const int column = static_cast<int>(m_pos - m_lineStart) + 1;
         flp->column(column, column);
         flp->applyIgnores();  // Respect .vlt lint waivers
+        for (const int code : m_lintOffs) flp->warnOff(static_cast<V3ErrorCode::en>(code), true);
         return flp;
     }
     char peek(size_t ahead) const {
@@ -142,6 +145,7 @@ class Lexer final {
     Token lexBits(FileLine* flp, const std::string& base, int length = -1);
     int pragmaDirection(size_t start, size_t end) const;  // Comment pragma in a source span
     void notePragma(int direction);
+    void noteLint(size_t start, size_t end);  // A comment that disables or enables a warning
     Token scanToken();  // One token, translate_off regions included
     Token nextRaw();  // One token, before the designator-context update
     void skipDigits();  // Consume a run of digits and underscores
@@ -170,10 +174,11 @@ public:
         bool prevId;  // The last token was an identifier
         std::string prevText;  // The last identifier, to tell a mark from a keyword
         int translateOff;  // Comment pragma translate_off regions still open
+        std::set<int> lintOffs;  // Codes of the warnings that a comment disables
     };
     State state() const {
-        return {m_pos,    m_line,     m_lineStart,   m_prevEndsDesignator,
-                m_prevId, m_prevText, m_translateOff};
+        return {m_pos,    m_line,     m_lineStart,    m_prevEndsDesignator,
+                m_prevId, m_prevText, m_translateOff, m_lintOffs};
     }
     void restore(const State& st) {
         m_pos = st.pos;
@@ -183,6 +188,7 @@ public:
         m_prevId = st.prevId;
         m_prevText = st.prevText;
         m_translateOff = st.translateOff;
+        m_lintOffs = st.lintOffs;
     }
 
     Token next();

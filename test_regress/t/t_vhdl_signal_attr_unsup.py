@@ -12,7 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_signal_attr_unsup.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--timing', '--top-module', 't'],
+test.lint(verilator_flags2=[
+    '--language', 'vhdl', '--timing', '--top-module', 't', '-Wno-VHDLAUDIT', '-Wno-VHDLSENS'
+],
           fails=True,
           expect_filename=test.golden_filename)
 

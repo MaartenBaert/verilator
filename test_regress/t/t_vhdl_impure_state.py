@@ -12,7 +12,9 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_impure_state.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--binary'])
+test.compile(verilator_flags2=[
+    '--language', 'vhdl', '--binary', '-Wno-VHDLAUDIT', '-Wno-VHDLCLOCK'
+])
 
 test.execute()
 

@@ -12,7 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_weak_unsup.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--timing'],
+test.lint(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't', '--timing', '-Wno-VHDLAUDIT'
+],
           fails=True,
           expect_filename=test.golden_filename)
 

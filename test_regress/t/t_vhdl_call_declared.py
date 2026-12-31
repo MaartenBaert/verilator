@@ -12,7 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_call_declared.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary'])
+test.compile(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't', '--binary', '-Wno-VHDLAUDIT'
+])
 
 test.execute()
 

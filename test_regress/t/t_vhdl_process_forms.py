@@ -12,8 +12,10 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_process_forms.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--binary',
-                               '-Wno-UNOPTFLAT'])
+test.compile(verilator_flags2=[
+    '--language', 'vhdl', '--top-module', 't', '--binary', '-Wno-UNOPTFLAT', '-Wno-VHDLAUDIT',
+    '-Wno-VHDLCLOCK', '-Wno-VHDLSENS'
+])
 
 test.execute()
 

@@ -30,7 +30,9 @@
 #include "V3VhdlNativeLowerImpl.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,10 +40,13 @@
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -111,11 +116,13 @@ bool isExternalName(const AstNode* nodep) {
 //! The name of a variable as the source has it
 std::string sourceName(const AstVar* varp) {
     const std::string name = varp->prettyName();
-    // As emitProcessDecls mangles it
-    const std::string prefix = "__Vvar_";
-    if (!VString::startsWith(name, prefix)) return varp->prettyNameQ();
-    const std::size_t pos = name.find("__", prefix.size());
-    return pos == std::string::npos ? varp->prettyNameQ() : "'" + name.substr(pos + 2) + "'";
+    // As the declarations of a process, a block and a generate statement are mangled
+    for (const std::string prefix : {"__Vvar_", "__Vblk_", "__Vgen_", "__Vprc_"}) {
+        if (!VString::startsWith(name, prefix)) continue;
+        const std::size_t pos = name.find("__", prefix.size());
+        if (pos != std::string::npos) return "'" + name.substr(pos + 2) + "'";
+    }
+    return varp->prettyNameQ();
 }
 
 //! Whether an assignment gives a signal the value it has
@@ -698,6 +705,572 @@ public:
     bool allEdges() const { return m_plainps.empty(); }
 };
 
+//######################################################################
+// Find what an edge changes
+//
+// A statement that a run without an event also gets to may still depend on the edge, as in
+// `if rst = '1' or rising_edge(clk) then`. So this compares two runs that start from the same
+// values, one on an edge of a clock and one without any event: an assignment is changed by the
+// edge if only the first run gets to it, or if it assigns another value there, or if only the
+// second run gets to a later one that replaces it.
+//
+// The runs are followed side by side. Everything they compute gets a number, so two values are
+// the same if their numbers are. The number of a condition is that of its binary decision
+// diagram, so it does not matter how it is written: `rst = '1' or false` is `rst = '1'`. That of
+// another value stands for the expression and the numbers of the variables in it.
+//
+// A variable that keeps its value between runs is a register of its own. What follows from it is
+// logic, which an edge does not change by itself.
+
+class EdgeFlow final {
+public:
+    //! Called for each assignment that an edge changes: the test and the level after the edge.
+    //! The test is null for one that only runs if several signals have an event at once.
+    using Found = std::function<void(AstNodeAssign*, const EventTest*, bool)>;
+
+private:
+    // TYPES
+    using Numbers = std::vector<int>;  // One of each run
+    //! What the runs have done at some point of the body
+    struct State final {
+        Numbers lives;  // Condition for getting there
+        std::map<const AstVar*, Numbers> values;  // Of the variables that the body assigns
+    };
+    struct Edge final {
+        const EventTest* testp;
+        int level;  // Of the signal after it, -1 if it is no bit
+    };
+    //! A loop or a jump block around the current statement
+    struct Exit final {
+        const AstNode* nodep;
+        bool reached = false;  // Some path gets to what follows
+        bool crossed = false;  // A jump goes on to an outer one
+        std::vector<bool> differs;  // Edges that decide when it ends
+        State state;  // That of all paths to what follows
+    };
+    //! A condition that is not constant is a choice by its first unknown bit
+    struct Decision final {
+        int bit;
+        int zero;  // The condition if it is 0
+        int one;  // The condition if it is 1
+    };
+
+    // CONSTANTS
+    static constexpr int NEVER = 0;  // Numbers of the constant conditions
+    static constexpr int ALWAYS = 1;
+    static constexpr int CHOICE = -1;  // Kinds of values that are no expression
+    static constexpr int EQUAL = -2;
+    static constexpr std::size_t MAX_DECISIONS = 1 << 16;  // Combine no conditions beyond that
+
+    // STATE
+    const std::vector<EventTest>& m_tests;
+    const std::unordered_set<const AstVar*>& m_storedps;  // Variables whose value outlives a run
+    const Found m_found;
+    // Each edge has two runs, without an event at that level of the clock and with the edge.
+    // Nothing is known of the events in one more run, the last.
+    std::vector<Edge> m_edges;
+    std::vector<Decision> m_decisions{{INT_MAX, NEVER, NEVER}, {INT_MAX, ALWAYS, ALWAYS}};
+    std::map<std::array<int, 3>, int> m_unique;  // Decision -> its index
+    std::map<std::array<int, 3>, int> m_chosen;  // Arguments of choose() -> its result
+    std::map<std::pair<int, Numbers>, int> m_numbers;  // Kind of value and its parts -> number
+    std::map<int, int> m_bits;  // Number of a one-bit value -> the unknown bit for it
+    std::map<std::pair<std::string, std::vector<const AstVar*>>, std::vector<const AstNode*>>
+        m_nodeps;  // Expressions with this type and these variables
+    std::unordered_map<const AstNode*, int> m_kinds;  // Equal expressions have the same
+    std::map<std::pair<const AstNode*, const AstVar*>, int> m_places;  // Kinds of new values
+    int m_lastKind = 0;
+    State m_state;
+    bool m_live = true;  // Some run may get here
+    bool m_reporting = true;  // Not on a first pass through a loop
+    std::vector<Exit> m_exits;
+    // Assignments to each variable or signal so far, and the condition for each
+    std::unordered_map<const AstVar*, std::vector<std::pair<AstNodeAssign*, Numbers>>> m_earlier;
+    std::vector<AstNodeAssign*> m_togetherps;  // Assignments that the last run gets to
+    std::unordered_set<const AstNode*> m_reachedps;  // Those that another run gets to
+
+    // METHODS
+    int runs() const { return static_cast<int>(m_edges.size()) * 2 + 1; }
+    //! Call a function for each run, and collect the results
+    Numbers ofRuns(const std::function<int(int)>& f) const {
+        Numbers result;
+        result.reserve(runs());
+        for (int run = 0; run < runs(); ++run) result.push_back(f(run));
+        return result;
+    }
+
+    // Conditions
+    int decision(int bit, int zero, int one) {
+        if (zero == one) return zero;
+        const auto pair
+            = m_unique.emplace(std::array<int, 3>{{bit, zero, one}}, m_decisions.size());
+        if (pair.second) m_decisions.push_back({bit, zero, one});
+        return pair.first->second;
+    }
+    int number(int kind, const Numbers& parts) {
+        return m_numbers.emplace(std::make_pair(kind, parts), m_numbers.size()).first->second;
+    }
+    //! The condition that a one-bit value holds, of which only its number is known
+    int unknown(int kind, const Numbers& parts) {
+        const int bit
+            = m_bits.emplace(number(kind, parts), static_cast<int>(m_bits.size())).first->second;
+        return decision(bit, NEVER, ALWAYS);
+    }
+    int choose(int condition, int one, int zero) {
+        if (condition == ALWAYS || one == zero) return one;
+        if (condition == NEVER) return zero;
+        if (one == ALWAYS && zero == NEVER) return condition;
+        const std::array<int, 3> key{{condition, one, zero}};
+        const auto it = m_chosen.find(key);
+        if (it != m_chosen.end()) return it->second;
+        int result = 0;
+        if (m_decisions.size() > MAX_DECISIONS) {
+            result = unknown(CHOICE, {condition, one, zero});
+        } else {
+            const int bit = std::min(
+                {m_decisions[condition].bit, m_decisions[one].bit, m_decisions[zero].bit});
+            const auto half = [&](int from, bool value) {
+                const Decision& fromDecision = m_decisions[from];
+                if (fromDecision.bit != bit) return from;
+                return value ? fromDecision.one : fromDecision.zero;
+            };
+            const int low = choose(half(condition, false), half(one, false), half(zero, false));
+            const int high = choose(half(condition, true), half(one, true), half(zero, true));
+            result = decision(bit, low, high);
+        }
+        return m_chosen[key] = result;
+    }
+    int both(int a, int b) { return choose(a, b, NEVER); }
+    int either(int a, int b) { return choose(a, ALWAYS, b); }
+    int opposite(int a) { return choose(a, NEVER, ALWAYS); }
+    int equal(int a, int b) { return choose(a, b, opposite(b)); }
+
+    // Values
+    int kindOf(AstNode* nodep) {
+        int& result = m_kinds[nodep];
+        if (result) return result;
+        if (nodep->isPure()) {  // Else it may have another value each time
+            std::vector<const AstVar*> varps;
+            nodep->foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
+            const std::string text = VN_IS(nodep, Const) ? nodep->name() : nodep->typeName();
+            std::vector<const AstNode*>& nodeps = m_nodeps[{text, varps}];
+            for (const AstNode* const otherp : nodeps) {
+                if (otherp->sameTree(nodep)) return result = m_kinds.at(otherp);
+            }
+            nodeps.push_back(nodep);
+        }
+        return result = ++m_lastKind;
+    }
+    //! The kind of the value that a variable gets at some point
+    int placeOf(const AstNode* nodep, const AstVar* varp) {
+        int& result = m_places[{nodep, varp}];
+        if (!result) result = ++m_lastKind;
+        return result;
+    }
+    //! What a run knows of a stand-in of a test, -1 if nothing
+    int known(const AstVar* varp, int run) const {
+        if (run == runs() - 1) return -1;
+        const Edge& edge = m_edges[run / 2];
+        if (varp == edge.testp->levelp) return edge.level;
+        for (const EventTest& test : m_tests) {
+            if (varp == test.eventp) return &test == edge.testp && run % 2 == 1;
+        }
+        return -1;
+    }
+    //! What decides the value of an expression apart from signals
+    Numbers partsOf(const AstNode* nodep, int run) {
+        Numbers parts;
+        nodep->foreach([&](const AstVarRef* refp) {
+            const auto it = m_state.values.find(refp->varp());
+            parts.push_back(it != m_state.values.end() ? it->second[run]
+                                                       : known(refp->varp(), run));
+        });
+        return parts;
+    }
+    int condition(AstNodeExpr* exprp, int run) {
+        if (VN_IS(exprp, Const) || VN_IS(exprp, VarRef)) {
+            if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                const auto it = m_state.values.find(refp->varp());
+                if (refp->width() == 1 && it != m_state.values.end()) return it->second[run];
+            }
+            const int value
+                = constantCondition(exprp, [&](const AstVar* varp) { return known(varp, run); });
+            if (value >= 0) return value ? ALWAYS : NEVER;
+        } else if (VN_IS(exprp, LogNot) || (VN_IS(exprp, Not) && exprp->width() == 1)) {
+            return opposite(condition(VN_AS(exprp, NodeUniop)->lhsp(), run));
+        } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            return choose(condition(condp->condp(), run), condition(condp->thenp(), run),
+                          condition(condp->elsep(), run));
+        } else if (AstNodeBiop* const biopp = VN_CAST(exprp, NodeBiop)) {
+            const bool bits = biopp->lhsp()->width() == 1 && biopp->rhsp()->width() == 1;
+            const bool isAnd = VN_IS(exprp, LogAnd) || (bits && VN_IS(exprp, And));
+            const bool isOr = VN_IS(exprp, LogOr) || (bits && VN_IS(exprp, Or));
+            const bool isEq = bits && (VN_IS(exprp, Eq) || VN_IS(exprp, EqCase));
+            const bool isNeq
+                = bits && (VN_IS(exprp, Neq) || VN_IS(exprp, NeqCase) || VN_IS(exprp, Xor));
+            if (isAnd || isOr || isEq || isNeq) {
+                const int lhs = condition(biopp->lhsp(), run);
+                const int rhs = condition(biopp->rhsp(), run);
+                return isAnd  ? both(lhs, rhs)
+                       : isOr ? either(lhs, rhs)
+                       : isEq ? equal(lhs, rhs)
+                              : opposite(equal(lhs, rhs));
+            }
+        }
+        // The level of the clock, where it is not a part of the test
+        if (run < runs() - 1 && m_edges[run / 2].level >= 0
+            && exprp->sameTree(m_edges[run / 2].testp->signalp)) {
+            return m_edges[run / 2].level;
+        }
+        return unknown(kindOf(exprp), partsOf(exprp, run));
+    }
+    //! The number of a value. That of one bit is a condition.
+    int value(AstNodeExpr* exprp, int run) {
+        if (exprp->width() == 1) return condition(exprp, run);
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            const auto it = m_state.values.find(refp->varp());
+            if (it != m_state.values.end()) return it->second[run];
+        } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            return chooseValue(false, condition(condp->condp(), run), value(condp->thenp(), run),
+                               value(condp->elsep(), run));
+        }
+        return number(kindOf(exprp), partsOf(exprp, run));
+    }
+    int chooseValue(bool bit, int condition, int one, int zero) {
+        if (bit) return choose(condition, one, zero);
+        if (condition == ALWAYS || one == zero) return one;
+        return condition == NEVER ? zero : number(CHOICE, {condition, one, zero});
+    }
+    int newValue(const AstNode* nodep, const AstVar* varp, const Numbers& parts) {
+        const int kind = placeOf(nodep, varp);
+        return varp->width() == 1 ? unknown(kind, parts) : number(kind, parts);
+    }
+    static bool allSame(const Numbers& numbers) {
+        return std::count(numbers.begin(), numbers.end(), numbers[0])
+               == static_cast<std::ptrdiff_t>(numbers.size());
+    }
+    //! Give a variable its values after this statement
+    void setValue(const AstNode* nodep, const AstVar* varp, Numbers numbers) {
+        if (m_storedps.count(varp) && !allSame(numbers)) {
+            const int same = newValue(nodep, varp, {});
+            numbers.assign(numbers.size(), same);
+        }
+        m_state.values[varp] = std::move(numbers);
+    }
+    bool differ(const Numbers& numbers, std::size_t edge) const {
+        return numbers[edge * 2] != numbers[edge * 2 + 1];
+    }
+
+    // Paths
+    void updateLive() {
+        m_live = std::any_of(m_state.lives.begin(), m_state.lives.end(),
+                             [](int condition) { return condition != NEVER; });
+    }
+    //! Join the state with that of other paths to the same point, after this statement
+    void join(const AstNode* nodep, const State& that) {
+        const Numbers lives = m_state.lives;
+        for (const auto& entry : that.values) {
+            const Numbers& own = m_state.values.at(entry.first);
+            if (own == entry.second) continue;
+            const bool bit = entry.first->width() == 1;
+            setValue(nodep, entry.first, ofRuns([&](int run) {
+                         if (that.lives[run] == NEVER) return own[run];
+                         return chooseValue(bit, lives[run], own[run], entry.second[run]);
+                     }));
+        }
+        m_state.lives = ofRuns([&](int run) { return either(lives[run], that.lives[run]); });
+    }
+    //! The current paths continue after a loop or jump block
+    void leave(Exit& exit) {
+        if (exit.reached) {
+            const State current = m_state;
+            std::swap(m_state, exit.state);
+            join(exit.nodep, current);
+            std::swap(m_state, exit.state);
+        } else {
+            exit.state = m_state;
+        }
+        exit.reached = true;
+    }
+    //! Continue after a loop or jump block, which every path to it reaches unless a jump leads
+    //! further
+    void finishExit(const Numbers& before) {
+        Exit& exit = m_exits.back();
+        m_live = exit.reached;
+        if (exit.reached) {
+            m_state = std::move(exit.state);
+            if (!exit.crossed) m_state.lives = before;
+        }
+        m_exits.pop_back();
+    }
+    //! Follow lists of statements, each if its condition holds
+    void branches(const AstNode* nodep, const std::vector<std::pair<Numbers, AstNode*>>& arms) {
+        const State before = m_state;
+        State after;
+        bool any = false;
+        for (const auto& arm : arms) {
+            m_state = before;
+            for (int run = 0; run < runs(); ++run) {
+                m_state.lives[run] = both(before.lives[run], arm.first[run]);
+            }
+            updateLive();
+            statements(arm.second);
+            if (!m_live) continue;
+            if (any) join(nodep, after);
+            after = m_state;
+            any = true;
+        }
+        m_live = any;
+        m_state = any ? std::move(after) : before;
+    }
+    void caseBranches(AstCase* casep) {
+        std::vector<std::pair<Numbers, AstNode*>> arms;
+        const Numbers selector = ofRuns([&](int run) { return value(casep->exprp(), run); });
+        const bool bit = casep->exprp()->width() == 1;
+        Numbers rest(runs(), ALWAYS);  // No earlier choice
+        AstNode* othersp = nullptr;
+        for (AstCaseItem* itemp = casep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), CaseItem)) {
+            // The choices cover every value of the selector (IEEE 1076-2008 10.9)
+            if (itemp->isDefault() || (!itemp->nextp() && !othersp)) {
+                othersp = itemp->stmtsp();
+                if (itemp->nextp()) continue;
+                break;
+            }
+            Numbers taken(runs(), NEVER);
+            for (AstNode* choicep = itemp->condsp(); choicep; choicep = choicep->nextp()) {
+                for (int run = 0; run < runs(); ++run) {
+                    const int choice = value(VN_AS(choicep, NodeExpr), run);
+                    const int match = choice == selector[run] ? ALWAYS
+                                      : bit ? equal(choice, selector[run])
+                                            : unknown(EQUAL, {selector[run], choice});
+                    taken[run] = either(taken[run], match);
+                }
+            }
+            for (int run = 0; run < runs(); ++run) {
+                taken[run] = both(taken[run], rest[run]);
+                rest[run] = both(rest[run], opposite(taken[run]));
+            }
+            arms.emplace_back(taken, itemp->stmtsp());
+        }
+        arms.emplace_back(rest, othersp);
+        branches(casep, arms);
+    }
+    //! Follow any iteration of a loop, which finds the variables as an earlier one left them
+    void loop(AstLoop* loopp) {
+        const State before = m_state;
+        const bool reporting = m_reporting;
+        std::map<const AstVar*, std::vector<bool>> changed;  // Edges that change each variable
+        std::vector<bool> ends(m_edges.size(), false);  // Edges that decide when it ends
+        loopp->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isReadOnly()) return;
+            const auto it = before.values.find(refp->varp());
+            if (it == before.values.end()) return;
+            std::vector<bool>& edges = changed[refp->varp()];
+            edges.resize(m_edges.size());
+            for (std::size_t i = 0; i < edges.size(); ++i) edges[i] = differ(it->second, i);
+        });
+        const auto partsFor = [&](const std::vector<bool>& edges, int run) {
+            return run < runs() - 1 && edges[run / 2] ? Numbers{run % 2} : Numbers{};
+        };
+        for (bool again = true; again;) {
+            m_reporting = false;
+            for (const bool last : {false, true}) {
+                if (last && (again || !reporting)) break;
+                m_reporting = last;
+                m_state = before;
+                for (const auto& entry : changed) {
+                    m_state.values[entry.first] = ofRuns([&](int run) {
+                        return newValue(loopp, entry.first, partsFor(entry.second, run));
+                    });
+                }
+                for (int run = 0; run < runs() - 1; ++run) {
+                    if (!ends[run / 2]) continue;
+                    m_state.lives[run]
+                        = both(m_state.lives[run], unknown(placeOf(loopp, nullptr), {run % 2}));
+                }
+                m_exits.push_back({loopp, false, false, ends, {}});
+                statements(loopp->stmtsp());
+                again = false;
+                for (auto& entry : changed) {
+                    for (std::size_t i = 0; m_live && i < m_edges.size(); ++i) {
+                        if (entry.second[i] || !differ(m_state.values.at(entry.first), i)) {
+                            continue;
+                        }
+                        entry.second[i] = again = true;
+                    }
+                }
+                for (std::size_t i = 0; i < m_edges.size(); ++i) {
+                    if (ends[i] || !m_exits.back().differs[i] || differ(before.lives, i)) continue;
+                    ends[i] = again = true;
+                }
+                finishExit(before.lives);
+            }
+        }
+        m_reporting = reporting;
+    }
+    //! The current paths may end this loop
+    void noteEnd(Exit& exit) const {
+        for (std::size_t i = 0; i < m_edges.size(); ++i) {
+            if (differ(m_state.lives, i)) exit.differs[i] = true;
+        }
+    }
+
+    // Statements
+    //! An earlier assignment takes effect on an edge if that keeps the run from replacing it
+    void noteKept(AstNodeAssign* assignp) {
+        AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
+        if (!refp) return;
+        bool exact = false;
+        const VIntervalSet<uint64_t> bits = refBits(refp, exact);
+        auto& earlier = m_earlier[refp->varp()];
+        for (std::size_t i = 0; i < m_edges.size(); ++i) {
+            const int off = m_state.lives[i * 2];
+            const int kept = both(off, opposite(m_state.lives[i * 2 + 1]));
+            if (kept == NEVER) continue;
+            for (const auto& entry : earlier) {
+                AstVarRef* const otherp = VN_AS(entry.first->lhsp()->baseFromp(true), VarRef);
+                if (refBits(otherp, exact).minus(bits) == refBits(otherp, exact)) continue;
+                if (both(entry.second[i * 2 + 1], kept) == NEVER) continue;
+                m_found(entry.first, m_edges[i].testp, m_edges[i].level != 0);
+            }
+        }
+        earlier.emplace_back(assignp, m_state.lives);
+    }
+    void assign(AstNodeAssign* assignp) {
+        const Numbers values = ofRuns([&](int run) { return value(assignp->rhsp(), run); });
+        const std::vector<Numbers> targets = [&]() {
+            std::vector<Numbers> parts;
+            for (int run = 0; run < runs(); ++run) parts.push_back(partsOf(assignp->lhsp(), run));
+            return parts;
+        }();
+        if (m_reporting) {
+            const bool bit = assignp->rhsp()->width() == 1;
+            for (std::size_t i = 0; i < m_edges.size(); ++i) {
+                const int off = i * 2;
+                const int on = off + 1;
+                const int reached = m_state.lives[on];
+                const int other = targets[off] != targets[on] ? ALWAYS
+                                  : bit ? opposite(equal(values[off], values[on]))
+                                  : values[off] != values[on] ? ALWAYS
+                                                              : NEVER;
+                if (both(reached, either(other, opposite(m_state.lives[off]))) != NEVER) {
+                    m_found(assignp, m_edges[i].testp, m_edges[i].level != 0);
+                }
+            }
+            noteKept(assignp);
+            if (m_state.lives.back() != NEVER) m_togetherps.push_back(assignp);
+            if (std::any_of(m_state.lives.begin(), m_state.lives.end() - 1,
+                            [](int condition) { return condition != NEVER; })) {
+                m_reachedps.insert(assignp);
+            }
+        }
+        std::map<const AstVar*, Numbers> after;
+        assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+            const AstVar* const varp = refp->varp();
+            if (refp->access().isReadOnly() || !m_state.values.count(varp)) return;
+            after[varp] = assignp->lhsp() == refp ? values : ofRuns([&](int run) {
+                Numbers parts = targets[run];
+                parts.push_back(values[run]);
+                return newValue(assignp, varp, parts);
+            });
+        });
+        for (const auto& entry : after) setValue(assignp, entry.first, entry.second);
+    }
+    void statement(AstNode* nodep) {
+        if (AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
+            assign(assignp);
+        } else if (AstIf* const ifp = VN_CAST(nodep, If)) {
+            const Numbers taken = ofRuns([&](int run) { return condition(ifp->condp(), run); });
+            const Numbers skipped = ofRuns([&](int run) { return opposite(taken[run]); });
+            branches(ifp, {{taken, ifp->thensp()}, {skipped, ifp->elsesp()}});
+        } else if (AstCase* const casep = VN_CAST(nodep, Case)) {
+            if (casep->itemsp()) caseBranches(casep);
+        } else if (AstLoop* const loopp = VN_CAST(nodep, Loop)) {
+            loop(loopp);
+        } else if (AstLoopTest* const testp = VN_CAST(nodep, LoopTest)) {
+            Exit& exit = *std::find_if(m_exits.rbegin(), m_exits.rend(),
+                                       [](const Exit& outer) { return VN_IS(outer.nodep, Loop); });
+            const Numbers before = m_state.lives;
+            const Numbers goes = ofRuns([&](int run) { return condition(testp->condp(), run); });
+            const auto go = [&](bool on) {
+                m_state.lives = ofRuns([&](int run) {
+                    return both(before[run], on ? goes[run] : opposite(goes[run]));
+                });
+                updateLive();
+            };
+            go(false);
+            if (m_live) leave(exit);
+            noteEnd(exit);
+            go(true);
+        } else if (AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
+            const Numbers before = m_state.lives;
+            m_exits.push_back(
+                {blockp, false, false, std::vector<bool>(m_edges.size(), false), {}});
+            statements(blockp->stmtsp());
+            if (m_live) leave(m_exits.back());
+            finishExit(before);
+        } else if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
+            for (auto it = m_exits.rbegin(); it != m_exits.rend(); ++it) {
+                if (it->nodep == gop->blockp()) {
+                    leave(*it);
+                    break;
+                }
+                it->crossed = true;
+                noteEnd(*it);
+            }
+            m_live = false;
+        } else {
+            // Nothing is known of what it assigns
+            std::map<const AstVar*, Numbers> after;
+            nodep->foreach([&](const AstVarRef* refp) {
+                const AstVar* const varp = refp->varp();
+                if (refp->access().isReadOnly() || !m_state.values.count(varp)) return;
+                after[varp]
+                    = ofRuns([&](int run) { return newValue(nodep, varp, partsOf(nodep, run)); });
+            });
+            for (const auto& entry : after) setValue(nodep, entry.first, entry.second);
+        }
+    }
+    void statements(AstNode* stmtsp) {
+        for (; stmtsp && m_live; stmtsp = stmtsp->nextp()) statement(stmtsp);
+    }
+
+public:
+    // CONSTRUCTORS
+    EdgeFlow(const std::vector<EventTest>& tests, AstNode* stmtsp,
+             const std::unordered_set<const AstVar*>& storedps, const Found& found)
+        : m_tests{tests}
+        , m_storedps{storedps}
+        , m_found{found} {
+        for (const EventTest& test : tests) {
+            if (test.signalp->width() == 1) {
+                m_edges.push_back({&test, 1});
+                m_edges.push_back({&test, 0});
+            } else {
+                m_edges.push_back({&test, -1});
+            }
+        }
+        m_state.lives.assign(runs(), ALWAYS);
+        std::unordered_set<const AstVar*> signalps;
+        stmtsp->foreachAndNext([&](const AstAssignDly* assignp) {
+            assignp->lhsp()->foreach(
+                [&](const AstVarRef* refp) { signalps.insert(refp->varp()); });
+        });
+        stmtsp->foreachAndNext([&](const AstVarRef* refp) {
+            const AstVar* const varp = refp->varp();
+            if (refp->access().isReadOnly() || signalps.count(varp)) return;
+            if (m_state.values.count(varp)) return;
+            m_state.values[varp].assign(runs(), newValue(nullptr, varp, {}));
+        });
+        statements(stmtsp);
+        for (AstNodeAssign* const assignp : m_togetherps) {
+            if (!m_reachedps.count(assignp)) m_found(assignp, nullptr, false);
+        }
+    }
+    ~EdgeFlow() = default;
+    VL_UNCOPYABLE(EdgeFlow);
+};
+
 }  // namespace
 
 //######################################################################
@@ -747,7 +1320,10 @@ void Lowering::lowerProcess(const Process& process) {
     emitProcessDecls(part, process);
     TimedStmts timed;
     if (process.hasSensitivity) findTimedStmts(process.body, timed);
-    if (timed.delays) auditNote(process.flp, "Synthesis ignores the delay of an assignment");
+    if (timed.delays) {
+        auditNote(process.flp, V3ErrorCode::VHDLUNCHECKED,
+                  "Synthesis ignores the delay of an assignment");
+    }
     if (!process.hasSensitivity || timed.delays
         || (process.concurrent && (timed.waits || timed.bareWait))) {
         lowerWaitProcess(process);
@@ -1113,8 +1689,13 @@ struct Lowering::ActivationEmitter final {
             }
             AstVar* const varp = refp->varp();
             if (!refp->access().isReadOrRW() || isVariable(varp) || varp->isParam()) return;
-            // What an attribute keeps of a signal, which is reported as such
-            if (!m_act.all && VString::startsWith(varp->name(), "__Vhist_")) return;
+            // What an attribute keeps of a signal is reported as such, and a constant never
+            // changes
+            if (!m_act.all
+                && (VString::startsWith(varp->name(), "__Vhist_")
+                    || m_lower.m_startConstps.count(varp))) {
+                return;
+            }
             addMissing(missingps, listed, refp);
         });
         if (!m_act.all && !drives()) return true;
@@ -1124,11 +1705,10 @@ struct Lowering::ActivationEmitter final {
         }
         if (m_act.all) return true;
         if (!externalps.empty() && !m_act.concurrent) {
-            m_lower.auditNote(m_flp,
+            m_lower.auditNote(m_flp, V3ErrorCode::VHDLSENS,
                               "Process reads an object of another design unit that its"
                               " sensitivity list does not name; simulated as if listed, as"
-                              " synthesis does",
-                              true);
+                              " synthesis does");
         }
         if (!missingps.empty()) m_lower.noteMissing(m_flp, missingps, m_act.concurrent);
         return true;
@@ -1324,29 +1904,19 @@ struct Lowering::ActivationEmitter final {
         };
         if (!m_act.bodyp) {
             if (readsSignal(m_act.firstp)) {
-                m_lower.auditNote(m_flp, "Process runs once, and does not follow what it reads");
+                m_lower.auditNote(m_flp, V3ErrorCode::VHDLUNCHECKED,
+                                  "Process runs once, and does not follow what it reads");
             }
             return;
         }
         if (m_act.tests.empty()) return;
         const BodyVisitor& off = *m_offp;
         if (off.isPure() && !off.isRepeatable()) {
-            m_lower.auditNote(m_flp,
-                              "Process changes a variable it keeps outside of a clock edge");
+            m_lower.auditNote(
+                m_flp, V3ErrorCode::VHDLAUDIT,
+                "Process changes a variable it keeps outside of a clock edge; change it"
+                " at the edge only");
         }
-        std::unordered_set<const AstNode*> offps;  // References that off runs reach
-        off.foreachLive(m_act.bodyp, [&](AstNode* nodep) { offps.insert(nodep); });
-        std::set<const AstVar*> clockedps;
-        BodyVisitor{m_act.bodyp, true}.foreachLive(m_act.bodyp, [&](AstNode* nodep) {
-            AstVarRef* const refp = VN_CAST(nodep, VarRef);
-            if (refp && refp->access().isWriteOrRW() && !offps.count(refp)
-                && !isVariable(refp->varp()) && off.assigns(refp->varp())
-                && clockedps.insert(refp->varp()).second) {
-                m_lower.auditNote(m_flp, "Signal " + refp->varp()->prettyNameQ()
-                                             + " does not keep the value that a clock edge gives"
-                                               " it, as a register does");
-            }
-        });
         off.anyLiveAssign(m_act.bodyp, [&](AstNodeAssign* assignp) {
             const AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
             const bool kept
@@ -1358,12 +1928,95 @@ struct Lowering::ActivationEmitter final {
                 return false;
             }
             m_lower.auditNote(
-                assignp->fileline(),
+                assignp->fileline(), V3ErrorCode::VHDLAUDIT,
                 (VN_IS(assignp, AssignDly) ? "Signal " : "Variable ") + sourceName(refp->varp())
                     + " takes the value of other signals outside of a clock edge, but"
-                      " not on every path, which infers a latch");
+                      " not on every path, which infers a latch; assign it on every path, or at"
+                      " the edge only");
             return true;
         });
+    }
+
+    //! Report what an edge changes as no register does, which has one clock, uses one edge of it,
+    //! and keeps its value until the next one. `edges` tells that all tests are those of an edge.
+    void noteEdges(bool edges) const {
+        //! Bits that an edge changes
+        struct Write final {
+            const EventTest* testp;
+            bool level;
+            VIntervalSet<uint64_t> bits;
+            bool exact;  // An index does not select these bits at run time
+        };
+        std::map<const AstVar*, std::vector<Write>> writes;
+        std::set<const AstVar*> reportedps;
+        std::set<const AstVar*> replacedps;  // Reported as not keeping their value
+        // A copy may give a signal its own value back
+        std::unordered_set<const AstVar*> copiedps;
+        m_act.bodyp->foreachAndNext([&](const AstAssign* assignp) {
+            assignp->rhsp()->foreach(
+                [&](const AstVarRef* refp) { copiedps.insert(refp->varp()); });
+        });
+        // Without a list this is a test bench, as synthesis takes a wait for one edge only
+        const V3ErrorCode code = m_act.waits ? V3ErrorCode::VHDLUNCHECKED : V3ErrorCode::VHDLAUDIT;
+        const auto nameOf = [](const EventTest& test) {
+            return sourceName(VN_AS(test.signalp->baseFromp(true), VarRef)->varp());
+        };
+        const auto whatFor = [&](const Write& write, const std::vector<Write>& others) {
+            const std::string name = nameOf(*write.testp);
+            for (const Write& other : others) {
+                if (other.testp == write.testp && other.level == write.level) continue;
+                if (other.bits.minus(write.bits) == other.bits) continue;
+                if (other.testp == write.testp) {
+                    return " changes on both edges of clock " + name
+                           + ", which no register does; use one register for each edge";
+                }
+                // A memory may have a port for each clock
+                if (!other.exact && !write.exact) continue;
+                return " changes on edges of clocks " + nameOf(*other.testp) + " and " + name
+                       + ", which no register does; use one clock and synchronize the other"
+                         " signal to it";
+            }
+            return std::string{};
+        };
+        EdgeFlow{m_act.tests, m_act.bodyp, m_storedps,
+                 [&](AstNodeAssign* assignp, const EventTest* testp, bool level) {
+                     AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
+                     if (refp && VString::startsWith(refp->varp()->name(), "__Vloop_")) return;
+                     // Of a variable that starts from another value in each run, only what never
+                     // happens on one edge is of interest
+                     const bool kept
+                         = VN_IS(assignp, AssignDly) || (refp && m_storedps.count(refp->varp()))
+                           || (refp && !testp && m_lower.m_variables.count(refp->varp()));
+                     if (!refp || !kept || isHold(assignp)) return;
+                     AstVar* const varp = refp->varp();
+                     if (testp && VN_IS(assignp, AssignDly) && m_offp->assigns(varp)
+                         && !copiedps.count(varp) && !replacedps.count(varp)
+                         && m_lower.auditNote(
+                             assignp->fileline(), V3ErrorCode::VHDLAUDIT,
+                             "Signal " + sourceName(varp)
+                                 + " does not keep the value that a clock edge gives it, as a"
+                                   " register does; use a signal for the register and another"
+                                   " one for the logic")) {
+                         replacedps.insert(varp);
+                     }
+                     if (!edges) return;
+                     std::string what = " only changes if several signals have an event in the"
+                                        " same delta cycle, which no register does; use one clock"
+                                        " and an enable";
+                     if (testp) {
+                         Write write{testp, level, {}, false};
+                         write.bits = refBits(refp, write.exact);
+                         std::vector<Write>& others = writes[varp];
+                         what = whatFor(write, others);
+                         others.push_back(write);
+                     }
+                     if (!what.empty() && !reportedps.count(varp)
+                         && m_lower.auditNote(assignp->fileline(), code,
+                                              (VN_IS(assignp, AssignDly) ? "Signal " : "Variable ")
+                                                  + sourceName(varp) + what)) {
+                         reportedps.insert(varp);
+                     }
+                 }};
     }
 
     void emit() {
@@ -1378,7 +2031,10 @@ struct Lowering::ActivationEmitter final {
         }
         removeUnusedTests();
         if (!edges.allEdges()) {
-            m_lower.auditNote(m_flp, "Process tests an event that is no clock edge");
+            m_lower.auditNote(
+                m_flp, m_act.waits ? V3ErrorCode::VHDLUNCHECKED : V3ErrorCode::VHDLAUDIT,
+                "Process tests an event that is no clock edge; use rising_edge or falling_edge of"
+                " one signal, or do not test for events");
         }
         for (const EventTest& test : m_act.tests) {
             m_off.emplace(test.eventp, false);
@@ -1404,6 +2060,7 @@ struct Lowering::ActivationEmitter final {
             return;
         }
         note();
+        if (m_act.bodyp && !m_act.tests.empty()) noteEdges(edges.allEdges());
         if (m_act.tests.empty()) {
             if (m_act.waits) m_info.kind = Design::ProcessInfo::OTHER;
             m_info.continuous = m_act.concurrent && m_offp->isFollowed() && !m_offp->latchp();
@@ -1436,16 +2093,15 @@ void Lowering::emitActivation(Activation& activation) {
 void Lowering::noteMissing(FileLine* flp, const std::vector<AstVar*>& missingps, bool concurrent) {
     std::string names;
     for (const AstVar* const varp : missingps) {
-        names += (names.empty() ? "" : ", ") + varp->prettyNameQ();
+        names += (names.empty() ? "" : ", ") + sourceName(varp);
     }
-    auditNote(flp,
+    auditNote(flp, V3ErrorCode::VHDLSENS,
               concurrent ? "Concurrent statement reads " + names
                                + " only inside a subprogram, so VHDL does not run it when that"
                                  " changes; simulated as if it did, as synthesis does"
                          : "Process reads " + names
                                + ", missing from its sensitivity list; simulated as if listed, as"
-                                 " synthesis does",
-              true);
+                                 " synthesis does");
 }
 
 //! Emit a concurrent assignment without an event as a continuous one. `signalps` are the
@@ -2158,6 +2814,490 @@ void Lowering::addStatementSignals(const Stmt& stmt, std::vector<AstNodeExpr*>& 
 namespace {
 
 //######################################################################
+// Follow a process body or a port association bit by bit, to find which bits that it drives depend
+// on which bits that it reads
+//
+// Adds a vertex for each bit that an assignment gives a value, with an edge from all that the
+// value depends on: what the expression reads, and the conditions that decide whether the
+// assignment runs. A variable is the assignments that may have given it its value, so using it
+// again for something else connects nothing. An operator that does not work bit by bit connects
+// all bits.
+//
+// The weight of an edge tells what it stands for, so that it can also be found where a driver gets
+// its values from, and whether one of them is a 'Z'.
+
+class BitFlow final {
+public:
+    //! The vertex of a bit of a signal, null if that is not to be followed
+    using SignalBit = std::function<V3GraphVertex*(AstVar*, uint64_t)>;
+    enum Weight : int {
+        DEPENDS = 1,  // It has a part in the value, or decides which one is used
+        COPIES  // It is the value itself, as long as the graph is one of values
+    };
+    //! Vertices that stand for the constant values, which makes the graph one of values
+    struct Constants final {
+        V3GraphVertex* valuep = nullptr;  // Any but 'Z'
+        V3GraphVertex* highZp = nullptr;  // 'Z'
+    };
+
+private:
+    // TYPES
+    //! An assignment that may have given some bits their value
+    struct Value final {
+        uint64_t lo, hi;  // The bits
+        const std::vector<V3GraphVertex*>* vertexps;  // One for all bits, or one for each
+        uint64_t origin;  // The bit that the first of vertexps is for
+        std::size_t id;  // Of vertexps
+        V3GraphVertex* at(uint64_t bit) const {
+            return (*vertexps)[vertexps->size() == 1 ? 0 : bit - origin];
+        }
+        bool operator==(const Value& that) const {
+            return id == that.id && lo == that.lo && hi == that.hi;
+        }
+        bool operator<(const Value& that) const {
+            return std::tie(id, lo, hi) < std::tie(that.id, that.lo, that.hi);
+        }
+    };
+    //! In ascending order
+    using Values = std::unordered_map<AstVar*, std::vector<Value>>;
+    struct State final {
+        Values variables;  // What a read of each variable may give
+        Values signals;  // What each signal may get at the end
+        void join(const State& that) {
+            for (const auto& pair : {std::make_pair(&variables, &that.variables),
+                                     std::make_pair(&signals, &that.signals)}) {
+                for (const auto& entry : *pair.second) {
+                    std::vector<Value>& values = (*pair.first)[entry.first];
+                    if (values == entry.second) continue;
+                    std::vector<Value> joined;
+                    std::set_union(values.begin(), values.end(), entry.second.begin(),
+                                   entry.second.end(), std::back_inserter(joined));
+                    values = std::move(joined);
+                }
+            }
+        }
+    };
+    //! A loop or a jump block around the current statement
+    struct Exit final {
+        const AstNode* nodep;
+        V3GraphVertex* vtxp;  // What decides whether it ends early
+        bool jumped = false;  // Some path has done so
+        bool reached = false;  // Some path gets to what follows
+        State state;  // That of all of these paths
+    };
+    //! Where the bits of an expression go
+    using Target = std::function<V3GraphVertex*(uint64_t)>;
+
+    // CONSTANTS
+    static constexpr uint64_t MAX_BITS = 1 << 12;  // A wider value has one vertex
+
+    // STATE
+    V3Graph& m_graph;
+    const SignalBit m_source;  // That of a signal which is read
+    const SignalBit m_sink;  // That of a signal which is driven, empty if nothing goes there
+    const Constants m_constants;
+    std::deque<std::vector<V3GraphVertex*>> m_vertexps;  // Those of each Value
+    std::vector<V3GraphVertex*> m_allps;  // Every vertex made here
+    State m_state;  // On the current path
+    std::vector<Exit> m_exits;
+    int m_jumps = 0;  // Number of jumps so far
+    V3GraphVertex* m_controlp = nullptr;  // What decides whether the current statement runs
+    bool m_live = true;  // Some run gets here
+    bool m_followed = true;  // No statement or expression of an unknown kind
+
+    // METHODS
+    V3GraphVertex* newVertex() {
+        m_allps.push_back(new V3GraphVertex{&m_graph});
+        return m_allps.back();
+    }
+    void connect(V3GraphVertex* fromp, V3GraphVertex* top, Weight weight = DEPENDS) {
+        if (fromp && top) new V3GraphEdge{&m_graph, fromp, top, weight};
+    }
+    //! Bits lo to hi - 1 of a variable go to those of a target from `at` on
+    void read(AstVar* varp, uint64_t lo, uint64_t hi, const Target& target, uint64_t at,
+              Weight weight) {
+        if (varp->isParam()) return;
+        const auto it = m_state.variables.find(varp);
+        if (it != m_state.variables.end()) {
+            for (const Value& value : it->second) {
+                for (uint64_t bit = std::max(lo, value.lo); bit < std::min(hi, value.hi); ++bit) {
+                    connect(value.at(bit), target(at + bit - lo), weight);
+                }
+            }
+        }
+        for (uint64_t bit = lo; bit < hi; ++bit) {
+            V3GraphVertex* const vtxp = m_source(varp, bit);
+            if (!vtxp && bit == lo) break;  // It is not to be followed
+            connect(vtxp, target(at + bit - lo), weight);
+        }
+    }
+    //! All that an expression reads goes to one vertex
+    void readAll(AstNode* nodep, V3GraphVertex* vtxp) {
+        nodep->foreach([&](AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) {
+                if (refp->access().isRW()) m_followed = false;
+                return;
+            }
+            if (m_constants.valuep) return;  // It is no value itself
+            bool exact = false;
+            refBits(refp, exact).foreach([&](uint64_t lo, uint64_t hi) {
+                read(refp->varp(), lo, hi, [&](uint64_t) { return vtxp; }, 0, DEPENDS);
+            });
+        });
+    }
+    V3GraphVertex* constant(const AstConst* constp, int bit) const {
+        return constp->num().bitIsZ(bit) ? m_constants.highZp : m_constants.valuep;
+    }
+    //! All that an expression reads goes to one vertex, or all values that it may have
+    void readWhole(AstNodeExpr* exprp, V3GraphVertex* vtxp) {
+        readAll(exprp, vtxp);
+        if (!m_constants.valuep) return;
+        const Target target = [vtxp](uint64_t) { return vtxp; };
+        passesOn(exprp, [&](AstNode* partp) {
+            if (AstVarRef* const refp = VN_CAST(partp, VarRef)) {
+                read(refp->varp(), 0, std::max(refp->varp()->width(), 1), target, 0, COPIES);
+            } else if (const AstConst* const constp = VN_CAST(partp, Const)) {
+                for (int bit = 0; bit < constp->width(); ++bit) {
+                    connect(constant(constp, bit), vtxp, COPIES);
+                }
+            } else {
+                connect(m_constants.valuep, vtxp, COPIES);
+                const auto isHighZ = [](const AstConst* constp) { return constp->num().hasZ(); };
+                const AstNodeFTaskRef* const callp = VN_CAST(partp, NodeFTaskRef);
+                if (VN_IS(partp, BufIf1)
+                    || (callp && callp->taskp() && callp->taskp()->exists(isHighZ))) {
+                    connect(m_constants.highZp, vtxp, COPIES);
+                }
+            }
+            return false;
+        });
+    }
+    //! Bits lo to hi - 1 of an expression go to those of a target from `at` on
+    void readBits(AstNodeExpr* exprp, uint64_t lo, uint64_t hi, const Target& target,
+                  uint64_t at) {
+        if (lo >= hi) return;
+        if (const AstConst* const constp = VN_CAST(exprp, Const)) {
+            for (uint64_t bit = lo; m_constants.valuep && bit < hi; ++bit) {
+                connect(constant(constp, bit), target(at + bit - lo), COPIES);
+            }
+            return;
+        }
+        const auto widthOf = [](const AstNodeExpr* partp) -> uint64_t {
+            return partp->dtypep() ? std::max(partp->width(), 0) : 0;
+        };
+        const uint64_t width = widthOf(exprp);
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            if (refp->access().isWriteOrRW()) m_followed = false;
+            read(refp->varp(), lo, hi, target, at, COPIES);
+            return;
+        }
+        if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (AstConst* const lsbp = Lowering::foldStatic(selp->lsbp())) {
+                const uint64_t lsb = lsbp->toUInt();
+                lsbp->deleteTree();
+                readBits(selp->fromp(), lsb + lo, lsb + hi, target, at);
+                return;
+            }
+        } else if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            const uint64_t split = widthOf(concatp->rhsp());
+            if (split && widthOf(concatp->lhsp()) + split == width) {
+                readBits(concatp->rhsp(), lo, std::min(hi, split), target, at);
+                const uint64_t from = std::max(lo, split);
+                readBits(concatp->lhsp(), from - split, std::max(hi, split) - split, target,
+                         at + from - lo);
+                return;
+            }
+        } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            if (widthOf(condp->thenp()) == width && widthOf(condp->elsep()) == width) {
+                V3GraphVertex* const vtxp = newVertex();
+                readAll(condp->condp(), vtxp);
+                for (uint64_t bit = 0; bit < hi - lo; ++bit) connect(vtxp, target(at + bit));
+                readBits(condp->thenp(), lo, hi, target, at);
+                readBits(condp->elsep(), lo, hi, target, at);
+                return;
+            }
+        } else if (m_constants.valuep) {
+            // Below, as any other operator gives a new value
+        } else if (VN_IS(exprp, And) || VN_IS(exprp, Or) || VN_IS(exprp, Xor)) {
+            AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
+            if (widthOf(biopp->lhsp()) == width && widthOf(biopp->rhsp()) == width) {
+                readBits(biopp->lhsp(), lo, hi, target, at);
+                readBits(biopp->rhsp(), lo, hi, target, at);
+                return;
+            }
+        } else if (VN_IS(exprp, Not) || VN_IS(exprp, Signed) || VN_IS(exprp, Unsigned)
+                   || VN_IS(exprp, Extend)) {
+            AstNodeExpr* const lhsp = VN_AS(exprp, NodeUniop)->lhsp();
+            const uint64_t inner = widthOf(lhsp);
+            if (inner == width || (inner && inner < width && VN_IS(exprp, Extend))) {
+                readBits(lhsp, lo, std::min(hi, inner), target, at);
+                return;
+            }
+        }
+        V3GraphVertex* const vtxp = newVertex();
+        readWhole(exprp, vtxp);
+        for (uint64_t bit = 0; bit < hi - lo; ++bit) connect(vtxp, target(at + bit), COPIES);
+    }
+    static void foreachBit(const std::vector<Value>& values,
+                           const std::function<void(uint64_t, V3GraphVertex*)>& f) {
+        for (const Value& value : values) {
+            for (uint64_t bit = value.lo; bit < value.hi; ++bit) f(bit, value.at(bit));
+        }
+    }
+    //! These bits have another value now
+    static void forget(std::vector<Value>& values, uint64_t lo, uint64_t hi) {
+        std::vector<Value> kept;
+        for (Value value : values) {
+            if (value.lo < lo) {
+                Value below = value;
+                below.hi = std::min(value.hi, lo);
+                kept.push_back(below);
+            }
+            value.lo = std::max(value.lo, hi);
+            if (value.lo < value.hi) kept.push_back(value);
+        }
+        // Different parts of a value may have left the same one
+        std::sort(kept.begin(), kept.end());
+        kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+        values = std::move(kept);
+    }
+    void assign(AstNodeAssign* assignp) {
+        std::vector<AstVarRef*> refps;
+        assignp->lhsp()->foreach([&](AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) refps.push_back(refp);
+        });
+        Values& values = VN_IS(assignp, Assign) ? m_state.variables : m_state.signals;
+        const uint64_t rhsWidth = assignp->rhsp()->dtypep() ? assignp->rhsp()->width() : 0;
+        std::vector<std::pair<AstVar*, Value>> newValues;
+        for (AstVarRef* const refp : refps) {
+            int lsb = 0;
+            int width = 0;
+            const bool exact = selectedBits(refp, lsb, width);
+            const uint64_t lo = lsb;
+            const uint64_t hi = lo + std::max(width, 1);
+            // The target is the reference with selects around it
+            const bool parallel = exact && refps.size() == 1 && hi - lo == rhsWidth
+                                  && rhsWidth <= MAX_BITS
+                                  && assignp->lhsp()->baseFromp(true) == refp;
+            m_vertexps.emplace_back();
+            std::vector<V3GraphVertex*>& vertexps = m_vertexps.back();
+            for (uint64_t i = 0; i < (parallel ? rhsWidth : 1); ++i) {
+                vertexps.push_back(newVertex());
+                connect(m_controlp, vertexps.back());
+            }
+            if (parallel) {
+                readBits(
+                    assignp->rhsp(), 0, rhsWidth, [&](uint64_t bit) { return vertexps[bit]; }, 0);
+            } else {
+                readWhole(assignp->rhsp(), vertexps[0]);
+                readAll(assignp->lhsp(), vertexps[0]);
+            }
+            newValues.emplace_back(refp->varp(), Value{lo, hi, &vertexps, lo, m_vertexps.size()});
+            if (exact) forget(values[refp->varp()], lo, hi);
+        }
+        for (const auto& entry : newValues) values[entry.first].push_back(entry.second);
+    }
+    void leave(Exit& exit) {
+        exit.reached = true;
+        exit.state.join(m_state);
+    }
+    void branches(AstNode* selectorp, const std::vector<AstNode*>& stmtps) {
+        VL_RESTORER(m_controlp);
+        V3GraphVertex* const vtxp = newVertex();
+        connect(m_controlp, vtxp);
+        readAll(selectorp, vtxp);
+        m_controlp = vtxp;
+        const State before = m_state;
+        State after;
+        bool live = false;
+        for (AstNode* const stmtp : stmtps) {
+            m_state = before;
+            m_live = true;
+            statements(stmtp);
+            if (!m_live) continue;
+            live = true;
+            after.join(m_state);
+        }
+        m_state = std::move(after);
+        m_live = live;
+    }
+    //! Follow statements that may run again after they have run, which then find all that the run
+    //! before has left: the values of variables, and those that signals are to get
+    void repeated(AstNode* stmtsp) {
+        std::vector<std::pair<bool, Value>> carried;  // Whether it is of a signal
+        std::vector<AstVar*> varps;  // Of each of these
+        std::map<std::pair<bool, AstVar*>, VIntervalSet<uint64_t>> written;
+        stmtsp->foreachAndNext([&](AstNodeAssign* assignp) {
+            assignp->lhsp()->foreach([&](AstVarRef* refp) {
+                bool exact = false;
+                if (!refp->access().isWriteOrRW()) return;
+                written[{!VN_IS(assignp, Assign), refp->varp()}].add(refBits(refp, exact));
+            });
+        });
+        const auto valuesOf = [&](bool signal, AstVar* varp) -> std::vector<Value>& {
+            return (signal ? m_state.signals : m_state.variables)[varp];
+        };
+        for (const auto& entry : written) {
+            AstVar* const varp = entry.first.second;
+            entry.second.foreach([&](uint64_t lo, uint64_t hi) {
+                m_vertexps.emplace_back();
+                std::vector<V3GraphVertex*>& vertexps = m_vertexps.back();
+                const uint64_t count = hi - lo <= MAX_BITS ? hi - lo : 1;
+                for (uint64_t i = 0; i < count; ++i) vertexps.push_back(newVertex());
+                carried.emplace_back(entry.first.first,
+                                     Value{lo, hi, &vertexps, lo, m_vertexps.size()});
+                varps.push_back(varp);
+                valuesOf(entry.first.first, varp).push_back(carried.back().second);
+            });
+        }
+        statements(stmtsp);
+        for (std::size_t i = 0; i < varps.size() && m_live; ++i) {
+            const Value& again = carried[i].second;
+            for (const Value& value : valuesOf(carried[i].first, varps[i])) {
+                if (value == again) continue;
+                for (uint64_t bit = std::max(again.lo, value.lo);
+                     bit < std::min(again.hi, value.hi); ++bit) {
+                    connect(value.at(bit), again.at(bit), COPIES);
+                }
+            }
+        }
+    }
+    void loop(AstLoop* nodep) {
+        if (!nodep->stmtsp()) return;
+        VL_RESTORER(m_controlp);
+        V3GraphVertex* const vtxp = newVertex();
+        connect(m_controlp, vtxp);
+        m_controlp = vtxp;
+        m_exits.push_back({nodep, vtxp, false, false, {}});
+        repeated(nodep->stmtsp());
+        m_live = m_exits.back().reached;
+        m_state = std::move(m_exits.back().state);
+        m_exits.pop_back();
+    }
+    void statement(AstNode* nodep) {
+        if (AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
+            if (assignp->timingControlp()) m_followed = false;
+            assign(assignp);
+        } else if (AstIf* const ifp = VN_CAST(nodep, If)) {
+            const int value = constantCondition(ifp->condp(), KnownValues{});
+            if (value >= 0) {
+                statements(value ? ifp->thensp() : ifp->elsesp());
+            } else {
+                branches(ifp->condp(), {ifp->thensp(), ifp->elsesp()});
+            }
+        } else if (AstCase* const casep = VN_CAST(nodep, Case)) {
+            std::vector<AstNode*> stmtps;
+            for (AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                stmtps.push_back(itemp->stmtsp());
+            }
+            if (!stmtps.empty()) branches(casep->exprp(), stmtps);
+        } else if (AstLoop* const loopp = VN_CAST(nodep, Loop)) {
+            loop(loopp);
+        } else if (AstLoopTest* const testp = VN_CAST(nodep, LoopTest)) {
+            const auto it = std::find_if(m_exits.rbegin(), m_exits.rend(),
+                                         [](const Exit& exit) { return VN_IS(exit.nodep, Loop); });
+            const int value = constantCondition(testp->condp(), KnownValues{});
+            readAll(testp->condp(), it->vtxp);
+            if (m_controlp != it->vtxp) connect(m_controlp, it->vtxp);
+            if (value <= 0) leave(*it);
+            if (!value) m_live = false;
+        } else if (AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
+            m_exits.push_back({blockp, newVertex(), false, false, {}});
+            statements(blockp->stmtsp());
+            if (m_live) leave(m_exits.back());
+            m_live = m_exits.back().reached;
+            m_state = std::move(m_exits.back().state);
+            m_exits.pop_back();
+        } else if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
+            // It decides what runs up to the end of the block, and in the loops within that
+            ++m_jumps;
+            for (auto it = m_exits.rbegin(); it != m_exits.rend(); ++it) {
+                const bool found = it->nodep == gop->blockp();
+                if (found || VN_IS(it->nodep, Loop)) {
+                    if (m_controlp != it->vtxp) connect(m_controlp, it->vtxp);
+                    it->jumped = true;
+                }
+                if (!found) continue;
+                leave(*it);
+                break;
+            }
+            m_live = false;
+        } else if (!VN_IS(nodep, Comment) && !VN_IS(nodep, Display) && !VN_IS(nodep, Stop)
+                   && !VN_IS(nodep, Finish)) {
+            m_followed = false;
+        }
+    }
+    void statements(AstNode* stmtsp) {
+        VL_RESTORER(m_controlp);
+        for (; stmtsp && m_live; stmtsp = stmtsp->nextp()) {
+            const int before = m_jumps;
+            statement(stmtsp);
+            if (before == m_jumps || !m_live) continue;
+            V3GraphVertex* const vtxp = newVertex();
+            connect(m_controlp, vtxp);
+            for (const Exit& exit : m_exits) {
+                if (exit.jumped) connect(exit.vtxp, vtxp);
+            }
+            m_controlp = vtxp;
+        }
+    }
+
+public:
+    // CONSTRUCTORS
+    BitFlow(V3Graph& graph, const SignalBit& signalBit)
+        : m_graph(graph)  // Need () or GCC 4.8 false warning
+        , m_source{signalBit}
+        , m_sink{signalBit}
+        , m_constants{} {}
+    //! Only for the values of what is driven, which foreachValue() gives
+    BitFlow(V3Graph& graph, const SignalBit& source, const Constants& constants)
+        : m_graph(graph)  // Need () or GCC 4.8 false warning
+        , m_source{source}
+        , m_constants{constants} {}
+    ~BitFlow() = default;
+    VL_UNCOPYABLE(BitFlow);
+
+    // METHODS
+    //! Add the statements of a process, or a concurrent assignment. False if some of them could
+    //! not be followed.
+    bool addBlock(AstNode* nodep) {
+        if (const AstNodeProcedure* const procedurep = VN_CAST(nodep, NodeProcedure)) {
+            if (m_constants.valuep) {  // A register keeps the values of its variables
+                repeated(procedurep->stmtsp());
+            } else {
+                statements(procedurep->stmtsp());
+            }
+        } else {
+            statement(nodep);
+        }
+        if (!m_sink) return m_followed;
+        for (const Values* const valuesp : {&m_state.variables, &m_state.signals}) {
+            for (const auto& entry : *valuesp) {
+                foreachBit(entry.second, [&](uint64_t bit, V3GraphVertex* vtxp) {
+                    connect(vtxp, m_sink(entry.first, bit), COPIES);
+                });
+            }
+        }
+        return m_followed;
+    }
+    //! Call a function with the bits that a signal gets, and the vertex of each value they may
+    //! have
+    void foreachValue(AstVar* varp, const std::function<void(uint64_t, V3GraphVertex*)>& f) const {
+        for (const Values* const valuesp : {&m_state.variables, &m_state.signals}) {
+            const auto it = valuesp->find(varp);
+            if (it != valuesp->end()) foreachBit(it->second, f);
+        }
+    }
+    //! Add an expression that is connected to all bits of a port
+    void addActual(AstNodeExpr* exprp, const Target& port, uint64_t width) {
+        readBits(exprp, 0, width, port, 0);
+    }
+    //! The vertices made here
+    const std::vector<V3GraphVertex*>& vertexps() const { return m_allps; }
+};
+
+//######################################################################
 // Find the registers that delta cycles may decide the value of
 //
 // In VHDL a register runs one delta after each signal between it and the source of its clock.
@@ -2216,12 +3356,45 @@ class TimingAudit final {
         std::vector<std::pair<AstVar*, Block>> pins;  // Ports with another actual
         std::string name;  // Name of the instance
     };
+    //! What drives bits of a signal does to its other drivers. One that is always an 'H', an 'L'
+    //! or a 'Z' does nothing.
+    struct Strength final {
+        VIntervalSet<uint64_t> held;  // Never released
+        VIntervalSet<uint64_t> released;  // By some value, but not by all of them
+        void add(const Strength& that) {
+            held.add(that.held);
+            released = released.minus(that.held);
+            released.add(that.released.minus(held));
+        }
+    };
+    //! Statements or instances that drive bits of a signal
+    struct Driver final {
+        std::set<const AstNode*> nodeps;
+        VIntervalSet<uint64_t> bits;
+    };
+    //! Where the bits that a process, statement or input port drives get their values from
+    struct Origin final {
+        V3Graph graph;
+        const BitFlow::Constants constants{new V3GraphVertex{&graph}, new V3GraphVertex{&graph}};
+        std::map<std::pair<AstVar*, uint64_t>, V3GraphVertex*> sourceps;
+        std::unordered_map<const V3GraphVertex*, std::pair<AstVar*, uint64_t>> sources;
+        std::unique_ptr<BitFlow> flowp;
+        std::vector<V3GraphVertex*> portps;  // The bits of a port
+        bool pull = false;
+        bool followed = true;
+        bool highZ = false;  // A 'Z' anywhere may be for any bit
+    };
     struct Module final {
         std::vector<Block> blocks;  // Statements that drive something
         std::vector<Port> instances;  // Instances of modules of this frontend
         std::vector<AstVar*> outsideps;  // Input ports, and signals timed statements drive
         // Signals of packages, and the bits that the statements of the module drive
-        std::vector<std::pair<AstVar*, VIntervalSet<uint64_t>>> packageDrives;
+        std::vector<std::pair<AstVar*, Driver>> packageDrives;
+    };
+    //! What one process, statement or instance does to a shared variable
+    struct Use final {
+        bool writes = false;
+        bool indexed = true;  // Every access is at an index that is not known before run time
     };
     //! A block of one instance, with its signals replaced by nets
     struct Node final {
@@ -2244,14 +3417,23 @@ class TimingAudit final {
             }
         }
         //! Add what other inputs of the same logic do. The logic settles at once if they change
-        //! together, and also if one of them only follows some of the sources.
+        //! together, and also if one of them only follows some of the sources. Sources that change
+        //! in the same time step do so in the same delta cycle.
         void join(const Arrival& that, int delta) {
             const auto within = [](const Arrival& a, const Arrival& b) {
                 return std::all_of(a.depths.begin(), a.depths.end(), [&](const auto& entry) {
                     return b.depths.count(entry.first) != 0;
                 });
             };
-            if (that.pulses || (!within(*this, that) && !within(that, *this))) pulses = true;
+            const auto together = [&]() {
+                std::set<int> all;
+                for (const auto& entry : depths) all.insert(entry.second);
+                for (const auto& entry : that.depths) all.insert(entry.second + delta);
+                return all.size() < 2;
+            };
+            if (that.pulses || (!within(*this, that) && !within(that, *this) && !together())) {
+                pulses = true;
+            }
             add(that, delta);
         }
     };
@@ -2270,7 +3452,19 @@ class TimingAudit final {
     std::vector<std::pair<int, int>> m_inouts;  // Nets of inout ports in m_nodes, and of actuals
     int m_instances = 0;  // Number of instances so far
     // Bits of each package signal that an instance drives
-    std::map<AstVar*, std::vector<VIntervalSet<uint64_t>>> m_packageDrives;
+    std::map<AstVar*, std::vector<Driver>> m_packageDrives;
+    std::unordered_map<const AstVar*, std::vector<Driver>> m_drives;  // Of each signal
+    std::unordered_map<const AstVar*, VIntervalSet<uint64_t>> m_initiallyHeld;
+    // Instances that strengths are asked for, each by that around it and its cell -> number. All
+    // instances of a module together are number 0.
+    std::map<std::pair<int, const AstCell*>, int> m_places;
+    std::vector<std::pair<int, const AstCell*>> m_placeKeys{{0, nullptr}};
+    std::map<std::pair<int, const AstVar*>, Strength> m_strengths;  // See strengthOf()
+    std::map<std::pair<int, const AstVar*>, Strength> m_actuals;  // See strengthOfActual()
+    std::unordered_map<const AstNode*, std::unique_ptr<Origin>> m_origins;
+    // Cells that instantiate a module, null for one that is a top or in Verilog
+    std::unordered_map<const AstNodeModule*, std::vector<const AstCell*>> m_cellps;
+    std::vector<AstVar*> m_drivenps;  // Keys of m_drives in the order of the source
     std::vector<std::string> m_names;  // Hierarchical name of each instance, empty for a top
     // Statement and text of each report -> first instance, number of instances
     std::map<std::pair<const AstNode*, std::string>, std::pair<std::string, int>> m_reports;
@@ -2384,16 +3578,20 @@ class TimingAudit final {
     static void auditBody(AstAlways* alwaysp) {
         const BodyVisitor body{alwaysp->stmtsp(), true};
         if (!body.isFollowed()) {
-            alwaysp->v3warn(VHDLAUDIT, "Process without a clock holds statements that the audit"
-                                       " cannot follow");
+            alwaysp->v3warn(VHDLUNCHECKED,
+                            "Process without a clock holds statements that the audit"
+                            " cannot follow");
         } else if (const AstVar* const latchp = body.latchp()) {
-            alwaysp->v3warn(VHDLAUDIT, "Process without a clock does not assign "
-                                           << latchp->prettyNameQ()
-                                           << " on every path, which infers a latch");
+            alwaysp->v3warn(VHDLAUDIT,
+                            "Process without a clock does not assign "
+                                << sourceName(latchp)
+                                << " on every path, which infers a latch; give it a value"
+                                   " at the start of the process");
         } else if (const AstVar* const storagep = body.storagep()) {
             alwaysp->v3warn(VHDLAUDIT, "Process without a clock reads variable "
                                            << sourceName(storagep)
-                                           << " before assigning it, so it keeps a value");
+                                           << " before assigning it, so it keeps a value; give it"
+                                              " one at the start of the process");
         }
     }
     //! One direction of a pin: from the port to the actual if 'out', which an inout port has too
@@ -2435,11 +3633,13 @@ class TimingAudit final {
             if (portp->isWritable()) port.pins.emplace_back(portp, pinBlock(pinp, true));
             if (portp->isNonOutput()) port.pins.emplace_back(portp, pinBlock(pinp, false));
         }
+        if (port.modp) m_cellps[port.modp].push_back(cellp);
         if (!known) {
             if (m_latepsp) return;
-            cellp->v3warn(VHDLAUDIT, "Instance " << cellp->prettyNameQ()
-                                                 << " of a module in another language is not part"
-                                                    " of the audit");
+            cellp->v3warn(VHDLUNCHECKED, "Instance "
+                                             << cellp->prettyNameQ()
+                                             << " of a module in another language is not part"
+                                                " of the audit");
             return;
         }
         module.instances.push_back(std::move(port));
@@ -2453,9 +3653,9 @@ class TimingAudit final {
             if (varp->isWritable()) module.outsideps.push_back(varp);
         }
         if (m_latepsp || !m_foreignps.insert(foreign.modp).second) return;
-        foreign.flp->v3warn(VHDLAUDIT, "The audit does not follow signals through Verilog module '"
-                                           << foreign.name
-                                           << "': what it drives may change at any time");
+        foreign.flp->v3warn(VHDLUNCHECKED,
+                            "The audit does not follow signals through Verilog module '"
+                                << foreign.name << "': what it drives may change at any time");
     }
     void collect(AstNodeModule* modp) {
         Module& module = m_modules[modp];
@@ -2465,9 +3665,17 @@ class TimingAudit final {
             return;
         }
         // Statements that drive each bit of a signal, and that use each variable
-        std::unordered_map<AstVar*, std::vector<std::pair<AstNode*, VIntervalSet<uint64_t>>>>
-            drives;
-        std::unordered_map<AstVar*, std::set<AstNode*>> users;
+        std::unordered_map<AstVar*, std::vector<Driver>> drives;
+        std::unordered_map<AstVar*, std::map<const AstNode*, Use>> users;
+        const auto addUsers = [&](AstNode* nodep) {
+            nodep->foreach([&](AstVarRef* refp) {
+                bool exact = false;
+                refBits(refp, exact);
+                Use& use = users[refp->varp()][nodep];
+                use.writes |= refp->access().isWriteOrRW();
+                use.indexed &= !exact;
+            });
+        };
         std::unordered_set<AstVar*> immediateps;  // Assigned in a process at once
         std::unordered_set<AstVar*> temporaryps;  // Assigned at once
         for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
@@ -2477,7 +3685,7 @@ class TimingAudit final {
             }
             if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
                 addCell(module, cellp);
-                cellp->foreach([&](AstVarRef* refp) { users[refp->varp()].insert(nodep); });
+                addUsers(nodep);
                 for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
                     if (!pinp->exprp() || !pinp->modVarp() || !pinp->modVarp()->isWritable()) {
                         continue;
@@ -2485,7 +3693,7 @@ class TimingAudit final {
                     pinp->exprp()->foreach([&](AstVarRef* refp) {
                         bool exact = false;
                         if (refp->access().isWriteOrRW()) {
-                            drives[refp->varp()].emplace_back(pinp, refBits(refp, exact));
+                            addDrive(drives[refp->varp()], pinp, refBits(refp, exact));
                         }
                     });
                 }
@@ -2508,11 +3716,11 @@ class TimingAudit final {
                         immediateps.insert(refp->varp());
                     } else if (!VN_IS(nodep, Initial) || isTimed(nodep)) {
                         bool exact = false;
-                        drives[refp->varp()].emplace_back(nodep, refBits(refp, exact));
+                        addDrive(drives[refp->varp()], nodep, refBits(refp, exact));
                     }
                 });
             });
-            nodep->foreach([&](AstVarRef* refp) { users[refp->varp()].insert(nodep); });
+            addUsers(nodep);
             if (alwaysp) {
                 addAlways(module, alwaysp);
             } else if (VN_IS(nodep, Initial)) {
@@ -2533,36 +3741,273 @@ class TimingAudit final {
                 return temporaryps.count(varp) && users[varp].size() < 2 && !varp->isIO();
             });
         }
-        for (AstVar* const varp : immediateps) {
-            if (users[varp].size() < 2 || m_latepsp) continue;
-            varp->v3warn(VHDLAUDIT, "Shared variable " << varp->prettyNameQ()
-                                                       << " is used by several processes, whose"
-                                                          " order VHDL does not define");
+        if (m_latepsp) return;
+        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            AstVar* const varp = VN_CAST(nodep, Var);
+            if (varp && immediateps.count(varp)) auditShared(module, varp, users[varp]);
         }
-        for (const auto& entry : drives) {
+        for (auto& entry : drives) {
             if (immediateps.count(entry.first)) continue;
-            std::unordered_map<const AstNode*, VIntervalSet<uint64_t>> perDriver;
-            for (const auto& drive : entry.second) perDriver[drive.first].add(drive.second);
-            std::vector<VIntervalSet<uint64_t>> bits;
-            for (const auto& driver : perDriver) bits.push_back(driver.second);
-            if (!m_latepsp) auditDrivers(entry.first, bits);
             const auto it = m_ownerps.find(entry.first);
-            if (it != m_ownerps.end() && it->second == modp) continue;
-            VIntervalSet<uint64_t> all;
-            for (const VIntervalSet<uint64_t>& driver : bits) all.add(driver);
-            module.packageDrives.emplace_back(entry.first, all);
+            if (it == m_ownerps.end() || it->second != modp) {
+                Driver sum;
+                for (const Driver& driver : entry.second) {
+                    sum.nodeps.insert(driver.nodeps.begin(), driver.nodeps.end());
+                    sum.bits.add(driver.bits);
+                }
+                module.packageDrives.emplace_back(entry.first, std::move(sum));
+            }
+            m_drives[entry.first] = std::move(entry.second);
+        }
+        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            AstVar* const varp = VN_CAST(nodep, Var);
+            if (varp && m_drives.count(varp)) m_drivenps.push_back(varp);
         }
     }
-    //! Report a signal if several drivers, each with the bits it drives, share a bit
-    static void auditDrivers(AstVar* varp, const std::vector<VIntervalSet<uint64_t>>& drivers) {
-        VIntervalSet<uint64_t> seen;
-        for (const VIntervalSet<uint64_t>& bits : drivers) {
-            if (!(bits.minus(seen) == bits)) {
-                varp->v3warn(VHDLAUDIT,
-                             "Signal " << varp->prettyNameQ() << " has several drivers");
+    static void addDrive(std::vector<Driver>& drivers, const AstNode* nodep,
+                         const VIntervalSet<uint64_t>& bits) {
+        if (drivers.empty() || !drivers.back().nodeps.count(nodep)) {
+            drivers.push_back({{nodep}, {}});
+        }
+        drivers.back().bits.add(bits);
+    }
+    //! Report a variable if the order of two processes may matter. A memory may have a port for
+    //! each clock, and what it does when both use one word at once is up to the user.
+    static void auditShared(const Module& module, AstVar* varp,
+                            const std::map<const AstNode*, Use>& users) {
+        std::map<const AstNode*, std::set<const AstVar*>> clockps;
+        for (const Block& block : module.blocks) {
+            if (!users.count(block.nodep)) continue;
+            std::set<const AstVar*>& ownps = clockps[block.nodep];
+            if (block.kind == Kind::REGISTER) {
+                ownps.insert(block.clockps.begin(), block.clockps.end());
+            } else if (std::count(block.readps.begin(), block.readps.end(), varp)
+                       || std::count(block.writeps.begin(), block.writeps.end(), varp)) {
+                ownps.insert(nullptr);  // Not only at an edge
+            }
+        }
+        const auto apart = [&](const std::pair<const AstNode* const, Use>& a,
+                               const std::pair<const AstNode* const, Use>& b) {
+            const std::set<const AstVar*>& aps = clockps[a.first];
+            const std::set<const AstVar*>& bps = clockps[b.first];
+            return a.second.indexed && b.second.indexed && !aps.empty() && !bps.empty()
+                   && !aps.count(nullptr) && !bps.count(nullptr)
+                   && std::none_of(aps.begin(), aps.end(),
+                                   [&](const AstVar* clockp) { return bps.count(clockp); });
+        };
+        for (auto it = users.begin(); it != users.end(); ++it) {
+            for (auto otherIt = users.begin(); otherIt != it; ++otherIt) {
+                if ((!it->second.writes && !otherIt->second.writes) || apart(*it, *otherIt)) {
+                    continue;
+                }
+                varp->v3warn(VHDLAUDIT, "Shared variable "
+                                            << sourceName(varp)
+                                            << " is used by several processes, whose order VHDL"
+                                               " does not define; use a signal");
                 return;
             }
-            seen.add(bits);
+        }
+    }
+    static bool overlaps(const VIntervalSet<uint64_t>& a, const VIntervalSet<uint64_t>& b) {
+        return !(a.minus(b) == a);
+    }
+    //! The bits that are no 'Z' in the initial value of a variable or of a signal without a
+    //! driver, which is what a read gives.
+    const VIntervalSet<uint64_t>& initiallyHeld(const AstVar* varp) {
+        const auto pair = m_initiallyHeld.emplace(varp, VIntervalSet<uint64_t>{});
+        VIntervalSet<uint64_t>& result = pair.first->second;
+        if (!pair.second) return result;
+        const uint64_t width = std::max(varp->width(), 1);
+        AstConst* const constp = initial(varp);
+        if (!constp) {
+            result.add({0, width});
+            return result;
+        }
+        for (uint64_t bit = 0; bit < width; ++bit) {
+            if (!constp->num().bitIsZ(bit)) result.add({bit, bit + 1});
+        }
+        constp->deleteTree();
+        return result;
+    }
+    int placeOf(int outer, const AstCell* cellp) {
+        const auto pair
+            = m_places.emplace(std::make_pair(outer, cellp), static_cast<int>(m_placeKeys.size()));
+        if (pair.second) m_placeKeys.push_back(pair.first->first);
+        return pair.first->second;
+    }
+    //! How strongly a port association in some place drives a signal, as the drivers of the port
+    //! do
+    Strength strengthOf(AstPin* pinp, const AstVar* varp, int place) {
+        Strength result;
+        const AstNode* cellp = pinp;
+        while (!VN_IS(cellp, Cell)) cellp = cellp->backp();
+        const Strength& port = strengthOf(pinp->modVarp(), placeOf(place, VN_AS(cellp, Cell)));
+        const uint64_t width = std::max(pinp->modVarp()->width(), 1);
+        pinp->exprp()->foreach([&](AstVarRef* refp) {
+            if (refp->varp() != varp || !refp->access().isWriteOrRW()) return;
+            int lsb = 0;
+            int bits = 0;
+            const bool same = selectedBits(refp, lsb, bits) && static_cast<uint64_t>(bits) == width
+                              && VN_AS(pinp->exprp(), NodeExpr)->baseFromp(true) == refp;
+            const auto shifted = [&](const VIntervalSet<uint64_t>& from) {
+                VIntervalSet<uint64_t> to;
+                from.foreach([&](uint64_t lo, uint64_t hi) {
+                    if (same) {
+                        to.add({lsb + lo, lsb + hi});
+                    } else {  // Any of these
+                        to.add({static_cast<uint64_t>(lsb),
+                                static_cast<uint64_t>(lsb) + std::max(bits, 1)});
+                    }
+                });
+                return to;
+            };
+            result.add({shifted(port.held), shifted(port.released)});
+        });
+        return result;
+    }
+    //! The actual of a pin, or else a process or statement, for all that it drives
+    const Origin& originOf(AstNode* nodep) {
+        std::unique_ptr<Origin>& originp = m_origins[nodep];
+        if (originp) return *originp;
+        originp.reset(new Origin);
+        Origin& origin = *originp;
+        const auto source = [this, &origin](AstVar* readp, uint64_t bit) -> V3GraphVertex* {
+            if (!m_drives.count(readp) && !readp->isNonOutput()) {
+                const bool held = overlaps({bit, bit + 1}, initiallyHeld(readp));
+                return held ? origin.constants.valuep : origin.constants.highZp;
+            }
+            V3GraphVertex*& vtxp = origin.sourceps[{readp, bit}];
+            if (!vtxp) origin.sources[vtxp = new V3GraphVertex{&origin.graph}] = {readp, bit};
+            return vtxp;
+        };
+        origin.flowp.reset(new BitFlow{origin.graph, source, origin.constants});
+        if (AstPin* const pinp = VN_CAST(nodep, Pin)) {
+            const uint64_t width = std::max(pinp->modVarp()->width(), 1);
+            for (uint64_t bit = 0; bit < width; ++bit) {
+                origin.portps.push_back(new V3GraphVertex{&origin.graph});
+            }
+            origin.flowp->addActual(
+                VN_AS(pinp->exprp(), NodeExpr), [&](uint64_t bit) { return origin.portps[bit]; },
+                width);
+            return origin;
+        }
+        origin.pull
+            = nodep->exists([&](const AstNode* partp) { return m_design.pulls.count(partp); });
+        if (origin.pull) return origin;
+        origin.followed = origin.flowp->addBlock(nodep);
+        origin.highZ = !origin.followed && nodep->exists([](const AstNode* partp) {
+            const AstConst* const constp = VN_CAST(partp, Const);
+            return VN_IS(partp, BufIf1) || (constp && constp->num().hasZ());
+        });
+        return origin;
+    }
+    //! What a bit does that gets one of these values, by following them to where they come from
+    void addBit(Strength& result, const Origin& origin, int place, uint64_t bit,
+                std::vector<const V3GraphVertex*> todo) {
+        bool value = !origin.followed;
+        bool released = origin.highZ;
+        std::unordered_set<const V3GraphVertex*> seen{todo.begin(), todo.end()};
+        while (!todo.empty() && !(value && released)) {
+            const V3GraphVertex* const vtxp = todo.back();
+            todo.pop_back();
+            value |= vtxp == origin.constants.valuep;
+            released |= vtxp == origin.constants.highZp;
+            const auto it = origin.sources.find(vtxp);
+            if (it != origin.sources.end()) {
+                // A copy of a signal passes a 'Z' on
+                AstVar* const readp = it->second.first;
+                const Strength& from = m_drives.count(readp) ? strengthOf(readp, place)
+                                                             : strengthOfActual(readp, place);
+                const VIntervalSet<uint64_t> fromBit{it->second.second, it->second.second + 1};
+                const bool held = overlaps(fromBit, from.held);
+                value |= held || overlaps(fromBit, from.released);
+                released |= !held;
+            }
+            for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                if (edge.weight() == BitFlow::COPIES && seen.insert(edge.fromp()).second) {
+                    todo.push_back(edge.fromp());
+                }
+            }
+        }
+        if (value || !released) (released ? result.released : result.held).add({bit, bit + 1});
+    }
+    //! How strongly a process, statement or instance in some place drives the bits of a signal
+    Strength strengthOfDriver(const AstNode* nodep, AstVar* varp, int place) {
+        AstNode* const driverp = const_cast<AstNode*>(nodep);
+        if (AstPin* const pinp = VN_CAST(driverp, Pin)) return strengthOf(pinp, varp, place);
+        Strength result;
+        const Origin& origin = originOf(driverp);
+        if (origin.pull) return result;
+        std::map<uint64_t, std::vector<const V3GraphVertex*>> values;
+        origin.flowp->foreachValue(
+            varp, [&](uint64_t bit, V3GraphVertex* vtxp) { values[bit].push_back(vtxp); });
+        for (const auto& entry : values) {
+            addBit(result, origin, place, entry.first, entry.second);
+        }
+        return result;
+    }
+    //! That of all drivers of a signal together, as far as it is known
+    const Strength& strengthOf(AstVar* varp, int place) {
+        const auto pair = m_strengths.emplace(std::make_pair(place, varp), Strength{});
+        if (!pair.second) return pair.first->second;
+        Strength result;
+        const auto it = m_drives.find(varp);
+        if (it != m_drives.end()) {
+            for (const Driver& driver : it->second) {
+                for (const AstNode* const nodep : driver.nodeps) {
+                    result.add(strengthOfDriver(nodep, varp, place));
+                }
+            }
+        }
+        return pair.first->second = std::move(result);
+    }
+    //! That of what an instance connects to an input port, which passes a 'Z' on like a copy
+    const Strength& strengthOfActual(AstVar* portp, int place) {
+        const auto pair = m_actuals.emplace(std::make_pair(place, portp), Strength{});
+        if (!pair.second) return pair.first->second;
+        const std::pair<int, const AstCell*> key = m_placeKeys[place];
+        Strength result;
+        for (const AstCell* const cellp :
+             place ? std::vector<const AstCell*>{key.second} : m_cellps[m_ownerps.at(portp)]) {
+            AstPin* pinp = cellp ? cellp->pinsp() : nullptr;
+            while (pinp && pinp->modVarp() != portp) pinp = VN_AS(pinp->nextp(), Pin);
+            if (!pinp || !pinp->exprp()) {
+                result.held.add({0, static_cast<uint64_t>(std::max(portp->width(), 1))});
+                continue;
+            }
+            const Origin& origin = originOf(pinp);
+            Strength actual;
+            for (std::size_t bit = 0; bit < origin.portps.size(); ++bit) {
+                addBit(actual, origin, key.first, bit, {origin.portps[bit]});
+            }
+            result.add(actual);
+        }
+        return pair.first->second = std::move(result);
+    }
+    //! Report a signal if several drivers share a bit, and one of them never releases it
+    void auditDrivers(AstVar* varp, const std::vector<Driver>& drivers) {
+        VIntervalSet<uint64_t> seen;
+        if (std::none_of(drivers.begin(), drivers.end(), [&](const Driver& driver) {
+                const bool shared = overlaps(driver.bits, seen);
+                seen.add(driver.bits);
+                return shared;
+            })) {
+            return;
+        }
+        Strength others;
+        for (const Driver& driver : drivers) {
+            Strength own;
+            for (const AstNode* const nodep : driver.nodeps) {
+                own.add(strengthOfDriver(nodep, varp, 0));
+            }
+            if (overlaps(own.held, others.held) || overlaps(own.held, others.released)
+                || overlaps(own.released, others.held)) {
+                varp->v3warn(VHDLAUDIT, "Signal " << sourceName(varp)
+                                                  << " has several drivers; drive it in one"
+                                                     " process or statement");
+                return;
+            }
+            others.add(own);
         }
     }
 
@@ -3014,43 +4459,113 @@ class TimingAudit final {
         }
         flushReports();
     }
-    //! Report logic without a clock that feeds itself, first by net, then by bit of those nets
+    //! Report logic without a clock that feeds itself, first by net, then by bit. A loop of bits
+    //! is also one of their nets, so only the nets and nodes on each of those are looked at again.
     void auditLoops() {
-        const std::vector<uint32_t> nets = loops([](int) { return true; }, false);
-        const auto inLoop = [&](int net) { return nets[net] != 0; };
-        if (std::none_of(nets.begin(), nets.end(), [](uint32_t color) { return color; })) return;
-        std::set<uint32_t> reported;
-        const std::vector<uint32_t> colors = loops(inLoop, true);
-        for (std::size_t i = 0; i < colors.size(); ++i) {
-            if (!colors[i] || !reported.insert(colors[i]).second) continue;
-            m_varps[i]->v3warn(VHDLAUDIT, "Signal " << sourceName(m_varps[i])
-                                                    << " may depend on itself without a clock"
-                                                       " between");
+        std::vector<int> all(m_nodes.size());
+        std::iota(all.begin(), all.end(), 0);
+        std::map<uint32_t, std::vector<int>> cycles;  // Nodes on each loop
+        const std::map<int, uint32_t> nets = loops(all, nullptr, &cycles);
+        std::set<int> firsts;  // A net of each loop
+        for (const auto& cycle : cycles) {
+            const std::function<bool(int)> wanted = [&](int net) {
+                const auto it = nets.find(net);
+                return it != nets.end() && it->second == cycle.first;
+            };
+            std::set<uint32_t> reported;
+            for (const auto& entry : loops(cycle.second, &wanted, nullptr)) {
+                if (reported.insert(entry.second).second) firsts.insert(entry.first);
+            }
+        }
+        for (const int net : firsts) {
+            m_varps[net]->v3warn(VHDLAUDIT, "Signal " << sourceName(m_varps[net])
+                                                      << " depends on itself without a clock"
+                                                         " between; put a register in the loop");
         }
     }
-    //! The loop each net is on, 0 if none
-    std::vector<uint32_t> loops(const std::function<bool(int)>& wanted, bool byBit) {
+    //! Add how the bits of nets depend on each other by a node, false if that is not known. Adds
+    //! the vertices of logic to `logicps`.
+    bool addFlow(V3Graph& graph, const Node& node,
+                 const std::function<V3GraphVertex*(int, uint64_t)>& bitVertex,
+                 std::vector<const V3GraphVertex*>& logicps) {
+        const Block& block = *node.blockp;
+        if (!isLogic(node)) return false;
+        std::unordered_map<const AstVar*, int> nets;
+        for (std::size_t i = 0; i < block.readps.size(); ++i) {
+            nets.emplace(block.readps[i], find(node.readRanges[i].first));
+        }
+        for (std::size_t i = 0; i < block.writeps.size(); ++i) {
+            nets.emplace(block.writeps[i], find(node.writeRanges[i].first));
+        }
+        BitFlow flow{graph, [&](AstVar* varp, uint64_t bit) -> V3GraphVertex* {
+                         const auto it = nets.find(varp);
+                         return it == nets.end() ? nullptr : bitVertex(it->second, bit);
+                     }};
+        if (AstPin* const pinp = VN_CAST(block.nodep, Pin)) {
+            AstNodeExpr* const exprp = VN_AS(pinp->exprp(), NodeExpr);
+            AstVarRef* const refp = VN_CAST(exprp->baseFromp(true), VarRef);
+            const uint64_t width = std::max(pinp->modVarp()->width(), 1);
+            const bool out = !block.writeps.empty();
+            const int port = (out ? node.readRanges : node.writeRanges).back().first;
+            const auto portBit = [&](uint64_t bit) { return bitVertex(find(port), bit); };
+            if (!exprp->dtypep() || static_cast<uint64_t>(exprp->width()) != width) return false;
+            if (!out) {
+                flow.addActual(exprp, portBit, width);
+                return true;
+            }
+            int lsb = 0;
+            int bits = 0;
+            if (!refp || !selectedBits(refp, lsb, bits) || static_cast<uint64_t>(bits) != width) {
+                return false;
+            }
+            const int net = nets.at(refp->varp());
+            for (uint64_t bit = 0; bit < width; ++bit) {
+                V3GraphVertex* const fromp = portBit(bit);
+                V3GraphVertex* const top = bitVertex(net, lsb + bit);
+                if (fromp && top) new V3GraphEdge{&graph, fromp, top, 1};
+            }
+            return true;
+        }
+        const bool followed = flow.addBlock(block.nodep);
+        const auto& vertexps = flow.vertexps();
+        logicps.insert(logicps.end(), vertexps.begin(), vertexps.end());
+        return followed;
+    }
+    //! The nets that these nodes connect in a loop -> a number for that loop, which starts at 1.
+    //! Follows the bits of the `wantedp` nets, or all nets as a whole if that is null. Also gives
+    //! the nodes of each loop.
+    std::map<int, uint32_t> loops(const std::vector<int>& nodes,
+                                  const std::function<bool(int)>* wantedp,
+                                  std::map<uint32_t, std::vector<int>>* cyclesp) {
         V3Graph graph;
         std::map<std::pair<int, uint64_t>, V3GraphVertex*> vertexps;
+        const auto bitVertex = [&](int net, uint64_t bit) -> V3GraphVertex* {
+            if (wantedp && !(*wantedp)(net)) return nullptr;
+            V3GraphVertex*& vtxp = vertexps[std::make_pair(net, bit)];
+            if (!vtxp) vtxp = new V3GraphVertex{&graph};
+            return vtxp;
+        };
         const auto each = [&](const std::vector<std::pair<int, VIntervalSet<uint64_t>>>& ranges,
                               const std::function<void(V3GraphVertex*)>& f) {
             for (const auto& range : ranges) {
                 const int net = find(range.first);
-                if (!wanted(net)) continue;
-                const uint64_t bits
-                    = byBit ? static_cast<uint64_t>(std::max(m_varps[net]->width(), 1)) : 1;
-                for (uint64_t bit = 0; bit < bits; ++bit) {
-                    if (byBit && range.second.minus({bit, bit + 1}) == range.second) continue;
-                    V3GraphVertex*& vtxp = vertexps[std::make_pair(net, bit)];
-                    if (!vtxp) vtxp = new V3GraphVertex{&graph};
-                    f(vtxp);
+                if (!wantedp) {
+                    f(bitVertex(net, 0));
+                } else if ((*wantedp)(net)) {
+                    range.second.foreach([&](uint64_t lo, uint64_t hi) {
+                        for (uint64_t bit = lo; bit < hi; ++bit) f(bitVertex(net, bit));
+                    });
                 }
             }
         };
         std::vector<const V3GraphVertex*> logicps;
-        for (const Node& node : m_nodes) {
+        std::vector<std::pair<int, const V3GraphVertex*>> nodeVtxps;
+        for (const int index : nodes) {
+            const Node& node = m_nodes[index];
             if (node.blockp->kind == Kind::REGISTER) continue;
+            if (wantedp && addFlow(graph, node, bitVertex, logicps)) continue;
             V3GraphVertex* const nodeVtxp = new V3GraphVertex{&graph};
+            nodeVtxps.emplace_back(index, nodeVtxp);
             if (node.blockp->kind != Kind::PIN) logicps.push_back(nodeVtxp);
             each(node.readRanges,
                  [&](V3GraphVertex* vtxp) { new V3GraphEdge{&graph, vtxp, nodeVtxp, 1}; });
@@ -3061,10 +4576,15 @@ class TimingAudit final {
         // Ports and actuals alone are one signal, which an inout port connects in both directions
         std::set<uint32_t> colors;
         for (const V3GraphVertex* const vtxp : logicps) colors.insert(vtxp->color());
-        std::vector<uint32_t> result(m_parent.size(), 0);
+        colors.erase(0);  // No loop
+        std::map<int, uint32_t> result;
         for (const auto& entry : vertexps) {
             const uint32_t color = entry.second->color();
-            if (color && colors.count(color)) result[entry.first.first] = color;
+            if (colors.count(color)) result[entry.first.first] = color;
+        }
+        for (const auto& entry : nodeVtxps) {
+            const uint32_t color = entry.second->color();
+            if (cyclesp && colors.count(color)) (*cyclesp)[color].push_back(entry.first);
         }
         return result;
     }
@@ -3143,9 +4663,10 @@ class TimingAudit final {
             add(instance.modp);
             if (!report || !reportedps.insert(instance.parentp).second) continue;
             instance.cellp->v3warn(
-                VHDLAUDIT, "The audit does not follow signals through Verilog: each instance of "
-                           "VHDL in module "
-                               << instance.parentp->prettyNameQ() << " is audited on its own");
+                VHDLUNCHECKED,
+                "The audit does not follow signals through Verilog: each instance of "
+                "VHDL in module "
+                    << instance.parentp->prettyNameQ() << " is audited on its own");
         }
         return resultps;
     }
@@ -3160,13 +4681,16 @@ public:
         , m_latepsp{latepsp} {
         for (AstNodeModule* const modp : design.moduleps) m_moduleps[modp->name()] = modp;
         const std::vector<AstNodeModule*> topps = outermost(designTopps, !latepsp);
-        const FileLine* const flp = topps.empty() ? nullptr : topps.front()->fileline();
+        // A place where a comment disables the messages is no reason to leave out others
+        const FileLine options{FileLine::builtInFilename()};
         if (!latepsp
-            && (!flp
-                || (flp->warnIsOff(V3ErrorCode::VHDLAUDIT)
-                    && flp->warnIsOff(V3ErrorCode::VHDLCLOCK)))) {
+            && (topps.empty()
+                || (options.warnIsOff(V3ErrorCode::VHDLAUDIT)
+                    && options.warnIsOff(V3ErrorCode::VHDLUNCHECKED)
+                    && options.warnIsOff(V3ErrorCode::VHDLCLOCK)))) {
             return;
         }
+        for (AstNodeModule* const topp : topps) m_cellps[topp].push_back(nullptr);
         std::vector<AstNodeModule*> pending = topps;
         while (!pending.empty()) {
             AstNodeModule* const modp = pending.back();
@@ -3187,7 +4711,9 @@ public:
             findLate();
             return;
         }
+        for (AstVar* const varp : m_drivenps) auditDrivers(varp, m_drives[varp]);
         for (const auto& entry : m_packageDrives) auditDrivers(entry.first, entry.second);
+        m_origins.clear();
         audit();
     }
     ~TimingAudit() {

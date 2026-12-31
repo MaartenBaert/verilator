@@ -906,6 +906,7 @@ class Lowering final {
     //! noteSubtype. An earlier one is dropped when the next starts, as its node may be gone.
     ExprTypes m_exprTypes;
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
+    std::set<const AstVar*> m_startConstps;  // Constants whose value is computed at the start
     std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
     // Generic and port associations of an instance, where they are not the ones written: those
     // of a component in its order and with its defaults, one per element of a view port
@@ -2063,6 +2064,8 @@ class Lowering final {
     void addSharedVariable(AstVar* varp) {
         m_variables.insert(varp);
         m_designp->sharedVariables.insert(varp);
+        // The timing audit reports it, except for a memory with a port on each of two clocks
+        varp->fileline()->modifyWarnOff(V3ErrorCode::MULTIDRIVENPROC, true);
     }
     void lowerSequentialWaitProcess(const Process& process);
     AstNodeStmt* lowerSequentialWait(const Stmt& stmt);
@@ -2386,8 +2389,11 @@ class Lowering final {
     void lowerProcess(const Process& process);
     void noteRange(const std::string& what, FileLine* usep, const VType& type) const;
     //! Note a construct of the module that may simulate unlike the synthesized logic
-    void auditNote(FileLine* flp, const std::string& message, bool sensitivity = false) const {
-        m_designp->auditNotes.push_back({m_modp, sensitivity, flp, message});
+    //! False if a comment in the source disables it there
+    bool auditNote(FileLine* flp, V3ErrorCode code, const std::string& message) const {
+        if (flp->warnIsOff(code)) return false;
+        m_designp->auditNotes.push_back({m_modp, code, flp, message});
+        return true;
     }
     //! The signals of a sensitivity list. False if one is refused
     bool lowerSensitivity(const Process& process, std::vector<AstNodeExpr*>& signalps);
@@ -2419,6 +2425,34 @@ class Lowering final {
     using SubprogramText = std::pair<const SubprogramDecl*, const Region*>;
     static SubprogramText textOf(const SubprogramRef& ref) { return {ref.declp, ref.unitp}; }
     mutable std::map<SubprogramText, SubprogramDecl::Behaviour> m_behaviours;
+    //! The objects that a part of an expression or a call reads and changes, apart from constants
+    //! and what is declared within the call
+    struct Effects final {
+        std::set<const Declaration*> readps;
+        std::set<const Declaration*> writeps;
+        const Declaration* unknownp = nullptr;  // A call whose body is not known, if any
+        bool partial = false;  // Those of a caller are missing
+        void add(const Effects& that) {
+            readps.insert(that.readps.begin(), that.readps.end());
+            writeps.insert(that.writeps.begin(), that.writeps.end());
+            if (that.unknownp) unknownp = that.unknownp;
+            partial |= that.partial;
+        }
+        bool empty() const { return readps.empty() && writeps.empty() && !unknownp; }
+        const Declaration* conflict(const Effects& that) const;
+    };
+    mutable std::map<SubprogramText, Effects> m_effects;
+    //! The subprogram that a statement or expression is written in
+    struct Caller final {
+        SubprogramRef ref;
+        const Caller* outerp;  // What calls it, null for what is being lowered
+    };
+    void addCall(const Expr& call, const Caller* callerp, Effects& effects) const;
+    void addEffects(const Expr& expr, const Caller* callerp, Effects& effects) const;
+    void addEffects(const std::vector<StmtP>& stmts, const Caller& caller, Effects& effects) const;
+    static void addTarget(const Expr& target, Effects& effects);
+    Effects noteOperands(const Expr& expr) const;
+    void noteOperands(const Stmt& stmt) const;
     SubprogramRef calledRef(const Declaration& decl, const ScopeSave* scopep = nullptr) const;
     SubprogramRef calledRef(const Expr& call) const;
     void noteNested(const std::vector<SubprogramDecl>& decls);

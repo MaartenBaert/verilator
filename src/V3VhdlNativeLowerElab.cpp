@@ -782,6 +782,7 @@ void Lowering::emitModuleConstant(const Decl& decl, const std::string& prefix) {
             Object& object = declareObject(name.declp, Object{varp, rc.type});
             object.constant = true;
             object.initp = decl.init.get();
+            m_startConstps.insert(varp);
             AstNodeExpr* const lhsp = new AstVarRef{rc.flp, varp, VAccess::WRITE};
             AstNodeStmt* const assignp
                 = newVariableAssign(rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp));

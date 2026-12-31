@@ -208,6 +208,239 @@ SubprogramDecl::Behaviour Lowering::behaviourOf(const SubprogramRef& ref) const 
     return m_behaviours[textOf(ref)] = behaviour;
 }
 
+//######################################################################
+// Operands with effects on each other
+//
+// VHDL does not define the order in which the operands of an operator, the actuals of a call or
+// the elements of an aggregate are evaluated. It matters if one of them calls something that
+// changes what another one uses. A right operand that `and` skips in a simulator is evaluated
+// anyway in a netlist, where a condition decides which value is used and not what runs.
+
+//! What denotes an object that is no constant, without the names of its parts, or null
+static const Declaration* changingObject(const Declaration* declp) {
+    if (declp) declp = declp->targetp();
+    while (declp && declp->partOfp) declp = declp->partOfp->targetp();
+    if (!declp || !declp->flp) return nullptr;
+    return declp->cls == NameClass::SIGNAL || declp->cls == NameClass::VARIABLE ? declp : nullptr;
+}
+
+//! An object that makes the order of two parts matter, null if none. A signal has its new value
+//! later, so it only matters which assignment is the last one.
+const Declaration* Lowering::Effects::conflict(const Effects& that) const {
+    for (const auto& pair : {std::make_pair(this, &that), std::make_pair(&that, this)}) {
+        if (pair.first->unknownp && !pair.second->empty()) return pair.first->unknownp;
+        for (const Declaration* const declp : pair.first->writeps) {
+            if (pair.second->writeps.count(declp)
+                || (declp->cls == NameClass::VARIABLE && pair.second->readps.count(declp))) {
+                return declp;
+            }
+        }
+    }
+    return nullptr;
+}
+
+//! Add what an expression does. `callerp` is what it is written in, null for what is being
+//! lowered.
+void Lowering::addEffects(const Expr& expr, const Caller* callerp, Effects& effects) const {
+    if (expr.kind == Expr::NAME) {
+        if (const Declaration* const declp = changingObject(expr.declp)) {
+            effects.readps.insert(declp);
+        }
+        return;
+    }
+    const std::vector<Declaration::Formal>* formalsp = nullptr;
+    if (expr.kind == Expr::CALL && expr.declp) {
+        addCall(expr, callerp, effects);
+        formalsp = &expr.declp->targetp()->formals;
+    }
+    for (const Expr* const partp : {expr.a.get(), expr.b.get(), expr.c.get()}) {
+        if (partp) addEffects(*partp, callerp, effects);
+    }
+    for (std::size_t i = 0; i < expr.args.size(); ++i) {
+        if (!expr.args[i]) continue;
+        addEffects(*expr.args[i], callerp, effects);
+        const std::size_t formal = formalsp ? expr.formalOf(i) : 0;
+        if (!formalsp || formal >= formalsp->size()
+            || (*formalsp)[formal].mode == PortMode::INPUT) {
+            continue;
+        }
+        addTarget(*expr.args[i], effects);
+    }
+}
+
+//! Add the objects that an assignment to a target changes
+void Lowering::addTarget(const Expr& target, Effects& effects) {
+    if (target.kind == Expr::AGG_POSITIONAL || target.kind == Expr::AGG_NAMED) {
+        for (const ExprP& argp : target.args) {
+            if (argp) addTarget(*argp, effects);
+        }
+        return;
+    }
+    const Expr* basep = &target;
+    while (basep->kind != Expr::NAME && basep->a) basep = basep->a.get();
+    if (const Declaration* const declp = changingObject(basep->declp)) {
+        effects.writeps.insert(declp);
+    }
+}
+
+void Lowering::addEffects(const std::vector<StmtP>& stmts, const Caller& caller,
+                          Effects& effects) const {
+    for (const StmtP& stmtp : stmts) {
+        if (!stmtp) continue;
+        for (const Expr* const exprp : expressionsOf(*stmtp)) addEffects(*exprp, &caller, effects);
+        if (stmtp->target) addTarget(*stmtp->target, effects);
+        for (const auto& branch : stmtp->branches) addEffects(branch.second, caller, effects);
+        for (const auto& item : stmtp->caseItems) addEffects(item.second, caller, effects);
+        addEffects(stmtp->body, caller, effects);
+    }
+}
+
+//! Add what a call does to objects outside of the subprogram, without its actuals
+void Lowering::addCall(const Expr& call, const Caller* callerp, Effects& effects) const {
+    const Declaration& decl = *call.declp->targetp();
+    SubprogramRef ref = calledRef(decl, callerp ? &declaredScope(callerp->ref) : nullptr);
+    if (ref.standardp) return;
+    const auto nestedIt = m_designp->nestedSubprograms.find(&decl);
+    if (!ref.declp && nestedIt != m_designp->nestedSubprograms.end()) {
+        // It is written in the caller, and sees what that does
+        if (callerp) ref = callerp->ref;
+        if (!callerp) ref.unitp = m_unitp;
+        ref.declp = nestedIt->second;
+    }
+    if (!ref.declp || !ref.declp->hasBody) {
+        effects.unknownp = &decl;
+        return;
+    }
+    const SubprogramDecl& subp = *ref.declp;
+    const Caller self{ref, callerp};
+    // The defaults of formals without an actual are evaluated for the call
+    const auto slots = formalSlots(subp);
+    std::vector<bool> given(slots.size(), false);
+    for (std::size_t i = 0; i < call.args.size(); ++i) {
+        if (call.args[i]) given.at(call.formalOf(i)) = true;
+    }
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        const Expr* const initp = slots[i].first->init.get();
+        if (!given[i] && initp) addEffects(*initp, &self, effects);
+    }
+    // A pure function neither changes such an object nor calls what does
+    if (subp.kind == SubprogramDecl::FUNCTION && !subp.impure) return;
+    const auto knownIt = m_effects.find(textOf(ref));
+    if (knownIt != m_effects.end()) {
+        effects.add(knownIt->second);
+        return;
+    }
+    for (const Caller* outerp = callerp; outerp; outerp = outerp->outerp) {
+        if (textOf(outerp->ref) != textOf(ref)) continue;
+        effects.partial = true;  // A recursive call, whose effects are being collected
+        return;
+    }
+    Effects inner;
+    addEffects(subp.body, self, inner);
+    std::set<const Declaration*> ownps;
+    for (const Decl& object : subp.decls) {
+        if (object.init) addEffects(*object.init, &self, inner);
+        for (const DeclaredName& name : object.names) ownps.insert(name.declp);
+    }
+    for (const FormalDecl& formal : subp.formals) {
+        for (const DeclaredName& name : formal.names) ownps.insert(name.declp);
+    }
+    for (std::set<const Declaration*>* const setp : {&inner.readps, &inner.writeps}) {
+        for (const Declaration* const declp : ownps) setp->erase(declp);
+    }
+    if (!callerp) inner.partial = false;
+    effects.add(inner);
+    if (!inner.partial) m_effects.emplace(textOf(ref), std::move(inner));
+}
+
+//! Report the parts of an expression whose order matters. Returns what the whole expression does.
+Lowering::Effects Lowering::noteOperands(const Expr& expr) const {
+    Effects sum;
+    if (!callsImpure(expr)) {
+        addEffects(expr, nullptr, sum);
+        return sum;
+    }
+    const auto report = [&](const Declaration* declp) {
+        auditNote(expr.flp, V3ErrorCode::VHDLAUDIT,
+                  "Parts of this expression have effects on each other by '" + declp->name
+                      + "', and VHDL does not define their order; do each call in a statement of"
+                        " its own");
+    };
+    bool reported = false;
+    const auto add = [&](const Expr& part, bool repeated) {
+        const Effects effects = noteOperands(part);
+        const Declaration* declp = effects.conflict(sum);
+        if (!declp && repeated) declp = effects.conflict(effects);
+        if (declp && !reported) report(declp);
+        reported |= declp != nullptr;
+        sum.add(effects);
+    };
+    if (expr.kind == Expr::BINARY && skipsOperand(expr)) {
+        sum = noteOperands(*expr.a);
+        const Effects effects = noteOperands(*expr.b);
+        const Declaration* const changedp
+            = effects.writeps.empty() ? effects.unknownp : *effects.writeps.begin();
+        if (changedp) {
+            auditNote(expr.flp, V3ErrorCode::VHDLAUDIT,
+                      "The right operand of '" + expr.text + "' changes '" + changedp->name
+                          + "'; a VHDL simulator skips it if the left operand decides, but"
+                            " synthesis may not; use an 'if' statement");
+        }
+        sum.add(effects);
+        return sum;
+    }
+    for (const Expr* const partp : {expr.a.get(), expr.b.get(), expr.c.get()}) {
+        if (partp) add(*partp, expr.kind == Expr::AGG_OTHERS);
+    }
+    for (std::size_t i = 0; i < expr.args.size(); ++i) {
+        if (!expr.args[i]) continue;
+        bool repeated = false;
+        if (i < expr.choices.size() && !expr.choices[i].empty()) {
+            const Expr* const choicep = expr.choices[i][0].get();
+            repeated = expr.choices[i].size() > 1 || !choicep || choicep->kind == Expr::SLICE
+                       || choicep->kind == Expr::ATTR || choicep->text == "others";
+        }
+        add(*expr.args[i], repeated);
+    }
+    if (expr.kind == Expr::CALL) {
+        // The body runs after its actuals are evaluated
+        Effects own;
+        addEffects(expr, nullptr, own);
+        sum.add(own);
+    }
+    return sum;
+}
+
+//! Report the parts of the expressions of a statement whose order matters
+void Lowering::noteOperands(const Stmt& stmt) const {
+    const std::vector<const Expr*> exprps = expressionsOf(stmt);
+    if (std::none_of(exprps.begin(), exprps.end(),
+                     [&](const Expr* exprp) { return callsImpure(*exprp); })) {
+        return;
+    }
+    Effects target;  // What the indexes of the target do
+    for (const Expr* const exprp : exprps) {
+        const Effects effects = noteOperands(*exprp);
+        if (exprp == stmt.target.get()) {
+            const Expr* basep = exprp;
+            for (; basep->kind != Expr::NAME && basep->a; basep = basep->a.get()) {
+                if (basep->b) addEffects(*basep->b, nullptr, target);
+                if (basep->c) addEffects(*basep->c, nullptr, target);
+                for (const ExprP& argp : basep->args) {
+                    if (argp) addEffects(*argp, nullptr, target);
+                }
+            }
+        } else if (exprp == stmt.value.get() && stmt.target) {
+            if (const Declaration* const declp = effects.conflict(target)) {
+                auditNote(stmt.flp, V3ErrorCode::VHDLAUDIT,
+                          "The value changes '" + declp->name
+                              + "', which selects the target, and VHDL does not define which"
+                                " comes first; do the call in a statement of its own");
+            }
+        }
+    }
+}
+
 //! Whether a subprogram opens a file to build its result while the design is elaborated
 bool readsFile(const SubprogramDecl& subp) {
     return std::any_of(subp.decls.begin(), subp.decls.end(),
@@ -847,19 +1080,21 @@ void Lowering::noteRange(const std::string& what, FileLine* usep, const VType& t
     const AstVarRef* const originp = type.isVector() ? VN_CAST(type.originp(), VarRef) : nullptr;
     if (usep && originp && m_returnedLefts.count(originp->varp())
         && m_designp->notedRanges.insert(usep).second) {
-        auditNote(usep, "The index range of " + what + " is that of the value that a function"
-                            + " returned, which depends on the return statement, but a netlist"
-                              " has one range");
+        auditNote(usep, V3ErrorCode::VHDLAUDIT,
+                  "The index range of " + what + " is that of the value that a function"
+                      + " returned, which depends on the return statement, but a netlist"
+                        " has one range; use an object with a declared range");
     }
     if (!usep || !type.boundsOfp || !type.isVector() || !type.hasStaticBounds()
         || !m_designp->notedRanges.insert(usep).second) {
         return;
     }
-    auditNote(usep, "The index range of " + what + " is " + std::to_string(type.left().offset())
-                        + (type.ascending ? " to " : " downto ")
-                        + std::to_string(type.right().offset()) + " by the source of "
-                        + type.boundsOfp->describe() + ", but " + std::to_string(type.length() - 1)
-                        + " downto 0 in a netlist");
+    auditNote(usep, V3ErrorCode::VHDLAUDIT,
+              "The index range of " + what + " is " + std::to_string(type.left().offset())
+                  + (type.ascending ? " to " : " downto ") + std::to_string(type.right().offset())
+                  + " by the source of " + type.boundsOfp->describe() + ", but "
+                  + std::to_string(type.length() - 1)
+                  + " downto 0 in a netlist; use an object with a declared range");
 }
 
 void Lowering::bindName(InlineEnv& env, const Declaration* declp, InlineBinding&& binding) const {
@@ -2372,10 +2607,12 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
             }
         });
         if (aliased && copy.composite) {
-            auditNote(copy.varp->fileline(),
-                      "Array or record parameter '" + copy.name
-                          + "' overlaps what the subprogram accesses in another way, so the"
-                            " result depends on whether it is copied (IEEE 1076-2008 4.2.2.2)");
+            auditNote(
+                copy.varp->fileline(), V3ErrorCode::VHDLAUDIT,
+                "Array or record parameter '" + copy.name
+                    + "' overlaps what the subprogram accesses in another way, so the"
+                      " result depends on whether it is copied (IEEE 1076-2008 4.2.2.2); pass"
+                      " a copy");
         }
         if (keep || aliased) continue;
         for (const Use& use : own) {
@@ -2535,6 +2772,7 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
             AstNodeExpr* valuep = nullptr;
             if (decl.init) {
                 CallCheck check{*this, {decl.init.get()}};
+                noteOperands(*decl.init);
                 // What a file declaration has is the name of the file, not a value
                 valuep = decl.kind == Decl::FILE
                              ? lowerExpr(*decl.init, &type)

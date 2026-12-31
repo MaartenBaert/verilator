@@ -13,8 +13,7 @@ test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_foreign_audit_lint.vhdl'
 
 test.lint(verilator_flags2=[
-    't/t_vhdl_foreign_audit_lint.v', '--top-module', 't', '-Wwarn-VHDLSENS', '-Wwarn-VHDLCLOCK',
-    '-Wwarn-VHDLAUDIT'
+    't/t_vhdl_foreign_audit_lint.v', '--top-module', 't', '-Wwarn-VHDLUNCHECKED'
 ],
           fails=True,
           expect_filename=test.golden_filename)

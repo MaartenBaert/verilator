@@ -12,7 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_late_clock_lint.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--timing', '--top-module', 't'],
+test.lint(verilator_flags2=[
+    '--language', 'vhdl', '--timing', '--top-module', 't', '-Wno-VHDLCLOCK'
+],
           fails=True,
           expect_filename=test.golden_filename)
 

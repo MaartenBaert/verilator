@@ -2959,22 +2959,42 @@ List Of Warnings
 
 .. option:: VHDLAUDIT
 
-   Warns that a VHDL statement is neither provably a function of what it reads
-   nor a register, so that a VHDL simulator may show something else than the
-   synthesized logic. The message gives the reason: a latch, a variable that
-   keeps its value in a process without a clock, combinational logic that may
-   depend on itself, a shared variable of several processes, a signal with
-   several drivers, a delay or a wait for time, an array or record parameter
-   that overlaps something else that the subprogram accesses, an attribute
-   such as ``'stable``, or an array whose index range is another one after
-   synthesis, where the code depends on it. Some of these, such as a latch, may
-   be intended and synthesize well.
+   Warns that VHDL code has no unambiguous hardware, so that a VHDL simulator
+   and different synthesis tools may each make something else of it. The message
+   gives the reason, and what to change:
 
-   Also given once for each Verilog module that instantiates VHDL, as each of
-   these instances is checked on its own, and once for each that VHDL
-   instantiates, as what it drives counts as changing at any time.
+   * A process without a clock does not assign a signal on every path, which
+     infers a latch, or reads a variable before it assigns it. Give each of them
+     a value at the start of the process. If a latch is meant, disable the
+     warning for it.
+   * Combinational logic depends on itself, bit by bit, without a clock in
+     between. This includes latches that feed each other.
+   * A signal or variable changes on both edges of a clock, on edges of two
+     clocks, or only if several signals change together. No register does that.
+     Use one register for each edge, or one clock and an enable. A memory that is
+     accessed at an address on two clocks is a memory with two ports, which is
+     not reported.
+   * A process tests an event that is no clock edge, or uses an attribute such as
+     ``'stable``.
+   * Parts of one expression have effects on each other, as in ``take - take``,
+     where ``take`` is an impure function that changes what it returns. VHDL does
+     not define the order in which operands, arguments and elements of an
+     aggregate are evaluated. The right operand of ``and``, ``or``, ``nand`` and
+     ``nor`` of type ``boolean`` or ``bit`` is reported too if it changes
+     something, as a simulator skips it if the left operand decides, and
+     synthesis may not. Do each call in a statement of its own.
+   * Several processes use a shared variable, of which at least one changes it.
+     Use a signal. A memory with a port for each of two clocks is not reported.
+   * A signal has several drivers, of which at least one never releases it with
+     ``'Z'``.
+   * An array or record parameter overlaps something else that the subprogram
+     accesses, or the code depends on the index range of an array that has
+     another one after synthesis.
 
-   Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLAUDIT``.
+   Enabled by default. To disable a warning for a part of a file, put
+   ``-- verilator lint_off VHDLAUDIT`` before it and
+   ``-- verilator lint_on VHDLAUDIT`` after it. This works for all warnings of
+   VHDL code, and so does a :option:`lint_off` in a configuration file.
 
 
 .. option:: VHDLCLOCK
@@ -3014,7 +3034,7 @@ List Of Warnings
    To resolve, use one clock signal with an enable, or check that the crossing
    is meant.
 
-   Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLCLOCK``.
+   Enabled by default.
 
 
 .. option:: VHDLSENS
@@ -3030,7 +3050,24 @@ List Of Warnings
 
    To resolve, add the signal to the list, or use ``process (all)``.
 
-   Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLSENS``.
+   Enabled by default.
+
+
+.. option:: VHDLUNCHECKED
+
+   Warns that VHDL code has no hardware, or that Verilator cannot tell whether
+   its simulation agrees with the synthesized logic. These are a delay in an
+   assignment, a wait for a time, a process with several waits, a process that
+   runs once and does not follow what it reads, the simulation time, an
+   attribute that keeps the history of a signal, such as ``'delayed``, and
+   statements such as ``force``. All of them are normal in a test bench.
+
+   Also given once for each Verilog module that instantiates VHDL, as each of
+   these instances is checked on its own, and once for each that VHDL
+   instantiates, as what it drives counts as changing at any time.
+
+   Disabled by default; enabled by :vlopt:`-Wall` or ``-Wwarn-VHDLUNCHECKED``.
+   Enable it for a design that is meant to be synthesized as a whole.
 
 
 .. option:: WAITCONST

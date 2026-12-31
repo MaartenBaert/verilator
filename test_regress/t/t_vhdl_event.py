@@ -14,7 +14,10 @@ test.top_filename = 't/t_vhdl_event.vhdl'
 
 test.compile(make_top_shell=False,
              make_main=False,
-             verilator_flags2=['--language', 'vhdl', '-Wno-SPECIFYIGN', '--exe', test.pli_filename])
+             verilator_flags2=[
+                 '--language', 'vhdl', '-Wno-SPECIFYIGN', '-Wno-VHDLSENS', '--exe',
+                 test.pli_filename
+             ])
 
 test.execute()
 

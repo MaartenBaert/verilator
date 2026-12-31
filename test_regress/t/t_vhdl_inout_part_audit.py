@@ -12,8 +12,6 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_inout_part_audit.vhdl'
 
-test.lint(verilator_flags2=[
-    '--language', 'vhdl', '--top-module', 't', '-Wwarn-VHDLAUDIT', '-Wwarn-VHDLCLOCK'
-])
+test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'])
 
 test.passes()

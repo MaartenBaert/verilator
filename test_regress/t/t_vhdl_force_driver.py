@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_force_driver.vhdl'
 
-test.compile(verilator_flags2=['--binary'])
+test.compile(verilator_flags2=['--binary', '-Wno-VHDLAUDIT'])
 
 test.execute()
 
