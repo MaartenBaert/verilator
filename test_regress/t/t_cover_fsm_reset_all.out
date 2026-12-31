@@ -200,10 +200,10 @@
             endcase
           end
         
- 000010   always_ff @(posedge clk or negedge rst_n) begin
+ 000011   always_ff @(posedge clk or negedge rst_n) begin
 %000006     if (!rst_n) begin
-%000004       async_q <= S0;
-%000004       count <= '0;
+%000005       async_q <= S0;
+%000005       count <= '0;
             end
 %000006     else begin
 %000006       async_q <= async_d;

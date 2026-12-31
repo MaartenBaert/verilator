@@ -618,7 +618,8 @@ class Lowering final {
     //! is none
     class Trying final {
         std::vector<Design::LengthError>& m_errors;  // Of the design
-        const std::size_t m_found;  // Those found before
+        std::size_t m_found;  // Those found before
+        const bool m_nested = Speculation::active();  // What this is part of is tried too
         const Speculation m_speculation;  // Keeps errors from being reported
 
     public:
@@ -627,6 +628,11 @@ class Lowering final {
             , m_found{m_errors.size()} {}
         ~Trying() { m_errors.resize(m_found); }
         bool failed() const { return m_speculation.failed() || m_errors.size() != m_found; }
+        //! There is a result if only the length of a value was wrong, which is then reported
+        bool keep() {
+            if (!m_speculation.failed() && !m_nested) m_found = m_errors.size();
+            return !failed();
+        }
         VL_UNCOPYABLE(Trying);
     };
     //! The subprograms of this unit and of the parts and bodies around what is lowered, and what
@@ -1126,6 +1132,8 @@ class Lowering final {
     VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const;
     AstNodeExpr* typeValue(const Expr& expr, AstNodeExpr* nodep);
     void noteSubtype(const Expr& expr, AstNodeExpr*& nodep);
+    AstNodeExpr* integerWidth(const Expr& expr, AstNodeExpr* nodep);
+    AstNodeExpr* finiteReal(const Expr& expr, AstNodeExpr* nodep);
     BoundsRule resultRule(const Expr& call, int64_t length);
     bool ruleBounds(const Expr& call, int64_t length, VType& type);
     void resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep);
@@ -1160,15 +1168,17 @@ class Lowering final {
         constp->dtypep(type.dtp);
         return signedConst(constp);
     }
+    //! A number of an integer or a physical type
+    AstConst* makeNumber(FileLine* flp, const VType& type, int64_t value) const {
+        return type.width > 32 ? makeTimeConst(flp, value) : makeIntConst(flp, value);
+    }
     //! A folded constant of the type recorded for its name: an enumeration literal for an
     //! enumeration loop parameter, a 64-bit value for a time, an integer otherwise
     AstConst* makeNamedConst(FileLine* flp, const Object& object) const {
         const VType* const typep = object.typep();
         if (!typep) return makeIntConst(flp, object.intValue);
         if (!typep->isInt()) return makeEnumConst(flp, *typep, object.intValue);
-        // A 64-bit integer, such as a time constant, is not narrowed to 32 bits
-        if (typep->width == 64) return makeTimeConst(flp, object.intValue);
-        return makeIntConst(flp, object.intValue);
+        return makeNumber(flp, *typep, object.intValue);
     }
     //! The value at a position of an enumeration type, one of the predefined ones included
     AstConst* makeEnumConst(FileLine* flp, const VType& type, int64_t value) const {
@@ -1288,6 +1298,9 @@ class Lowering final {
         AstSigned* const signedp = new AstSigned{flp, resultp};
         signedp->dtypep(to.dtp);
         return signedp;
+    }
+    static bool fitsInteger(int64_t value) {
+        return value >= -0x80000000LL && value <= 0x7fffffffLL;
     }
     //! Whether a numeric vector of this type can hold the value
     static bool fitsVector(int64_t value, const VType& type) {
@@ -1587,6 +1600,8 @@ class Lowering final {
     }
     //! The value of an integer, or the position of a discrete value, that elaboration fixes
     bool evalInt(const Expr& expr, int64_t& value) const;
+    //! The same for an expression whose type is not checked
+    bool evalWideInt(const Expr& expr, int64_t& value) const;
     bool evalIntName(const Expr& expr, int64_t& value) const;
     bool evalIntAttribute(const Expr& expr, int64_t& value) const;
     bool evalIntBinary(const Expr& expr, int64_t& value) const;
@@ -1597,6 +1612,7 @@ class Lowering final {
     bool stringConstText(const Expr& name, std::string& out) const;
     //! Evaluate a locally static real-valued expression
     bool evalReal(const Expr& expr, double& value) const;
+    bool evalAnyReal(const Expr& expr, double& value) const;
     bool evalRealBound(const Expr& attr, double& value) const;
     //! A real constant visible here, with its value when `value` is given
     bool isRealConst(const Expr& name, double* value = nullptr) const;
@@ -1616,9 +1632,11 @@ class Lowering final {
     bool staticIntFold(const ExprP& exprp, int64_t& value) {
         return exprp && staticIntFold(*exprp, value);
     }
+    //! The same for a real
+    bool staticRealFold(const Expr& expr, double& value);
     void explainNotStatic(const Expr* exprp);
-    bool foldLowered(const Expr& expr, int64_t& value);
-    bool foldEvaluated(const Expr& expr, int64_t& value);
+    AstConst* foldLowered(const Expr& expr);
+    AstConst* foldEvaluated(const Expr& expr);
     //! Whether a delay expression is a static zero, which a cycle model already has
     bool staticZeroDelay(const ExprP& delayp) {
         int64_t value = 0;
@@ -1866,8 +1884,18 @@ class Lowering final {
         VType lt;  // Resolved type of the left operand
         VType rt;  // Resolved type of the right operand
     };
-    //! Rejects a static integer result that overflows a 32-bit integer
-    bool binaryStaticFits(FileLine* flp, const Expr& expr);
+    //! Whether what is lowered may never run, as in an inlined body, so that a static value that
+    //! is an error only counts if it does
+    bool mayNotRun() const {
+        return m_modp && m_materializeLocals && !m_evaluating
+               && (m_maybeDead || !m_inlineFrames.empty());
+    }
+    static bool staticInteger(AstNodeExpr* nodep, int64_t& value);
+    static bool operandMayBeKnown(const Expr& expr, const AstNodeExpr* nodep);
+    static bool staticOperand(const Expr& expr, AstNodeExpr* nodep, int64_t& value);
+    int64_t overflowed(FileLine* flp);
+    AstNodeExpr* staticOperation(FileLine* flp, const std::string& op, int64_t lhs, int64_t rhs,
+                                 BinaryOperands& ops);
     AstNodeExpr* foldRealRelation(FileLine* flp, const Expr& expr, const std::string& op);
     bool lowerBinaryOperands(const Expr& expr, BinaryOperands& ops);
     AstNodeExpr* lowerMatchingRelation(FileLine* flp, const Expr& expr, const std::string& op,
@@ -1944,7 +1972,8 @@ class Lowering final {
     AstNodeExpr* lowerIntegerFunction(const Expr& expr, const VType* contextp);
     //! `real(x)`: an integer converted to a double, or a real itself
     AstNodeExpr* lowerRealConversion(const Expr& expr);
-    AstNodeExpr* convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::Kind kind) const;
+    AstNodeExpr* convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::Kind kind);
+    AstNodeExpr* roundNumber(FileLine* flp, AstNodeExpr* realp, const VType& type);
     //! A call of an ieee.math_real function on doubles, from isMathRealFunction
     AstNodeExpr* lowerMathCall(const Expr& expr);
     //! An operator with a real operand, on doubles
@@ -2122,7 +2151,7 @@ class Lowering final {
     AstNodeStmt* lowerFileOpenClose(const Stmt& stmt, const Expr& call, bool open);
     AstNodeStmt* makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
                               const Expr* modep);
-    bool fileOpenMode(const Expr* modep, char& mode) const;
+    bool fileOpenMode(const Expr* modep, char& mode);
     AstNodeExpr* lowerEndfile(const Expr& expr);
     //! A failing assertion reports, and `severity failure` ends the run
     AstNodeStmt* lowerAssert(const Stmt& stmt);
@@ -2536,7 +2565,16 @@ public:
               const GenericBindings* bindingsp = nullptr,
               const PortBoundsMap* portBoundsp = nullptr);
     AstNode* lowerInstance(const Concurrent& conc);
-    //! One generic of an entity, as seen from an instance's generic map
+    //! The generic map of an instance of an entity or a package
+    struct GenericMap final {
+        FileLine* flp;  // Of the instance
+        std::string what;  // The entity or package, for a message
+        const std::vector<GenericDecl>& generics;
+        const std::vector<GenericDecl>* componentp;  // The generics of the component, if any
+        const std::vector<PortAssoc>& assocs;
+        const std::vector<SubprogramActual>& subprogramActuals;
+    };
+    //! One generic, as seen from a generic map
     struct InstanceGeneric final {
         const GenericDecl* declp;  // The generic declaration
         std::string folded;  // Folded name
@@ -2579,14 +2617,11 @@ public:
                          GenericBindings& bindings);
     bool bindGenericSubprograms(FileLine* flp, const GenericDecl& gen, const GenericDecl* likep,
                                 const std::vector<SubprogramActual>& actuals);
-    bool bindRealGeneric(const PortAssoc& assoc, const std::string& folded,
-                         GenericBindings& bindings);
-    bool bindValueGeneric(const Concurrent& conc, const EntityUnit& entity,
-                          const InstanceGeneric& item, const PortAssoc& assoc,
-                          GenericBindings& bindings);
-    bool bindOneGeneric(const Concurrent& conc, const EntityUnit& entity,
-                        const InstanceGeneric& item, const PortAssoc* assocp,
-                        GenericBindings& bindings);
+    bool bindValueGeneric(const GenericMap& map, const InstanceGeneric& item,
+                          const PortAssoc& assoc, GenericBindings& bindings);
+    bool bindOneGeneric(const GenericMap& map, const InstanceGeneric& item,
+                        const PortAssoc* assocp, GenericBindings& bindings);
+    bool bindGenerics(const GenericMap& map, GenericBindings& bindings);
     bool bindInstanceGenerics(const Concurrent& conc, const EntityUnit& entity,
                               GenericBindings& bindings);
 
@@ -2627,6 +2662,10 @@ public:
         const PackageUnit* specp = nullptr;
         const PackageUnit* bodyp = nullptr;
         GenericBindings bindings;
+
+        PackageParts() = default;
+        ~PackageParts() { freeGenericBindings(bindings); }
+        VL_UNCOPYABLE(PackageParts);
     };
     bool bindPackage(const PackageInstance& inst, PackageParts& parts);
     void emitInstance(const PackageInstance& inst, PackageParts& parts, PackageTable::Impl& table);
@@ -2637,7 +2676,11 @@ public:
 };
 
 // Helpers shared by the lowering translation units
-bool mentionsRealValue(const Expr& expr);
+bool constValue(const AstConst& constant, int64_t& value);
+bool roundReal(double real, int64_t& value);
+bool negativeLiteral(const Expr& expr, int64_t& value);
+bool integerSign(const std::string& op, int64_t operand, int64_t& value);
+bool integerOperation(const std::string& op, int64_t lhs, int64_t rhs, int64_t& value);
 //! A function of ieee.math_real that this frontend folds and lowers on doubles
 bool isMathRealFunction(const std::string& name);
 bool aggregateHasOthers(const Expr& expr);

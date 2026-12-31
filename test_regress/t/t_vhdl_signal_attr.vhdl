@@ -161,7 +161,7 @@ begin
     if x'last_value = '1' and x'event then
       add(sum(18), y'last_value = '1');
     else
-      add(sum(18), x'last_event / 1 ps mod 1000);
+      add(sum(18), x'last_event mod 1 ns / 1 ps);
     end if;
     wait on x, y;
   end process;

@@ -374,6 +374,9 @@ register, a latch or combinational logic if it can be synthesized as one:
   is a combinational loop, and stops the model with ``DIDNOTCONVERGE`` unless it settles. A test
   bench has to count events after a ``wait``. The list of a process that drives nothing and
   only reports is kept. What a process waits for is what its ``wait`` statements name.
+- What logic gives a clock at time zero is no edge, also if it differs from the declared initial
+  value, as in ``signal nclk : std_logic := '0'`` with ``nclk <= not clk`` and ``clk`` at ``'0'``. A VHDL
+  simulator has an edge there, synthesized logic does not. ``VHDLCLOCK`` reports it.
 - A signal with a constant driver has that value from the start, whatever its initial value, so
   a clock tied to a constant never has an edge. A ``wait`` on a vector is the exception: if it
   has a constant driver, the wait may resume once at time zero.
@@ -677,9 +680,6 @@ Known limitations
   it in every evaluation, all of a memory included. Each change that such a process makes to its
   own input takes an iteration, up to ``--converge-limit``. A few hundred of them, or one that reads a
   large memory, simulate slowly. ``--stats`` counts the processes made combinational.
-- A clock that logic drives, such as ``nclk <= not clk`` with ``clk`` at ``'0'``, can have an edge at
-  time zero, when its first value replaces the 0 that every signal starts with. Whether it does depends
-  on the optimizer, and there is no message.
 - The default value of an input port of the top entity is not applied: the port is 0 until the C++
   code around the model writes it.
 - Large memories and some whole-core elaborations can exhaust memory.

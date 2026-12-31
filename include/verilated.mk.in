@@ -71,7 +71,9 @@ VK_MODULE_BACKEND ?= $(if $(findstring clang,$(shell $(CXX) --version 2>/dev/nul
 ######################################################################
 # CCACHE flags (via environment as no command line option available)
 
-CCACHE_SLOPPINESS ?= pch_defines,time_macros
+# Without the two for include files, an older ccache leaves a precompiled header that was just written
+# out of the hash, and can return the object of another model
+CCACHE_SLOPPINESS ?= pch_defines,time_macros,include_file_mtime,include_file_ctime
 export CCACHE_SLOPPINESS
 
 ######################################################################

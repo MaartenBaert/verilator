@@ -454,8 +454,10 @@ Verilog alike.
 
 The body runs at time zero if that can have an effect: through ``__Vstart``, a signal of
 ``$unit`` whose only event is then, or through the first evaluation of the logic. The initial
-value of a register is no part of that decision. ``Design::processes`` records what each
-``always`` became, with what it reads and drives, for the passes on the whole design.
+value of a register is no part of that decision. An asynchronous control that is active from the
+start has no edge, so a register gets a mark for each (``V3FirstChange::newResetMark``): what the
+process does while the control is active becomes logic of the ``settle`` region. ``Design::processes``
+records what each ``always`` became, with what it reads and drives, for the passes on the whole design.
 
 **Combinational processes.** A change-sensitive always makes the scheduler keep the
 previous value of every signal in the list and compare it in each evaluation, which

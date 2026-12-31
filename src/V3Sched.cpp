@@ -257,6 +257,7 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                         procListp = &result.m_rtmdComb;
                     }
                 }
+                if (senTreep->hasInitial() && VN_IS(procp, Always)) procListp = &result.m_start;
                 procListp->add({scopep, senTreep, procp, std::move(implicitSensitivities)});
             }
             VL_DO_DANGLING(deleter.pushDeletep(activep->unlinkFrBack()), activep);
@@ -384,6 +385,7 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
     // Clone, because ordering is destructive, but we still need them for the other regions
     ProcessList comb = logicClasses.m_comb.clone();
     ProcessList hybrid = logicClasses.m_hybrid.clone();
+    addStart(netlistp, comb, hybrid, logicClasses.m_start);
 
     // We have an extra trigger denoting this is the first iteration of the settle loop
     TriggerKit::ExtraTriggers extraTriggers;

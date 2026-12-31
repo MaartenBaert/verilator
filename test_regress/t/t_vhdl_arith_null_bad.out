@@ -1,0 +1,6 @@
+%Error: t/t_vhdl_arith_null_bad.vhdl:40:11: VHDL: '+' does not accept a null array here.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_arith_null_bad.vhdl:41:11: VHDL: '-' does not accept a null array here.
+%Error: t/t_vhdl_arith_null_bad.vhdl:42:11: VHDL: '*' does not accept a null array here.
+%Error: t/t_vhdl_arith_null_bad.vhdl:43:11: VHDL: '+' does not accept a null array here.
+%Error: Exiting due to

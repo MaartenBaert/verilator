@@ -76,45 +76,12 @@ std::string unitSuffix(const VType& type) {
     return " " + (type.literals.empty() ? std::string{"fs"} : type.literals[0]);
 }
 
-//! Whether an integer expression is built only from literals and static scalar attributes,
-//! so evaluating it cannot depend on a folded constant this pass has not completed
-bool literalIntegerExpr(const Expr& expr) {
-    switch (expr.kind) {
-    case Expr::INT_LIT: return true;
-    case Expr::PAREN:
-    case Expr::UNARY: return expr.a && literalIntegerExpr(*expr.a);
-    case Expr::BINARY:
-        return expr.a && expr.b && literalIntegerExpr(*expr.a) && literalIntegerExpr(*expr.b);
-    case Expr::ATTR:
-        return expr.a && expr.a->kind == Expr::NAME
-               && (expr.text == "high" || expr.text == "low" || expr.text == "left"
-                   || expr.text == "right" || expr.text == "length");
-    default: return false;
-    }
-}
-
 //! Elaborated contents of one package, publishable to the units that use it
 //! An alias: the designator it renames, and the type its mark declares
 
 PackageTable::PackageTable()
     : m_implp{new Impl} {}
 PackageTable::~PackageTable() = default;
-
-//! Whether the expression converts to a real somewhere: such a conversion has no form
-//! in the model, so the expression it belongs to must fold at elaboration time
-bool mentionsRealValue(const Expr& expr) {
-    if (expr.kind == Expr::REAL_LIT) return true;
-    if ((expr.kind == Expr::CONVERSION || expr.kind == Expr::CALL) && expr.basep
-        && expr.basep->isReal()) {
-        return true;
-    }
-    if (expr.a && mentionsRealValue(*expr.a)) return true;
-    if (expr.b && mentionsRealValue(*expr.b)) return true;
-    for (const ExprP& argp : expr.args) {
-        if (argp && mentionsRealValue(*argp)) return true;
-    }
-    return false;
-}
 
 //! The order in which the packages of a library elaborate: one that names another comes after
 //! it, and after its body, which may have the value of a constant or the function that gives

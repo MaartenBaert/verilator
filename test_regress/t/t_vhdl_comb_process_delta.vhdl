@@ -39,7 +39,7 @@ begin
     assert sampled = 50 report integer'image(sampled) severity failure;
     assert gated = 2 report integer'image(gated) severity failure;
     assert gated_late = 20 report integer'image(gated_late) severity failure;
-    assert ncount = 4 report integer'image(ncount) severity failure;
+    assert ncount = 3 report integer'image(ncount) severity failure;
     assert divided = 30 report integer'image(divided) severity failure;
     assert waited = 30 report integer'image(waited) severity failure;
     assert events = 4 report integer'image(events) severity failure;
@@ -86,7 +86,7 @@ begin
     end if;
   end process;
 
-  -- The time-zero run makes the first edge
+  -- What the logic gives at time zero is no edge, although the initial value differs
   invert : process (all)
   begin
     nclk <= not clk;

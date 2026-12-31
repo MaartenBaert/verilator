@@ -154,6 +154,15 @@ class Binder final {
     void error(FileLine* const flp, const std::string& text) {
         if (m_reported.insert(flp->ascii() + text).second) flp->v3error("VHDL: " + text + ".");
     }
+    void warnConversion(FileLine* const flp, const TypeDef& from, const TypeDef& to) {
+        const std::string text = "implicit conversion of the result of an operation from "
+                                 + typeName(&from) + " to " + typeName(&to)
+                                 + ". The standard only allows it for literals and attributes"
+                                   " (IEEE 1076-2008 9.3.6)";
+        if (m_reported.insert(flp->ascii() + text).second) {
+            flp->v3warn(NONSTD, "VHDL: " + text + ".");
+        }
+    }
     //! For a comparison with the cross references of GHDL
     void traceUse(FileLine* const flp, const Declaration* const declp, const bool infix = false) {
         const Declaration* const targetp = declp->targetp();
@@ -581,14 +590,22 @@ class Binder final {
         }
         return best;
     }
+    //! More than all conversions of an expression that the standard allows. Other simulators also
+    //! convert the result of an operation, as in `r := 2.0 * 3`. That may only decide where
+    //! nothing else is possible.
+    static constexpr int NOT_CONVERTIBLE = 100000;
     static int fits(const Option& option, const TypeDef* const wantp) {
         if (!option.typep || option.typep == wantp) return option.conversions;
-        const bool converts = option.convertible
-                              && ((option.typep->kind == TypeDef::UNIVERSAL_INTEGER
-                                   && wantp->kind == TypeDef::INTEGER)
-                                  || (option.typep->kind == TypeDef::UNIVERSAL_REAL
-                                      && wantp->kind == TypeDef::REAL));
-        return converts ? option.conversions + 1 : -1;
+        const bool converts
+            = (option.typep->kind == TypeDef::UNIVERSAL_INTEGER && wantp->kind == TypeDef::INTEGER)
+              || (option.typep->kind == TypeDef::UNIVERSAL_REAL && wantp->kind == TypeDef::REAL);
+        if (!converts) return -1;
+        return option.conversions + (option.convertible ? 1 : NOT_CONVERTIBLE);
+    }
+    //! Without a conversion that only other simulators do
+    static bool fitsStrictly(const Options& options, const TypeDef* const wantp) {
+        const int cost = fits(options, wantp);
+        return cost >= 0 && cost < NOT_CONVERTIBLE;
     }
     static Options one(const TypeDef* const typep, const Declaration* const declp = nullptr) {
         if (!typep) return Options::unknown();
@@ -734,6 +751,8 @@ class Binder final {
             option.declp = declp;
             option.role = Expr::ROLE_CALL;
             option.conversions = match.conversions;
+            // `-(2.0 * 3)` can also be converted after the last operation, which is preferred
+            if (option.conversions >= NOT_CONVERTIBLE) ++option.conversions;
             // The quotient of two values of a physical type (9.3.6)
             option.convertible = declp->typep == m_universalIntegerp && name == "/"
                                  && declp->formals[0].typep->kind == TypeDef::PHYSICAL;
@@ -1210,19 +1229,20 @@ class Binder final {
         }
         case Expr::SLICE: {
             const Denoted denoted = denote(*expr.a);
-            const auto add
-                = [&](const TypeDef* typep, const Declaration* const declp, const bool call) {
-                      if (typep && typep->kind == TypeDef::ACCESS) typep = typep->elementp;
-                      if (!typep) {
-                          out.any = Options::UNKNOWN;
-                      } else if (typep->isVector()) {
-                          Option option{typep};
-                          option.declp = declp;
-                          option.prefixp = typep;
-                          option.role = call ? Expr::ROLE_CALL_SLICE : Expr::ROLE_SLICE;
-                          out.list.push_back(option);
-                      }
-                  };
+            const auto add = [&](const TypeDef* typep, const Declaration* const declp,
+                                 const bool call, const int conversions = 0) {
+                if (typep && typep->kind == TypeDef::ACCESS) typep = typep->elementp;
+                if (!typep) {
+                    out.any = Options::UNKNOWN;
+                } else if (typep->isVector()) {
+                    Option option{typep};
+                    option.declp = declp;
+                    option.prefixp = typep;
+                    option.conversions = conversions;
+                    option.role = call ? Expr::ROLE_CALL_SLICE : Expr::ROLE_SLICE;
+                    out.list.push_back(option);
+                }
+            };
             if (!denoted.decls.empty()) {
                 for (const Declaration* const declp : denoted.decls) {
                     if (declp->isObject()) add(declp->typep, declp, false);
@@ -1231,7 +1251,9 @@ class Binder final {
             } else {
                 const Options& prefixes = options(*expr.a);
                 if (prefixes.any == Options::UNKNOWN) return Options::unknown();
-                for (const Option& option : prefixes.list) add(option.typep, nullptr, false);
+                for (const Option& option : prefixes.list) {
+                    add(option.typep, nullptr, false, option.conversions);
+                }
             }
             if (out.list.empty() && out.any == Options::NONE) {
                 error(expr.flp, "the prefix of a slice is not a one-dimensional array");
@@ -1315,6 +1337,9 @@ class Binder final {
             return;
         }
         const Option& chosen = *best[0];
+        if (wantp && chosen.typep && chosen.typep != wantp && !chosen.convertible) {
+            warnConversion(expr.flp, *chosen.typep, *wantp);
+        }
         expr.basep = wantp ? wantp : chosen.typep;
         expr.declp = chosen.declp;
         expr.role = chosen.role;
@@ -1608,7 +1633,8 @@ class Binder final {
                 return;
             }
             // Several elements at once: a part of the same type
-            const bool part = dimension == 0 && range && fits(options(value), type.elementp) < 0
+            const bool part = dimension == 0 && range
+                              && !fitsStrictly(options(value), type.elementp)
                               && fits(options(value), &type) >= 0;
             settle(value, part ? &type : type.elementp);
             if (part) value.role = Expr::ROLE_PART;
@@ -1745,15 +1771,16 @@ class Binder final {
         VL_RESTORER_CLEAR(m_options);
         const Options& found = options(*exprp);
         if (found.any == Options::UNKNOWN) return;
-        if (fits(found, m_booleanp) >= 0) return settle(*exprp, m_booleanp);
+        if (fitsStrictly(found, m_booleanp)) return settle(*exprp, m_booleanp);
         std::vector<const Declaration*> decls;
         for (const Declaration* const declp :
              exprp->implied ? predefined("??", found) : lookup("??")) {
             if (declp->formals.size() == 1 && declp->typep == m_booleanp
-                && fits(found, declp->formals[0].typep) >= 0) {
+                && fitsStrictly(found, declp->formals[0].typep)) {
                 decls.push_back(declp);
             }
         }
+        if (decls.empty() && fits(found, m_booleanp) >= 0) return settle(*exprp, m_booleanp);
         if (decls.size() != 1) {
             error(exprp->flp, decls.empty()
                                   ? "the condition has " + typesOf(exprp.get()) + ", not boolean"
@@ -1815,9 +1842,16 @@ class Binder final {
             const Options& left = options(*leftp);
             const Options& right = options(*rightp);
             if (left.any == Options::UNKNOWN || right.any == Options::UNKNOWN) return nullptr;
-            if (fits(left, m_universalIntegerp) >= 0 && fits(right, m_universalIntegerp) >= 0) {
-                settle(*leftp, m_universalIntegerp);
-                settle(*rightp, m_universalIntegerp);
+            if (fitsStrictly(left, m_universalIntegerp)
+                && fitsStrictly(right, m_universalIntegerp)) {
+                for (Expr* boundp : {leftp.get(), rightp.get()}) {
+                    settle(*boundp, m_universalIntegerp);
+                    boundp->basep = m_integerp;
+                    while (boundp->kind == Expr::PAREN) {
+                        boundp = boundp->a.get();
+                        boundp->basep = m_integerp;
+                    }
+                }
                 return m_integerp;
             }
         }
@@ -1952,6 +1986,10 @@ class Binder final {
             if (!levelp || levelp->kind != TypeDef::ARRAY) return nullptr;
             return levelp->indexes[dimension++];
         };
+        // `(open)` leaves an index range to the use of the type
+        const auto isOpen = [](const TypeSpec& part) {
+            return !part.hasRange && part.constraintMark.empty() && part.memberConstraints.empty();
+        };
         const auto constrain = [&](TypeSpec& part, const bool outer) {
             for (TypeSpec::MemberConstraint& member : part.memberConstraints) {
                 if (levelp && levelp->kind == TypeDef::ARRAY) levelp = levelp->elementp;
@@ -1980,12 +2018,13 @@ class Binder final {
             }
         };
         constrain(type, true);
+        if (isOpen(type) && !type.indexConstraints.empty()) (void)nextIndex();
         for (TypeSpec& part : type.indexConstraints) {
-            if (!part.hasRange && part.constraintMark.empty() && part.memberConstraints.empty()) {
-                (void)nextIndex();  // `(open)`
-                continue;
+            if (isOpen(part)) {
+                (void)nextIndex();
+            } else {
+                constrain(part, false);
             }
-            constrain(part, false);
         }
     }
     void bindMember(TypeSpec::MemberConstraint& member, const TypeDef* const recordp) {
@@ -1999,9 +2038,12 @@ class Binder final {
                 return;
             }
         }
+        if (typep && typep->kind != (member.nested.empty() ? TypeDef::ARRAY : TypeDef::RECORD)) {
+            error(member.flp, typeName(typep) + " cannot be constrained like this");
+            return;
+        }
         for (TypeSpec::MemberConstraint& nested : member.nested) bindMember(nested, typep);
-        const TypeDef* const indexp
-            = typep && typep->kind == TypeDef::ARRAY ? typep->indexes[0] : nullptr;
+        const TypeDef* const indexp = typep && member.nested.empty() ? typep->indexes[0] : nullptr;
         if (member.range) {
             VL_RESTORER_CLEAR(m_options);
             (void)bindRangeName(*member.range, indexp);

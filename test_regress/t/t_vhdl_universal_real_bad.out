@@ -1,0 +1,6 @@
+%Error: t/t_vhdl_universal_real_bad.vhdl:15:32: VHDL: no operator '*' for (universal_real, integer) is visible here.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_universal_real_bad.vhdl:16:30: VHDL: no operator '+' for (universal_real, universal_integer) is visible here.
+%Error: t/t_vhdl_universal_real_bad.vhdl:17:33: VHDL: no operator '/' for (universal_integer, universal_real) is visible here.
+%Error: t/t_vhdl_universal_real_bad.vhdl:18:33: VHDL: this has universal_real, where integer is needed.
+%Error: Exiting due to

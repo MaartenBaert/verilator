@@ -527,6 +527,18 @@ void Lowering::resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep) 
         type.boundsOfp = nullptr;
         return;
     }
+    if (!length && type.length()) {
+        // The source of the function indexes an element of its null operand
+        m_designp->lengthErrors.push_back(
+            {m_modp, call.flp,
+             "VHDL: '" + declaration.name + "' does not accept a null array here."});
+        type.setArrayWidth();
+        type.dtp = rangeDType(call.flp, type);
+        nodep->deleteTree();
+        nodep = new AstConst{call.flp, V3Number{call.flp, type.width, 0}};
+        nodep->dtypep(type.dtp);
+        return;
+    }
     // GHDL gives the result of every standard function and operator this range in a netlist
     const bool netlist = !type.ascending && type.low().offset() == 0;
     type.boundsOfp = length && !netlist ? &declaration : nullptr;
@@ -2067,7 +2079,7 @@ AstNodeStmt* Lowering::lowerUniform(const Expr& callExpr) {
                             typed(new AstAdd{flp, diffValue(), intConst(2147483562)}, intDtp),
                             diffValue()},
                 intDtp);
-    AstNodeExpr* const realZp = typed(new AstIToRD{flp, zp}, realDtp);
+    AstNodeExpr* const realZp = convertNumber(flp, zp, VType::REAL);
     AstNodeExpr* const scaleConstp
         = typed(new AstConst{flp, AstConst::RealDouble{}, 4.656613e-10}, realDtp);
     AstNodeExpr* const scaledp = typed(new AstMulD{flp, realZp, scaleConstp}, realDtp);

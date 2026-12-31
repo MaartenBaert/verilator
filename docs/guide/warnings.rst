@@ -1740,6 +1740,9 @@ List Of Warnings
    Also warns when ``posedge`` or ``negedge`` is used on a class handle,
    as accepted by other simulators, which is treated as ``edge``.
 
+   In VHDL, warns when the result of an operation on universal reals is
+   converted implicitly, as in ``constant r : real := 2.0 * 3;``.
+
    Also warns when the clocking event argument of a sampled value function
    has no ``@``, such as ``$rose(a, clk)``, which is treated as
    ``$rose(a, @(clk))``, so samples on any change of ``clk``, not only its
@@ -3002,9 +3005,9 @@ List Of Warnings
       ...
       clk_n <= not clk;
 
-   ``clk_n`` rises at time zero if ``clk`` starts as ``'0'``. In hardware, logic
-   has no initial value, so there is no such edge. A clock or an asynchronous
-   reset is reported if the declared initial value of a signal that logic
+   ``clk_n`` rises at time zero in a VHDL simulator if ``clk`` starts as ``'0'``.
+   In hardware, logic has no initial value, so there is no such edge, and there is
+   none here. A clock or an asynchronous reset is reported if the declared initial value of a signal that logic
    drives may differ from what the logic gives. To resolve, remove the initial
    value. A clock that nothing changes after startup is also reported.
 

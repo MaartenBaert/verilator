@@ -325,11 +325,33 @@ active-high).
 an X. Uninitialized clocks are initialized to zero, while all other state
 holding variables are initialized to a random value. Event-driven
 simulators will generally trigger an edge on a transition from X to 1
-(posedge) or X to 0 (negedge). However, by default, since clocks are
-initialized to zero, Verilator will not trigger an initial negedge. Some
-code (particularly for reset) may rely on X->0 triggering an edge. The
-:vlopt:`--x-initial-edge` option enables this behavior. Comparing runs with
-and without this option will find such problems.
+(posedge) or X to 0 (negedge). By default, a clock has no edge at the start
+here, neither rising nor falling: its first value is the one that it has when
+the :code:`initial` blocks have run up to their first wait and logic has
+settled. Every change after that is an edge. So :code:`initial clk = 1` makes no
+edge, where the official Verilator counts one, and
+:code:`initial @(posedge clk)` waits for a later one. The order of an
+:code:`initial` block and what waits for the edge is not defined, so no code
+should depend on it. The :vlopt:`--x-initial-edge` option gives each edge in a
+sensitivity list an event at the start instead. Comparing runs with and without
+this option will find code that relies on it.
+
+A register with an asynchronous reset or set follows the level of that signal at
+the start, like synthesized logic: if the reset is active, the reset value is
+the first value of the register. So if the register is a clock too, that is no
+edge of it. The official Verilator waits for an edge of the reset. An active-low
+reset that nothing has set yet is 0, so it is active. The block must have the
+form that synthesis asks for, with a clock and one or more resets in its list,
+and an :code:`if` chain, not a :code:`case`, that tests the resets first:
+
+.. code-block:: sv
+
+     always @(posedge clk or negedge rst_n)
+       if (!rst_n) q <= 0;
+       else q <= d;
+
+Any other block waits for an edge. That includes a reset without a clock, as in
+:code:`always @(negedge rst_n) if (!rst_n) q <= 0`.
 
 
 Tri/Inout
