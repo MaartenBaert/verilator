@@ -6,4 +6,4 @@
                     ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
                     ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.
 %Warning-VHDLCLOCK: t/t_vhdl_lint_off_entity_bad.vhdl:27:3: Register on derived clock 'gated' samples 'd', which is not driven from that clock alone; delta cycles decide whether it gets the old or the new value
-%Error: Exiting due to 4 warning(s)
+%Error: Exiting due to

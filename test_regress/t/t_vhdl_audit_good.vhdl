@@ -59,6 +59,7 @@ architecture a of t is
   signal wire_or : std_logic;
   signal bits : std_logic_vector(1 downto 0);
   signal stage : std_logic;
+  signal released : std_logic := 'Z';
 begin
   -- Two processes that use fields of each other, but no field depends on itself
   process (all)
@@ -193,7 +194,8 @@ begin
 
   -- Drivers that hold different bits
   bits <= 'Z' & a(0);
-  bits(1) <= a(1) when en = '1' else 'Z';
+  bits(1) <= a(2) when en = '0' else 'Z';
+  bits(1) <= a(1) when en = '1' else released;
   q_bits <= bits;
 
   -- A loop of the program that computes a variable is no loop of the logic

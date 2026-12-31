@@ -3429,6 +3429,7 @@ class TimingAudit final {
     std::map<AstVar*, std::vector<Driver>> m_packageDrives;
     std::unordered_map<const AstVar*, std::vector<Driver>> m_drives;  // Of each signal
     std::unordered_map<const AstVar*, Strength> m_strengths;  // See strengthOf()
+    std::unordered_map<const AstVar*, VIntervalSet<uint64_t>> m_initiallyHeld;
     std::map<std::pair<const AstNode*, const AstVar*>, Strength> m_driverStrengths;
     std::vector<AstVar*> m_drivenps;  // Keys of m_drives in the order of the source
     std::vector<std::string> m_names;  // Hierarchical name of each instance, empty for a top
@@ -3776,6 +3777,24 @@ class TimingAudit final {
     static bool overlaps(const VIntervalSet<uint64_t>& a, const VIntervalSet<uint64_t>& b) {
         return !(a.minus(b) == a);
     }
+    //! The bits that are no 'Z' in the initial value of a variable or of a signal without a
+    //! driver, which is what a read gives. A port gets its value from outside.
+    const VIntervalSet<uint64_t>& initiallyHeld(const AstVar* varp) {
+        const auto pair = m_initiallyHeld.emplace(varp, VIntervalSet<uint64_t>{});
+        VIntervalSet<uint64_t>& result = pair.first->second;
+        if (!pair.second) return result;
+        const uint64_t width = std::max(varp->width(), 1);
+        AstConst* const constp = varp->isIO() ? nullptr : initial(varp);
+        if (!constp) {
+            result.add({0, width});
+            return result;
+        }
+        for (uint64_t bit = 0; bit < width; ++bit) {
+            if (!constp->num().bitIsZ(bit)) result.add({bit, bit + 1});
+        }
+        constp->deleteTree();
+        return result;
+    }
     //! How strongly a port association drives a signal, as the drivers of the port do
     Strength strengthOf(AstPin* pinp, const AstVar* varp) {
         Strength result;
@@ -3816,8 +3835,10 @@ class TimingAudit final {
         std::unordered_map<const V3GraphVertex*, std::pair<AstVar*, uint64_t>> sources;
         std::map<uint64_t, V3GraphVertex*> sinkps;
         const auto source = [&](AstVar* readp, uint64_t bit) -> V3GraphVertex* {
-            // Only what may be released matters
-            if (!m_drives.count(readp)) return constants.valuep;
+            if (!m_drives.count(readp)) {
+                const bool held = overlaps({bit, bit + 1}, initiallyHeld(readp));
+                return held ? constants.valuep : constants.highZp;
+            }
             V3GraphVertex*& vtxp = sourceps[{readp, bit}];
             if (!vtxp) sources[vtxp = new V3GraphVertex{&graph}] = {readp, bit};
             return vtxp;
@@ -3876,7 +3897,7 @@ class TimingAudit final {
         }
         return pair.first->second;
     }
-    //! That of all drivers of a signal together, as far as it is known
+    //! That of all drivers of a signal together, as far as it is known.
     const Strength& strengthOf(const AstVar* varp) {
         const auto pair = m_strengths.emplace(varp, Strength{});
         if (!pair.second) return pair.first->second;

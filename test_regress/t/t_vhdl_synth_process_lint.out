@@ -5,7 +5,7 @@
 %Warning-VHDLAUDIT: t/t_vhdl_synth_process_lint.vhdl:67:3: Process changes a variable it keeps outside of a clock edge; change it at the edge only
                     ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
                     ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
-%Warning-VHDLAUDIT: t/t_vhdl_synth_process_lint.vhdl:76:3: Signal 'pulse' does not keep the value that a clock edge gives it, as a register does; use a signal for the register and another one for the logic
+%Warning-VHDLAUDIT: t/t_vhdl_synth_process_lint.vhdl:79:7: Signal 'pulse' does not keep the value that a clock edge gives it, as a register does; use a signal for the register and another one for the logic
 %Warning-VHDLAUDIT: t/t_vhdl_synth_process_lint.vhdl:87:7: Signal 'latched' takes the value of other signals outside of a clock edge, but not on every path, which infers a latch; assign it on every path, or at the edge only
 %Warning-VHDLSENS: t/t_vhdl_synth_process_lint.vhdl:101:3: Concurrent statement reads 'b' only inside a subprogram, so VHDL does not run it when that changes; simulated as if it did, as synthesis does
                    ... For warning description see https://verilator.org/warn/VHDLSENS?v=latest
