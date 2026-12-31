@@ -172,9 +172,18 @@ bool isReservedWord(const std::string& folded) {
 //! names in older code, and what follows one tells whether it begins a directive.
 static bool mayBeName(const std::string& folded) {
     static const std::set<std::string> s_psl{
-        "assume",             "assume_guarantee", "cover",  "default", "fairness", "property", "restrict",
-        "restrict_guarantee", "sequence",         "strong", "vmode",   "vprop",    "vunit"};
+        "assume",   "assume_guarantee",   "cover",    "default", "fairness", "property",
+        "restrict", "restrict_guarantee", "sequence", "strong",  "vmode",    "vprop",
+        "vunit"};
     return !isReservedWord(folded) || s_psl.count(folded);
+}
+
+//! Whether a word joins two operands of an expression, or follows one in a statement
+static bool followsOperand(const std::string& folded) {
+    static const std::set<std::string> s_words{
+        "and", "mod", "nand", "nor", "or",  "rem",      "report", "rol",     "ror",
+        "sla", "sll", "sra",  "srl", "xor", "severity", "xnor",   "generic", "port"};
+    return s_words.count(folded);
 }
 
 //######################################################################
@@ -193,6 +202,14 @@ static bool isPredefinedAttribute(const std::string& name) {
 }
 
 class Parser final {
+public:
+    //! A place in the file at which the parse can begin
+    struct Begin final {
+        Token token;  // The current token there
+        Lexer::State state;  // What follows it
+    };
+
+private:
     const std::string m_filename;  // File being parsed
     Lexer m_lexer;  // Token source
     Token m_cur;  // Current token
@@ -260,6 +277,11 @@ class Parser final {
         m_mentions.clear();
         SourcePlace::nextUnit();
         noteToken();
+    }
+    Begin place() const { return {m_cur, m_lexer.state()}; }
+    void goTo(const Begin& begin) {
+        m_cur = begin.token;
+        m_lexer.restore(begin.state);
     }
     // Labels of the loop statements around the statement being parsed, innermost last; an
     // unlabelled loop has an empty entry
@@ -497,36 +519,59 @@ class Parser final {
         }
     }
 
-    //! Whether the 'assert' at m_cur is a PSL assertion (`[severity X] <psl-op> ...`)
-    bool looksLikePslAssertion() {
-        const auto saved = m_lexer.state();
-        const Token a = m_lexer.next();
-        const Token c = m_lexer.next();
-        const Token d = m_lexer.next();
-        m_lexer.restore(saved);
-        const auto prop = [](const Token& t) { return t.kind == Token::SYM && t.text == "{"; };
-        const auto kw = [](const Token& t) {
-            return t.kind == Token::ID
-                   && (t.text == "always" || t.text == "never" || t.text == "eventually"
-                       || t.text == "nexttime" || t.text == "until" || t.text == "abort"
-                       || t.text == "implies" || t.text == "iff" || t.text == "next"
-                       || t.text == "prev" || t.text == "back" || t.text == "rose"
-                       || t.text == "fell" || t.text == "stable" || t.text == "changed");
-        };
-        if (prop(a) || kw(a)) return true;
-        if (a.kind == Token::ID && m_pslNames.count(a.text)) return true;
-        if (a.kind == Token::SYM && a.text == "(" && kw(c)) return true;
-        if (a.kind == Token::ID && a.text == "severity") return prop(d) || kw(d);
-        return false;
-    }
-
-    //! `default clock is`, and not a use of something with the name `default`
-    bool isPslDefault() {
-        if (!isId("default")) return false;
+    Token peekToken() {
         const auto saved = m_lexer.state();
         const Token ahead = m_lexer.next();
         m_lexer.restore(saved);
-        return ahead.kind == Token::ID;
+        return ahead;
+    }
+    //! Whether the token after the current one begins an operand: then that is not used as a name
+    bool beforeOperand() {
+        const Token ahead = peekToken();
+        return ahead.kind == Token::SYM ? ahead.text == "{"
+                                        : ahead.kind != Token::END && !followsOperand(ahead.text);
+    }
+
+    //! Whether a statement or a declaration of PSL begins here (IEEE 1850). Its words may also be
+    //! names, so it is only one if what follows cannot follow a name.
+    bool isPslStatement(bool labelled) {
+        static const std::set<std::string> s_directives{
+            "assume",   "assume_guarantee",   "cover", "fairness",
+            "restrict", "restrict_guarantee", "strong"};
+        if (m_cur.kind != Token::ID) return false;
+        const bool declares = isId("property") || isId("sequence");
+        return (declares ? !labelled : s_directives.count(m_cur.text) != 0) && beforeOperand();
+    }
+
+    //! Whether the 'assert' at m_cur has a property of PSL, which has something that no expression
+    //! of VHDL can have. `never (x)` may also call a function, if the unit has that name
+    //! elsewhere.
+    bool isPslAssertion() {
+        static const std::set<std::string> s_operators{"always", "eventually", "never",
+                                                       "nexttime"};
+        const Begin begin = place();
+        m_cur = m_lexer.next();
+        bool result = m_cur.kind == Token::ID && m_pslNames.count(m_cur.text);
+        while (!result && m_cur.kind != Token::END && !isSym(";") && !isId("report")) {
+            if (m_cur.kind == Token::ID) {
+                const bool call = peekToken().text == "(" && !m_mentions.count(m_cur.text);
+                result = isId("next") || isId("until")
+                         || (s_operators.count(m_cur.text) && (call || beforeOperand()));
+            } else {
+                result = isSym("{") || isSym("@");
+            }
+            const bool minus = isSym("-");
+            m_cur = m_lexer.next();
+            result = result || (minus && isSym(">"));
+        }
+        goTo(begin);
+        return result;
+    }
+    //! `default clock is`, and not a use of something with the name `default`
+    bool isPslDefault() {
+        if (!isId("default")) return false;
+        const Token ahead = peekToken();
+        return ahead.kind == Token::ID && ahead.text == "clock";
     }
     //! Skip to the next ';' at depth 0 over (), [] and {} (PSL statement bodies nest ';')
     void skipToStatementEnd() {
@@ -540,7 +585,7 @@ class Parser final {
                 advance();
                 return;
             }
-            advance();
+            m_cur = m_lexer.next();  // Nothing here makes a unit needed
         }
     }
 
@@ -1854,6 +1899,7 @@ void Parser::parseGenericClauseInto(std::vector<GenericDecl>& generics) {
             single.flp = generic.flp;
             single.place = generic.place;
             single.names.push_back(name);
+            single.sameAsLast = &name != &generic.names.front();
             parseTypeSpec(single.type);
             if (m_failed) return;
             if (acceptSym(":=")) {
@@ -1908,7 +1954,6 @@ void Parser::parseEntity(FileLine* flp) {
         if (isId("constant")) {
             advance();
             parseDeclInto(entity.decls, Decl::CONSTANT);
-            single.sameAsLast = &name != &generic.names.front();
             continue;
         }
         if (isId("type")) {
@@ -1968,7 +2013,7 @@ void Parser::parseEntity(FileLine* flp) {
             parseAttribute(entity);
             continue;
         }
-        if (isId("default") || isId("group")) {  // PSL directives and groups have no meaning here
+        if (isPslDefault() || isId("group")) {  // These have no meaning here
             skipContextClause();
             continue;
         }
@@ -2836,7 +2881,7 @@ void Parser::parseArchitecture(FileLine* flp) {
             parseAttribute(arch);
             continue;
         }
-        if (isId("default") || isId("group")) {  // PSL directives and groups have no meaning here
+        if (isPslDefault() || isId("group")) {  // These have no meaning here
             skipContextClause();
             continue;
         }
@@ -3054,21 +3099,13 @@ bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::str
         }
     }
     (void)acceptId("postponed");  // Only moves the statement to the end of its time step
-    if (isId("cover") || isId("restrict") || isId("assume") || isId("fair") || isId("fairness")
-        || isId("property") || isId("sequence")) {  // A PSL directive or declaration (IEEE 1850)
-        const auto pslSaved = m_lexer.state();
-        const Token pslAhead = m_lexer.next();
-        m_lexer.restore(pslSaved);
-        // The keyword is not reserved: a directive is followed by a property, which starts
-        // with `{` or a name, never by the `<=` or `(` of an assignment or a call
-        if ((pslAhead.kind == Token::SYM && pslAhead.text == "{") || pslAhead.kind == Token::ID) {
-            if ((isId("property") || isId("sequence")) && pslAhead.kind == Token::ID) {
-                m_pslNames.insert(pslAhead.text);
-            }
-            advance();  // The directive keyword
-            skipToStatementEnd();  // The property through its terminating ';'
-            return true;
+    if (isPslStatement(!label.empty())) {  // It has no synthesis meaning
+        if (isId("property") || isId("sequence")) {
+            advance();
+            m_pslNames.insert(m_cur.text);
         }
+        skipToStatementEnd();
+        return true;
     }
     if (isId("configuration") && !label.empty()) {
         // `label : configuration work.X`: X names the entity and its architecture
@@ -3083,7 +3120,7 @@ bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::str
         parseInstance(arch, flp, label, direct);
         return true;
     }
-    if (m_cur.kind == Token::ID) {
+    if (m_cur.kind == Token::ID && mayBeName(m_cur.text)) {
         // `label : child [generic map] port map (...)`: a component or entity instantiation.
         // The entity may be selected: `work.pkg.child`
         const auto saved = m_lexer.state();
@@ -3094,14 +3131,10 @@ bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::str
             if (m_cur.kind != Token::ID) break;
             advance();
         }
-        // An `entity` head names an instantiation even with no map at all
         // A labelled bare designator is a component instantiation with no maps; an
         // unlabelled one stays a concurrent procedure call. Both are legal (11.4, 11.7), so
         // this is the parser's choice
-        const bool mapped = nameTok.text == "entity"
-                            || ((isId("port") || isId("generic")) && m_cur.text != "process"
-                                && nameTok.text != "block")
-                            || (!label.empty() && isSym(";"));
+        const bool mapped = isId("port") || isId("generic") || (!label.empty() && isSym(";"));
         m_cur = nameTok;
         m_lexer.restore(saved);
         if (mapped) {
@@ -3383,8 +3416,7 @@ void Parser::parseConcurrentBlock(FileLine* flp, Architecture& arch, const std::
 }
 
 void Parser::parseConcurrentAssert(FileLine* flp, Architecture& arch) {
-    if (looksLikePslAssertion()) {  // A PSL assertion has no synthesis meaning
-        advance();
+    if (isPslAssertion()) {  // It has no synthesis meaning
         skipToStatementEnd();
         return;
     }
@@ -3512,7 +3544,7 @@ void Parser::parseConcurrentList(std::vector<std::unique_ptr<Concurrent>>& out,
             parseAttribute(*partp);
             continue;
         }
-        if (isId("default") || isId("group")) {  // PSL directives and groups have no meaning here
+        if (isPslDefault() || isId("group")) {  // These have no meaning here
             skipContextClause();
             continue;
         }
@@ -4269,7 +4301,7 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
             parseAttribute(pkg);
             continue;
         }
-        if (isId("default") || isId("group")) {  // PSL directives and groups have no meaning here
+        if (isPslDefault() || isId("group")) {  // These have no meaning here
             skipContextClause();
             continue;
         }
@@ -4653,7 +4685,7 @@ void Parser::parseDesignFile() {
             parsePackage(flp, isBody);
             continue;
         }
-        if (isId("default")) {  // A PSL directive
+        if (isPslDefault()) {
             skipContextClause();
             continue;
         }

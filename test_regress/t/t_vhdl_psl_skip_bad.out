@@ -1,0 +1,6 @@
+%Error: t/t_vhdl_psl_skip_bad.vhdl:25:10: VHDL: unknown identifier 'p'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_psl_skip_bad.vhdl:26:10: VHDL: unknown identifier 'rose'.
+%Error: t/t_vhdl_psl_skip_bad.vhdl:27:3: VHDL: unknown identifier 'assume'.
+%Error: t/t_vhdl_psl_skip_bad.vhdl:28:3: VHDL: unknown identifier 'cover'.
+%Error: Exiting due to
