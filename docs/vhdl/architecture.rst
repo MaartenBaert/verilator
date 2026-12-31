@@ -179,10 +179,9 @@ Elaboration
 0. **Leave out what the top does not need.** ``UnneededUnits`` follows the names in the text of each unit
    (``DesignUnit::mentions``) from the top and from the instances in Verilog, before the binder runs. The parser
    leaves what it does not support to this step, in ``DesignLibrary::unparsed``, and ``leaveUnit`` finds where the
-   next unit begins. If a Verilog module is read later, which may need any unit, nothing is left out; this step and
-   ``ForeignModules`` find its file with the same function, ``libraryModules``. As that is a guess, an
-   ``AstNotFoundModule`` stands for each entity that is left out, and for each that has no module of its own in the
-   end. So names resolve as if the entity were there, and ``V3VhdlLink::link`` adds the reason to its instances.
+   next unit begins. ``VerilogModules`` has read all modules that Verilog names from the library directories before,
+   but one that only a component names is read later. It may need any unit, so nothing is left out then; this step and
+   ``ForeignModules`` find its file with the same function, ``libraryModules``.
 1. **Bind entities to architectures.** The last analyzed architecture of an
    entity is the default. A map from entity name to architecture is built once
    and shared.
@@ -200,7 +199,12 @@ Elaboration
 5. **Lower each entity** into its module, then remove what cannot be
    elaborated: an entity whose generics have no defaults and no binding, or
    whose unconstrained ports no instance fixes, is dropped when its
-   specializations exist, and reported otherwise.
+   specializations exist, and reported otherwise. The module of an instantiated
+   entity with the defaults of its generics is only lowered once an instance
+   uses it, or at the end if a Verilog module does or no VHDL instance names the entity
+   (``Design::postponed``), as the architecture may not accept these defaults.
+   An ``AstNotFoundModule`` stands for each entity that has no module of its own in the end. So names
+   resolve as if the entity were there, and ``V3VhdlLink::link`` adds the reason to its instances.
 
 The pass is one ``Lowering`` object per module, sharing a ``Design`` context:
 the entity and architecture maps, the specialization cache, and the counters
@@ -261,7 +265,7 @@ object takes it and the binder found that the code can tell.
 lowered value is its length, whatever expression gives it. A wrong length is an error only when
 the value is assigned, so ``maybeDead`` leaves out the branches that constants may keep from
 running, and the errors are collected in ``Design::lengthErrors`` until every instance is known:
-an entity is also lowered with the defaults of its generics, which no instance may use.
+an instance may be in an entity that is not part of the design.
 
 An unconstrained type has no data type. ``constrainType`` takes the ranges it leaves open, at
 any depth, from the type of an actual or a value, and ``sizeAggregateType`` from the choices and
@@ -606,6 +610,12 @@ failure. Only a failure ends the run: it lowers like ``$fatal``, a ``DT_FATAL``
 display and a fatal ``AstStop`` at the statement. A process whose only stopper
 is such a failure runs once, at time zero.
 
+**VHDL entities in Verilog.** ``V3LinkCells`` and ``V3LinkDot`` link by exact names, and the modules and ports
+of VHDL have their folded ones. So ``VerilogModules`` writes these into the instances and binds of Verilog, with an
+explicit pin for each port that ``.*`` finds in another case. It does so before anything else looks at them, and
+reads the files from the library directories that ``V3LinkCells`` would read later, so that it sees all of them. What an
+instance may mean besides the entity is checked at the end, by ``checkUses``, when all modules are known.
+
 **Verilog modules in VHDL.** An instance of a component that no entity has becomes an instance of a
 stand-in: an empty module with the ports of the component, made by ``newForeignModule`` and listed in
 ``Design::foreigns``. All passes of the frontend see an ordinary instance with typed ports.
@@ -614,7 +624,8 @@ directories if needed, and compares the names of ports and parameters. ``V3LinkC
 as VHDL ignores the case. At the end, ``linkForeignModules`` replaces each stand-in by the Verilog
 module, adds the generics as parameters, and leaves the pins to be linked by name like those of
 Verilog. Directions and widths may depend on parameters, so ``V3Width`` calls ``V3VhdlLink::checkPin``
-for each pin once the port has its type. Two passes have to know the stand-ins:
+for each pin once the port has its type. With the first pin of an instance it checks the generics against
+the types of the parameters. Two passes have to know the stand-ins:
 
 - The timing audit takes their outputs as changing from outside, like the inputs of a top.
 - ``CombProcesses`` finds the processes that read their own output back, which then assign a variable

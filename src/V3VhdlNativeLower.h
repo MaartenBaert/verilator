@@ -23,6 +23,7 @@
 #include "V3VhdlNativeAst.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -94,9 +95,13 @@ struct Design;
 void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable& table,
                    Design& design) VL_MT_DISABLED;
 
-//! Create the module of every entity, so an instance can bind before it is lowered
-void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
-                   ModuleMap& modules) VL_MT_DISABLED;
+//! A name as the AST has it: the other characters of an extended identifier are encoded
+std::string encodedName(const std::string& name) VL_MT_DISABLED;
+
+//! Create the module of every entity, so an instance can bind before it is lowered. `nameOf` gives
+//! the name of the module.
+void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp, ModuleMap& modules,
+                   const std::function<std::string(const std::string&)>& nameOf) VL_MT_DISABLED;
 
 //! Design context shared by every lowering of one run. Entities whose generics lack
 //! a default get a module per generic binding; the specializations are cached by key.
@@ -157,6 +162,9 @@ struct Design final {
     // Constants without a value yet, whose declaration gives the index ranges
     std::unordered_map<const Declaration*, std::shared_ptr<VType>> deferredConstants;
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
+    // Modules with the defaults of the generics, which are only lowered when an instance uses
+    // them: these defaults may be values that the architecture does not accept
+    std::map<AstModule*, const Architecture*> postponed;
     // First port of each entity whose index ranges are those of the actual, not the entity's
     std::unordered_map<const EntityUnit*, const PortDecl*> unconstrainedPorts;
     // Names some external name reads as a constant, which then needs a variable to be found
@@ -196,11 +204,18 @@ struct Design final {
     //! instances are known, as lengthErrors.
     struct AuditNote final {
         const AstNode* modp;  // Module of the place, null in a package
-        V3ErrorCode code;  // VHDLAUDIT, VHDLSENS or VHDLUNCHECKED
+        V3ErrorCode code;  // VHDLAUDIT, VHDLCASE, VHDLSENS or VHDLUNCHECKED
         FileLine* flp;  // Source location
         std::string message;  // What to report
     };
     std::vector<AuditNote> auditNotes;
+    //! An instance of a component that gets an entity because of its name
+    struct ComponentUse final {
+        const AstNodeModule* modp;  // The module that has it
+        FileLine* flp;  // Source location
+        std::string entity;  // Folded name
+    };
+    std::vector<ComponentUse> componentUses;
     std::unordered_set<const FileLine*> notedRanges;  // Places with a note by noteRange
     // Concurrent assignments of only 'H' and 'L', which are pulls -> their levels, one for all or
     // one a bit
@@ -209,8 +224,9 @@ struct Design final {
     std::unordered_set<const AstVar*> weakDefaultps;  // Ports with an 'H' or 'L' in the default
     // Targets of variable assignments, which are no drivers as those of a signal are
     std::unordered_set<const AstVar*> variableps;
-    // Subprograms that are declared in another one: the body, or the declaration if it has none
-    std::unordered_map<const Declaration*, const SubprogramDecl*> nestedSubprograms;
+    // Subprograms that no package publishes under their declaration, as they are in another one or
+    // in a generic package: the body, or the declaration if it has none
+    std::unordered_map<const Declaration*, const SubprogramDecl*> unpublishedSubprograms;
     // Signals whose 'driving_value is read, and where
     std::vector<std::pair<const AstVar*, FileLine*>> drivingValues;
     bool realElements = false;  // Some object has a real element
@@ -227,7 +243,8 @@ struct Design final {
         const ComponentDecl* componentp;  // The component
         std::string label;  // Of the instance
         FileLine* flp;  // Of the instance
-        std::map<std::string, int32_t> generics;  // Value of each generic of the component
+        // Value of each generic of the component. An integer or a boolean has no width there.
+        std::map<std::string, std::shared_ptr<AstConst>> generics;
         AstNodeModule* modp = nullptr;  // The Verilog module
         std::map<std::string, std::string> names{};  // Its name for each generic and port
     };

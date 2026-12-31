@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: an entity that was left out as the top does not seem to need it
+-- DESCRIPTION: Verilator: an entity that only a Verilog module in a library directory needs
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3,

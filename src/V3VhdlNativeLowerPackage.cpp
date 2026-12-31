@@ -44,8 +44,8 @@
 namespace vhdlnative {
 
 void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, const Expr* initp,
-                            FileLine* flp, bool deferredOk,
-                            std::vector<RuntimeConst>* runtimeOut) {
+                            FileLine* flp, bool deferredOk, std::vector<RuntimeConst>* runtimeOut,
+                            const char* what) {
     if (!initp) {
         // A package body completes the constants its specification deferred
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");
@@ -62,22 +62,22 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     ConstantTypeInfo info;
     if (!resolveConstantType(type, *initp, flp, info)) return;
     VType& constType = info.type;
-    if (!lengthConforms(constType, *initp, "constant value")) return;
+    if (!lengthConforms(constType, *initp, what)) return;
     // A packed constant of that many bits is copied once per write into it, so a memory
     // image is reported rather than folded
     if (constType.width > MAX_FOLD_CONST_WIDTH) {
-        unsupportedError(flp, "constant value that is too wide to fold");
+        unsupportedError(flp, what + " that is too wide to fold"s);
         return;
     }
     // The folders and real comparisons use the value of a real constant that is static
     double realVal = 0.0;
     const bool staticReal = info.realConstant && staticRealFold(*initp, realVal);
     if (staticReal) {
-        checkRange(flp, "constant value", constType, realVal);
+        checkRange(flp, what, constType, realVal);
         for (const DeclaredName& name : names) declareReal(name.declp, realVal, &constType);
         return;
     }
-    if (info.intConstant && storeIntConstant(names, type, *initp, flp, constType)) return;
+    if (info.intConstant && storeIntConstant(names, *initp, flp, constType, what)) return;
     if (!constType.dtp) {
         // An unconstrained array of records whose elements leave a member unconstrained
         // has no width until its aggregate supplies one
@@ -98,11 +98,11 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
             runtimeOut->push_back(RuntimeConst{names, constType, valuep, flp});
             return;
         }
-        unsupportedError(flp, "constant value that is not static");
+        unsupportedError(flp, what + " that is not static"s);
         valuep->deleteTree();
         return;
     }
-    constp = VN_AS(checkRange(flp, "constant value", constType, constp), Const);
+    constp = VN_AS(checkRange(flp, what, constType, constp), Const);
     valuep = constp;
     // IEEE 1076-2008 5.3.2.2: an explicit value must have the declared type's length. The
     // checks above do not see the width of a literal or a simple designator; an
@@ -112,7 +112,7 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
                        || initp->kind == Expr::SLICE;
     if (sized && constType.width > 0 && valueWidth(valuep) != constType.width) {
         m_designp->lengthErrors.push_back(
-            {m_modp, flp, "VHDL: constant value does not have the type's length."});
+            {m_modp, flp, "VHDL: "s + what + " does not have the type's length."});
         valuep->deleteTree();
         constp = VN_AS(makeDefaultValue(flp, constType), Const);
     }
@@ -132,8 +132,7 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     bool& realConstant = info.realConstant;
     AstNodeExpr*& valuep = info.valuep;
     const AheadScope ahead{*this};
-    if (unconstrainedVectorSpec(type)
-        || (standardMark(type) == "string" && !type.hasRange && type.constraintMark.empty())) {
+    if (unconstrainedVectorSpec(type) || (standardMark(type) == "string" && !type.hasRange)) {
         // An unconstrained vector or string takes its bounds from its initial value
         // (IEEE 1076-2008 5.3.2.2), so the value is folded before the type is fixed
         if (!formalType(type, constType)) return false;
@@ -251,11 +250,11 @@ void Lowering::checkRange(FileLine* flp, const char* what, const VType& type, do
 }
 
 //! Store an integer constant's folded value
-bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type, const Expr& init,
-                                FileLine* flp, const VType& constType) {
+bool Lowering::storeIntConstant(const DeclaredNames& names, const Expr& init, FileLine* flp,
+                                const VType& constType, const char* what) {
     int64_t value = 0;
     if (!evalInt(init, value)) return false;
-    checkRange(flp, "constant value", constType, value);
+    checkRange(flp, what, constType, value);
     for (const DeclaredName& name : names) declareInteger(name.declp, value, &constType);
     return true;
 }
@@ -264,8 +263,8 @@ bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type
 //! the rest fall back to their defaults. A probe binds only what a range needs.
 //! An unconstrained vector generic: its bounds come from the actual at each instance
 bool unconstrainedVectorSpec(const TypeSpec& spec) {
-    return isVectorMark(standardMark(spec)) && !spec.hasRange && spec.constraintMark.empty()
-           && spec.indexConstraints.empty() && spec.memberConstraints.empty();
+    return isVectorMark(standardMark(spec)) && !spec.hasRange && spec.indexConstraints.empty()
+           && spec.memberConstraints.empty();
 }
 
 //! Find the generic package of an instance and evaluate the actuals. False after an error.

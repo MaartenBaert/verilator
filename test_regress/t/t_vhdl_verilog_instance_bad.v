@@ -10,7 +10,7 @@ module child (
     output q,
     output r
 );
-  leaf u_leaf (.q(q));
+  leaf #(.N(3)) u_leaf (.q(q));
   open_port u_open (
       .a(2'b11),
       .q(r)

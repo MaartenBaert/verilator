@@ -202,6 +202,7 @@ public:
         USERWARN,       // Elaboration time $warning
         VARHIDDEN,      // Hiding variable
         VHDLAUDIT,      // VHDL construct that may simulate unlike the synthesized logic
+        VHDLCASE,       // Name in another case than in the other of Verilog and VHDL
         VHDLCLOCK,      // VHDL register whose sampling may depend on delta cycles
         VHDLSENS,       // VHDL process reads a signal its sensitivity list does not name
         VHDLUNCHECKED,  // VHDL construct that the audit of the timing does not cover
@@ -264,7 +265,7 @@ public:
             "UNOPTFLAT", "UNOPTPUBLIC", "UNOPTTHREADS", "UNPACKED", "UNSATCONSTR", "UNSIGNED",
             "UNUSED", "UNUSEDGENVAR", "UNUSEDLOOP", "UNUSEDPARAM", "UNUSEDSIGNAL", "USEBEFOREDECL",
             "USERERROR", "USERFATAL", "USERINFO", "USERWARN", "VARHIDDEN", "VHDLAUDIT",
-            "VHDLCLOCK", "VHDLSENS", "VHDLUNCHECKED",
+            "VHDLCASE", "VHDLCLOCK", "VHDLSENS", "VHDLUNCHECKED",
             "WAITCONST", "WIDTH", "WIDTHCONCAT", "WIDTHDIGITS",
             "WIDTHEXPAND", "WIDTHTRUNC", "WIDTHXZEXPAND", "ZERODLY", "ZEROREPL", " MAX"};
         return names[m_e];
@@ -314,7 +315,7 @@ public:
                 || m_e == MISINDENT || m_e == NEWERSTD || m_e == PREPROCZERO || m_e == PINMISSING
                 || m_e == REALCVT || m_e == STATICVAR || m_e == TIMEPRECTRUNC || m_e == UNSIGNED
                 || m_e == WIDTH || m_e == WIDTHDIGITS || m_e == WIDTHEXPAND || m_e == WIDTHTRUNC
-                || m_e == WIDTHXZEXPAND);
+                || m_e == WIDTHXZEXPAND || m_e == VHDLCASE);
     }
     // Warnings that are style only
     bool styleError() const VL_MT_SAFE {

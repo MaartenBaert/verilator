@@ -188,9 +188,8 @@ is anywhere in the text of the top, or of a unit that the top needs, or if a Ver
 instantiates it. So a file with models for simulation next to the design does not matter. Syntax errors are
 reported in every unit, but not behind the first construct that is not supported in one that is not needed: the
 parser goes on with the next unit. Without ``--top-module`` every unit is needed.
-A Verilog module that is only found in a library directory may need an entity that nothing else names. If that was
-left out, the instance is an error, which says so; name the file of the module on the command line. Nothing else takes
-the place of an entity that is left out, or that a Verilog module cannot instantiate because of its generics or ports.
+This includes the Verilog modules that are only found in a library directory. Nothing else takes the place of an entity
+that a Verilog module cannot instantiate because of its generics or ports.
 A Verilog ``bind`` to an entity applies to all its instances, whatever their generics and architecture; one to an entity
 without instances does nothing, as for a Verilog module.
 
@@ -225,12 +224,15 @@ work.name``. A component stands for a module if no entity has its name:
 
 - Its ports are ``std_logic``, ``std_ulogic``, ``bit``, or vectors of these with static bounds, such as
   ``unsigned`` or ``bit_vector``. Integers, enumerations, records and arrays of vectors are refused.
-- Its generics are of type ``integer``, ``natural``, ``positive`` or ``boolean`` (1 or 0), and set the
-  parameters of the same name. Others are refused. A parameter that the component does not declare
-  keeps its default. A generic of a VHDL entity cannot be set from SystemVerilog.
-- Names match in any case. If the module or two of its ports differ only in case from another, an
-  extended identifier such as ``\Name\`` chooses one, as it has to match exactly. A module that is in
-  several libraries is refused.
+- Its generics set the parameters of the same name. An integer type or ``boolean`` (1 or 0) gives a number
+  without a width, ``real`` a real, and ``string`` a string literal. ``std_logic``, ``std_ulogic``, ``bit`` and
+  vectors of these, also without a range, give exactly their bits, the leftmost one first; the value is signed
+  if the type is ``signed``. Their number of bits has to be that of the parameter, if it declares a type or a
+  range. A string may be shorter, as in Verilog. A value with ``'U'``, ``'X'``, ``'Z'``, ``'W'`` or ``'-'``
+  is refused, and so are generics of other types. A parameter that the component does not declare keeps its
+  default.
+- If the module or two of its ports differ only in case from another, an extended identifier such as
+  ``\Name\`` chooses one. A module that is in several libraries is refused.
 - A module that no file on the command line has is looked for in the directories of :vlopt:`-y`, in the
   files with the name as VHDL writes it and with that name in lower case, each with the extensions of
   ``+libext``. For ``LibLeaf`` these are :file:`LibLeaf.v` and :file:`libleaf.v`, for example, but not
@@ -238,6 +240,19 @@ work.name``. A component stands for a module if no entity has its name:
 - Each port has the direction and the number of bits that the module has; the bounds do not matter. A
   port that only one of the two has is an error, but a missing output is the warning
   :option:`PINMISSING`, and a missing input with a default is accepted.
+
+An entity in SystemVerilog has the defaults of its generics. Setting one with ``#(...)`` is an error.
+
+An instance, or a ``bind`` to an entity, finds the names of the other language in any case, also with ``.*``:
+
+- The warning :option:`VHDLCASE` tells which ones are not written as they are declared.
+- An extended identifier of VHDL has to match exactly, by its text without the backslashes: ``\Ext-Q\`` is
+  ``\Ext-Q`` in SystemVerilog, and ``\Ext\`` is ``Ext`` but not ``ext``.
+- A name that fits two modules, two ports, or an entity and a module is an error, also if one of them has exactly
+  that name. In VHDL, ``entity work.name`` or a configuration chooses the entity, and an extended identifier a module.
+  In SystemVerilog, one of the two needs another name. A module in a library directory only counts if its file is read
+  for something else, as such a file is only looked for if nothing else has the name.
+- In the model, waveforms and hierarchical names, a name of VHDL is in lower case, or an extended identifier as written.
 
 The audits of VHDL do not follow signals through SystemVerilog. They take what a module drives as
 something that may change at any time, so a clock that depends on another one there is not reported

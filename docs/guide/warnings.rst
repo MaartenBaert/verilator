@@ -2997,6 +2997,37 @@ List Of Warnings
    VHDL code, and so does a :option:`lint_off` in a configuration file.
 
 
+.. option:: VHDLCASE
+
+   Warns that Verilog or SystemVerilog writes a name of VHDL in another case than
+   its declaration there, or the other way round. In
+
+   .. code-block:: vhdl
+
+      entity SubUnit is
+        port (DataIn : in std_logic);
+      end entity;
+
+   .. code-block:: sv
+
+      subunit u (.datain(d));
+
+   the names in the instance are ``subunit`` and ``datain``. VHDL ignores the case
+   and Verilog does not, so tools differ in which names they find here. Verilator
+   finds them in any case, but an extended identifier of VHDL, such as
+   ``\Name\``, has to match exactly. A name that may mean two things is an error.
+
+   In Verilog, the names of an instance of an entity, of its ports and of its generics are
+   compared with the declarations in the entity, and so are the names in a ``bind`` to an
+   entity. In VHDL, this is the declaration of a component that stands for a Verilog module; how
+   an instance of that component is written does not matter. There is one message for each
+   instance or component, which lists the names.
+
+   To resolve, write the names as they are declared.
+
+   Enabled by default.
+
+
 .. option:: VHDLCLOCK
 
    Warns that delta cycles may decide what a VHDL register samples. In

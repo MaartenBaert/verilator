@@ -1,0 +1,7 @@
+%Error: t/t_vhdl_constraint_twice_bad.vhdl:21:27: VHDL: an element of 'vec_t' already has an index range (IEEE 1076-2008 5.3.2.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_constraint_twice_bad.vhdl:22:27: VHDL: an element of 'vec_t' already has an index range (IEEE 1076-2008 5.3.2.2).
+%Error: t/t_vhdl_constraint_twice_bad.vhdl:23:20: VHDL: record element 'f' already has an index range (IEEE 1076-2008 5.3.2.2).
+%Error: t/t_vhdl_constraint_twice_bad.vhdl:24:30: VHDL: an element of 'f' already has an index range (IEEE 1076-2008 5.3.2.2).
+%Error: t/t_vhdl_constraint_twice_bad.vhdl:25:19: VHDL: array type 'two_t' already has an index range (IEEE 1076-2008 5.3.2.2).
+%Error: Exiting due to

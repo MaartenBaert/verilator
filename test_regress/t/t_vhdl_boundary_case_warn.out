@@ -1,0 +1,16 @@
+%Warning-VHDLCASE: t/t_vhdl_boundary_case_warn.vhdl:29:13: VHDL component 'vmod' does not write all names as Verilog module 'VMod' does: 'vmod' for 'VMod', 'WIDTH' for 'Width', 'datain' for 'DataIn'. Other tools may not find these.
+                   ... For warning description see https://verilator.org/warn/VHDLCASE?v=latest
+                   ... Use "/* verilator lint_off VHDLCASE */" and lint_on around source to disable this message.
+%Warning-VHDLCASE: t/t_vhdl_boundary_case_warn.v:44:8: The bind does not write all names as VHDL entity 'SubUnit' does: 'subunit' for 'SubUnit', 'hidden' for 'Hidden'. Other tools may not find these.
+   44 |   bind subunit watch w (.hidden(hidden), .*);
+      |        ^~~~~~~
+%Warning-VHDLCASE: t/t_vhdl_boundary_case_warn.v:38:3: Instance 'bad' does not write all names as VHDL entity 'SubUnit' does: 'subunit' for 'SubUnit', 'datain' for 'DataIn'. Other tools may not find these.
+   38 |   subunit bad (.datain(DataIn), .DataOut(q2));
+      |   ^~~~~~~
+%Warning-VHDLCASE: t/t_vhdl_boundary_case_warn.v:39:3: Instance 'star' does not write all names as VHDL entity 'SubUnit' does: 'DATAOUT' for 'DataOut'. Other tools may not find these.
+   39 |   SubUnit star (.*);
+      |   ^~~~~~~
+%Warning-VHDLCASE: t/t_vhdl_boundary_case_warn.v:43:3: Instance 'wrap' does not write all names as VHDL entity 'wrap' does: 'Wrap' for 'wrap'. Other tools may not find these.
+   43 |   Wrap wrap (.A(DataIn), .q(q));
+      |   ^~~~
+%Error: Exiting due to

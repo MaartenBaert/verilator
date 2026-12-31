@@ -236,7 +236,7 @@ void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
         if (!m_pkgp) {
             m_pkgp = m_packageModp;
             if (!m_pkgp) {
-                m_pkgp = new AstPackage{pkg.flp, pubName, pkg.libname};
+                m_pkgp = new AstPackage{pkg.flp, encodedName(pubName), pkg.libname};
                 m_pkgp->inLibrary(pkg.inLibrary);
                 m_rootp->addModulesp(m_pkgp);
             }
@@ -315,6 +315,12 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
     // A generic package is emitted once per instance, with its generics already bound
     if (bindingsp) registerGenerics(pkg.generics, bindingsp, false);
     registerSubprograms(pkg.subprograms, -1);
+    if (bindingsp) {
+        // Those of the body call each other by their declarations in the generic package
+        for (const SubprogramDecl& decl : pkg.subprograms) {
+            m_designp->unpublishedSubprograms[decl.declp] = &decl;
+        }
+    }
     // The body of a subprogram evaluates against what this unit has declared before it, and not
     // against whatever the caller has (IEEE 1076-2008 12.2)
     m_moduleScope = saveScope();
@@ -520,7 +526,7 @@ void Lowering::emitViewPort(const EntityUnit& entity, const PortDecl& port, int&
 //! The type of the object a view port declares, and the leaves of the view it names
 bool Lowering::findPortView(const PortDecl& port, VType& objType, ViewInfo& view) {
     const TypeSpec& mark = port.viewMark;
-    if (mark.hasRange || !mark.constraintMark.empty() || !mark.memberConstraints.empty()) {
+    if (mark.hasRange || !mark.memberConstraints.empty()) {
         unsupportedError(port.flp, "constrained interface view");
         return false;
     }
@@ -997,8 +1003,7 @@ bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& it
         restoreScope(ScopeSave{});
         registerGenerics(map.generics, &bindings, true);
         const std::string& mark = standardMark(gen.type);
-        if (unconstrainedVectorSpec(gen.type)
-            || (mark == "string" && !gen.type.hasRange && gen.type.constraintMark.empty())) {
+        if (unconstrainedVectorSpec(gen.type) || (mark == "string" && !gen.type.hasRange)) {
             haveType = formalType(gen.type, declared);
         } else {
             haveType = (isBuiltinGenericMark(mark) || mark == "string" || findType(gen.type.declp))
@@ -1143,6 +1148,13 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
     if (bindings.empty() && portBounds.empty()) {
         // Nothing to bind: an instance uses the entity's own module
         m_designp->baseUsed.insert(entity.name);
+        const auto it = m_designp->postponed.find(basep);
+        if (it != m_designp->postponed.end()) {
+            const Architecture& arch = *it->second;
+            m_designp->postponed.erase(it);  // First, as it may instantiate itself
+            Lowering{m_rootp, m_packagesp, m_modulesp, m_designp}.emit(entity, arch, basep,
+                                                                       nullptr, nullptr);
+        }
         return basep;  // m_instanceBindings is already empty
     }
     SpecKey key;
@@ -1195,7 +1207,7 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
     }
     ++active;
     AstModule* const specp
-        = new AstModule{entity.flp, entity.name + "__Vspec" + std::to_string(++m_designp->specSeq),
+        = new AstModule{entity.flp, encodedName(entity.name) + "__Vspec" + std::to_string(++m_designp->specSeq),
                         entity.libname};
     specp->inLibrary(entity.inLibrary);
     m_rootp->addModulesp(specp);
@@ -1253,9 +1265,7 @@ static bool constrainsType(const VType& type, const std::vector<const TypeSpec*>
     if (type.kind == VType::RECORD) {
         return specp && constrainsMembers(type, specp->memberConstraints);
     }
-    if (!type.dtp && (!specp || (!specp->hasRange && specp->constraintMark.empty()))) {
-        return false;
-    }
+    if (!type.dtp && (!specp || !specp->hasRange)) { return false; }
     return !type.elemp || constrainsType(*type.elemp, levels, level + 1);
 }
 
@@ -1426,18 +1436,66 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
     return true;
 }
 
+//! The value of a generic as Verilog has it, or null after a message
+AstConst* Lowering::foreignValue(FileLine* flp, const std::string& name,
+                                 const Object& object) const {
+    const VType& type = object.type;
+    if (object.isInteger()) {  // A number without a width
+        V3Number num{flp, 32, static_cast<uint32_t>(object.intValue), false};
+        num.isSigned(true);
+        return new AstConst{flp, num};
+    }
+    if (object.kind == Object::REAL) {
+        return new AstConst{flp, AstConst::RealDouble{}, object.realValue};
+    }
+    const V3Number& value = object.valuep->num();
+    if (type.isBoolean()) {
+        V3Number num{flp, 32, value.isNeqZero() ? 1U : 0U, false};
+        num.isSigned(true);
+        return new AstConst{flp, num};
+    }
+    if (type.basep == m_std.stringp) {
+        const std::string text = type.isNull() ? "" : stringTextOfConst(object.valuep.get());
+        return new AstConst{flp, AstConst::VerilogStringLiteral{}, text};
+    }
+    if (type.isNull()) {
+        unsupportedError(flp, "value without elements of generic '" + name
+                                  + "' for a parameter of a Verilog module");
+        return nullptr;
+    }
+    if (value.isFourState()) {
+        unsupportedError(flp, "value of generic '" + name
+                                  + "' for a parameter of a Verilog module, as an element of it is"
+                                    " neither '0' nor '1'");
+        return nullptr;
+    }
+    V3Number num{flp, type.width, 0};
+    num.opAssign(value);
+    num.isSigned(type.kind == VType::VECTOR && type.signing.isSigned());
+    return new AstConst{flp, num};
+}
+
 //! Find the values of the generics of a component that no entity has, and declare them for the
 //! types and defaults of its ports
 bool Lowering::bindForeignGenerics(const Concurrent& conc,
-                                   std::map<std::string, int32_t>& values) {
-    static const std::set<std::string> marks{"integer", "natural", "positive", "boolean"};
+                                   std::map<std::string, std::shared_ptr<AstConst>>& values) {
     for (const GenericDecl& gen : conc.componentp->generics) {
         VType type;
-        if (gen.isType || gen.isSubprogram || !marks.count(standardMark(gen.type))
-            || !resolveType(gen.type, type)) {
-            unsupportedError(gen.flp, "generic of component '" + conc.componentp->spelling
-                                          + "', which has no entity, that is no integer, natural,"
-                                            " positive or boolean");
+        const bool known = !gen.isType && !gen.isSubprogram
+                           && openType(gen.flp, gen.type.basep, type)
+                           && ((type.isInt() && !type.isPhysical()) || type.kind == VType::REAL
+                               || type.kind == VType::LOGIC || type.kind == VType::BIT
+                               || (type.kind == VType::VECTOR && !type.isCharacter())
+                               || type.basep == m_std.stringp);
+        if (!known) {
+            const std::string what = gen.isType ? "generic type"
+                                     : gen.isSubprogram
+                                         ? "generic subprogram"
+                                         : "generic of type '" + gen.type.mark + "'";
+            unsupportedError(gen.flp, what + " of component '" + conc.componentp->spelling
+                                          + "', which has no entity; the parameters of a Verilog"
+                                            " module are integers, real, boolean, std_logic, bit,"
+                                            " vectors of these, or string");
             return false;
         }
         for (const DeclaredName& name : gen.names) {
@@ -1452,23 +1510,13 @@ bool Lowering::bindForeignGenerics(const Concurrent& conc,
                                   + "' has no default value and is not associated.");
                 return false;
             }
-            AstNodeExpr* const valuep = lowerExpr(*exprp, &type);
-            AstConst* const constp = valuep ? foldStatic(valuep) : nullptr;
-            if (valuep) VL_DO_DANGLING(valuep->deleteTree(), valuep);
-            if (!constp) {
-                if (!Speculation::errorCount()) {
-                    unsupportedError(exprp->flp, "generic actual that is not static");
-                }
-                return false;
-            }
-            const int32_t value = type.isInt() ? constp->toSInt() : constp->num().isNeqZero();
-            values[name.first] = value;
-            if (type.isInt()) {
-                declareInteger(name.declp, value, &type);
-                VL_DO_DANGLING(constp->deleteTree(), constp);
-            } else {
-                declareConstant(name.declp, constp, &type);
-            }
+            m_objects.erase(name.declp);  // Of another instance
+            emitConstant({name}, gen.type, exprp, exprp->flp, false, nullptr, "generic actual");
+            const Object* const objectp = findObject(name.declp);
+            if (!objectp) return false;
+            AstConst* const valuep = foreignValue(exprp->flp, name.second, *objectp);
+            if (!valuep) return false;
+            values[name.first].reset(valuep);
         }
     }
     return true;
@@ -1478,10 +1526,10 @@ bool Lowering::bindForeignGenerics(const Concurrent& conc,
 //! that name until the design is lowered.
 AstModule* Lowering::newForeignModule(const Concurrent& conc) {
     const ComponentDecl& component = *conc.componentp;
-    std::map<std::string, int32_t> generics;
+    std::map<std::string, std::shared_ptr<AstConst>> generics;
     if (!bindForeignGenerics(conc, generics)) return nullptr;
     AstModule* const modp = new AstModule{
-        component.flp, component.name + "__Vforeign" + std::to_string(++m_designp->specSeq),
+        component.flp, encodedName(component.name) + "__Vforeign" + std::to_string(++m_designp->specSeq),
         "work"};
     m_rootp->addModulesp(modp);
     int pinNum = 0;
@@ -1546,6 +1594,9 @@ bool Lowering::lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
         flp->v3fatalSrc("Entity '" + conc.instanceName + "' was bound, but has no module");
     }
     modp = modIt->second;
+    if (!conc.entityInstantiation && !conc.entityChosen) {
+        m_designp->componentUses.push_back({m_modp, flp, conc.instanceName});
+    }
     if (m_designp) {
         const auto entityIt = m_designp->entities.find(conc.instanceName);
         if (entityIt != m_designp->entities.end()) entityp = entityIt->second;
@@ -2300,7 +2351,7 @@ bool Lowering::matchBlockPortRange(const PortDecl& port, const std::string& spel
                                    const VType& actual) {
     const VType* const namedp = findType(port.type.declp);
     const bool named = namedp && !namedp->unconstrainedBase;
-    if (!port.type.hasRange && port.type.constraintMark.empty() && !named) return true;
+    if (!port.type.hasRange && !named) return true;
     VType portType;
     if (!resolveType(port.type, portType)) return false;
     if (portType.kind != VType::VECTOR && portType.kind != VType::ARRAY) return true;

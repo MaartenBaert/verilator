@@ -536,16 +536,17 @@ struct TypeSpec final {
     FileLine* flp = nullptr;  // Source location
     bool hasRange = false;  // A range constraint is present, bounded by left and right
     bool ascending = false;  // "to", else "downto"
-    std::string constraintMark;  // Index constraint that names a subtype, e.g. mark(constraint)
-    const Declaration* constraintDeclp = nullptr;  // The same, bound
-    ExprP left, right;  // Range bounds, in written order; see hasRange
+    // Range bounds, in written order; see hasRange. Without `right`, `left` stands for the whole
+    // range: it is a range attribute, or in an index constraint the name of a discrete subtype.
+    ExprP left, right;
     // A record subtype constraint names a discrete range per member: rec_t(x(3 downto 0), ...)
     struct MemberConstraint final {
         FileLine* flp = nullptr;
         std::string name;  // Folded member name
         bool ascending = false;  // "to", else "downto"
         ExprP lo, hi;  // Bounds in written order, e.g. 3 downto 0 -> lo=3, hi=0
-        ExprP range;  // A range attribute instead: rec_t(x(sig'range)), IEEE 1076-2008 6.3
+        ExprP range;  // Instead of these a range attribute or a subtype: rec_t(x(sig'range))
+        std::vector<std::string> rangeMark;  // As in TypeSpec
         // Constraints of the member's elements, outermost first: rec_t(x(0 to 3)(y(7 downto 0)))
         std::vector<TypeSpec> elementConstraints;
         bool open = false;  // `(open)`: the member's own range is left to its use
@@ -909,6 +910,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     std::string architectureName;
     // True for a direct `entity work.X`; false when the instantiation names a component
     bool entityInstantiation = false;
+    bool entityChosen = false;  // A configuration names the entity or module of the component
     // True for `label : configuration work.X`: instanceName holds X until the configuration
     // names the entity and its architecture
     bool configurationInstantiation = false;

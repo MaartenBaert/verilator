@@ -1,4 +1,4 @@
-// DESCRIPTION: Verilator: an entity that was left out as the top does not seem to need it
+// DESCRIPTION: Verilator: a bind in a file from a library directory to an entity that has several modules
 //
 // This program is free software; you can redistribute it and/or modify it
 // under the terms of either the GNU Lesser General Public License Version 3,
@@ -6,14 +6,14 @@
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
 // SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
-// Only the package is looked for, and its file has a module too
-
-module t
-  import p::*;
-(
-    output q,
-    output r
-);
-  extra u (.q(q));
-  assign r = c;
+module t;
+  reg a = 1'b1;
+  wire q, r;
+  sub u_sub (.*);
+  other u_other (.a(a));
+  initial begin
+    #1;
+    $display("*-* All Finished *-*");
+    $finish;
+  end
 endmodule

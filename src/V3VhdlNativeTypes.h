@@ -168,6 +168,7 @@ public:
     bool indexAscending = true;
     // Array: the standard function whose source gives these bounds, where a netlist has others
     const Declaration* boundsOfp = nullptr;
+    bool furtherIndex = false;  // ARRAY: holds the second or a later index of the array around it
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
     // A bit, boolean, character or std_logic subtype has a range constraint: its bounds, as
     // positions in the type. A real one has static bounds, `leftValue` and `rightValue`.

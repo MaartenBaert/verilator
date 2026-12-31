@@ -1,0 +1,24 @@
+%Error: t/t_vhdl_boundary_case_bad.v:40:18: VHDL: 'Q' of VHDL entity 'two_ports' may be q or \Q\, which differ at most in case; rename one of them.
+   40 |   two_ports b4 (.Q(a));
+      |                  ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_boundary_case_bad.v:42:17: VHDL: the signal for port 'a' of VHDL entity 'two_ports' in .* may be 'A' or 'a', which differ at most in case; connect it by name.
+   42 |   two_ports b5 (.*);
+      |                 ^~
+%Error: t/t_vhdl_boundary_case_bad.v:28:3: VHDL: 'Both' may be VHDL entity 'both' or Verilog module 'Both', which differ at most in case; rename one of them.
+   28 |   Both not_reported (.a(1'b0));
+      |   ^~~~
+%Error: t/t_vhdl_boundary_case_bad.v:35:3: VHDL: 'Both' may be VHDL entity 'both' or Verilog module 'Both', which differ at most in case; rename one of them.
+   35 |   Both b0 (.a(a));   
+      |   ^~~~
+%Error: t/t_vhdl_boundary_case_bad.v:36:3: VHDL: 'both' may be VHDL entity 'both' or Verilog module 'Both', which differ at most in case; rename one of them.
+   36 |   both b1 (.a(a));   
+      |   ^~~~
+%Error: t/t_vhdl_boundary_case_bad.v:37:3: VHDL: 'same' may be VHDL entity 'same' or Verilog module 'same', which differ at most in case; rename one of them.
+   37 |   same b2 (.a(a));
+      |   ^~~~
+%Error: t/t_vhdl_boundary_case_bad.v:38:3: VHDL: 'Ext' may be VHDL entity 'ext' or VHDL entity '\Ext\', which differ at most in case; rename one of them.
+   38 |   Ext b3 (.a(a));   
+      |   ^~~
+%Error: t/t_vhdl_boundary_case_bad.vhdl:61:3: VHDL: component 'both' may be VHDL entity 'both' or Verilog module 'Both', which differ at most in case; write "entity work.both" for the entity, or an extended identifier such as \Both\ for the component of the module.
+%Error: Exiting due to

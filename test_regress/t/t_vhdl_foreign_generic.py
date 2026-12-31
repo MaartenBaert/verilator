@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_foreign_generic.vhdl'
 
-test.compile(verilator_flags2=['t/t_vhdl_foreign_generic.v', '--top-module', 't', '--binary'])
+test.compile(verilator_flags2=['-Wno-VHDLCASE', 't/t_vhdl_foreign_generic.v', '--top-module', 't', '--binary'])
 
 test.execute()
 

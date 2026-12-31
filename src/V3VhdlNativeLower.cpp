@@ -200,11 +200,20 @@ void normalizeBitSelects(AstNetlist* rootp) {
     });
 }
 
-void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
-                   ModuleMap& modules) {
+std::string encodedName(const std::string& name) {
+    std::string out;
+    for (const char c : name) {
+        out += std::isalnum(static_cast<unsigned char>(c)) || c == '_' ? std::string{c}
+                                                                       : AstNode::encodeName({c});
+    }
+    return out;
+}
+
+void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp, ModuleMap& modules,
+                   const std::function<std::string(const std::string&)>& nameOf) {
     for (const EntityUnit& entity : entities) {
         if (modules.count(entity.name)) continue;
-        AstModule* const modp = new AstModule{entity.flp, entity.name, entity.libname};
+        AstModule* const modp = new AstModule{entity.flp, nameOf(entity.name), entity.libname};
         modp->inLibrary(entity.inLibrary);
         rootp->addModulesp(modp);
         modules[entity.name] = modp;

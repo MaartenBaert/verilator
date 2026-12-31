@@ -1,0 +1,46 @@
+%Warning-WIDTHEXPAND: t/t_vhdl_foreign_generic_types_bad.v:11:23: Operator VAR 'WIDE' expects 9 bits on the Initial value, but Initial value's CONST '8'h12' generates 8 bits.
+   11 |     parameter [W-1:0] WIDE = 0,
+      |                       ^~~~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-WIDTHEXPAND: t/t_vhdl_foreign_generic_types_bad.v:12:21: Operator VAR 'NARROW' expects 8 bits on the Initial value, but Initial value's CONST '1'h1' generates 1 bits.
+   12 |     parameter [7:0] NARROW = 0,
+      |                     ^~~~~~
+%Warning-WIDTHEXPAND: t/t_vhdl_foreign_generic_types_bad.v:14:23: Operator VAR 'NUMBER' expects 32 bits on the Initial value, but Initial value's CONST '8'h1' generates 8 bits.
+   14 |     parameter integer NUMBER = 0,
+      |                       ^~~~~~
+%Warning-WIDTHTRUNC: t/t_vhdl_foreign_generic_types_bad.v:17:22: Operator VAR 'TEXT' expects 24 bits on the Initial value, but Initial value's CONST '32'h61626364' generates 32 bits.
+   17 |     parameter [23:0] TEXT = "abc",
+      |                      ^~~~
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error: t/t_vhdl_foreign_generic_types_bad.vhdl:21:7: VHDL: generic 'wide' of component 'leaf' has 8 bits, but 9 in the Verilog module
+        t/t_vhdl_foreign_generic_types_bad.v:11:23: ... Location of parameter 'WIDE' of the module
+   11 |     parameter [W-1:0] WIDE = 0,
+      |                       ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_foreign_generic_types_bad.vhdl:22:7: VHDL: generic 'narrow' of component 'leaf' has 1 bit, but 8 in the Verilog module
+        t/t_vhdl_foreign_generic_types_bad.v:12:21: ... Location of parameter 'NARROW' of the module
+   12 |     parameter [7:0] NARROW = 0,
+      |                     ^~~~~~
+%Error: t/t_vhdl_foreign_generic_types_bad.vhdl:24:7: VHDL: generic 'number' of component 'leaf' has 8 bits, but 32 in the Verilog module
+        t/t_vhdl_foreign_generic_types_bad.v:14:23: ... Location of parameter 'NUMBER' of the module
+   14 |     parameter integer NUMBER = 0,
+      |                       ^~~~~~
+%Error: t/t_vhdl_foreign_generic_types_bad.vhdl:25:7: VHDL: generic 'exact' of component 'leaf' is a vector, but of type 'real' in the Verilog module
+        t/t_vhdl_foreign_generic_types_bad.v:15:20: ... Location of parameter 'EXACT' of the module
+   15 |     parameter real EXACT = 0,
+      |                    ^~~~~
+%Error: t/t_vhdl_foreign_generic_types_bad.vhdl:26:7: VHDL: generic 'str' of component 'leaf' is a number, but of type 'string' in the Verilog module
+        t/t_vhdl_foreign_generic_types_bad.v:16:22: ... Location of parameter 'STR' of the module
+   16 |     parameter string STR = "",
+      |                      ^~~
+%Error: t/t_vhdl_foreign_generic_types_bad.vhdl:27:7: VHDL: generic 'text' of component 'leaf' has 32 bits, but 24 in the Verilog module
+        t/t_vhdl_foreign_generic_types_bad.v:17:22: ... Location of parameter 'TEXT' of the module
+   17 |     parameter [23:0] TEXT = "abc",
+      |                      ^~~~
+%Error: t/t_vhdl_foreign_generic_types_bad.vhdl:28:7: VHDL: generic 'byte' of component 'leaf' is a real, but of type 'logic[7:0]' in the Verilog module
+        t/t_vhdl_foreign_generic_types_bad.v:18:21: ... Location of parameter 'BYTE' of the module
+   18 |     parameter [7:0] BYTE = 0
+      |                     ^~~~
+%Error: Exiting due to
