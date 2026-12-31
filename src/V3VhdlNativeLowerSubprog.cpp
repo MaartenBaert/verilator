@@ -2701,8 +2701,8 @@ Lowering::BodyScope::~BodyScope() {
 //! have them.
 bool Lowering::sizedReturn(const SubprogramDecl& subp, VType& type) {
     const TypeSpec& spec = subp.returnType;
-    if ((!isUnconstrainedMark(standardMark(spec)) || spec.hasRange || !spec.constraintMark.empty())
-        && resolveType(spec, type) && type.dtp && type.isConstrained()) {
+    if ((!isUnconstrainedMark(standardMark(spec)) || spec.hasRange) && resolveType(spec, type)
+        && type.dtp && type.isConstrained()) {
         return true;
     }
     type = VType{};

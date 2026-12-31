@@ -132,8 +132,7 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     bool& realConstant = info.realConstant;
     AstNodeExpr*& valuep = info.valuep;
     const AheadScope ahead{*this};
-    if (unconstrainedVectorSpec(type)
-        || (standardMark(type) == "string" && !type.hasRange && type.constraintMark.empty())) {
+    if (unconstrainedVectorSpec(type) || (standardMark(type) == "string" && !type.hasRange)) {
         // An unconstrained vector or string takes its bounds from its initial value
         // (IEEE 1076-2008 5.3.2.2), so the value is folded before the type is fixed
         if (!formalType(type, constType)) return false;
@@ -264,8 +263,8 @@ bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type
 //! the rest fall back to their defaults. A probe binds only what a range needs.
 //! An unconstrained vector generic: its bounds come from the actual at each instance
 bool unconstrainedVectorSpec(const TypeSpec& spec) {
-    return isVectorMark(standardMark(spec)) && !spec.hasRange && spec.constraintMark.empty()
-           && spec.indexConstraints.empty() && spec.memberConstraints.empty();
+    return isVectorMark(standardMark(spec)) && !spec.hasRange && spec.indexConstraints.empty()
+           && spec.memberConstraints.empty();
 }
 
 //! Find the generic package of an instance and evaluate the actuals. False after an error.

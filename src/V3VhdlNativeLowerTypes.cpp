@@ -2159,7 +2159,7 @@ bool Lowering::specNamesAny(const TypeSpec& spec, const DeclSet& names) {
         return declp && names.count(declp->targetp()) != 0;
     };
     const auto uses = [&names](const auto& exprp) { return exprp && dependsOn(*exprp, names); };
-    if (marks(spec.declp) || marks(spec.constraintDeclp)) return true;
+    if (marks(spec.declp)) return true;
     if (uses(spec.left) || uses(spec.right) || uses(spec.objectPrefix)) return true;
     return std::any_of(spec.memberConstraints.begin(), spec.memberConstraints.end(),
                        [&](const TypeSpec::MemberConstraint& member) {
@@ -2336,6 +2336,9 @@ bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out) {
     // Apply the innermost constraint first, so each outer level sees its element's width
     for (size_t k = constraints.size(); k-- > 0;) {
         VType& level = *levels[k];
+        if (constraints[k]->hasRange
+            && constrainedTwice(constraints[k]->flp, "an element of '" + spec.mark + "'", level))
+            return false;
         if (!constraints[k]->memberConstraints.empty()) {
             // A record constraint on this level: `t(open)(f(r), g(r))`
             if (!applyMemberConstraints(*constraints[k], level)) return false;
@@ -2494,37 +2497,6 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         }
         return true;
     }
-    if (!spec.constraintMark.empty()) {
-        VType index;
-        if (const VType* const indexp = findType(spec.constraintDeclp)) {
-            index = *indexp;
-            indexTypeBounds(index);
-        } else {
-            const std::string& mark = standardMark(spec.constraintDeclp);
-            if (!openStandardType(flp, spec.constraintDeclp, index)) {
-                unsupportedError(flp, "index constraint '" + spec.constraintMark + "'");
-                return false;
-            }
-            predefinedIntegerType(flp, mark, index);
-            indexTypeBounds(index);
-        }
-        // The subtype's range constrains this type whatever the subtype itself is: an
-        // integer subtype gives an array's index range, as `unsigned(Addr_c)` uses it
-        VType range;
-        range.takeBounds(index);
-        if (type.isVector()) {
-            constrainArray(flp, type, range);
-            return true;
-        }
-        type.takeBounds(range);
-        if (type.kind == VType::INT) {
-            type.intLow = index.intLow;
-            type.intHigh = index.intHigh;
-            type.leftValue = index.leftValue;
-            type.rightValue = index.rightValue;
-        }
-        return true;
-    }
     return true;
 }
 
@@ -2563,6 +2535,7 @@ Lowering::copyMemberConstraints(const std::vector<TypeSpec::MemberConstraint>& m
     std::vector<TypeSpec::MemberConstraint> out;
     for (const TypeSpec::MemberConstraint& member : members) {
         TypeSpec::MemberConstraint copy;
+        copy.flp = member.flp;
         copy.name = member.name;
         copy.ascending = member.ascending;
         copy.open = member.open;
@@ -2592,8 +2565,6 @@ TypeSpec Lowering::copySpec(const TypeSpec& spec) {
     out.flp = spec.flp;
     out.hasRange = spec.hasRange;
     out.ascending = spec.ascending;
-    out.constraintMark = spec.constraintMark;
-    out.constraintDeclp = spec.constraintDeclp;
     if (spec.left) out.left = cloneExpr(*spec.left);
     if (spec.right) out.right = cloneExpr(*spec.right);
     out.memberConstraints = copyMemberConstraints(spec.memberConstraints);
@@ -2727,6 +2698,7 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
             if (!member.elementConstraints.empty()) {
                 TypeSpec chain;
                 chain.flp = flp;
+                chain.mark = member.name;
                 for (const TypeSpec& element : member.elementConstraints) {
                     chain.indexConstraints.push_back(copySpec(element));
                 }
@@ -2737,6 +2709,8 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
             }
             continue;
         }
+        if (constrainedTwice(member.flp, "record element '" + member.name + "'", *fieldp->type))
+            return false;
         if (member.range) {
             // The member takes its range from another object: `rec_t(f(sig'range))`
             TypeSpec range;
@@ -2762,6 +2736,7 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
             // The elements are constrained first, so the member's width counts them
             TypeSpec chain;
             chain.flp = flp;
+            chain.mark = member.name;
             for (const TypeSpec& element : member.elementConstraints) {
                 chain.indexConstraints.push_back(copySpec(element));
             }
@@ -2790,12 +2765,10 @@ bool Lowering::typeOfObject(const TypeSpec& spec, VType& out) {
     return false;
 }
 
-//! Whether an indication gives an array type that has its index range another one
-bool Lowering::constrainedTwice(const TypeSpec& spec, const VType& type) {
-    const bool constraint = spec.hasRange || !spec.constraintMark.empty();
-    if (!constraint || !type.isVector() || type.isCharacter() || !type.dtp) return false;
-    spec.flp->v3error("VHDL: array type '" + spec.mark
-                      + "' already has an index range (IEEE 1076-2008 5.3.2.2).");
+//! Whether an array type that a constraint is for has an index range already
+bool Lowering::constrainedTwice(FileLine* flp, const std::string& what, const VType& type) {
+    if (!type.isVector() || type.isCharacter() || !type.dtp) return false;
+    flp->v3error("VHDL: " + what + " already has an index range (IEEE 1076-2008 5.3.2.2).");
     return true;
 }
 
@@ -2854,7 +2827,8 @@ bool Lowering::resolveDeclaredType(const TypeSpec& spec, VType& out) {
         return false;
     }
     out = *typep;
-    if (constrainedTwice(spec, out)) return false;
+    if (spec.hasRange && constrainedTwice(flp, "array type '" + spec.mark + "'", out))
+        return false;
     if (!spec.memberConstraints.empty() && !applyMemberConstraints(spec, out)) return false;
     if (!spec.indexConstraints.empty()) return applyIndexConstraints(spec, out);
     return applyRange(spec, out);
@@ -2916,7 +2890,7 @@ bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark
         out.setBounds(0, 0, out.ascending);
         out.basep = m_std.stringp;
         out.indexLeft = VBound{1};
-        if (spec.hasRange || !spec.constraintMark.empty()) return applyRange(spec, out);
+        if (spec.hasRange) return applyRange(spec, out);
         return true;
     }
     if (mark == "std_logic" || mark == "std_ulogic" || mark == "bit" || mark == "boolean") {
@@ -2959,7 +2933,7 @@ bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark
         unsupportedError(flp, "type '" + mark + "'");
         return false;
     }
-    if (!spec.hasRange && spec.constraintMark.empty()) {
+    if (!spec.hasRange) {
         unsupportedError(flp, "unconstrained type '" + mark + "'");
         return false;
     }

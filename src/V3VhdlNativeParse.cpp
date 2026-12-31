@@ -621,16 +621,16 @@ private:
     ExprP parsePrimary();
     ExprP parseExternalName();
     ExprP parseDesignator();
-    bool parseRange(TypeSpec& type);
+    bool parseRange(TypeSpec& type, bool indexConstraint = false);
     bool parseObjectSubtype(TypeSpec& type);
-    bool parseIndexRange(TypeSpec& type);
     void parseSeverity(Stmt::Severity& severity, ExprP& expr, ExprP& name,
                        Stmt::Severity defaultSeverity);
     void parseTypeSpec(TypeSpec& type);
     //! The `name(range)` list of a record constraint
     bool parseMemberConstraints(TypeSpec& type);
     bool parseMemberList(const TypeSpec& type, std::vector<TypeSpec::MemberConstraint>& out);
-    bool atNestedMemberConstraints();
+    bool atMemberConstraints();
+    bool parseConstraint(TypeSpec& type, TypeSpec& part);
     void parseChainedConstraints(TypeSpec& type);
     void parseMemberElementConstraints(const TypeSpec& type, TypeSpec::MemberConstraint& member);
     void parsePortClause(std::vector<PortDecl>& ports);
@@ -1418,38 +1418,35 @@ void Parser::parseSeverity(Stmt::Severity& severity, ExprP& expr, ExprP& name,
     expr = parseExpr();
 }
 
-bool Parser::parseRange(TypeSpec& type) {
+//! A range `l to r`, `mark range l to r` or `x'range`. An index constraint may also be the name of
+//! a discrete subtype, which is kept as the attribute is: `left` without a `right`.
+bool Parser::parseRange(TypeSpec& type, bool indexConstraint) {
     if (!type.flp) type.flp = m_cur.flp;  // An index constraint has no mark to take one from
-    // `mark range l to r`: the bounds alone give the range, as in `natural range 3 downto 0`
-    if (m_cur.kind == Token::ID && mayBeName(m_cur.text)) {
-        const auto saved = m_lexer.state();
-        const Token markTok = m_cur;
-        advance();
-        if (isId("range")) {
-            type.rangeMark = {markTok.text};
-            advance();
-        } else {
-            m_cur = markTok;
-            m_lexer.restore(saved);
-        }
-    }
     ExprP left = parseExpr();
     if (!left) return false;
+    if (isId("range")) {  // The bounds alone give the range, as in `natural range 3 downto 0`
+        type.rangeMark = selectedNames(*left);
+        if (!type.rangeMark.empty()) {
+            advance();
+            left = parseExpr();
+            if (!left) return false;
+        }
+    }
     if (isId("downto")) {
         type.ascending = false;
         advance();
     } else if (isId("to")) {
         type.ascending = true;
         advance();
-    } else if (left->kind == Expr::ATTR
-               && (left->text == "range" || left->text == "reverse_range")) {
-        // A discrete range may be a range attribute of a prefix, e.g. `integer range
-        // mem_t'range`; it has no 'to'/'downto' and no right operand
+    } else if ((left->kind == Expr::ATTR
+                && (left->text == "range" || left->text == "reverse_range"))
+               || (indexConstraint && type.rangeMark.empty() && !selectedNames(*left).empty()
+                   && (isSym(",") || isSym(")")))) {
         type.left = std::move(left);
         type.hasRange = true;
         return true;
     } else {
-        error("expected 'to' or 'downto' in a range");
+        error("expected 'to' or 'downto' in a range, got '" + m_cur.text + "'");
         return false;
     }
     ExprP right = parseExpr();
@@ -1505,22 +1502,6 @@ bool Parser::parseObjectSubtype(TypeSpec& type) {
     return true;
 }
 
-//! One index constraint of a list: a range, or the name of a discrete subtype
-bool Parser::parseIndexRange(TypeSpec& type) {
-    if (m_cur.kind == Token::ID) {
-        const auto saved = m_lexer.state();
-        const Token ahead = m_lexer.next();
-        m_lexer.restore(saved);
-        if (ahead.kind == Token::SYM && (ahead.text == "," || ahead.text == ")")) {
-            type.flp = m_cur.flp;
-            type.constraintMark = m_cur.text;
-            advance();
-            return true;
-        }
-    }
-    return parseRange(type);
-}
-
 //! The groups after a member's range, `x(0 to 3)(y(7 downto 0))`, constrain its elements
 void Parser::parseMemberElementConstraints(const TypeSpec& type,
                                            TypeSpec::MemberConstraint& member) {
@@ -1537,26 +1518,26 @@ bool Parser::parseMemberConstraints(TypeSpec& type) {
     return parseMemberList(type, type.memberConstraints);
 }
 
-//! Whether the member's parenthesis holds a record constraint, `name(sub(...), ...)`, rather
-//! than a range: a name and a balanced group, followed by a comma or the closing parenthesis
-bool Parser::atNestedMemberConstraints() {
+//! Whether the parenthesis before this holds a record constraint, `name(...), ...`, rather than
+//! index constraints. Neither a range nor the name of a subtype ends with a parenthesis.
+bool Parser::atMemberConstraints() {
     if (m_cur.kind != Token::ID) return false;
     const Token savedTok = m_cur;
     const auto savedState = m_lexer.state();
     advance();
-    bool nested = false;
-    if (isSym("(")) {
+    bool found = false;
+    while (isSym("(")) {
         int depth = 0;
         do {
             if (isSym("(")) ++depth;
             if (isSym(")")) --depth;
             advance();
         } while (depth > 0 && m_cur.kind != Token::END);
-        nested = isSym(",") || isSym(")");
+        found = isSym(",") || isSym(")");
     }
     m_cur = savedTok;
     m_lexer.restore(savedState);
-    return nested;
+    return found;
 }
 
 bool Parser::parseMemberList(const TypeSpec& type, std::vector<TypeSpec::MemberConstraint>& out) {
@@ -1577,41 +1558,46 @@ bool Parser::parseMemberList(const TypeSpec& type, std::vector<TypeSpec::MemberC
             if (acceptSym(",")) continue;
             return true;
         }
-        if (atNestedMemberConstraints()) {
+        if (atMemberConstraints()) {
             if (!parseMemberList(type, member.nested)) return false;
             expectSym(")");
             out.push_back(std::move(member));
             if (acceptSym(",")) continue;
             return true;
         }
-        member.lo = parseExpr();
-        if (!member.lo) return false;
-        if (isId("to")) {
-            member.ascending = true;
-            advance();
-        } else if (isId("downto")) {
-            advance();
-        } else if (member.lo->kind == Expr::ATTR) {
-            // The member takes the range of another object, `rec_t(f(sig'range))`
-            member.range = std::move(member.lo);
-            member.lo = nullptr;
-            expectSym(")");
-            parseMemberElementConstraints(type, member);
-            out.push_back(std::move(member));
-            if (acceptSym(",")) continue;
-            return true;
-        } else {
-            error("expected 'to' or 'downto' in a range, got '" + m_cur.text + "'");
-            return false;
-        }
-        member.hi = parseExpr();
-        if (!member.hi) return false;
+        TypeSpec range;
+        if (!parseRange(range, true)) return false;
+        member.rangeMark = std::move(range.rangeMark);
+        member.ascending = range.ascending;
+        (range.right ? member.lo : member.range) = std::move(range.left);
+        member.hi = std::move(range.right);
         expectSym(")");
         parseMemberElementConstraints(type, member);
         out.push_back(std::move(member));
         if (acceptSym(",")) continue;
         return true;
     }
+}
+
+//! One group in parentheses after a type mark, which constrains an array, or a record
+bool Parser::parseConstraint(TypeSpec& type, TypeSpec& part) {
+    part.flp = m_cur.flp;
+    advance();  // The '('
+    if (isId("open")) {  // The index range stays as unconstrained as the plain mark has it
+        advance();
+    } else if (atMemberConstraints()) {
+        part.mark = type.mark;  // For the message if a name is wrong
+        if (!parseMemberConstraints(part)) return false;
+    } else {
+        if (!parseRange(part, true)) return false;
+        // `t(r1, r2)` constrains the same nested array as the chained `t(r1)(r2)`
+        while (acceptSym(",")) {
+            type.indexConstraints.emplace_back();
+            if (!parseRange(type.indexConstraints.back(), true)) return false;
+        }
+    }
+    expectSym(")");
+    return !m_failed;
 }
 
 void Parser::parseTypeSpec(TypeSpec& type) {
@@ -1658,113 +1644,18 @@ void Parser::parseTypeSpec(TypeSpec& type) {
     if (isId("range")) {
         advance();
         parseRange(type);
-    } else if (isSym("(")) {
-        advance();
-        bool markOnly = false;  // `t(open)`: every index range stays unconstrained
-        if (m_cur.kind == Token::ID) {
-            const auto saved = m_lexer.state();
-            const Token ahead = m_lexer.next();
-            m_lexer.restore(saved);
-            if (ahead.kind == Token::SYM && ahead.text == ")") {
-                Token markTok2;
-                if (!takeId(markTok2)) return;
-                // `t(open)` leaves the index range unconstrained, as the plain mark does
-                if (markTok2.text != "open") { type.constraintMark = markTok2.text; }
-                expectSym(")");
-                markOnly = true;  // A chained group may still constrain an element
-            }
-            // A record constraint's items are `name(range)`. A range constraint always carries a
-            // 'to'/'downto' at the outer parentheses' own level; a record constraint does not.
-            if (!markOnly && ahead.kind == Token::SYM && ahead.text == "(") {
-                bool sawTopRange = false;
-                int depth = 1;  // Inside the outer '('; m_cur is the first item's name
-                while (true) {
-                    const Token t = m_lexer.next();
-                    if (t.kind == Token::END) break;
-                    if (t.kind == Token::SYM && t.text == "(") {
-                        ++depth;
-                    } else if (t.kind == Token::SYM && t.text == ")") {
-                        if (--depth == 0) break;
-                    } else if (depth == 1 && t.kind == Token::ID
-                               && (t.text == "to" || t.text == "downto" || t.text == "range"
-                                   || t.text == "reverse_range")) {
-                        sawTopRange = true;  // Also `x'range`, which no member name can be
-                    }
-                }
-                m_lexer.restore(saved);
-                if (!sawTopRange) {
-                    if (!parseMemberConstraints(type)) return;
-                    expectSym(")");
-                    return;
-                }
-            }
-        }
-        if (!markOnly) {
-            if (!parseIndexRange(type)) return;
-            // `t(r1, r2)` constrains the same nested array as the chained `t(r1)(r2)`
-            while (acceptSym(",")) {
-                type.indexConstraints.emplace_back();
-                if (!parseIndexRange(type.indexConstraints.back())) return;
-            }
-            expectSym(")");
-        }
+    } else if (isSym("(") && !parseConstraint(type, type)) {
+        return;
     }
     parseChainedConstraints(type);
 }
 
-//! The `(r2)(r3)` groups after a subtype's first constraint: each is an index range or a
-//! record constraint on the element the previous groups lead to, kept in `indexConstraints`
+//! The `(r2)(r3)` groups after a subtype's first constraint: each constrains the element that the
+//! previous groups lead to, and is kept in `indexConstraints`
 void Parser::parseChainedConstraints(TypeSpec& type) {
-    while (isSym("(")) {  // A further index range of a nested `t(r1)(r2)` subtype
-        // A `name(range)` list is a record constraint on this level, not an index range, and
-        // it may hold a single member: `t(open)(f(r))`. An attribute at this level, as in
-        // `t(v'range)(v(v'low)'range)`, marks the range form just as 'to'/'downto' does.
-        const auto saved = m_lexer.state();
-        bool sawTopRange = false;
-        bool sawTopAttribute = false;
-        bool sawTopComma = false;
-        bool sawMemberRange = false;  // A range inside the first member's own parentheses
-        bool tick = false;  // The previous token was an apostrophe at that depth
-        for (int depth = 1;;) {  // m_cur is the '(', so the scan starts inside it
-            const Token t = m_lexer.next();
-            if (t.kind == Token::END) break;
-            if (t.kind == Token::SYM && t.text == "(") {
-                ++depth;
-            } else if (t.kind == Token::SYM && t.text == ")") {
-                if (--depth == 0) break;
-            } else if (depth == 1 && t.kind == Token::ID
-                       && (t.text == "to" || t.text == "downto")) {
-                sawTopRange = true;
-            } else if (depth == 1 && t.kind == Token::SYM && t.text == "'") {
-                sawTopAttribute = true;
-            } else if (depth == 1 && t.kind == Token::SYM && t.text == ",") {
-                sawTopComma = true;
-            } else if (depth == 2 && t.kind == Token::ID
-                       && (t.text == "to" || t.text == "downto")) {
-                sawMemberRange = true;
-            } else if (depth == 2 && tick && t.kind == Token::ID
-                       && (t.text == "range" || t.text == "reverse_range")) {
-                sawMemberRange = true;
-            }
-            tick = depth == 2 && t.kind == Token::SYM && t.text == "'";
-        }
-        m_lexer.restore(saved);
-        if (sawTopComma || sawMemberRange) {  // A record constraint on this level
-            advance();  // The '('
-            type.indexConstraints.emplace_back();
-            type.indexConstraints.back().mark = type.mark;  // For the message if a name is wrong
-            if (!parseMemberConstraints(type.indexConstraints.back())) return;
-            expectSym(")");
-            continue;
-        }
-        if (!sawTopRange && !sawTopAttribute) {
-            unsupported("multi-dimensional array type");
-            return;
-        }
-        advance();  // The '('
+    while (isSym("(")) {
         type.indexConstraints.emplace_back();
-        if (!parseRange(type.indexConstraints.back())) return;
-        expectSym(")");
+        if (!parseConstraint(type, type.indexConstraints.back())) return;
     }
 }
 

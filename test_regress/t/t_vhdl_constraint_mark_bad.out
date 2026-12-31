@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_constraint_mark_bad.vhdl:16:27: VHDL: character cannot be constrained like this.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_constraint_mark_bad.vhdl:17:29: VHDL: a range is needed here.
+%Error: t/t_vhdl_constraint_mark_bad.vhdl:18:29: VHDL: unknown identifier 'nowhere'.
+%Error: t/t_vhdl_constraint_mark_bad.vhdl:19:29: VHDL: unknown identifier 'work.nowhere.idx_t'.
+%Error: t/t_vhdl_constraint_mark_bad.vhdl:20:29: VHDL: a range of sim.col_t where one of integer is needed.
+%Error: t/t_vhdl_constraint_mark_bad.vhdl:21:35: VHDL: bit cannot be constrained like this.
+%Error: Exiting due to

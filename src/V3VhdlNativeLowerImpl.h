@@ -1369,7 +1369,7 @@ class Lowering final {
     bool resolveType(const TypeSpec& spec, VType& out);
     VType arrayElement(const VType& base, FileLine* flp) const;
     bool resolveDeclaredType(const TypeSpec& spec, VType& out);
-    static bool constrainedTwice(const TypeSpec& spec, const VType& type);
+    static bool constrainedTwice(FileLine* flp, const std::string& what, const VType& type);
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);
     bool resolveStandardType(const TypeSpec& spec, const std::string& mark, VType& out);
     bool predefinedArrayType(FileLine* flp, const std::string& mark, VType& out) const;

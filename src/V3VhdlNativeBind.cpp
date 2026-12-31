@@ -1811,7 +1811,9 @@ class Binder final {
         } else {
             const Denoted denoted = denote(expr);
             if (denoted.decls.empty() || denoted.decls[0]->cls != NameClass::TYPE) {
-                error(expr.flp, "a range is needed here");
+                const bool unknown = denoted.decls.empty()
+                                     && (expr.kind == Expr::NAME || expr.kind == Expr::SELECTED);
+                error(expr.flp, unknown ? whyInvisible(selected(expr)) : "a range is needed here");
                 return wantp;
             }
             nameType(expr, *denoted.decls[0]);
@@ -1988,21 +1990,12 @@ class Binder final {
         };
         // `(open)` leaves an index range to the use of the type
         const auto isOpen = [](const TypeSpec& part) {
-            return !part.hasRange && part.constraintMark.empty() && part.memberConstraints.empty();
+            return !part.hasRange && part.memberConstraints.empty();
         };
         const auto constrain = [&](TypeSpec& part, const bool outer) {
             for (TypeSpec::MemberConstraint& member : part.memberConstraints) {
                 if (levelp && levelp->kind == TypeDef::ARRAY) levelp = levelp->elementp;
                 bindMember(member, levelp);
-            }
-            if (!part.constraintMark.empty()) {
-                const TypeDef* const indexp = nextIndex();
-                part.constraintDeclp = findMark({part.constraintMark}, part.flp);
-                const TypeDef* const markp = baseOf(part.constraintDeclp);
-                if (indexp && markp && indexp != markp) {
-                    error(part.flp, "an index of " + typeName(markp) + " where one of "
-                                        + typeName(indexp) + " is needed");
-                }
             }
             if (!part.hasRange || !part.left) return;
             if (!part.rangeMark.empty()) (void)findMark(part.rangeMark, part.flp);
@@ -2014,7 +2007,8 @@ class Binder final {
             } else if (wantp || !typep) {
                 (void)bindRange(part.left, part.right, wantp);
             } else {
-                error(part.flp, typeName(typep) + " cannot be constrained like this");
+                error(part.flp,
+                      typeName(levelp ? levelp : typep) + " cannot be constrained like this");
             }
         };
         constrain(type, true);
@@ -2044,6 +2038,7 @@ class Binder final {
         }
         for (TypeSpec::MemberConstraint& nested : member.nested) bindMember(nested, typep);
         const TypeDef* const indexp = typep && member.nested.empty() ? typep->indexes[0] : nullptr;
+        if (!member.rangeMark.empty()) (void)findMark(member.rangeMark, member.flp);
         if (member.range) {
             VL_RESTORER_CLEAR(m_options);
             (void)bindRangeName(*member.range, indexp);

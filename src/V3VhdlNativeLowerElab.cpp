@@ -520,7 +520,7 @@ void Lowering::emitViewPort(const EntityUnit& entity, const PortDecl& port, int&
 //! The type of the object a view port declares, and the leaves of the view it names
 bool Lowering::findPortView(const PortDecl& port, VType& objType, ViewInfo& view) {
     const TypeSpec& mark = port.viewMark;
-    if (mark.hasRange || !mark.constraintMark.empty() || !mark.memberConstraints.empty()) {
+    if (mark.hasRange || !mark.memberConstraints.empty()) {
         unsupportedError(port.flp, "constrained interface view");
         return false;
     }
@@ -997,8 +997,7 @@ bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& it
         restoreScope(ScopeSave{});
         registerGenerics(map.generics, &bindings, true);
         const std::string& mark = standardMark(gen.type);
-        if (unconstrainedVectorSpec(gen.type)
-            || (mark == "string" && !gen.type.hasRange && gen.type.constraintMark.empty())) {
+        if (unconstrainedVectorSpec(gen.type) || (mark == "string" && !gen.type.hasRange)) {
             haveType = formalType(gen.type, declared);
         } else {
             haveType = (isBuiltinGenericMark(mark) || mark == "string" || findType(gen.type.declp))
@@ -1253,9 +1252,7 @@ static bool constrainsType(const VType& type, const std::vector<const TypeSpec*>
     if (type.kind == VType::RECORD) {
         return specp && constrainsMembers(type, specp->memberConstraints);
     }
-    if (!type.dtp && (!specp || (!specp->hasRange && specp->constraintMark.empty()))) {
-        return false;
-    }
+    if (!type.dtp && (!specp || !specp->hasRange)) { return false; }
     return !type.elemp || constrainsType(*type.elemp, levels, level + 1);
 }
 
@@ -2300,7 +2297,7 @@ bool Lowering::matchBlockPortRange(const PortDecl& port, const std::string& spel
                                    const VType& actual) {
     const VType* const namedp = findType(port.type.declp);
     const bool named = namedp && !namedp->unconstrainedBase;
-    if (!port.type.hasRange && port.type.constraintMark.empty() && !named) return true;
+    if (!port.type.hasRange && !named) return true;
     VType portType;
     if (!resolveType(port.type, portType)) return false;
     if (portType.kind != VType::VECTOR && portType.kind != VType::ARRAY) return true;
