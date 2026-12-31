@@ -747,6 +747,7 @@ struct ContextClause VL_NOT_FINAL {
 //! unless they have no copy constructor.
 struct DesignUnit VL_NOT_FINAL : ContextClause {
     std::set<std::string> mentions;  // Every identifier in its text, folded
+    std::set<std::string> componentNames;  // Every one declared in it, as written
     std::vector<FileLine*> skippedPsl;  // Each statement of PSL in it
     DesignUnit() = default;
     DesignUnit(DesignUnit&&) = default;

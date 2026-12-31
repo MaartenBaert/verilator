@@ -1,0 +1,6 @@
+%Error: t/t_vhdl_psl_open_bad.vhdl:25:1: VHDL: unexpected end of file in PSL.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_open_bad.vhdl:18:1: Ignoring unsupported: PSL in VHDL. It is not checked.
+                     ... For warning description see https://verilator.org/warn/SPECIFYIGN?v=latest
+                     ... Use "/* verilator lint_off SPECIFYIGN */" and lint_on around source to disable this message.
+%Error: Exiting due to

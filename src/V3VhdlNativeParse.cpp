@@ -233,6 +233,7 @@ private:
     Begin m_unitBegin;  // Of this design unit with its context clause
     std::vector<std::string> m_tokens;  // Text of the tokens of this design unit so far
     std::set<std::string> m_mentions;  // Identifiers among them
+    std::set<std::string> m_componentNames;  // Declared in this design unit, see DesignUnit
     std::vector<FileLine*> m_skippedPsl;  // In this design unit or before it
     FileLine* m_unsupportedFlp = nullptr;  // Unsupported construct that stopped the parse
     std::string m_unsupported;  // What it is
@@ -252,9 +253,10 @@ private:
             = at >= 1 && m_tokens[at - 1] == "component" && (at < 2 || m_tokens[at - 2] != ":");
         if (!declares) m_mentions.insert(m_cur.text);
     }
-    bool isSym(const char* symText) const {
-        return m_cur.kind == Token::SYM && m_cur.text == symText;
+    static bool isSym(const Token& token, const char* symText) {
+        return token.kind == Token::SYM && token.text == symText;
     }
+    bool isSym(const char* symText) const { return isSym(m_cur, symText); }
     bool isId(const char* text) const { return m_cur.kind == Token::ID && m_cur.text == text; }
     bool acceptSym(const char* symText) {
         if (!isSym(symText)) return false;
@@ -277,6 +279,7 @@ private:
         m_tokens.clear();
         std::swap(unit.mentions, m_mentions);
         m_mentions.clear();
+        std::swap(unit.componentNames, m_componentNames);
         std::swap(unit.skippedPsl, m_skippedPsl);
         beginUnit();
     }
@@ -510,7 +513,7 @@ private:
     //! Consume up to and including the next balanced { ... } block (PSL directive bodies)
     void skipToBraceBlock() {
         m_skippedPsl.push_back(m_cur.flp);
-        while (m_cur.kind != Token::END && !isSym("{")) advance();
+        while (m_cur.kind != Token::END && !isSym("{")) m_cur = m_lexer.next();
         int depth = 0;
         while (m_cur.kind != Token::END) {
             if (isSym("{")) {
@@ -521,8 +524,9 @@ private:
                     return;
                 }
             }
-            advance();
+            m_cur = m_lexer.next();  // Nothing here makes a unit needed
         }
+        error("unexpected end of file in PSL");
     }
 
     Token peekToken() {
@@ -559,29 +563,32 @@ private:
             "next_event", "nexttime", "nondet",    "onehot",  "onehot0",   "prev",
             "rose",       "stable",   "until_",    "within"};
         const Begin begin = place();
-        std::string before = m_cur.text;
+        Token before = m_cur;
         m_cur = m_lexer.next();
         bool result = m_cur.kind == Token::ID && m_pslNames.count(m_cur.text);
         while (!result && m_cur.kind != Token::END && !isSym(";") && !isId("report")) {
             if (m_cur.kind == Token::ID) {
-                const bool call = peekToken().text == "(" && !m_mentions.count(m_cur.text);
+                const bool call = isSym(peekToken(), "(") && !m_mentions.count(m_cur.text);
                 result = isId("next") || isId("until")
-                         || (s_words.count(m_cur.text) && before != "." && before != "'"
-                             && (call || beforeOperand()));
+                         || (s_words.count(m_cur.text) && !isSym(before, ".")
+                             && !isSym(before, "'") && (call || beforeOperand()));
             } else {
-                result = isSym("{") || isSym("@") || (before == "-" && isSym(">"));
+                result = isSym("{") || isSym("@") || (isSym(before, "-") && isSym(">"));
             }
-            before = m_cur.text;
+            before = m_cur;
             m_cur = m_lexer.next();
         }
         goTo(begin);
         return result;
     }
-    //! Skip `default clock is`, and not a use of something with the name `default`
-    bool skipPslDefault() {
+    //! `default clock is`, and not a use of something with the name `default`
+    bool isPslDefault() {
         if (!isId("default")) return false;
         const Token ahead = peekToken();
-        if (ahead.kind != Token::ID || ahead.text != "clock") return false;
+        return ahead.kind == Token::ID && ahead.text == "clock";
+    }
+    bool skipPslDefault() {
+        if (!isPslDefault()) return false;
         skipPslStatement();
         return true;
     }
@@ -600,6 +607,7 @@ private:
             }
             m_cur = m_lexer.next();  // Nothing here makes a unit needed
         }
+        error("unexpected end of file in PSL");
     }
 
     ExprP parseExpr();
@@ -2576,6 +2584,7 @@ void Parser::parseComponentDecl(std::vector<ComponentDecl>& components) {
     component.flp = nameTok.flp;
     component.name = nameTok.text;
     component.spelling = nameTok.spelling;
+    m_componentNames.insert(component.spelling);
     while (true) {
         if (m_failed) return;
         if (isId("end")) break;
@@ -4754,7 +4763,8 @@ Parser::UnitHead Parser::unitHead() {
 }
 
 //! Go to the next `;`, through any parentheses. Whether that ends a unit, as far as one can see:
-//! `end;` may also be that of a package in its declarative part.
+//! `end;` may also be that of a package in its declarative part. Nothing ends at a parenthesis
+//! that is still open at the end of the file, as what is behind it is not known.
 bool Parser::skipToUnitEnd(const UnitHead& head) {
     int depth = 0;
     bool ends = head.instance;
@@ -4769,7 +4779,7 @@ bool Parser::skipToUnitEnd(const UnitHead& head) {
         if (isSym(")") || isSym("}") || isSym("]")) --depth;
         advance();
     }
-    return ends;
+    return ends && depth <= 0;
 }
 
 //! After an unsupported construct, note the unit that has it and find where the next one begins,
@@ -4777,7 +4787,8 @@ bool Parser::skipToUnitEnd(const UnitHead& head) {
 bool Parser::leaveUnit(std::vector<UnparsedUnit>& unparsed, Begin& next) {
     goTo(m_unitBegin);
     const auto skipClauses = [this]() {
-        while (isId("library") || isId("use") || (isId("context") && unitHead().kind.empty())) {
+        while (isId("library") || isId("use") || isPslDefault()
+               || (isId("context") && unitHead().kind.empty())) {
             skipToSemicolon();
         }
     };
@@ -4790,12 +4801,12 @@ bool Parser::leaveUnit(std::vector<UnparsedUnit>& unparsed, Begin& next) {
         skipClauses();
         const bool atEnd = m_cur.kind == Token::END;
         const std::string kind = unitHead().kind;
-        if (ends && !head.kind.empty() && (atEnd || !kind.empty())) {
+        if (ends && !head.kind.empty() && (atEnd || !kind.empty() || isId("vunit"))) {
             unparsed.push_back(
                 {m_unsupportedFlp, m_unsupported, head.names, head.kind == "entity", m_libname});
             return !atEnd;
         }
-        if ((!kind.empty() && kind != "package") || isId("vunit") || isId("default")) break;
+        if (!kind.empty() && kind != "package") break;
     }
     // There is also a syntax error, so what the rest of the file has is not known
     unsupportedError(m_unsupportedFlp, m_unsupported);

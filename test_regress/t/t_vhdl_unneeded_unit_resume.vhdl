@@ -62,6 +62,26 @@ begin
   assert true;
 end entity;
 
+architecture rtl of other is
+  type ptr is access integer;
+  function f return integer is
+  begin
+    return 1;
+  end;
+  default clock is rising_edge(clk);
+  signal default, vunit : bit;
+begin
+  default <= vunit;
+  vunit <= '1';
+  assert always vunit = '1';
+end;
+
+vunit v (other(rtl)) {
+  assume always default = '1';
+}
+
+default clock is rising_edge(clk);
+
 library ieee;
 context work.ctx;
 use work.p2.all;

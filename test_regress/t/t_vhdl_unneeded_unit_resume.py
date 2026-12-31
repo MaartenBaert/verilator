@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_unneeded_unit_resume.vhdl'
 
-test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--top-module', 't'])
+test.compile(verilator_flags2=['--language', 'vhdl', '-Wno-SPECIFYIGN', '--binary', '--top-module', 't'])
 
 test.execute()
 

@@ -64,6 +64,7 @@ architecture sim of t is
   component assume is
   end component;
   signal always, never, strong : bit;
+  constant letter : string := "a";
   signal q : bit_vector(7 downto 0);
   procedure restrict (signal x : out bit) is
   begin
@@ -89,6 +90,7 @@ begin
   assert always = '1' report "always" severity note;
   assert never = '1' report "never" severity note;
   assert not stable(never) severity note;
+  assert "-" > letter report "minus" severity note;
   assert not work.helpers.nexttime(1) report "nexttime" severity note;
   check : process
   begin

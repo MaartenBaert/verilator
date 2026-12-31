@@ -39,6 +39,31 @@ std::map<const FileLine*, ComponentPort> s_componentPorts;
 
 //! What to report for each entity without a module, by name
 std::map<std::string, std::string> s_absent;
+//! The other modules of each entity, by its name
+std::multimap<std::string, const AstNodeModule*> s_versions;
+
+//! Report what a bind in a file that V3LinkCells has read put only into the module with the name
+//! of the entity. The frontend has done the others for all modules.
+void checkBinds(const AstNodeModule* modp) {
+    const auto range = s_versions.equal_range(modp->origName());
+    if (range.first == range.second) return;
+    modp->foreach([&](const AstCell* cellp) {
+        if (!cellp->fromBind()) return;
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->second->exists([&](const AstCell* otherp) {  //
+                    return otherp->fromBind() && otherp->name() == cellp->name();
+                })) {
+                continue;
+            }
+            cellp->v3warn(E_UNSUPPORTED,
+                          "Unsupported: bind to VHDL entity '"
+                              << modp->origName()
+                              << "' in a file from a library directory, as the entity has"
+                                 " several modules. Name the file on the command line.");
+            return;
+        }
+    });
+}
 
 }  // namespace
 
@@ -48,6 +73,10 @@ AstNodeModule* V3VhdlLink::newAbsent(FileLine* flp, const std::string& name,
     AstNodeModule* const modp = new AstNotFoundModule{flp, name, libname};
     modp->inLibrary(true);  // It is no top
     return modp;
+}
+
+void V3VhdlLink::addVersion(const std::string& entity, AstNodeModule* modp) {
+    s_versions.emplace(entity, modp);
 }
 
 void V3VhdlLink::bindPin(AstPin* pinp, FileLine* portFlp, const std::string& what,
@@ -82,6 +111,10 @@ bool V3VhdlLink::checkPin(const AstPin* pinp) {
 }
 
 void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
+    for (const AstNodeModule* modp = v3Global.rootp()->modulesp(); modp;
+         modp = VN_AS(modp->nextp(), NodeModule)) {
+        checkBinds(modp);
+    }
     // V3LinkCells has read all modules by now. Which generate branches remain is not known yet, so
     // V3Width reports these, together with the missing module.
     v3Global.rootp()->foreach([](AstCell* cellp) {

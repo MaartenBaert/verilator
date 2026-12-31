@@ -41,6 +41,8 @@ public:
     static AstNodeModule* newAbsent(FileLine* flp, const std::string& name,
                                     const std::string& libname,
                                     const std::string& why) VL_MT_DISABLED;
+    //! Another module of an entity, besides the one with its name
+    static void addVersion(const std::string& entity, AstNodeModule* modp) VL_MT_DISABLED;
     static void link(const std::set<AstNodeModule*>& vhdlModules) VL_MT_DISABLED;
     //! Connect a pin to a port of a component, for an instance of a Verilog module. `what` names
     //! the port in a message.

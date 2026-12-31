@@ -190,6 +190,8 @@ parser goes on with the next unit. Without ``--top-module`` every unit is needed
 A Verilog module that is only found in a library directory may need an entity that nothing else names. If that was
 left out, the instance is an error, which says so; name the file of the module on the command line. Nothing else takes
 the place of an entity that is left out, or that a Verilog module cannot instantiate because of its generics or ports.
+A Verilog ``bind`` to an entity applies to all its instances, whatever their generics and architecture; one to an entity
+without instances does nothing, as for a Verilog module.
 
 The words that VHDL-2008 reserves only for PSL, such as ``default``, ``sequence``, ``property`` and
 ``cover``, are accepted as names, as in code of before 2008. What follows such a word tells whether it begins a
@@ -668,8 +670,9 @@ Known limitations
   ``std_logic_vector`` or a natural.
 - PSL is skipped rather than checked, with the warning :option:`SPECIFYIGN` at each statement of it. That includes an
   assertion with something that only PSL has. In one, the operators and functions of PSL, as in ``never (`` or
-  ``rose (``, count as that, unless the name is selected, or used in the unit before it. So the warning may also be about a
-  function that a use clause makes visible, which has to be selected or get another name.
+  ``rose (``, count as that, unless the name is selected, or used in the unit before it. So
+  ``prev(0)`` or a call of a function ``stable`` in an assertion is read as PSL, wherever else the name is declared,
+  such as in the entity or a package, as GHDL does for VHDL-2008. The warning tells it; select the name, or give it another one.
 - A value that elaboration knows is checked against the range of its subtype if a generic, a constant, or the
   initial value of a signal or a variable of a scalar type gets it. In a subprogram that a process calls, it is
   an error of the simulation that gets there. Other values are not checked, such as those of elements,

@@ -337,7 +337,7 @@ public:
         };
         const auto lookForAll = [&](const auto& units) {
             for (const auto& unit : units) {
-                for (const ComponentDecl& component : unit.components) look(component.spelling);
+                for (const std::string& name : unit.componentNames) look(name);
             }
         };
         lookForAll(library.packages);
@@ -938,6 +938,30 @@ void reportLiveNotes(EmitContext& ctx, const std::string& topName) {
     }
 }
 
+//! Make a bind to an entity one to each module of that, as V3LinkCells only finds the base module
+void bindToAll(EmitContext& ctx) {
+    std::multimap<std::string, AstNodeModule*> modulesp;  // Besides the base, by entity
+    for (const auto& entry : ctx.design.specializations) {
+        if (entry.second) modulesp.emplace(entry.first.entity, entry.second);
+    }
+    for (const auto& entry : ctx.design.archModules) {
+        if (entry.second) modulesp.emplace(entry.first.first, entry.second);
+    }
+    std::vector<AstBind*> bindps;
+    ctx.m_rootp->foreach([&](AstBind* bindp) { bindps.push_back(bindp); });
+    for (AstBind* const bindp : bindps) {
+        const AstParseRef* const targetp = VN_CAST(bindp->targetp(), ParseRef);
+        if (!targetp) continue;
+        const auto range = modulesp.equal_range(targetp->name());
+        for (auto it = range.first; it != range.second; ++it) {
+            AstBind* const newp = bindp->cloneTree(false);
+            VN_AS(newp->targetp(), ParseRef)->name(it->second->name());
+            bindp->addNextHere(newp);
+        }
+    }
+    for (const auto& entry : modulesp) V3VhdlLink::addVersion(entry.first, entry.second);
+}
+
 //! Report unelaborated entities and remove the base modules no instance binds to
 void finishElaboration(EmitContext& ctx) {
     // An entity whose generics have no defaults elaborates only through instances, so it
@@ -980,6 +1004,7 @@ void finishElaboration(EmitContext& ctx) {
         if (ctx.design.baseUsed.count(entry.first) || entry.first == topName) continue;
         ctx.deletedModules.insert(entry.first);
     }
+    bindToAll(ctx);
     reportLiveNotes(ctx, topName);
     for (const std::string& name : ctx.deletedModules) {
         if (AstModule* const modp = ctx.modules[name]) {
