@@ -2664,9 +2664,10 @@ public:
                               GenericBindings& bindings);
 
     AstModule* newForeignModule(const Concurrent& conc);
-    AstConst* foreignValue(FileLine* flp, const std::string& name, const Object& object) const;
+    Design::Foreign::Generic foreignValue(FileLine* flp, const std::string& name,
+                                          const Object& object) const;
     bool bindForeignGenerics(const Concurrent& conc,
-                             std::map<std::string, std::shared_ptr<AstConst>>& values);
+                             std::map<std::string, Design::Foreign::Generic>& values);
     bool lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
                               const EntityUnit*& entityp);
     bool checkComponentConformance(const Concurrent& conc, const EntityUnit& entity);

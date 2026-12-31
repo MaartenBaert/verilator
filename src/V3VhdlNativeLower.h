@@ -238,13 +238,17 @@ struct Design final {
     //! A module with the ports of a component, which stands for a Verilog module while the design
     //! is lowered
     struct Foreign final {
+        //! Value of a generic. An integer or a boolean has no width there.
+        struct Generic final {
+            std::shared_ptr<AstConst> valuep;
+            bool hasNul = false;  // A string with a NUL character
+        };
         AstModule* standInp;  // That module
         std::string name;  // Name that VHDL gives the Verilog module
         const ComponentDecl* componentp;  // The component
         std::string label;  // Of the instance
         FileLine* flp;  // Of the instance
-        // Value of each generic of the component. An integer or a boolean has no width there.
-        std::map<std::string, std::shared_ptr<AstConst>> generics;
+        std::map<std::string, Generic> generics;  // Of the component
         AstNodeModule* modp = nullptr;  // The Verilog module
         std::map<std::string, std::string> names{};  // Its name for each generic and port
     };

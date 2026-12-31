@@ -65,6 +65,20 @@ architecture sim of t is
   subtype plane5_t is plane_t(open)(4 downto 0);
   subtype planes3_t is planes_t(open)(open)(work.t_mark_pkg.inner_t);
   subtype deep4_t is deep_t(p(open)(3 downto 0));
+  -- Each index of an element of a record has its own type
+  type grid_t is array (natural range <>, work.t_mark_pkg.col_t range <>, boolean range <>)
+    of unsigned;
+  type grids_t is array (natural range <>) of grid_t;
+  type box_t is record
+    g : grid_t;
+    h : grids_t;
+  end record;
+  subtype flags_t is boolean range false to true;
+  signal p : box_t(g(two_t, work.t_mark_pkg.warm_t, flags_t)(work.t_mark_pkg.inner_t),
+                   h(1 to 3)(4 to 5, work.t_mark_pkg.col_t, true to true)(1 downto 0));
+  subtype box4_t is box_t(h(open)(open)(3 downto 0));
+  signal q : box4_t(g(0 to 2, work.t_mark_pkg.red to work.t_mark_pkg.red, flags_t)(two_t),
+                    h(1 to 2)(two_t, work.t_mark_pkg.warm_t, flags_t));
   signal k : plane5_t(two_t, 1 to 3);
   signal l : planes3_t(1 to 4)(two_t, 1 to 3);
   signal o : deep4_t(p(two_t, 1 to 3));
@@ -104,6 +118,15 @@ begin
     assert l'length = 4 and l(4)'length(1) = 2 and l(4)'length(2) = 3 severity failure;
     assert l(4)(1, 3)'length = 7 severity failure;
     assert o.p'length(1) = 2 and o.p'length(2) = 3 and o.p(1, 3)'length = 4 severity failure;
+    p.h(3)(5, work.t_mark_pkg.blue, true) <= "10";
+    p.g(1, work.t_mark_pkg.green, false) <= to_unsigned(99, 7);
+    wait for 1 ns;
+    assert p.g'length(1) = 2 and p.g'length(2) = 2 and p.g'length(3) = 2 severity failure;
+    assert p.g(1, work.t_mark_pkg.green, false) = 99 severity failure;
+    assert p.h'length = 3 and p.h(1)'left(1) = 4 and p.h(1)'length(2) = 3 severity failure;
+    assert p.h(3)'length(3) = 1 and p.h(3)(5, work.t_mark_pkg.blue, true) = "10" severity failure;
+    assert q.g'length(1) = 3 and q.g'length(2) = 1 severity failure;
+    assert q.h'length = 2 and q.h(2)(1, work.t_mark_pkg.green, true)'length = 4 severity failure;
     report "*-* All Finished *-*";
     wait;
   end process;

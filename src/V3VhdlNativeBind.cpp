@@ -1975,54 +1975,72 @@ class Binder final {
                   "'" + type.resolution + "' is no resolution function for " + typeName(valuep));
         }
     }
+    //! The indexes of an array type and of its elements, which constraints name one after the
+    //! other: `t(r1, r2)` and `t(r1)(r2)` both go on with the next one
+    class IndexLevels final {
+        const TypeDef* m_typep;  // Array that has the next index, or what is not an array
+        std::size_t m_index = 0;  // The next one of that
+
+    public:
+        explicit IndexLevels(const TypeDef* typep)
+            : m_typep{typep} {}
+        const TypeDef* typep() const { return m_typep; }
+        //! The type of the next index, or null if there is none
+        const TypeDef* next() {
+            if (!m_typep) return nullptr;
+            if (m_typep->kind == TypeDef::ACCESS) m_typep = m_typep->elementp;
+            if (m_typep && m_typep->kind == TypeDef::ARRAY && m_index == m_typep->indexes.size()) {
+                enterElement();
+            }
+            if (!m_typep || m_typep->kind != TypeDef::ARRAY) return nullptr;
+            return m_typep->indexes[m_index++];
+        }
+        //! `(open)` leaves all index ranges of an array type to the use of the type
+        void skipArray() {
+            (void)next();
+            if (m_typep && m_typep->kind == TypeDef::ARRAY) m_index = m_typep->indexes.size();
+        }
+        void enterElement() {
+            if (m_typep && m_typep->kind == TypeDef::ARRAY) m_typep = m_typep->elementp;
+            m_index = 0;
+        }
+    };
     void bindConstraint(TypeSpec& type, const TypeDef* const typep) {
-        std::size_t dimension = 0;
-        const TypeDef* levelp = typep;
-        const auto nextIndex = [&]() -> const TypeDef* {
-            if (!levelp) return nullptr;
-            if (levelp->kind == TypeDef::ACCESS) levelp = levelp->elementp;
-            if (levelp && levelp->kind == TypeDef::ARRAY && dimension == levelp->indexes.size()) {
-                levelp = levelp->elementp;
-                dimension = 0;
-            }
-            if (!levelp || levelp->kind != TypeDef::ARRAY) return nullptr;
-            return levelp->indexes[dimension++];
-        };
-        // `(open)` leaves all index ranges of an array type to the use of the type
-        const auto isOpen = [](const TypeSpec& part) {
-            return !part.hasRange && part.memberConstraints.empty();
-        };
-        const auto skipIndexes = [&]() {
-            (void)nextIndex();
-            if (levelp && levelp->kind == TypeDef::ARRAY) dimension = levelp->indexes.size();
-        };
-        const auto constrain = [&](TypeSpec& part, const bool outer) {
-            for (TypeSpec::MemberConstraint& member : part.memberConstraints) {
-                if (levelp && levelp->kind == TypeDef::ARRAY) levelp = levelp->elementp;
-                bindMember(member, levelp);
-            }
-            if (!part.hasRange || !part.left) return;
-            if (!part.rangeMark.empty()) (void)findMark(part.rangeMark, part.flp);
-            const TypeDef* const wantp
-                = outer && levelp && levelp->isScalar() ? levelp : nextIndex();
-            if (wantp && !wantp->isDiscrete() && part.right) {  // Of a real or physical type
-                bindRead(part.left, wantp);
-                bindRead(part.right, wantp);
-            } else if (wantp || !typep) {
-                (void)bindRange(part.left, part.right, wantp);
-            } else {
-                error(part.flp,
-                      typeName(levelp ? levelp : typep) + " cannot be constrained like this");
-            }
-        };
-        constrain(type, true);
-        if (isOpen(type) && !type.indexConstraints.empty()) skipIndexes();
-        for (TypeSpec& part : type.indexConstraints) {
+        IndexLevels levels{typep};
+        bindOneConstraint(type, levels, true);
+        // A mark alone constrains nothing, unlike the `(open)` before other constraints
+        if (isOpen(type) && !type.indexConstraints.empty()) levels.skipArray();
+        bindConstraints(type.indexConstraints, levels);
+    }
+    static bool isOpen(const TypeSpec& part) {
+        return !part.hasRange && part.memberConstraints.empty();
+    }
+    void bindConstraints(std::vector<TypeSpec>& parts, IndexLevels& levels) {
+        for (TypeSpec& part : parts) {
             if (isOpen(part)) {
-                skipIndexes();
+                levels.skipArray();
             } else {
-                constrain(part, false);
+                bindOneConstraint(part, levels, false);
             }
+        }
+    }
+    void bindOneConstraint(TypeSpec& part, IndexLevels& levels, const bool outer) {
+        for (TypeSpec::MemberConstraint& member : part.memberConstraints) {
+            levels.enterElement();
+            bindMember(member, levels.typep());
+        }
+        if (!part.hasRange || !part.left) return;
+        if (!part.rangeMark.empty()) (void)findMark(part.rangeMark, part.flp);
+        const TypeDef* const typep = levels.typep();
+        const TypeDef* const wantp = outer && typep && typep->isScalar() ? typep : levels.next();
+        if (wantp && !wantp->isDiscrete() && part.right) {  // Of a real or physical type
+            bindRead(part.left, wantp);
+            bindRead(part.right, wantp);
+        } else if (wantp || !typep) {
+            (void)bindRange(part.left, part.right, wantp);
+        } else {
+            error(part.flp, typeName(levels.typep() ? levels.typep() : typep)
+                                + " cannot be constrained like this");
         }
     }
     void bindMember(TypeSpec::MemberConstraint& member, const TypeDef* const recordp) {
@@ -2041,16 +2059,20 @@ class Binder final {
             return;
         }
         for (TypeSpec::MemberConstraint& nested : member.nested) bindMember(nested, typep);
-        const TypeDef* const indexp = typep && member.nested.empty() ? typep->indexes[0] : nullptr;
-        if (!member.rangeMark.empty()) (void)findMark(member.rangeMark, member.flp);
-        if (member.range) {
-            VL_RESTORER_CLEAR(m_options);
-            (void)bindRangeName(*member.range, indexp);
+        if (!member.nested.empty()) return;
+        IndexLevels levels{typep};
+        if (member.open) {
+            levels.skipArray();
+        } else {
+            const TypeDef* const indexp = levels.next();
+            if (!member.rangeMark.empty()) (void)findMark(member.rangeMark, member.flp);
+            if (member.range) {
+                VL_RESTORER_CLEAR(m_options);
+                (void)bindRangeName(*member.range, indexp);
+            }
+            if (member.lo) (void)bindRange(member.lo, member.hi, indexp);
         }
-        if (member.lo) (void)bindRange(member.lo, member.hi, indexp);
-        for (TypeSpec& element : member.elementConstraints) {
-            bindConstraint(element, typep ? typep->elementp : nullptr);
-        }
+        bindConstraints(member.elementConstraints, levels);
     }
 
     //==================================================================

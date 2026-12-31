@@ -1206,9 +1206,9 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
         return nullptr;
     }
     ++active;
-    AstModule* const specp
-        = new AstModule{entity.flp, encodedName(entity.name) + "__Vspec" + std::to_string(++m_designp->specSeq),
-                        entity.libname};
+    AstModule* const specp = new AstModule{
+        entity.flp, encodedName(entity.name) + "__Vspec" + std::to_string(++m_designp->specSeq),
+        entity.libname};
     specp->inLibrary(entity.inLibrary);
     m_rootp->addModulesp(specp);
     Lowering child{m_rootp, m_packagesp, m_modulesp, m_designp};
@@ -1436,49 +1436,50 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
     return true;
 }
 
-//! The value of a generic as Verilog has it, or null after a message
-AstConst* Lowering::foreignValue(FileLine* flp, const std::string& name,
-                                 const Object& object) const {
+//! The value of a generic as Verilog has it, or none after a message
+Design::Foreign::Generic Lowering::foreignValue(FileLine* flp, const std::string& name,
+                                                const Object& object) const {
     const VType& type = object.type;
     if (object.isInteger()) {  // A number without a width
         V3Number num{flp, 32, static_cast<uint32_t>(object.intValue), false};
         num.isSigned(true);
-        return new AstConst{flp, num};
+        return {std::make_shared<AstConst>(flp, num)};
     }
     if (object.kind == Object::REAL) {
-        return new AstConst{flp, AstConst::RealDouble{}, object.realValue};
+        return {std::make_shared<AstConst>(flp, AstConst::RealDouble{}, object.realValue)};
     }
     const V3Number& value = object.valuep->num();
     if (type.isBoolean()) {
         V3Number num{flp, 32, value.isNeqZero() ? 1U : 0U, false};
         num.isSigned(true);
-        return new AstConst{flp, num};
+        return {std::make_shared<AstConst>(flp, num)};
     }
     if (type.basep == m_std.stringp) {
         const std::string text = type.isNull() ? "" : stringTextOfConst(object.valuep.get());
-        return new AstConst{flp, AstConst::VerilogStringLiteral{}, text};
+        return {std::make_shared<AstConst>(flp, AstConst::VerilogStringLiteral{}, text),
+                text.find('\0') != std::string::npos};
     }
     if (type.isNull()) {
         unsupportedError(flp, "value without elements of generic '" + name
                                   + "' for a parameter of a Verilog module");
-        return nullptr;
+        return {};
     }
     if (value.isFourState()) {
         unsupportedError(flp, "value of generic '" + name
                                   + "' for a parameter of a Verilog module, as an element of it is"
                                     " neither '0' nor '1'");
-        return nullptr;
+        return {};
     }
     V3Number num{flp, type.width, 0};
     num.opAssign(value);
     num.isSigned(type.kind == VType::VECTOR && type.signing.isSigned());
-    return new AstConst{flp, num};
+    return {std::make_shared<AstConst>(flp, num)};
 }
 
 //! Find the values of the generics of a component that no entity has, and declare them for the
 //! types and defaults of its ports
 bool Lowering::bindForeignGenerics(const Concurrent& conc,
-                                   std::map<std::string, std::shared_ptr<AstConst>>& values) {
+                                   std::map<std::string, Design::Foreign::Generic>& values) {
     for (const GenericDecl& gen : conc.componentp->generics) {
         VType type;
         const bool known = !gen.isType && !gen.isSubprogram
@@ -1514,9 +1515,9 @@ bool Lowering::bindForeignGenerics(const Concurrent& conc,
             emitConstant({name}, gen.type, exprp, exprp->flp, false, nullptr, "generic actual");
             const Object* const objectp = findObject(name.declp);
             if (!objectp) return false;
-            AstConst* const valuep = foreignValue(exprp->flp, name.second, *objectp);
-            if (!valuep) return false;
-            values[name.first].reset(valuep);
+            const auto value = foreignValue(exprp->flp, name.second, *objectp);
+            if (!value.valuep) return false;
+            values[name.first] = value;
         }
     }
     return true;
@@ -1526,11 +1527,11 @@ bool Lowering::bindForeignGenerics(const Concurrent& conc,
 //! that name until the design is lowered.
 AstModule* Lowering::newForeignModule(const Concurrent& conc) {
     const ComponentDecl& component = *conc.componentp;
-    std::map<std::string, std::shared_ptr<AstConst>> generics;
+    std::map<std::string, Design::Foreign::Generic> generics;
     if (!bindForeignGenerics(conc, generics)) return nullptr;
     AstModule* const modp = new AstModule{
-        component.flp, encodedName(component.name) + "__Vforeign" + std::to_string(++m_designp->specSeq),
-        "work"};
+        component.flp,
+        encodedName(component.name) + "__Vforeign" + std::to_string(++m_designp->specSeq), "work"};
     m_rootp->addModulesp(modp);
     int pinNum = 0;
     for (const PortDecl& port : component.ports) {

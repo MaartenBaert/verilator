@@ -29,6 +29,18 @@ architecture rtl of t is
     );
     port (a : in std_logic);
   end component;
+  component alone is  -- Without ports
+    generic (
+      vec : std_logic_vector := "100000001";
+      txt : std_logic_vector := "100000001";
+      nuls : string := NUL & "A" & NUL & "B";
+      one : string := (1 => NUL);
+      none : string := "";
+      packed : string := NUL & "A"
+    );
+  end component;
 begin
+  v : alone;
+  w : alone generic map (vec => x"01", txt => x"41", nuls => "A", one => "B");
   u : leaf port map (a);
 end;

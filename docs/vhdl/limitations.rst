@@ -228,7 +228,8 @@ work.name``. A component stands for a module if no entity has its name:
   without a width, ``real`` a real, and ``string`` a string literal. ``std_logic``, ``std_ulogic``, ``bit`` and
   vectors of these, also without a range, give exactly their bits, the leftmost one first; the value is signed
   if the type is ``signed``. Their number of bits has to be that of the parameter, if it declares a type or a
-  range. A string may be shorter, as in Verilog. A value with ``'U'``, ``'X'``, ``'Z'``, ``'W'`` or ``'-'``
+  range. A string may be shorter, as in Verilog, but one with a NUL character is refused for a parameter
+  of type ``string``, which cannot hold it. A value with ``'U'``, ``'X'``, ``'Z'``, ``'W'`` or ``'-'``
   is refused, and so are generics of other types. A parameter that the component does not declare keeps its
   default.
 - If the module or two of its ports differ only in case from another, an extended identifier such as
@@ -242,10 +243,15 @@ work.name``. A component stands for a module if no entity has its name:
   :option:`PINMISSING`, and a missing input with a default is accepted.
 
 An entity in SystemVerilog has the defaults of its generics. Setting one with ``#(...)`` is an error.
+The defaults have to fit the architecture if any SystemVerilog instance names the entity, also one in a
+module that nothing uses or in a generate branch that is not built, which is not known yet at that point.
 
 An instance, or a ``bind`` to an entity, finds the names of the other language in any case, also with ``.*``:
 
 - The warning :option:`VHDLCASE` tells which ones are not written as they are declared.
+- ``.*`` finds the signals that the instance can name: those of its module, or of the module that it is bound
+  to, and of the generate blocks around it. A ``bind`` to an entity finds the names of the architecture of
+  each instance, so what another architecture declares does not matter.
 - An extended identifier of VHDL has to match exactly, by its text without the backslashes: ``\Ext-Q\`` is
   ``\Ext-Q`` in SystemVerilog, and ``\Ext\`` is ``Ext`` but not ``ext``.
 - A name that fits two modules, two ports, or an entity and a module is an error, also if one of them has exactly
