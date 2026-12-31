@@ -3689,7 +3689,8 @@ class TimingAudit final {
             return true;
         }
         const bool followed = flow.addBlock(block.nodep);
-        logicps.insert(logicps.end(), flow.vertexps().begin(), flow.vertexps().end());
+        const auto& vertexps = flow.vertexps();
+        logicps.insert(logicps.end(), vertexps.begin(), vertexps.end());
         return followed;
     }
     //! The loop each net is on, 0 if none
