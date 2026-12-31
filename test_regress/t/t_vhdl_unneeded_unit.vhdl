@@ -36,6 +36,14 @@ package leaf is
   constant width : natural := 4;
 end package leaf;
 
+-- Two of one name do not matter either
+entity twice is
+end entity twice;
+
+entity twice is
+  port (a : in bit);
+end entity twice;
+
 use work.leaf.all;
 
 entity t is

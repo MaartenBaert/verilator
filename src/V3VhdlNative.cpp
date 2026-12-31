@@ -170,11 +170,12 @@ struct EmitContext final {
     std::vector<const vhdlnative::EntityUnit*> unelaborated;
     // Entities with unconstrained ports, elaborated per instance
     std::vector<const vhdlnative::EntityUnit*> portUnelaborated;
-    std::vector<AstNodeModule*> absentps;  // In place of the entities without a module
+    std::map<std::string, AstNodeModule*> absentps;  // In place of the entities without a module
 
     void addAbsent(FileLine* flp, const std::string& name, const std::string& libname,
                    const std::string& why) {
-        absentps.push_back(V3VhdlLink::newAbsent(flp, name, libname, why));
+        AstNodeModule*& modpr = absentps[name];
+        if (!modpr) modpr = V3VhdlLink::newAbsent(flp, name, libname, why);
     }
 };
 
@@ -1814,7 +1815,7 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
     vhdlnative::normalizeBitSelects(rootp);
     linkForeignModules(ctx);
     for (AstModule* const modp : ctx.removedps) modp->deleteTree();
-    for (AstNodeModule* const modp : ctx.absentps) rootp->addModulesp(modp);
+    for (const auto& entry : ctx.absentps) rootp->addModulesp(entry.second);
     // The top module is found by the name --top-module gives, here the configuration's
     if (ctx.topConfigp && ctx.modules[ctx.topName]) {
         ctx.modules[ctx.topName]->name(ctx.topConfigp->name);
