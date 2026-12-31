@@ -13,6 +13,8 @@ package pk is
   end package inner;
 end package pk;
 
+use work.pk.all;
+
 entity t is
   port (o : out bit);
 end entity t;

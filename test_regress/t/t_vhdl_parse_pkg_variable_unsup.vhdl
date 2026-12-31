@@ -12,6 +12,8 @@ package pk is
   variable v : bit;
 end package pk;
 
+use work.pk.all;
+
 entity t is
   port (o : out bit);
 end entity t;

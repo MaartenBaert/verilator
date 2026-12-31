@@ -19,6 +19,8 @@ package pack is
   end view;
 end package;
 
+use work.pack.all;
+
 entity top is
 end;
 
