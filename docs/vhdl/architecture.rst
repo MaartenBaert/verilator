@@ -581,7 +581,7 @@ for each pin once the port has its type. Two passes have to know the stand-ins:
 
 - The timing audit takes their outputs as changing from outside, like the inputs of a top.
 - ``CombProcesses`` finds the processes that read their own output back, which then assign a variable
-  first. Any input of a Verilog module may reach any of its outputs there, and any output of an
+  first. For a latch, that starts with the initial value of the signal. Any input of a Verilog module may reach any of its outputs there, and any output of an
   entity that Verilog instantiates any input of such an entity.
 
 --------------------------

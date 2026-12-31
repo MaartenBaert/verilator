@@ -3393,8 +3393,10 @@ class CombProcesses final {
     //! Let the process assign a variable instead of a signal that it also reads, maybe through
     //! other logic, and give that to the signal at the end. No run then reads a value that a
     //! later assignment replaces, as it could where V3Coalesce makes one variable of a signal and
-    //! its copy.
-    void separateTarget(AstAlways* alwaysp, AstVar* varp, const VIntervalSet<uint64_t>& bits) {
+    //! its copy. A latch may first keep the initial value of the signal, so the variable gets
+    //! that.
+    void separateTarget(AstAlways* alwaysp, AstVar* varp, const VIntervalSet<uint64_t>& bits,
+                        bool latch) {
         FileLine* const flp = alwaysp->fileline();
         AstVar* const nextp
             = new AstVar{flp, VVarType::MODULETEMP, "__Vnext" + cvtToStr(m_nexts++), varp};
@@ -3414,13 +3416,19 @@ class CombProcesses final {
                 new AstAssign{flp, select(varp, VAccess::WRITE), select(nextp, VAccess::READ)});
         });
         alwaysp->addHereThisAsNext(nextp);
+        if (latch) {
+            nextp->addNextHere(
+                new AstInitial{flp, new AstAssign{flp, new AstVarRef{flp, nextp, VAccess::WRITE},
+                                                  new AstVarRef{flp, varp, VAccess::READ}}});
+        }
     }
     void convert(const Block& block, const std::unordered_set<const AstVar*>& loopps) {
         ++m_converted;
         AstAlways* const alwaysp = VN_AS(block.nodep, Always);
+        const bool latch = block.bodyp->latchp();
         for (AstVar* const varp : block.bodyp->signalps()) {
             if (!loopps.count(varp) || m_design.resolvedps.count(varp)) continue;
-            separateTarget(alwaysp, varp, block.bodyp->written().at(varp));
+            separateTarget(alwaysp, varp, block.bodyp->written().at(varp), latch);
         }
         std::vector<AstAssignDly*> assignps;
         alwaysp->foreach([&](AstAssignDly* assignp) { assignps.push_back(assignp); });
@@ -3432,7 +3440,6 @@ class CombProcesses final {
         }
         // The source has no word that says whether a latch is meant, and latches are already
         // reported, without variables that are only read after they were assigned
-        const bool latch = block.bodyp->latchp();
         FileLine* const flp = new FileLine{alwaysp->fileline()};
         flp->warnOff(latch ? V3ErrorCode::NOLATCH : V3ErrorCode::LATCH, true);
         alwaysp->fileline(flp);
