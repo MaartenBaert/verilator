@@ -1,6 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_bind_versions_bad/other.v:23:23: Unsupported: bind to VHDL entity 'leaf' in a file from a library directory, as the entity has several modules. Name the file on the command line.
-   23 |   bind leaf checker_a chk (.a(a));
-      |                       ^~~
-                    t/t_vhdl_bind_versions_bad.v:17:1: ... note: In file included from 't_vhdl_bind_versions_bad.v'
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

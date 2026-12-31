@@ -236,7 +236,7 @@ void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
         if (!m_pkgp) {
             m_pkgp = m_packageModp;
             if (!m_pkgp) {
-                m_pkgp = new AstPackage{pkg.flp, pubName, pkg.libname};
+                m_pkgp = new AstPackage{pkg.flp, encodedName(pubName), pkg.libname};
                 m_pkgp->inLibrary(pkg.inLibrary);
                 m_rootp->addModulesp(m_pkgp);
             }
@@ -1207,7 +1207,7 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
     }
     ++active;
     AstModule* const specp
-        = new AstModule{entity.flp, entity.name + "__Vspec" + std::to_string(++m_designp->specSeq),
+        = new AstModule{entity.flp, encodedName(entity.name) + "__Vspec" + std::to_string(++m_designp->specSeq),
                         entity.libname};
     specp->inLibrary(entity.inLibrary);
     m_rootp->addModulesp(specp);
@@ -1529,7 +1529,7 @@ AstModule* Lowering::newForeignModule(const Concurrent& conc) {
     std::map<std::string, std::shared_ptr<AstConst>> generics;
     if (!bindForeignGenerics(conc, generics)) return nullptr;
     AstModule* const modp = new AstModule{
-        component.flp, component.name + "__Vforeign" + std::to_string(++m_designp->specSeq),
+        component.flp, encodedName(component.name) + "__Vforeign" + std::to_string(++m_designp->specSeq),
         "work"};
     m_rootp->addModulesp(modp);
     int pinNum = 0;
@@ -1594,6 +1594,9 @@ bool Lowering::lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
         flp->v3fatalSrc("Entity '" + conc.instanceName + "' was bound, but has no module");
     }
     modp = modIt->second;
+    if (!conc.entityInstantiation && !conc.entityChosen) {
+        m_designp->componentUses.push_back({m_modp, flp, conc.instanceName});
+    }
     if (m_designp) {
         const auto entityIt = m_designp->entities.find(conc.instanceName);
         if (entityIt != m_designp->entities.end()) entityp = entityIt->second;

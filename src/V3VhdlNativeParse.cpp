@@ -2757,6 +2757,7 @@ void Parser::applyConfigSpec(const ConfigSpec& spec,
             && (spec.all || spec.others || spec.labels.count(stmtp->instanceLabel))
             && stmtp->architectureName.empty()) {
             stmtp->architectureName = spec.architecture;
+            stmtp->entityChosen = true;
         }
         applyConfigSpec(spec, stmtp->body);
         for (GenBranch& branch : stmtp->branches) applyConfigSpec(spec, branch.stmts);

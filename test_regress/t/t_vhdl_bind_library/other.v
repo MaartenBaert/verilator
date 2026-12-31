@@ -6,11 +6,20 @@
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
 // SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
-module t (
-    input a,
-    output q,
-    output r
+module checker_a (
+    input a
 );
-  sub u_sub (.*);
-  other u_other (.a(a));
+  final if (a) $display("%m checked");
+endmodule
+
+module checker_b (
+    input a
+);
+endmodule
+
+module other (
+    input a
+);
+  bind leaf checker_a chk (.a(a));
+  bind unused checker_b chk_b (.a(a));
 endmodule

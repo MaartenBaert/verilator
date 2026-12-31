@@ -13,7 +13,7 @@ test.scenarios('simulator')
 test.top_filename = 't/t_vhdl_foreign.vhdl'
 
 test.compile(
-    verilator_flags2=['t/t_vhdl_foreign.v', '--top-module', 't', '--binary', '-Wno-ASCRANGE'])
+    verilator_flags2=['-Wno-VHDLCASE', 't/t_vhdl_foreign.v', '--top-module', 't', '--binary', '-Wno-ASCRANGE'])
 
 test.execute()
 

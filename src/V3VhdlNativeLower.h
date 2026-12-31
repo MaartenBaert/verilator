@@ -23,6 +23,7 @@
 #include "V3VhdlNativeAst.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -94,9 +95,13 @@ struct Design;
 void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable& table,
                    Design& design) VL_MT_DISABLED;
 
-//! Create the module of every entity, so an instance can bind before it is lowered
-void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp,
-                   ModuleMap& modules) VL_MT_DISABLED;
+//! A name as the AST has it: the other characters of an extended identifier are encoded
+std::string encodedName(const std::string& name) VL_MT_DISABLED;
+
+//! Create the module of every entity, so an instance can bind before it is lowered. `nameOf` gives
+//! the name of the module.
+void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp, ModuleMap& modules,
+                   const std::function<std::string(const std::string&)>& nameOf) VL_MT_DISABLED;
 
 //! Design context shared by every lowering of one run. Entities whose generics lack
 //! a default get a module per generic binding; the specializations are cached by key.
@@ -199,11 +204,18 @@ struct Design final {
     //! instances are known, as lengthErrors.
     struct AuditNote final {
         const AstNode* modp;  // Module of the place, null in a package
-        V3ErrorCode code;  // VHDLAUDIT, VHDLSENS or VHDLUNCHECKED
+        V3ErrorCode code;  // VHDLAUDIT, VHDLCASE, VHDLSENS or VHDLUNCHECKED
         FileLine* flp;  // Source location
         std::string message;  // What to report
     };
     std::vector<AuditNote> auditNotes;
+    //! An instance of a component that gets an entity because of its name
+    struct ComponentUse final {
+        const AstNodeModule* modp;  // The module that has it
+        FileLine* flp;  // Source location
+        std::string entity;  // Folded name
+    };
+    std::vector<ComponentUse> componentUses;
     std::unordered_set<const FileLine*> notedRanges;  // Places with a note by noteRange
     // Concurrent assignments of only 'H' and 'L', which are pulls -> their levels, one for all or
     // one a bit

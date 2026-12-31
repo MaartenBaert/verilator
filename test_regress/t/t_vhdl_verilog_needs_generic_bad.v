@@ -8,7 +8,9 @@
 
 module t (
     input a,
-    output q
+    output q,
+    output r
 );
   sub #(.Width(5)) u_sub (.*);
+  sub u_default (.a(a), .q(r));
 endmodule

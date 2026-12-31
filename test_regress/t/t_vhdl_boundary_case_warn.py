@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: a bind in a file from a library directory to an entity that has several modules
+# DESCRIPTION: Verilator: warning for names in another case across the boundary of Verilog and VHDL
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,9 +10,9 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_bind_versions_bad.v'
+test.top_filename = 't/t_vhdl_boundary_case_warn.v'
 
-test.lint(verilator_flags2=['--top-module', 't', '-y', 't/t_vhdl_bind_versions_bad', 't/t_vhdl_bind_versions_bad.vhdl'],
+test.lint(verilator_flags2=['--top-module', 't', 't/t_vhdl_boundary_case_warn.vhdl'],
           fails=True,
           expect_filename=test.golden_filename)
 

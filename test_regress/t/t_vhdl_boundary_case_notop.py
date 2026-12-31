@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: an entity that was left out as the top does not seem to need it
+# DESCRIPTION: Verilator: errors at the boundary of Verilog and VHDL without --top-module
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,9 +10,9 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_left_out_bad.v'
+test.top_filename = 't/t_vhdl_boundary_case_bad.v'
 
-test.lint(verilator_flags2=['--language', '1800-2023', '--top-module', 't', '-y', 't/t_vhdl_left_out_bad', 't/t_vhdl_left_out_bad.vhdl'],
+test.lint(verilator_flags2=['-Wno-VHDLCASE', '-Wno-MULTITOP', 't/t_vhdl_boundary_case_bad.vhdl'],
           fails=True,
           expect_filename=test.golden_filename)
 

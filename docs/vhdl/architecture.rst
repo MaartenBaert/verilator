@@ -179,10 +179,9 @@ Elaboration
 0. **Leave out what the top does not need.** ``UnneededUnits`` follows the names in the text of each unit
    (``DesignUnit::mentions``) from the top and from the instances in Verilog, before the binder runs. The parser
    leaves what it does not support to this step, in ``DesignLibrary::unparsed``, and ``leaveUnit`` finds where the
-   next unit begins. If a Verilog module is read later, which may need any unit, nothing is left out; this step and
-   ``ForeignModules`` find its file with the same function, ``libraryModules``. As that is a guess, an
-   ``AstNotFoundModule`` stands for each entity that is left out, and for each that has no module of its own in the
-   end. So names resolve as if the entity were there, and ``V3VhdlLink::link`` adds the reason to its instances.
+   next unit begins. ``VerilogModules`` has read all modules that Verilog names from the library directories before,
+   but one that only a component names is read later. It may need any unit, so nothing is left out then; this step and
+   ``ForeignModules`` find its file with the same function, ``libraryModules``.
 1. **Bind entities to architectures.** The last analyzed architecture of an
    entity is the default. A map from entity name to architecture is built once
    and shared.
@@ -202,8 +201,10 @@ Elaboration
    whose unconstrained ports no instance fixes, is dropped when its
    specializations exist, and reported otherwise. The module of an instantiated
    entity with the defaults of its generics is only lowered once an instance
-   uses it, or at the end if none names the entity (``Design::postponed``), as the
-   architecture may not accept these defaults.
+   uses it, or at the end if a Verilog module does or no VHDL instance names the entity
+   (``Design::postponed``), as the architecture may not accept these defaults.
+   An ``AstNotFoundModule`` stands for each entity that has no module of its own in the end. So names
+   resolve as if the entity were there, and ``V3VhdlLink::link`` adds the reason to its instances.
 
 The pass is one ``Lowering`` object per module, sharing a ``Design`` context:
 the entity and architecture maps, the specialization cache, and the counters
@@ -608,6 +609,12 @@ turns into the usual time, file and line prefix, and ``DT_FATAL`` for a
 failure. Only a failure ends the run: it lowers like ``$fatal``, a ``DT_FATAL``
 display and a fatal ``AstStop`` at the statement. A process whose only stopper
 is such a failure runs once, at time zero.
+
+**VHDL entities in Verilog.** ``V3LinkCells`` and ``V3LinkDot`` link by exact names, and the modules and ports
+of VHDL have their folded ones. So ``VerilogModules`` writes these into the instances and binds of Verilog, with an
+explicit pin for each port that ``.*`` finds in another case. It does so before anything else looks at them, and
+reads the files from the library directories that ``V3LinkCells`` would read later, so that it sees all of them. What an
+instance may mean besides the entity is checked at the end, by ``checkUses``, when all modules are known.
 
 **Verilog modules in VHDL.** An instance of a component that no entity has becomes an instance of a
 stand-in: an empty module with the ports of the component, made by ``newForeignModule`` and listed in

@@ -910,6 +910,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     std::string architectureName;
     // True for a direct `entity work.X`; false when the instantiation names a component
     bool entityInstantiation = false;
+    bool entityChosen = false;  // A configuration names the entity or module of the component
     // True for `label : configuration work.X`: instanceName holds X until the configuration
     // names the entity and its architecture
     bool configurationInstantiation = false;
