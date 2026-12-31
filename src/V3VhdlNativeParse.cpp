@@ -233,6 +233,7 @@ private:
     Begin m_unitBegin;  // Of this design unit with its context clause
     std::vector<std::string> m_tokens;  // Text of the tokens of this design unit so far
     std::set<std::string> m_mentions;  // Identifiers among them
+    std::vector<FileLine*> m_skippedPsl;  // In this design unit or before it
     FileLine* m_unsupportedFlp = nullptr;  // Unsupported construct that stopped the parse
     std::string m_unsupported;  // What it is
 
@@ -276,6 +277,7 @@ private:
         m_tokens.clear();
         std::swap(unit.mentions, m_mentions);
         m_mentions.clear();
+        std::swap(unit.skippedPsl, m_skippedPsl);
         beginUnit();
     }
     void beginUnit() {
@@ -401,9 +403,6 @@ private:
         return out;
     }
 
-    //! Skip a PSL directive
-    void skipContextClause() { skipToSemicolon(); }
-
     //! Parse `context lib.name;` or `context name is ... end context;`
     void parseContextClause(ContextClause& clause, bool allowDeclaration) {
         ContextReference reference;
@@ -510,6 +509,7 @@ private:
 
     //! Consume up to and including the next balanced { ... } block (PSL directive bodies)
     void skipToBraceBlock() {
+        m_skippedPsl.push_back(m_cur.flp);
         while (m_cur.kind != Token::END && !isSym("{")) advance();
         int depth = 0;
         while (m_cur.kind != Token::END) {
@@ -549,38 +549,45 @@ private:
         return (declares ? !labelled : s_directives.count(m_cur.text) != 0) && beforeOperand();
     }
 
-    //! Whether the 'assert' at m_cur has a property of PSL, which has something that no expression
-    //! of VHDL can have. `never (x)` may also call a function, if the unit has that name
-    //! elsewhere.
+    //! Whether the 'assert' at m_cur has a property of PSL: a symbol that no expression of VHDL
+    //! has, a word that only PSL has there, or the name of a property. A function with the name of
+    //! such a word is only known as one if it is selected, or if the unit has the name before.
     bool isPslAssertion() {
-        static const std::set<std::string> s_operators{"always", "eventually", "never",
-                                                       "nexttime"};
+        static const std::set<std::string> s_words{
+            "abort",      "always",   "before",    "before_", "countones", "ended",
+            "eventually", "fell",     "isunknown", "never",   "next_a",    "next_e",
+            "next_event", "nexttime", "nondet",    "onehot",  "onehot0",   "prev",
+            "rose",       "stable",   "until_",    "within"};
         const Begin begin = place();
+        std::string before = m_cur.text;
         m_cur = m_lexer.next();
         bool result = m_cur.kind == Token::ID && m_pslNames.count(m_cur.text);
         while (!result && m_cur.kind != Token::END && !isSym(";") && !isId("report")) {
             if (m_cur.kind == Token::ID) {
                 const bool call = peekToken().text == "(" && !m_mentions.count(m_cur.text);
                 result = isId("next") || isId("until")
-                         || (s_operators.count(m_cur.text) && (call || beforeOperand()));
+                         || (s_words.count(m_cur.text) && before != "." && before != "'"
+                             && (call || beforeOperand()));
             } else {
-                result = isSym("{") || isSym("@");
+                result = isSym("{") || isSym("@") || (before == "-" && isSym(">"));
             }
-            const bool minus = isSym("-");
+            before = m_cur.text;
             m_cur = m_lexer.next();
-            result = result || (minus && isSym(">"));
         }
         goTo(begin);
         return result;
     }
-    //! `default clock is`, and not a use of something with the name `default`
-    bool isPslDefault() {
+    //! Skip `default clock is`, and not a use of something with the name `default`
+    bool skipPslDefault() {
         if (!isId("default")) return false;
         const Token ahead = peekToken();
-        return ahead.kind == Token::ID && ahead.text == "clock";
+        if (ahead.kind != Token::ID || ahead.text != "clock") return false;
+        skipPslStatement();
+        return true;
     }
     //! Skip to the next ';' at depth 0 over (), [] and {} (PSL statement bodies nest ';')
-    void skipToStatementEnd() {
+    void skipPslStatement() {
+        m_skippedPsl.push_back(m_cur.flp);
         int depth = 0;
         while (m_cur.kind != Token::END) {
             if (isSym("(") || isSym("{") || isSym("[")) {
@@ -2022,8 +2029,9 @@ void Parser::parseEntity(FileLine* flp) {
             parseAttribute(entity);
             continue;
         }
-        if (isPslDefault() || isId("group")) {  // These have no meaning here
-            skipContextClause();
+        if (skipPslDefault()) continue;
+        if (isId("group")) {  // It has no meaning here
+            skipToSemicolon();
             continue;
         }
         if (isId("disconnect")) {
@@ -2890,8 +2898,9 @@ void Parser::parseArchitecture(FileLine* flp) {
             parseAttribute(arch);
             continue;
         }
-        if (isPslDefault() || isId("group")) {  // These have no meaning here
-            skipContextClause();
+        if (skipPslDefault()) continue;
+        if (isId("group")) {  // It has no meaning here
+            skipToSemicolon();
             continue;
         }
         if (isId("disconnect")) {
@@ -3088,10 +3097,7 @@ void Parser::parseConcurrentBody(Architecture& arch, FileLine* flp, const std::s
 }
 
 bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::string& label) {
-    if (isPslDefault()) {  // A PSL directive has no synthesis meaning
-        skipContextClause();
-        return true;
-    }
+    if (skipPslDefault()) return true;
     if (isSym("{")) {  // A PSL directive block
         skipToBraceBlock();
         return true;
@@ -3109,11 +3115,8 @@ bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::str
     }
     (void)acceptId("postponed");  // Only moves the statement to the end of its time step
     if (isPslStatement(!label.empty())) {  // It has no synthesis meaning
-        if (isId("property") || isId("sequence")) {
-            advance();
-            m_pslNames.insert(m_cur.text);
-        }
-        skipToStatementEnd();
+        if (isId("property") || isId("sequence")) m_pslNames.insert(peekToken().text);
+        skipPslStatement();
         return true;
     }
     if (isId("configuration") && !label.empty()) {
@@ -3388,7 +3391,7 @@ void Parser::parseConcurrentBlock(FileLine* flp, Architecture& arch, const std::
             continue;
         }
         if (isId("group")) {
-            skipContextClause();
+            skipToSemicolon();
             continue;
         }
         if (isId("alias")) {
@@ -3426,7 +3429,7 @@ void Parser::parseConcurrentBlock(FileLine* flp, Architecture& arch, const std::
 
 void Parser::parseConcurrentAssert(FileLine* flp, Architecture& arch) {
     if (isPslAssertion()) {  // It has no synthesis meaning
-        skipToStatementEnd();
+        skipPslStatement();
         return;
     }
     advance();
@@ -3553,8 +3556,9 @@ void Parser::parseConcurrentList(std::vector<std::unique_ptr<Concurrent>>& out,
             parseAttribute(*partp);
             continue;
         }
-        if (isPslDefault() || isId("group")) {  // These have no meaning here
-            skipContextClause();
+        if (skipPslDefault()) continue;
+        if (isId("group")) {  // It has no meaning here
+            skipToSemicolon();
             continue;
         }
         if (isId("disconnect")) {
@@ -3655,7 +3659,7 @@ void Parser::parseProcess(Architecture& arch, FileLine* flp, const std::string& 
             continue;
         }
         if (isId("group")) {
-            skipContextClause();
+            skipToSemicolon();
             continue;
         }
         if (isId("variable")) {
@@ -4310,8 +4314,9 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
             parseAttribute(pkg);
             continue;
         }
-        if (isPslDefault() || isId("group")) {  // These have no meaning here
-            skipContextClause();
+        if (skipPslDefault()) continue;
+        if (isId("group")) {  // It has no meaning here
+            skipToSemicolon();
             continue;
         }
         if (isId("disconnect")) {
@@ -4699,17 +4704,11 @@ void Parser::parseDesignFile(const Begin* const beginp) {
             parsePackage(flp, isBody);
             continue;
         }
-        if (isPslDefault()) {
-            skipContextClause();
-            continue;
-        }
-        if (isId("vunit")) {  // A PSL verification unit: skip its header and body
-            advance();
-            skipToBraceBlock();
-            continue;
-        }
-        if (isSym("{")) {  // A PSL directive block
-            skipToBraceBlock();
+        // A PSL verification unit has a header and a body
+        if (isId("vunit") || isSym("{")) skipToBraceBlock();
+        if (!m_skippedPsl.empty() || skipPslDefault()) {  // It belongs to no unit
+            warnSkippedPsl(m_skippedPsl);
+            m_skippedPsl.clear();
             continue;
         }
         if (isId("configuration")) {  // IEEE 1076-2008 3.4 configuration design unit
@@ -4792,10 +4791,11 @@ bool Parser::leaveUnit(std::vector<UnparsedUnit>& unparsed, Begin& next) {
         const bool atEnd = m_cur.kind == Token::END;
         const std::string kind = unitHead().kind;
         if (ends && !head.kind.empty() && (atEnd || !kind.empty())) {
-            unparsed.push_back({m_unsupportedFlp, m_unsupported, head.names});
+            unparsed.push_back(
+                {m_unsupportedFlp, m_unsupported, head.names, head.kind == "entity", m_libname});
             return !atEnd;
         }
-        if (!kind.empty() && kind != "package") break;
+        if ((!kind.empty() && kind != "package") || isId("vunit") || isId("default")) break;
     }
     // There is also a syntax error, so what the rest of the file has is not known
     unsupportedError(m_unsupportedFlp, m_unsupported);

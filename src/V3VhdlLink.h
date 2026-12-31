@@ -36,6 +36,11 @@ class VDirection;
 //! since a mixed design also holds SystemVerilog modules still in parse shape.
 class V3VhdlLink final {
 public:
+    //! What stands for an entity that has no module, so that nothing else takes its place. `why`
+    //! is reported at each instance of it in the design.
+    static AstNodeModule* newAbsent(FileLine* flp, const std::string& name,
+                                    const std::string& libname,
+                                    const std::string& why) VL_MT_DISABLED;
     static void link(const std::set<AstNodeModule*>& vhdlModules) VL_MT_DISABLED;
     //! Connect a pin to a port of a component, for an instance of a Verilog module. `what` names
     //! the port in a message.

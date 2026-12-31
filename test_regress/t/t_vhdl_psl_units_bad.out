@@ -1,0 +1,10 @@
+%Warning-SPECIFYIGN: t/t_vhdl_psl_units_bad.vhdl:9:1: Ignoring unsupported: PSL in VHDL. It is not checked.
+                     ... For warning description see https://verilator.org/warn/SPECIFYIGN?v=latest
+                     ... Use "/* verilator lint_off SPECIFYIGN */" and lint_on around source to disable this message.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_units_bad.vhdl:13:1: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_units_bad.vhdl:63:1: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_units_bad.vhdl:41:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_units_bad.vhdl:42:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_units_bad.vhdl:43:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_units_bad.vhdl:44:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Error: Exiting due to

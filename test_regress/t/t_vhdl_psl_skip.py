@@ -12,6 +12,8 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_psl_skip.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--assert'])
+test.lint(verilator_flags2=['--language', 'vhdl', '--assert'],
+          fails=True,
+          expect_filename=test.golden_filename)
 
 test.passes()

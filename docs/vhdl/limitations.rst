@@ -187,6 +187,9 @@ is anywhere in the text of the top, or of a unit that the top needs, or if a Ver
 instantiates it. So a file with models for simulation next to the design does not matter. Syntax errors are
 reported in every unit, but not behind the first construct that is not supported in one that is not needed: the
 parser goes on with the next unit. Without ``--top-module`` every unit is needed.
+A Verilog module that is only found in a library directory may need an entity that nothing else names. If that was
+left out, the instance is an error, which says so; name the file of the module on the command line. Nothing else takes
+the place of an entity that is left out, or that a Verilog module cannot instantiate because of its generics or ports.
 
 The words that VHDL-2008 reserves only for PSL, such as ``default``, ``sequence``, ``property`` and
 ``cover``, are accepted as names, as in code of before 2008. What follows such a word tells whether it begins a
@@ -663,9 +666,10 @@ Known limitations
   ``+``, ``-`` and the comparisons, and its ``to_integer``, ``to_stdlogicvector``,
   ``to_stdulogicvector`` and their ``to_slv``/``to_sulv`` aliases take a
   ``std_logic_vector`` or a natural.
-- PSL directives are skipped rather than checked, and so is an assertion with something that only PSL has. In
-  one, ``always (``, ``never (``, ``eventually (`` and ``nexttime (`` count as that, unless the name is also used
-  elsewhere in the unit before it.
+- PSL is skipped rather than checked, with the warning :option:`SPECIFYIGN` at each statement of it. That includes an
+  assertion with something that only PSL has. In one, the operators and functions of PSL, as in ``never (`` or
+  ``rose (``, count as that, unless the name is selected, or used in the unit before it. So the warning may also be about a
+  function that a use clause makes visible, which has to be selected or get another name.
 - A value that elaboration knows is checked against the range of its subtype if a generic, a constant, or the
   initial value of a signal or a variable of a scalar type gets it. In a subprogram that a process calls, it is
   an error of the simulation that gets there. Other values are not checked, such as those of elements,

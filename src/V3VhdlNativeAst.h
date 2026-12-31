@@ -92,6 +92,8 @@ public:
 
 //! Report a language construct outside the implemented subset at its source location
 void unsupportedError(FileLine* flp, const std::string& what);
+//! Tell that these statements of PSL are skipped
+void warnSkippedPsl(const std::vector<FileLine*>& flps);
 
 struct Token final {
     enum Kind : uint8_t { ID, INT, REAL, CHAR, BITS, STRING, SYM, END } kind = END;
@@ -745,6 +747,7 @@ struct ContextClause VL_NOT_FINAL {
 //! unless they have no copy constructor.
 struct DesignUnit VL_NOT_FINAL : ContextClause {
     std::set<std::string> mentions;  // Every identifier in its text, folded
+    std::vector<FileLine*> skippedPsl;  // Each statement of PSL in it
     DesignUnit() = default;
     DesignUnit(DesignUnit&&) = default;
     DesignUnit& operator=(DesignUnit&&) = default;
@@ -1029,6 +1032,8 @@ struct UnparsedUnit final {
     FileLine* flp;  // Source location of the construct
     std::string what;  // What it is
     std::set<std::string> names;  // Of the unit, and of the entity that it belongs to
+    bool isEntity;  // It is an entity, which has only one name
+    std::string libname;  // Its library
 };
 
 //! Design units parsed from all source files, in source order

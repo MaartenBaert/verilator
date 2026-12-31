@@ -17,7 +17,7 @@ test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--top-module',
 test.execute()
 
 test.file_grep(test.run_log_filename, r'all checks passed')
-for text in ('never', 'stable is called'):
+for text in ('never', 'stable is called', 'nexttime'):
     test.file_grep(test.run_log_filename, text)
 
 test.passes()

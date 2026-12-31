@@ -6,6 +6,9 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+package bridge is  -- Not the component of that name
+end package bridge;
+
 entity leaf is
   port (q : out bit);
 end entity leaf;

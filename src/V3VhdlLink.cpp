@@ -37,7 +37,18 @@ struct ComponentPort final {
 //! By the location of the pin, which is one of its own and stays when a module is cloned
 std::map<const FileLine*, ComponentPort> s_componentPorts;
 
+//! What to report for each entity without a module, by name
+std::map<std::string, std::string> s_absent;
+
 }  // namespace
+
+AstNodeModule* V3VhdlLink::newAbsent(FileLine* flp, const std::string& name,
+                                     const std::string& libname, const std::string& why) {
+    s_absent.emplace(name, why);
+    AstNodeModule* const modp = new AstNotFoundModule{flp, name, libname};
+    modp->inLibrary(true);  // It is no top
+    return modp;
+}
 
 void V3VhdlLink::bindPin(AstPin* pinp, FileLine* portFlp, const std::string& what,
                          const VDirection& direction, int width) {
@@ -71,6 +82,16 @@ bool V3VhdlLink::checkPin(const AstPin* pinp) {
 }
 
 void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
+    // V3LinkCells has read all modules by now. Which generate branches remain is not known yet, so
+    // V3Width reports these, together with the missing module.
+    v3Global.rootp()->foreach([](AstCell* cellp) {
+        if (!VN_IS(cellp->modp(), NotFoundModule)) return;
+        const auto it = s_absent.find(cellp->modp()->origName());
+        if (it == s_absent.end()) return;
+        FileLine* const flp = cellp->modNameFileline();
+        cellp->addHereThisAsNext(new AstElabDisplay{
+            flp, VDisplayType::DT_ERROR, new AstConst{flp, AstConst::String{}, it->second}});
+    });
     UDEBUGONLY({
         // Only the modules this frontend emitted are subject to its contract; a mixed design
         // also holds SystemVerilog modules, whose nodes the width pass has not seen yet

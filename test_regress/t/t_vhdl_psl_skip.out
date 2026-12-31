@@ -1,0 +1,23 @@
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:17:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+                     ... For warning description see https://verilator.org/warn/SPECIFYIGN?v=latest
+                     ... Use "/* verilator lint_off SPECIFYIGN */" and lint_on around source to disable this message.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:20:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:21:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:22:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:23:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:24:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:25:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:26:8: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:27:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:28:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:29:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:30:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:31:8: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:32:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:33:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:34:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:35:8: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:36:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:37:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Warning-SPECIFYIGN: t/t_vhdl_psl_skip.vhdl:38:3: Ignoring unsupported: PSL in VHDL. It is not checked.
+%Error: Exiting due to

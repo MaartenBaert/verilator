@@ -6,6 +6,17 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+package helpers is
+  function nexttime (n : integer) return boolean;
+end package helpers;
+
+package body helpers is
+  function nexttime (n : integer) return boolean is
+  begin
+    return n /= 0;
+  end function nexttime;
+end package body helpers;
+
 entity property is
   generic (g : bit := '1');
   port (q : out bit);
@@ -78,6 +89,7 @@ begin
   assert always = '1' report "always" severity note;
   assert never = '1' report "never" severity note;
   assert not stable(never) severity note;
+  assert not work.helpers.nexttime(1) report "nexttime" severity note;
   check : process
   begin
     wait for 1 ns;
