@@ -120,9 +120,19 @@ entity tapped is
 end entity;
 
 architecture rtl of tapped is
-  signal Tap, q : std_logic;
+  signal Tap, q, item : std_logic;
+  constant limit : natural := 9;
+  component other_language is
+    port (value : in std_logic);
+  end component;
 begin
   tap <= d;
+  item <= '0';
+  outer : block
+  begin
+    below : entity work.leaf(regular) port map (item, open);  -- Another one than below
+  end block;
+  VECTOR : component other_language port map (d);
   below : entity work.leaf(regular) port map (d, q);
 end architecture;
 

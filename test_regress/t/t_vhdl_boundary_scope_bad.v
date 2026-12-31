@@ -6,6 +6,13 @@
 
 wire WIDTH = 1'b1, limit = 1'b1, seen = 1'b1;  // No bind to an entity with these names finds them
 
+parameter bit BITS[2] = '{0, 1};
+
+class Random;
+  rand bit value;
+endclass
+Random object = new;
+
 package pkg;
   localparam D = 1'b1;
 endpackage
@@ -85,4 +92,11 @@ module t;
   bind no_objects watch label_name (.d(work));
   bind no_objects watch element (.d(pair.x));
   bind no_objects watch entity_signal (.d(early));
+  bind no_objects watch process_label (.d(Work.value));
+  bind no_objects watch generate_label (.d(many[0].inner.d));
+  bind no_objects watch two_labels (.d(UNIT.d));
+  bind no_objects watch captured (.d(BITS.or(value) with (value & VALUE)));
+  bind no_objects watch randomized (.d(object.randomize() with {value == 1;}));
+  leaf Work (.d(1'b0));
+  leaf many (.d(1'b0));
 endmodule

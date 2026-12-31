@@ -2960,9 +2960,12 @@ void Parser::parseConcurrentStatement(Architecture& arch) {
     if (m_failed) return;
     FileLine* const flp = m_cur.flp;
     std::string label;  // Of the statement
+    const std::string spelling = m_cur.spelling;  // Of the label, if there is one
     const std::size_t before = arch.stmts.size();
     const auto setLabel = [&]() {
-        if (arch.stmts.size() > before) arch.stmts.back()->label = label;
+        if (arch.stmts.size() == before || label.empty()) return;
+        arch.stmts.back()->label = label;
+        arch.stmts.back()->labelSpelling = spelling;
     };
     if (parseConcurrentPreamble(arch, flp, label)) return setLabel();
     parseConcurrentBody(arch, flp, label);
