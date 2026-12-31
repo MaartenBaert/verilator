@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_psl_units_bad.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--assert'],
+test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't', '--assert', '-Wno-VHDLAUDIT'],
           fails=True,
           expect_filename=test.golden_filename)
 
