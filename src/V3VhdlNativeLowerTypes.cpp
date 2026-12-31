@@ -2802,6 +2802,13 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
     return true;
 }
 
+//! The element of an array type. Each dimension is an array of the next one
+VType Lowering::arrayElement(const VType& base, FileLine* flp) const {
+    VType out = base;
+    for (std::size_t i = 0; i < base.basep->indexes.size(); ++i) out = elementType(out, flp);
+    return out;
+}
+
 //! The type of a subtype indication, which may be too large for an object
 bool Lowering::resolveDeclaredType(const TypeSpec& spec, VType& out) {
     FileLine* const flp = spec.flp;
@@ -2825,11 +2832,7 @@ bool Lowering::resolveDeclaredType(const TypeSpec& spec, VType& out) {
             }
             if (lineAttribute(flp, "element", base)) return false;
             UASSERT_OBJ(base.basep && base.isVector(), flp, "Element of a type without elements");
-            // Each dimension is an array of the next one
-            out = base;
-            for (std::size_t i = 0; i < base.basep->indexes.size(); ++i) {
-                out = elementType(out, flp);
-            }
+            out = arrayElement(base, flp);
             return true;
         }
         return typeOfObject(spec, out);

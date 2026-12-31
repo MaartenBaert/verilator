@@ -1366,6 +1366,7 @@ class Lowering final {
     //! The value of a physical unit used as a name, such as the `ns` of `n * ns`
     bool unitValue(const Expr& expr, int64_t& value) const;
     bool resolveType(const TypeSpec& spec, VType& out);
+    VType arrayElement(const VType& base, FileLine* flp) const;
     bool resolveDeclaredType(const TypeSpec& spec, VType& out);
     static bool constrainedTwice(const TypeSpec& spec, const VType& type);
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);

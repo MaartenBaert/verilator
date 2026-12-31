@@ -3400,7 +3400,16 @@ AstNodeExpr* Lowering::lowerCond(const Expr& expr) {
 //! Type of a designator (name, selected name, index or slice) when it is known
 bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
     switch (expr.kind) {
-    case Expr::ATTR: return isDrivingValue(expr) && typeOfDesignator(*expr.a, out);
+    case Expr::ATTR: {
+        if (isDrivingValue(expr) || expr.text == "subtype") {
+            return expr.a && typeOfDesignator(*expr.a, out);
+        }
+        if (expr.text != "element" || !expr.a) return false;
+        VType base;
+        if (!typeOfDesignator(*expr.a, base) || !base.basep || !base.isVector()) return false;
+        out = arrayElement(base, expr.flp);
+        return true;
+    }
     case Expr::CONVERSION: {
         // Its value has the bounds of the mark, if that has any
         const VType* const typep = findType(expr.declp);
