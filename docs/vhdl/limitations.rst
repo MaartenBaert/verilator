@@ -242,10 +242,15 @@ work.name``. A component stands for a module if no entity has its name:
   :option:`PINMISSING`, and a missing input with a default is accepted.
 
 An entity in SystemVerilog has the defaults of its generics. Setting one with ``#(...)`` is an error.
+The defaults have to fit the architecture if any SystemVerilog instance names the entity, also one in a
+module that nothing uses or in a generate branch that is not built, which is not known yet at that point.
 
 An instance, or a ``bind`` to an entity, finds the names of the other language in any case, also with ``.*``:
 
 - The warning :option:`VHDLCASE` tells which ones are not written as they are declared.
+- ``.*`` finds the signals that the instance can name: those of its module, or of the module that it is bound
+  to, and of the generate blocks around it. A ``bind`` to an entity finds the names of the architecture of
+  each instance, so what another architecture declares does not matter.
 - An extended identifier of VHDL has to match exactly, by its text without the backslashes: ``\Ext-Q\`` is
   ``\Ext-Q`` in SystemVerilog, and ``\Ext\`` is ``Ext`` but not ``ext``.
 - A name that fits two modules, two ports, or an entity and a module is an error, also if one of them has exactly
