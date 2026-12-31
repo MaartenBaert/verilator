@@ -256,6 +256,11 @@ An instance, or a ``bind`` to an entity, finds the names of the other language i
   does not matter. It connects ports, and signals and variables of the architecture. Any other name that the entity
   or the architecture declares, such as a constant, a generic or an alias, is an error.
 - In a path, such as ``pkg::name[1]`` or ``instance.name``, this is only for the first name and for those in an index.
+  If the architecture has the first name as a label, it has to be that of an instance. A path through a block, a generate or a
+  process is an error, also if there is an instance of that name further out.
+- The iterator of an array method, as in ``a.sum(x) with (x)``, hides all other things with exactly that name. ``randomize() with``
+  is an error in such a ``bind``.
+- A type parameter that a ``bind`` to an entity sets finds the port or signal of VHDL with the name of the type, if there is one, which is an error.
 - An extended identifier of VHDL has to match exactly, by its text without the backslashes: ``\Ext-Q\`` is
   ``\Ext-Q`` in SystemVerilog, and ``\Ext\`` is ``Ext`` but not ``ext``.
 - A name that fits two modules, two ports, two signals of one scope, or an entity and a module is an error, also if

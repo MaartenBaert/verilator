@@ -1,47 +1,62 @@
-%Error: t/t_vhdl_boundary_scope_bad.v:81:43: VHDL: a bind cannot connect 'WIDTH' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
-   81 |   bind no_objects watch generic_value (.d(WIDTH));
+%Error: t/t_vhdl_boundary_scope_bad.v:88:43: VHDL: a bind cannot connect 'WIDTH' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   88 |   bind no_objects watch generic_value (.d(WIDTH));
       |                                           ^~~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_boundary_scope_bad.v:82:44: VHDL: a bind cannot connect 'limit' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
-   82 |   bind no_objects watch constant_value (.d(limit));
+%Error: t/t_vhdl_boundary_scope_bad.v:89:44: VHDL: a bind cannot connect 'limit' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   89 |   bind no_objects watch constant_value (.d(limit));
       |                                            ^~~~~
-%Error: t/t_vhdl_boundary_scope_bad.v:83:42: VHDL: a bind cannot connect 'seen' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
-   83 |   bind no_objects watch alias_value (.d(!seen));
+%Error: t/t_vhdl_boundary_scope_bad.v:90:42: VHDL: a bind cannot connect 'seen' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   90 |   bind no_objects watch alias_value (.d(!seen));
       |                                          ^~~~
-%Error: t/t_vhdl_boundary_scope_bad.v:84:39: VHDL: a bind cannot connect 'state' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
-   84 |   bind no_objects watch type_name (.d(state));
+%Error: t/t_vhdl_boundary_scope_bad.v:91:39: VHDL: a bind cannot connect 'state' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   91 |   bind no_objects watch type_name (.d(state));
       |                                       ^~~~~
-%Error: t/t_vhdl_boundary_scope_bad.v:85:40: VHDL: a bind cannot connect 'work' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
-   85 |   bind no_objects watch label_name (.d(work));
+%Error: t/t_vhdl_boundary_scope_bad.v:92:40: VHDL: a bind cannot connect 'work' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   92 |   bind no_objects watch label_name (.d(work));
       |                                        ^~~~
-%Error: t/t_vhdl_boundary_scope_bad.v:86:37: VHDL: a bind cannot connect 'pair' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
-   86 |   bind no_objects watch element (.d(pair.x));
+%Error: t/t_vhdl_boundary_scope_bad.v:93:37: VHDL: a bind cannot connect 'pair' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   93 |   bind no_objects watch element (.d(pair.x));
       |                                     ^~~~
-%Error: t/t_vhdl_boundary_scope_bad.v:87:43: VHDL: a bind cannot connect 'early' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture, are in the model; connect one of these.
-   87 |   bind no_objects watch entity_signal (.d(early));
+%Error: t/t_vhdl_boundary_scope_bad.v:94:43: VHDL: a bind cannot connect 'early' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   94 |   bind no_objects watch entity_signal (.d(early));
       |                                           ^~~~~
-%Error: t/t_vhdl_boundary_scope_bad.v:76:33: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
-   76 |   bind target leaf entity_star (.*);
+%Error: t/t_vhdl_boundary_scope_bad.v:95:43: VHDL: a bind cannot connect 'Work' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   95 |   bind no_objects watch process_label (.d(Work.value));
+      |                                           ^~~~
+%Error: t/t_vhdl_boundary_scope_bad.v:96:44: VHDL: a bind cannot connect 'many' of VHDL entity 'no_objects', as only ports, and signals and variables of the architecture and its instances, are in the model; connect one of these.
+   96 |   bind no_objects watch generate_label (.d(many[0].inner.d));
+      |                                            ^~~~
+%Error: t/t_vhdl_boundary_scope_bad.v:97:40: VHDL: 'UNIT' of VHDL entity 'no_objects' may be '\UNIT\' or 'Unit', which differ at most in case; rename one of them.
+   97 |   bind no_objects watch two_labels (.d(UNIT.d));
+      |                                        ^~~~
+%Error: t/t_vhdl_boundary_scope_bad.v:98:67: VHDL: a bind cannot connect 'VALUE' of VHDL entity 'no_objects' in this 'with', as 'value' there is the iterator; rename that.
+   98 |   bind no_objects watch captured (.d(BITS.or(value) with (value & VALUE)));
+      |                                                                   ^~~~~
+%Error: t/t_vhdl_boundary_scope_bad.v:99:59: VHDL: a bind cannot connect the result of 'randomize() with' to an instance in VHDL entity 'no_objects'; assign it to a variable first.
+   99 |   bind no_objects watch randomized (.d(object.randomize() with {value == 1;}));
+      |                                                           ^~~~
+%Error: t/t_vhdl_boundary_scope_bad.v:83:33: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
+   83 |   bind target leaf entity_star (.*);
       |                                 ^~
-%Error: t/t_vhdl_boundary_scope_bad.v:77:34: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
-   77 |   bind target watch module_star (.*);
+%Error: t/t_vhdl_boundary_scope_bad.v:84:34: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
+   84 |   bind target watch module_star (.*);
       |                                  ^~
-%Error: t/t_vhdl_boundary_scope_bad.v:78:38: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
-   78 |   bind target watch module_named (.d(d));
+%Error: t/t_vhdl_boundary_scope_bad.v:85:38: VHDL: 'd' of VHDL entity 'target' may be '\d\' or 'D', which differ at most in case; rename one of them.
+   85 |   bind target watch module_named (.d(d));
       |                                      ^
-%Error: t/t_vhdl_boundary_scope_bad.v:65:14: Can't find definition of variable: '\d\'
-   65 |   exact bad (.*);   
+%Error: t/t_vhdl_boundary_scope_bad.v:72:14: Can't find definition of variable: '\d\'
+   72 |   exact bad (.*);   
       |              ^~
-%Error: t/t_vhdl_boundary_scope_bad.v:49:15: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
-   49 |     leaf bad (.*);
+%Error: t/t_vhdl_boundary_scope_bad.v:56:15: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
+   56 |     leaf bad (.*);
       |               ^~
-%Error: t/t_vhdl_boundary_scope_bad.v:43:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
-   43 |   leaf bad (.*);
+%Error: t/t_vhdl_boundary_scope_bad.v:50:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
+   50 |   leaf bad (.*);
       |             ^~
-%Error: t/t_vhdl_boundary_scope_bad.v:37:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
-   37 |   leaf bad (.*);
+%Error: t/t_vhdl_boundary_scope_bad.v:44:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
+   44 |   leaf bad (.*);
       |             ^~
-%Error: t/t_vhdl_boundary_scope_bad.v:31:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
-   31 |   leaf bad (.*);
+%Error: t/t_vhdl_boundary_scope_bad.v:38:13: VHDL: the signal for port 'd' of VHDL entity 'leaf' in .* may be 'D' or 'd', which differ at most in case; connect it by name.
+   38 |   leaf bad (.*);
       |             ^~
 %Error: Exiting due to

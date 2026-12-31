@@ -48,4 +48,9 @@ architecture rtl of no_objects is
 begin
   work : value <= a;
   early <= a;
+  many : for i in 0 to 1 generate
+    inner : entity work.leaf port map (a);
+  end generate;
+  Unit : entity work.leaf port map (a);
+  \UNIT\ : entity work.leaf port map (a);
 end architecture;

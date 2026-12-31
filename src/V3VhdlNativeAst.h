@@ -888,6 +888,7 @@ struct Concurrent final : LocalDecls {  // BLOCK/GEN_FOR: its declarative part
     ExprP severityExpr;  // ASSERT: see Stmt
     ExprP severityName;  // ASSERT: see Stmt
     std::string label;  // Folded, empty when unlabeled
+    std::string labelSpelling;  // As written
     DeclPlace place;  // GEN_FOR: that of the parameter
     FileLine* flp = nullptr;  // Source location
     ExprP target;  // ASSIGN/COND_ASSIGN

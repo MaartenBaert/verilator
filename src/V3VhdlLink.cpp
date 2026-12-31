@@ -51,7 +51,7 @@ std::string spellingKey(const FileLine* flp, const std::string& name) {
 struct Found final {
     const FileLine* flp;  // Its declaration
     bool isObject;  // The symbol table has it
-    bool isLabel;  // For VHDL without an object: it is a label, as in a hierarchical name
+    bool isLabel;  // A label of VHDL, which only a path can start with
 };
 //! What the entity and the architecture of each module declare, with an object or not
 std::map<std::string, std::map<std::string, Found>> s_declared;
@@ -113,6 +113,7 @@ class NameFinder final : public VNVisitor {
         std::string text;  // As written, or as the port that `.*` connects is declared
         bool anyCase;  // It is a name of VHDL, and no extended identifier
         bool inPath;  // More names follow it, as in a hierarchical name
+        std::set<std::string> iterators;  // Of the array methods around it
         std::map<std::string, Found> found;  // By the name in the symbol table
     };
 
@@ -123,6 +124,7 @@ class NameFinder final : public VNVisitor {
     std::set<const AstParseRef*> m_starps;  // What `.*` connects to an entity
     bool m_later = false;  // Below a dot, on the right: a name that is looked up in what is before
     bool m_inPath = false;  // Below a dot, on the left
+    std::set<std::string> m_iterators;  // Of the array methods around it, which hide other names
 
     // METHODS
     static bool isExtended(const std::string& name) {
@@ -136,7 +138,8 @@ class NameFinder final : public VNVisitor {
         return V3VhdlLink::literal(it == s_spellings.end() ? text : it->second);
     }
     void want(AstParseRef* refp, const std::string& text, bool anyCase) {
-        m_wanted.emplace(VString::downcase(text), Wanted{refp, text, anyCase, m_inPath, {}});
+        m_wanted.emplace(VString::downcase(text),
+                         Wanted{refp, text, anyCase, m_inPath, m_iterators, {}});
     }
     void wantAll() {
         if (m_boundary.instance.flp) {
@@ -166,7 +169,6 @@ class NameFinder final : public VNVisitor {
         const auto range = m_wanted.equal_range(VString::downcase(text));
         for (auto it = range.first; it != range.second; ++it) {
             Wanted& wanted = it->second;
-            if (found.isLabel && wanted.inPath) continue;
             if (anyCase || wanted.anyCase || text == wanted.text) {
                 wanted.found.emplace(name, found);
             }
@@ -176,6 +178,22 @@ class NameFinder final : public VNVisitor {
         const AstNode* const nodep = symp->nodep();
         if (!VN_IS(nodep, Var) && !VN_IS(nodep, EnumItem)) return;
         consider(name, Found{nodep->fileline(), true, false}, vhdl);
+    }
+    //! What the symbol table calls something that a scope has for a name, or empty if it cannot be
+    //! connected
+    static std::string objectOf(const Wanted& wanted, const VSymEnt* scopep) {
+        const auto& found = *wanted.found.begin();
+        if (found.second.isObject) return found.first;
+        if (!found.second.isLabel || !wanted.inPath) return "";
+        // An instance does not always have the name of its label, as a block may have that label
+        // too
+        for (const auto& entry : *scopep) {
+            const AstCell* const cellp = VN_CAST(entry.second->nodep(), Cell);
+            if (cellp && cellp->fileline()->equalFirstLineCol(*found.second.flp)) {
+                return entry.first;
+            }
+        }
+        return "";
     }
     void ambiguous(const Wanted& wanted, bool vhdl) const {
         std::string list;
@@ -194,7 +212,7 @@ class NameFinder final : public VNVisitor {
                                       << (vhdl ? "rename one of them." : "connect it by name."));
     }
     //! Use what a scope has for the names, and forget these
-    void take(bool vhdl) {
+    void take(const VSymEnt* scopep, bool vhdl) {
         for (auto it = m_wanted.begin(); it != m_wanted.end();) {
             const Wanted& wanted = it->second;
             if (wanted.found.empty()) {
@@ -203,21 +221,30 @@ class NameFinder final : public VNVisitor {
             }
             const auto& found = *wanted.found.begin();
             const std::string declared = declaredText(found.second.flp, found.first, vhdl);
+            const std::string object = objectOf(wanted, scopep);
+            const bool captured = wanted.iterators.count(object);
             if (wanted.found.size() > 1) {
                 ambiguous(wanted, vhdl);
-            } else if (!found.second.isObject) {
+            } else if (captured) {
+                wanted.refp->v3error("VHDL: a bind cannot connect '"
+                                     << wanted.text << "' of VHDL entity '"
+                                     << m_boundary.bound.entity << "' in this 'with', as '"
+                                     << V3VhdlLink::literal(V3VhdlLink::identifier(object))
+                                     << "' there is the iterator; rename that.");
+            } else if (object.empty()) {
                 wanted.refp->v3error("VHDL: a bind cannot connect '"
                                      << wanted.text << "' of VHDL entity '"
                                      << m_boundary.bound.entity
                                      << "', as only ports, and signals and variables of the"
-                                        " architecture, are in the model; connect one of these.");
+                                        " architecture and its instances, are in the model;"
+                                        " connect one of these.");
             } else if (vhdl) {
                 m_boundary.bound.spellings.add(wanted.text, declared);
             } else {  // VHDL declares the port that this name in Verilog is for
                 m_boundary.instance.spellings.add(declared, wanted.text);
             }
-            if (found.second.isObject) {
-                wanted.refp->name(found.first);
+            if (!object.empty() && !captured) {
+                wanted.refp->name(object);
             } else {  // So that V3LinkDot does not report it too
                 AstNode* exprp = wanted.refp;
                 while (VN_IS(exprp->backp(), NodeExpr)) exprp = exprp->backp();
@@ -232,7 +259,7 @@ class NameFinder final : public VNVisitor {
 
     // VISITORS
     void visit(AstParseRef* nodep) override {
-        if (!m_later && !m_starps.count(nodep)) {
+        if (!m_later && !m_starps.count(nodep) && !m_iterators.count(nodep->name())) {
             want(nodep, V3VhdlLink::identifier(nodep->name()), false);
         }
         iterateOthers(nodep);
@@ -256,8 +283,20 @@ class NameFinder final : public VNVisitor {
         iterate(nodep->rhsp());
         iterateNull(nodep->thsp());
     }
-    // The expressions of the `with` have a scope of their own, so the names there stay exact
-    void visit(AstWithParse* nodep) override { iterate(nodep->funcrefp()); }
+    // V3LinkDot has made this from the `with` of an array method. It has a scope of its own, which
+    // only has the iterator. In a call of `randomize` that is the class, not known yet.
+    void visit(AstWith* nodep) override {
+        const std::string& iterator = nodep->valueArgRefp()->name();
+        if (iterator == "__Vrandwith_obj") {
+            nodep->v3error("VHDL: a bind cannot connect the result of 'randomize() with' to an"
+                           " instance in VHDL entity '"
+                           << m_boundary.bound.entity << "'; assign it to a variable first.");
+            return;
+        }
+        VL_RESTORER_COPY(m_iterators);
+        m_iterators.insert(iterator);
+        iterateAndNextNull(nodep->exprp());
+    }
     void visit(AstNode* nodep) override { iterateOthers(nodep); }
     void iterateOthers(AstNode* nodep) {
         VL_RESTORER(m_later);
@@ -291,14 +330,14 @@ public:
                     consider(entry.first, entry.second, true);
                 }
             }
-            take(vhdl);
+            take(scopep, vhdl);
             for (const VSymEnt* const packagep : scopep->wildImportps()) {
                 for (const auto& entry : *packagep) {
                     if (!entry.second->exported()) continue;
                     consider(entry.first, entry.second, false);
                 }
             }
-            take(false);
+            take(scopep, false);
             vhdl = false;
         }
     }

@@ -64,6 +64,25 @@ class Select;
   localparam [1:0] tap = 2'b10;
 endclass
 
+parameter int ARRAY[4] = '{1, 2, 3, 4};
+
+module Values (
+    input int iterators,
+    input int others,
+    input [3:0] labels,
+    input tap
+);
+  always @(iterators or others or labels or tap) begin
+    #1 if (iterators !== 50 || others !== (tap ? 10 : 0) || labels !== {4{tap}}) $stop;
+  end
+endmodule
+
+module other_language (
+    input value
+);
+  wire Value = value;
+endmodule
+
 module Paths (
     input [6:0] value,
     input [2:0] hierarchy
@@ -142,6 +161,27 @@ module t;
         TAP
       }),
       .hierarchy({below.d, below.q, TAP})
+  );
+
+  // An iterator hides what the entity and the architecture have with exactly that name. A label
+  // finds the instance of the architecture, not one in a block or further out
+  bind tapped Values values (
+      .iterators(ARRAY.sum(d) with (d)
+          + ARRAY.sum(Tap) with (Tap)
+          + ARRAY.sum(limit) with (limit)
+          + ARRAY.sum() with (item)
+          + ARRAY.sum(d) with (ARRAY.sum(limit) with (int'(d == 1 && limit > 0) * limit))),
+      .others(ARRAY.sum(d) with (TAP ? d : 0)),
+      .labels({Below.q, BELOW.d, below.d, Vector.Value}),
+      .tap(TAP)
+  );
+  leaf below (
+      .d(!d),
+      .q()
+  );
+  leaf Below (
+      .d(!d),
+      .q()
   );
 
   initial begin

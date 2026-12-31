@@ -336,6 +336,9 @@ class VerilogModules final {
         }
         for (const vhdlnative::Architecture& unit : m_ctx.library.archs) {
             addSpellings(unit.decls);
+            for (const auto& stmtp : unit.stmts) {
+                V3VhdlLink::addSpelling(stmtp->flp, stmtp->label, stmtp->labelSpelling);
+            }
         }
     }
     void parse(FileLine* flp, const std::string& name, const std::string& libname) {
