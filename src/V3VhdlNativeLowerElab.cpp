@@ -105,6 +105,8 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                 continue;
             }
             if (probe) {
+                // The unit whose default this is reports what is wrong, if it needs the default
+                const Speculation speculation;
                 int64_t value = 0;
                 double real = 0.0;
                 if (staticIntFold(gen.init, value)) {

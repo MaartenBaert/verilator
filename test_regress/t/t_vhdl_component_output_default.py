@@ -10,7 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt_all')
-test.top_filename = 't/t_vhdl_static_value.vhdl'
+test.top_filename = 't/t_vhdl_component_output_default.vhdl'
 
 test.compile(verilator_flags2=['--language', 'vhdl', '--binary'])
 

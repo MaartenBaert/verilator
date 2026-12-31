@@ -1133,6 +1133,7 @@ class Lowering final {
     AstNodeExpr* typeValue(const Expr& expr, AstNodeExpr* nodep);
     void noteSubtype(const Expr& expr, AstNodeExpr*& nodep);
     AstNodeExpr* integerWidth(const Expr& expr, AstNodeExpr* nodep);
+    AstNodeExpr* finiteReal(const Expr& expr, AstNodeExpr* nodep);
     BoundsRule resultRule(const Expr& call, int64_t length);
     bool ruleBounds(const Expr& call, int64_t length, VType& type);
     void resultBounds(const Expr& call, VType& type, AstNodeExpr*& nodep);
@@ -1611,6 +1612,7 @@ class Lowering final {
     bool stringConstText(const Expr& name, std::string& out) const;
     //! Evaluate a locally static real-valued expression
     bool evalReal(const Expr& expr, double& value) const;
+    bool evalAnyReal(const Expr& expr, double& value) const;
     bool evalRealBound(const Expr& attr, double& value) const;
     //! A real constant visible here, with its value when `value` is given
     bool isRealConst(const Expr& name, double* value = nullptr) const;
@@ -1889,6 +1891,8 @@ class Lowering final {
                && (m_maybeDead || !m_inlineFrames.empty());
     }
     static bool staticInteger(AstNodeExpr* nodep, int64_t& value);
+    static bool operandMayBeKnown(const Expr& expr, const AstNodeExpr* nodep);
+    static bool staticOperand(const Expr& expr, AstNodeExpr* nodep, int64_t& value);
     int64_t overflowed(FileLine* flp);
     AstNodeExpr* staticOperation(FileLine* flp, const std::string& op, int64_t lhs, int64_t rhs,
                                  BinaryOperands& ops);
@@ -1968,7 +1972,8 @@ class Lowering final {
     AstNodeExpr* lowerIntegerFunction(const Expr& expr, const VType* contextp);
     //! `real(x)`: an integer converted to a double, or a real itself
     AstNodeExpr* lowerRealConversion(const Expr& expr);
-    AstNodeExpr* convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::Kind kind) const;
+    AstNodeExpr* convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::Kind kind);
+    AstNodeExpr* roundNumber(FileLine* flp, AstNodeExpr* realp, const VType& type);
     //! A call of an ieee.math_real function on doubles, from isMathRealFunction
     AstNodeExpr* lowerMathCall(const Expr& expr);
     //! An operator with a real operand, on doubles

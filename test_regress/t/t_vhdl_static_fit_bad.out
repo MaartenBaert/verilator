@@ -1,28 +1,35 @@
 %Error: t/t_vhdl_static_fit_bad.vhdl:38:14: VHDL: division by zero.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_vhdl_static_fit_bad.vhdl:67:40: VHDL: division by zero.
+%Error: t/t_vhdl_static_fit_bad.vhdl:70:40: VHDL: division by zero.
 %Error: t/t_vhdl_static_fit_bad.vhdl:26:37: VHDL: integer overflow in a static expression.
 %Error: t/t_vhdl_static_fit_bad.vhdl:33:14: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:60:35: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:61:33: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:62:34: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:63:39: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:64:40: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:65:52: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:66:33: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:68:39: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:69:38: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:70:32: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:71:48: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:72:36: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:72:52: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:57:57: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:75:50: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:76:56: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:77:24: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:63:35: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:64:33: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:65:34: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:66:39: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:67:40: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:68:52: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:69:33: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:71:39: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:72:38: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:73:32: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:74:48: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:75:35: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:76:50: VHDL: integer overflow in a static expression.
 %Error: t/t_vhdl_static_fit_bad.vhdl:77:40: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:82:20: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:78:41: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:79:37: VHDL: a static operation on reals has no finite result.
+%Error: t/t_vhdl_static_fit_bad.vhdl:80:47: VHDL: a static operation on reals has no finite result.
+%Error: t/t_vhdl_static_fit_bad.vhdl:81:35: VHDL: a static operation on reals has no finite result.
 %Error: t/t_vhdl_static_fit_bad.vhdl:82:36: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:85:18: VHDL: integer overflow in a static expression.
-%Error: t/t_vhdl_static_fit_bad.vhdl:86:20: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:82:52: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:59:57: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:85:50: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:86:56: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:87:24: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:87:40: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:92:20: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:92:36: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:95:18: VHDL: integer overflow in a static expression.
+%Error: t/t_vhdl_static_fit_bad.vhdl:96:20: VHDL: integer overflow in a static expression.
 %Error: Exiting due to

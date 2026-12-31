@@ -48,7 +48,9 @@ architecture test of leaf is
 begin
 end;
 
+library ieee;
 use work.values.all;
+use ieee.math_real.all;
 
 entity t is
 end;
@@ -56,6 +58,7 @@ end;
 architecture test of t is
   package too_long is new work.sized generic map (5 sec / 1 ns);  -- bad
   constant HIGHEST : integer := integer'high;
+  constant REAL_ZERO : real := 0.0;
   constant LOWEST : integer := -2147483648;  -- fits
   constant CONVERTED : integer := integer(5 sec / 1 ns);  -- bad
   constant ROUNDED : integer := integer(5.0e9);  -- bad
@@ -69,6 +72,13 @@ architecture test of t is
   constant POWER : integer := TOP(1) ** 2;  -- bad
   constant VALUED : integer := integer'val(5 sec / 1 ns);  -- bad
   constant HUGE : real := real((10 sec / 1 fs) * (10 sec / 1 fs));  -- bad
+  constant FROM_TEXT : integer := integer'value("4294967296");  -- bad
+  constant QUALIFIED : integer := integer'(5 sec / 1 ns);  -- bad
+  constant WIDE_NEGATED : real := real(-time'pos(time'low));  -- bad
+  constant WIDE_POSITIVE : real := real(abs time'pos(time'low));  -- bad
+  constant NOT_FINITE : real := 1.0 / 0.0;  -- bad
+  constant TOO_LARGE : real := 2.0 * (1.0e200 * 1.0e200);  -- bad
+  constant NO_LOGARITHM : real := log(REAL_ZERO);  -- bad
   signal vector : bit_vector(5 sec / 1 ns to 5 sec / 1 ns);  -- bad
   signal single : bit_vector(0 to 1);
 begin

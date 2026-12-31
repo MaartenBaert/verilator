@@ -167,7 +167,10 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr) {
         target = typeOfLowered(*expr.a, valuep);
     } else if (target.dtp && target.kind != VType::REAL) {
         checkLength(target, *expr.a, valuep, "qualified operand");
-        valuep = resizeExpr(valuep, target, flp);
+        // integerWidth checks a number that gets fewer bits
+        if (!target.isInt() || valuep->width() < target.width) {
+            valuep = resizeExpr(valuep, target, flp);
+        }
     }
     m_exprTypes[expr.serial] = LoweredType{valuep, target};
     return valuep;
@@ -186,9 +189,9 @@ AstNodeExpr* Lowering::lowerUnary(FileLine* flp, const Expr& expr, const VType* 
                            || expr.text == "nand" || expr.text == "nor" || expr.text == "xnor";
     if (reduction) return makeReduction(flp, operandp, expr.text);
     int64_t number = 0;
-    if (type.isInt() && staticInteger(operandp, number) && integerSign(expr.text, number, value)) {
+    if (type.isInt() && staticOperand(*expr.a, operandp, number)) {
         operandp->deleteTree();
-        return makeTimeConst(flp, value);
+        return makeTimeConst(flp, integerSign(expr.text, number, value) ? value : overflowed(flp));
     }
     if (expr.text == "abs" || expr.text == "-") readAsNumber(expr, 0, operandp, type);
     if (expr.text == "abs") {
@@ -606,7 +609,7 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     decideOrder(expr);
     AstNodeExpr* resultp = lowerExprKind(expr, contextp);
     if (resultp) {
-        resultp = integerWidth(expr, typeValue(expr, resultp));
+        resultp = finiteReal(expr, integerWidth(expr, typeValue(expr, resultp)));
         noteSubtype(expr, resultp);
     }
     const AstNodeExpr* const notedp = resultp;
@@ -678,6 +681,31 @@ AstNodeExpr* Lowering::integerWidth(const Expr& expr, AstNodeExpr* nodep) {
     return new AstExprStmt{
         flp, makeRuntimeErrorStmt(flp, testp, "VHDL: value that does not fit an integer"),
         narrow(nodep)};
+}
+
+//! A known result of an operator or a function on reals. One that is not finite is no value.
+AstNodeExpr* Lowering::finiteReal(const Expr& expr, AstNodeExpr* nodep) {
+    const bool operation = expr.kind == Expr::BINARY || expr.kind == Expr::UNARY;
+    if (!nodep->isDouble() || (!operation && expr.kind != Expr::CALL)) return nodep;
+    if (const AstNodeBiop* const biopp = operation ? VN_CAST(nodep, NodeBiop) : nullptr) {
+        if (expr.b
+            && !(operandMayBeKnown(*expr.a, biopp->lhsp())
+                 && operandMayBeKnown(*expr.b, biopp->rhsp()))) {
+            return nodep;
+        }
+    }
+    AstConst* const constp = foldStatic(nodep);
+    if (!constp) return nodep;
+    const bool finite = std::isfinite(constp->num().toDouble());
+    if (finite || !mayNotRun()) {
+        nodep->deleteTree();
+        if (finite) return constp;
+        m_designp->lengthErrors.push_back(
+            {m_modp, expr.flp, "VHDL: a static operation on reals has no finite result."});
+        nodep = makeRealConst(expr.flp, 1.0);
+    }
+    constp->deleteTree();
+    return nodep;
 }
 
 AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
@@ -1502,6 +1530,19 @@ bool Lowering::staticInteger(AstNodeExpr* nodep, int64_t& value) {
     return known;
 }
 
+//! Whether an operand can have a known value. That of an operator is a constant already if it is
+//! known, so that a long sum is not searched again at each level.
+bool Lowering::operandMayBeKnown(const Expr& expr, const AstNodeExpr* nodep) {
+    const Expr* operandp = &expr;
+    while (operandp->kind == Expr::PAREN) operandp = operandp->a.get();
+    return (operandp->kind != Expr::BINARY && operandp->kind != Expr::UNARY)
+           || VN_IS(nodep, Const);
+}
+
+bool Lowering::staticOperand(const Expr& expr, AstNodeExpr* nodep, int64_t& value) {
+    return operandMayBeKnown(expr, nodep) && staticInteger(nodep, value);
+}
+
 //! Report a static integer that does not fit its type. What follows takes the value 1, which any
 //! integer type has: the module may not be a part of the design.
 int64_t Lowering::overflowed(FileLine* flp) {
@@ -1546,7 +1587,7 @@ AstNodeExpr* Lowering::lowerPowerBinary(FileLine* flp, const Expr& expr, BinaryO
             flp, makeRuntimeErrorStmt(flp, testp, "VHDL: negative exponent of an integer"), powp};
     }
     int64_t base = 0;
-    if (lt.isInt() && exponent >= 0 && staticInteger(lp, base)) {
+    if (lt.isInt() && exponent >= 0 && staticOperand(*expr.a, lp, base)) {
         return staticOperation(flp, op, base, exponent, ops);
     }
     if (exponent < 0 || exponent > 64) {
@@ -1585,8 +1626,8 @@ AstNodeExpr* Lowering::lowerIntArithmetic(FileLine* flp, const Expr& expr, const
     int64_t lhs = 0;
     int64_t rhs = 0;
     const bool divides = op == "/" || op == "mod" || op == "rem";
-    const bool rhsKnown = staticInteger(rp, rhs);
-    if (rhsKnown && !(divides && rhs == 0) && staticInteger(lp, lhs)) {
+    const bool rhsKnown = staticOperand(*expr.b, rp, rhs);
+    if (rhsKnown && !(divides && rhs == 0) && staticOperand(*expr.a, lp, lhs)) {
         return staticOperation(flp, op, lhs, rhs, ops);
     }
     // IEEE 1076-2008 5.2.3.1: an operation that cannot deliver the correct result is an
@@ -1838,9 +1879,8 @@ AstNodeExpr* Lowering::lowerRealBinary(FileLine* flp, const std::string& op, Bin
         countp = convertNumber(flp, countp, VType::REAL);
         AstNodeExpr* const realp = op == "*" ? static_cast<AstNodeExpr*>(new AstMulD{flp, lp, rp})
                                              : new AstDivD{flp, lp, rp};
-        AstNodeExpr* const resultp = new AstRToIRoundS{flp, realp};
-        resultp->dtypep(timeType(flp).dtp);
-        return resultp;
+        realp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
+        return roundNumber(flp, realp, timeType(flp));
     }
     if (op == "*" || op == "/") {
         // The binder only lets universal types mix, IEEE 1076-2008 9.5
@@ -2591,7 +2631,7 @@ AstNodeExpr* Lowering::lowerRealConversion(const Expr& expr) {
 }
 
 //! Convert an integer or real value to a numeric type of the given kind
-AstNodeExpr* Lowering::convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::Kind kind) const {
+AstNodeExpr* Lowering::convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::Kind kind) {
     const VType::Kind from = typeOfDType(valuep->dtypep()).kind;
     if (from == kind) return valuep;
     if (kind == VType::REAL) {
@@ -2602,20 +2642,21 @@ AstNodeExpr* Lowering::convertNumber(FileLine* flp, AstNodeExpr* valuep, VType::
         realp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
         return realp;
     }
-    // A real rounds to the nearest integer (IEEE 1076-2008 9.3.6); a halfway case may go
-    // either way there, and this rounds it away from zero. Whether a known one fits an integer
-    // is checked like that of an integer expression.
-    if (AstConst* const constp = foldStatic(valuep)) {
+    return roundNumber(flp, valuep, intType(flp));
+}
+
+//! A real rounds to the nearest integer (IEEE 1076-2008 9.3.6); a halfway case may go either way
+//! there, and this rounds it away from zero. A known one has 64 bits, see integerWidth.
+AstNodeExpr* Lowering::roundNumber(FileLine* flp, AstNodeExpr* realp, const VType& type) {
+    if (AstConst* const constp = foldStatic(realp)) {
         int64_t value = 0;
-        if (!roundReal(constp->num().toDouble(), value)) {
-            value = std::numeric_limits<int64_t>::max();
-        }
+        if (!roundReal(constp->num().toDouble(), value)) value = overflowed(flp);
         constp->deleteTree();
-        valuep->deleteTree();
+        realp->deleteTree();
         return makeTimeConst(flp, value);
     }
-    AstNodeExpr* const roundp = new AstRToIRoundS{flp, valuep};
-    roundp->dtypep(intType(flp).dtp);
+    AstNodeExpr* const roundp = new AstRToIRoundS{flp, realp};
+    roundp->dtypep(type.dtp);
     return roundp;
 }
 

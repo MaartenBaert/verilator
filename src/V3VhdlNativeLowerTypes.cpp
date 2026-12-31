@@ -1054,7 +1054,13 @@ bool Lowering::evalRealBound(const Expr& attr, double& value) const {
     return true;
 }
 
+//! Value of an expression of a real type, or that of an integer as a real. One that is not finite
+//! is none, which the lowering reports.
 bool Lowering::evalReal(const Expr& expr, double& value) const {
+    return evalAnyReal(expr, value) && std::isfinite(value);
+}
+
+bool Lowering::evalAnyReal(const Expr& expr, double& value) const {
     if (!expr.basep || expr.basep->isInteger() || expr.basep->kind == TypeDef::PHYSICAL) {
         // Only its value is converted: the operators in it are those of integers
         int64_t integer = 0;
