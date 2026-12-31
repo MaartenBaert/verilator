@@ -1988,9 +1988,13 @@ class Binder final {
             if (!levelp || levelp->kind != TypeDef::ARRAY) return nullptr;
             return levelp->indexes[dimension++];
         };
-        // `(open)` leaves an index range to the use of the type
+        // `(open)` leaves all index ranges of an array type to the use of the type
         const auto isOpen = [](const TypeSpec& part) {
             return !part.hasRange && part.memberConstraints.empty();
+        };
+        const auto skipIndexes = [&]() {
+            (void)nextIndex();
+            if (levelp && levelp->kind == TypeDef::ARRAY) dimension = levelp->indexes.size();
         };
         const auto constrain = [&](TypeSpec& part, const bool outer) {
             for (TypeSpec::MemberConstraint& member : part.memberConstraints) {
@@ -2012,10 +2016,10 @@ class Binder final {
             }
         };
         constrain(type, true);
-        if (isOpen(type) && !type.indexConstraints.empty()) (void)nextIndex();
+        if (isOpen(type) && !type.indexConstraints.empty()) skipIndexes();
         for (TypeSpec& part : type.indexConstraints) {
             if (isOpen(part)) {
-                (void)nextIndex();
+                skipIndexes();
             } else {
                 constrain(part, false);
             }

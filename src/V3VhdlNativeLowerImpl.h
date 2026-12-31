@@ -1532,7 +1532,7 @@ class Lowering final {
     void limitSize(FileLine* flp, VType& type) const;
     //! Constrain a nested-array subtype `t(r1)(r2, ...)` by descending one level per
     //! constraint; a fresh copy, and any residual unconstrained level is rejected
-    bool applyIndexConstraints(const TypeSpec& spec, VType& out);
+    bool applyIndexConstraints(const TypeSpec& spec, VType& out, bool rangeApart = false);
     //! Apply a record subtype's per-member ranges, widening each constrained element
     bool applyMemberConstraints(const TypeSpec& spec, VType& out);
     //! Complete a record type with unconstrained members from a constant's aggregate

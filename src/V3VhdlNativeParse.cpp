@@ -1502,11 +1502,17 @@ bool Parser::parseObjectSubtype(TypeSpec& type) {
     return true;
 }
 
-//! The groups after a member's range, `x(0 to 3)(y(7 downto 0))`, constrain its elements
+//! The other ranges of a member, `x(0 to 3, 1 to 2)`, and the groups after it, which constrain its
+//! elements, `x(0 to 3)(y(7 downto 0))`
 void Parser::parseMemberElementConstraints(const TypeSpec& type,
                                            TypeSpec::MemberConstraint& member) {
     TypeSpec chain;
     chain.mark = type.mark;  // For the message if a name is wrong
+    while (acceptSym(",")) {
+        chain.indexConstraints.emplace_back();
+        if (!parseRange(chain.indexConstraints.back(), true)) return;
+    }
+    expectSym(")");
     parseChainedConstraints(chain);
     member.elementConstraints = std::move(chain.indexConstraints);
 }
@@ -1552,7 +1558,6 @@ bool Parser::parseMemberList(const TypeSpec& type, std::vector<TypeSpec::MemberC
         if (isId("open")) {
             advance();
             member.open = true;
-            expectSym(")");
             parseMemberElementConstraints(type, member);
             out.push_back(std::move(member));
             if (acceptSym(",")) continue;
@@ -1571,7 +1576,6 @@ bool Parser::parseMemberList(const TypeSpec& type, std::vector<TypeSpec::MemberC
         member.ascending = range.ascending;
         (range.right ? member.lo : member.range) = std::move(range.left);
         member.hi = std::move(range.right);
-        expectSym(")");
         parseMemberElementConstraints(type, member);
         out.push_back(std::move(member));
         if (acceptSym(",")) continue;

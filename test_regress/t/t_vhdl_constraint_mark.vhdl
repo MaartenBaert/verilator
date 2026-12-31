@@ -57,6 +57,17 @@ architecture sim of t is
   signal h : unsigned(work.t_mark_pkg.inner_t);
   signal i : color_t(work.t_mark_pkg.col_t)(two_t);
   signal j : open_t(two_t);
+  -- One `open` is for all indexes of the array type
+  type planes_t is array (natural range <>) of plane_t;
+  type deep_t is record
+    p : plane_t;
+  end record;
+  subtype plane5_t is plane_t(open)(4 downto 0);
+  subtype planes3_t is planes_t(open)(open)(work.t_mark_pkg.inner_t);
+  subtype deep4_t is deep_t(p(open)(3 downto 0));
+  signal k : plane5_t(two_t, 1 to 3);
+  signal l : planes3_t(1 to 4)(two_t, 1 to 3);
+  signal o : deep4_t(p(two_t, 1 to 3));
 
   procedure check(v : in vec_t) is
     subtype o_t is natural range 0 to v'length - 1;
@@ -89,6 +100,10 @@ begin
     assert h'left = 6 severity failure;
     assert i'length = 3 and i(work.t_mark_pkg.blue)'length = 2 severity failure;
     assert j'length = 2 and j(1)'left = 6 severity failure;
+    assert k'length(1) = 2 and k'length(2) = 3 and k(1, 3)'length = 5 severity failure;
+    assert l'length = 4 and l(4)'length(1) = 2 and l(4)'length(2) = 3 severity failure;
+    assert l(4)(1, 3)'length = 7 severity failure;
+    assert o.p'length(1) = 2 and o.p'length(2) = 3 and o.p(1, 3)'length = 4 severity failure;
     report "*-* All Finished *-*";
     wait;
   end process;

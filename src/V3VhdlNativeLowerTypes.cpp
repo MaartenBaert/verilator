@@ -2082,6 +2082,7 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
             arr.indexLeft = indexLefts[k];
             arr.indexAscending = indexAscends[k];
             arr.indexp = indexTypes[k];
+            arr.furtherIndex = k > 0;
             inner = arr;
         }
         inner.unconstrainedBase = true;
@@ -2314,7 +2315,8 @@ VType cloneArrayChain(const VType& type) {
     return copy;
 }
 
-bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out) {
+//! `rangeApart`: the caller applies the range of the outermost level, which the spec does not have
+bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out, bool rangeApart) {
     FileLine* const flp = spec.flp;
     out = cloneArrayChain(out);  // The instance owns its levels
     // Descend one array level per index constraint; the innermost element may be a vector
@@ -2330,6 +2332,15 @@ bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out) {
             return false;
         }
         levelp = levelp->elemp.get();
+        // One `open` is for all indexes of an array type (IEEE 1076-2008 6.3)
+        const TypeSpec* const outerp = constraints.back();
+        const bool open = !outerp->hasRange && outerp->memberConstraints.empty()
+                          && !(rangeApart && outerp == &spec);
+        while (open && levelp->furtherIndex) {
+            constraints.push_back(outerp);
+            levels.push_back(levelp);
+            levelp = levelp->elemp.get();
+        }
         constraints.push_back(&extra);
         levels.push_back(levelp);
     }
@@ -2741,7 +2752,7 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
                 chain.indexConstraints.push_back(copySpec(element));
             }
             VType memberType = *fieldp->type;
-            if (!applyIndexConstraints(chain, memberType)) return false;
+            if (!applyIndexConstraints(chain, memberType, true)) return false;
             fieldp->type = std::make_shared<VType>(memberType);
         }
         setRecordField(flp, *fieldp, bounds);

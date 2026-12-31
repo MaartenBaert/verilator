@@ -1,4 +1,4 @@
-%Error: t/t_vhdl_fixed_bad.vhdl:28:22: VHDL: a fixed-point type needs a descending range.
+%Error: t/t_vhdl_fixed_bad.vhdl:28:28: VHDL: a fixed-point type needs a descending range.
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error-UNSUPPORTED: t/t_vhdl_fixed_bad.vhdl:31:8: Unsupported: VHDL 'resize' whose result range is not static.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest

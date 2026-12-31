@@ -1,4 +1,4 @@
-%Error: t/t_vhdl_elaboration_bad.vhdl:79:18: VHDL: array type 'nibble_t' already has an index range (IEEE 1076-2008 5.3.2.2).
+%Error: t/t_vhdl_elaboration_bad.vhdl:79:26: VHDL: array type 'nibble_t' already has an index range (IEEE 1076-2008 5.3.2.2).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_elaboration_bad.vhdl:80:55: VHDL: 'others' in an aggregate of an unconstrained type.
 %Error: t/t_vhdl_elaboration_bad.vhdl:100:41: VHDL: view port 'p' has no element 'c'.
