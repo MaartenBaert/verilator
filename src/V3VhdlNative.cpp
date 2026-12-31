@@ -179,29 +179,80 @@ void collectInstanceStmts(const std::vector<std::unique_ptr<vhdlnative::Concurre
     }
 }
 
+//! The names of Verilog modules or ports, which VHDL finds without regard to case
+class VerilogNames final {
+    std::map<std::string, std::set<std::string>> m_names;  // By the name in lower case
+
+public:
+    void add(const std::string& name) { m_names[VString::downcase(name)].insert(name); }
+    bool has(const std::string& name) const {
+        const auto it = m_names.find(VString::downcase(name));
+        return it != m_names.end() && it->second.count(name);
+    }
+    //! What a VHDL name may stand for. An extended identifier has to match exactly.
+    std::set<std::string> find(const std::string& vhdlName) const {
+        const bool extended = vhdlName[0] == '\\';
+        const std::string name = extended ? AstNode::encodeName(literal(vhdlName)) : vhdlName;
+        const auto it = m_names.find(VString::downcase(name));
+        if (it == m_names.end()) return {};
+        if (!extended) return it->second;
+        return it->second.count(name) ? std::set<std::string>{name} : std::set<std::string>{};
+    }
+    //! The characters that an extended identifier stands for, or any other name itself
+    static std::string literal(const std::string& vhdlName) {
+        if (vhdlName[0] != '\\') return vhdlName;
+        std::string result;
+        for (std::size_t i = 1; i + 1 < vhdlName.size(); ++i) {
+            result += vhdlName[i];
+            if (vhdlName[i] == '\\') ++i;  // Doubled
+        }
+        return result;
+    }
+    //! Report a name that may stand for several
+    static void ambiguous(FileLine* flp, const std::string& what,
+                          const std::set<std::string>& names) {
+        std::string list;
+        for (const std::string& name : names) {
+            list += (list.empty() ? "" : ", ") + AstNode::prettyNameQ(name);
+        }
+        flp->v3error("VHDL: " << what << " may be any of " << list
+                              << " in Verilog, which differ only in case; write an extended"
+                                 " identifier such as \\"
+                              << AstNode::prettyName(*names.begin()) << "\\ to choose one.");
+    }
+};
+
+//! The names of the files that may have the Verilog module of a component in the directories of
+//! the libraries: the one that VHDL writes, and that in lower case
+std::vector<std::string> libraryModules(FileLine* flp, const std::string& vhdlName) {
+    const std::string name = VerilogNames::literal(vhdlName);
+    std::vector<std::string> tries{name};
+    if (VString::downcase(name) != name) tries.push_back(VString::downcase(name));
+    std::vector<std::string> found;
+    for (const std::string& tryName : tries) {
+        const std::string path = v3Global.opt.filePath(flp, tryName, "", "");
+        if (path.empty() || v3Global.opt.fileSourceLang(path) == V3SourceLang::VHDL) continue;
+        found.push_back(tryName);
+    }
+    return found;
+}
+
 //! Remove the design units that the top does not need, so that these may have constructs that are
 //! not supported. A unit needs those whose names are anywhere in its text, which may be too many.
 class UnneededUnits final {
     // STATE
     vhdlnative::DesignLibrary& m_library;  // The units
     std::multimap<std::string, const vhdlnative::DesignUnit*> m_units;  // By name
-    std::set<std::string> m_verilog;  // Names of the Verilog modules, in lower case
+    VerilogNames m_verilog;  // Of the Verilog modules
     std::set<std::string> m_needed;  // Names of units, maybe also of something else
     bool m_all = false;  // It is not known what is needed, so everything may be
 
     // METHODS
-    //! Whether a name, as in the source, is one of a Verilog module that is only read later, and
-    //! that may then instantiate any entity
-    bool readLater(const std::string& spelling) const {
-        const std::string name = VString::downcase(spelling);
-        if (m_units.count(name) || m_verilog.count(name)
-            || std::any_of(m_library.unparsed.begin(), m_library.unparsed.end(),
-                           [&](const auto& part) { return part.names.count(name); })) {
-            return false;
-        }
-        FileLine* const flp = v3Global.rootp()->fileline();
-        return !v3Global.opt.filePath(flp, spelling, "", "").empty()
-               || !v3Global.opt.filePath(flp, name, "", "").empty();
+    //! Whether a unit has this name, also one that is not parsed
+    bool isUnit(const std::string& name) const {
+        return m_units.count(name)
+               || std::any_of(m_library.unparsed.begin(), m_library.unparsed.end(),
+                              [&](const auto& part) { return part.names.count(name); });
     }
     template <typename T_Unit>
     static void addSpellings(const std::vector<T_Unit>& units, std::set<std::string>& names) {
@@ -255,13 +306,19 @@ public:
         std::vector<std::string> roots{top};
         for (const AstNodeModule* modp = rootp->modulesp(); modp;
              modp = VN_AS(modp->nextp(), NodeModule)) {
-            m_verilog.insert(VString::downcase(modp->name()));
+            m_verilog.add(modp->name());
         }
-        // A top that is not known is reported later
-        m_all = !m_units.count(top) && !m_verilog.count(top);
+        // A top that is not known is reported later. A Verilog module that is only read later may
+        // instantiate any entity.
+        m_all = !isUnit(top) && m_verilog.find(top).empty();
+        FileLine* const flp = rootp->fileline();
         rootp->foreach([&](const AstCell* cellp) {
-            roots.push_back(VString::downcase(cellp->modName()));
-            m_all = m_all || readLater(cellp->modName());
+            const std::string& name = cellp->modName();
+            roots.push_back(VString::downcase(name));
+            if (isUnit(name) || m_verilog.has(name)) return;
+            // V3LinkCells looks for this name only
+            const std::string file = AstNode::prettyName(name);
+            m_all = m_all || !v3Global.opt.filePath(flp, file, "", "").empty();
         });
         if (m_all) return;
         findNeeded(std::move(roots));
@@ -269,17 +326,28 @@ public:
         for (const Architecture& arch : library.archs) {
             if (m_needed.count(arch.entityName)) collectInstances(arch.stmts, instances);
         }
+        for (const ConfigurationUnit& config : library.configurations) {
+            if (!m_needed.count(config.entityName)) continue;
+            for (const ConfigBinding& binding : config.bindings) instances.insert(binding.entity);
+        }
         addSpellings(library.packages, instances);
         addSpellings(library.entities, instances);
         addSpellings(library.archs, instances);
-        for (const std::string& name : instances) m_all = m_all || readLater(name);
+        for (const std::string& name : instances) {
+            // As ForeignModules does later, which knows the component of each instance
+            if (name.empty() || isUnit(vhdlnative::foldedName(name))
+                || !m_verilog.find(name).empty()) {
+                continue;
+            }
+            m_all = m_all || !libraryModules(flp, name).empty();
+        }
     }
     ~UnneededUnits() = default;
 
     // METHODS
     //! Report what is unsupported in the units that are needed
     void report() const {
-        for (const vhdlnative::UnparsedUnits& part : m_library.unparsed) {
+        for (const vhdlnative::UnparsedUnit& part : m_library.unparsed) {
             if (m_all
                 || std::any_of(part.names.begin(), part.names.end(),
                                [&](const std::string& name) { return m_needed.count(name); })) {
@@ -294,10 +362,8 @@ public:
         keep<EntityUnit>(m_library.entities, [&](const auto& unit) { return needed(unit.name); });
         keep<Architecture>(m_library.archs,
                            [&](const auto& unit) { return needed(unit.entityName); });
-        keep<PackageUnit>(m_library.packages,
-                          [&](const auto& unit) { return needed(unit.name); });
-        keep<ContextUnit>(m_library.contexts,
-                          [&](const auto& unit) { return needed(unit.name); });
+        keep<PackageUnit>(m_library.packages, [&](const auto& unit) { return needed(unit.name); });
+        keep<ContextUnit>(m_library.contexts, [&](const auto& unit) { return needed(unit.name); });
         keep<ConfigurationUnit>(m_library.configurations, [&](const auto& unit) {
             return needed(unit.name) || needed(unit.entityName);
         });
@@ -312,8 +378,8 @@ public:
     }
 };
 
-//! Give the generics of the top the values of -G. V3LinkDot does it for the parameters of a Verilog
-//! top, and what is left after that is reported.
+//! Give the generics of the top the values of -G. V3LinkDot does it for the parameters of a
+//! Verilog top, and what is left after that is reported.
 void takeParameters(AstNetlist* rootp, vhdlnative::DesignLibrary& library,
                     const std::string& topName) {
     std::set<std::string> instances;  // Of any unit
@@ -729,15 +795,31 @@ void elaborateEntities(EmitContext& ctx) {
     }
 }
 
+//! The first generic without a default value, or an empty name
+std::string firstUnbound(const vhdlnative::EntityUnit& entity) {
+    for (const vhdlnative::GenericDecl& gen : entity.generics) {
+        if (!gen.init && !gen.names.empty()) return gen.names.front().second;
+    }
+    return "";
+}
+
+//! A Verilog module that instantiates an entity gives its generics no values yet, so one without a
+//! default cannot be bound
+void reportVerilogInstance(AstNetlist* rootp, const vhdlnative::EntityUnit& entity) {
+    const std::string generic = firstUnbound(entity);
+    rootp->foreach([&](const AstCell* cellp) {
+        if (cellp->modName() != entity.name) return;
+        vhdlnative::unsupportedError(
+            cellp->fileline(),
+            "entity '" + entity.spelling + "' in a Verilog module, as it has "
+                + (generic.empty() ? "a generic whose default does not elaborate"
+                                   : "generic '" + generic + "' without a default value"));
+    });
+}
+
 //! A top entity takes no generic map, so a generic without a default cannot be bound
 void reportUnboundTop(const vhdlnative::EntityUnit& entity) {
-    std::string generic;
-    for (const vhdlnative::GenericDecl& gen : entity.generics) {
-        if (!gen.init && !gen.names.empty()) {
-            generic = gen.names.front().second;
-            break;
-        }
-    }
+    const std::string generic = firstUnbound(entity);
     entity.flp->v3error(
         "VHDL: top entity '" + entity.spelling + "' "
         + (generic.empty() ? "has a generic whose default does not elaborate"
@@ -859,6 +941,7 @@ void finishElaboration(EmitContext& ctx) {
             // An entity no instance names is not part of the design: nothing binds its
             // generics, and an empty module would look like another top
             ctx.deletedModules.insert(entityp->name);
+            reportVerilogInstance(ctx.m_rootp, *entityp);
         }
     }
     // An entity with unconstrained ports elaborates only through its instances
@@ -897,7 +980,8 @@ void finishElaboration(EmitContext& ctx) {
 vhdlnative::FormalDecl::Class formalClass(const vhdlnative::FormalDecl& formal) {
     using vhdlnative::FormalDecl;
     if (formal.cls != FormalDecl::CONSTANT) return formal.cls;
-    return formal.mode == vhdlnative::PortMode::INPUT ? FormalDecl::CONSTANT : FormalDecl::VARIABLE;
+    return formal.mode == vhdlnative::PortMode::INPUT ? FormalDecl::CONSTANT
+                                                      : FormalDecl::VARIABLE;
 }
 
 using FlatFormals = std::vector<std::pair<std::string, const vhdlnative::FormalDecl*>>;
@@ -1442,45 +1526,6 @@ public:
     }
 };
 
-//! The names of Verilog modules or ports, which VHDL finds without regard to case
-class VerilogNames final {
-    std::map<std::string, std::set<std::string>> m_names;  // By the name in lower case
-
-public:
-    void add(const std::string& name) { m_names[VString::downcase(name)].insert(name); }
-    //! What a VHDL name may stand for. An extended identifier has to match exactly.
-    std::set<std::string> find(const std::string& vhdlName) const {
-        const bool extended = vhdlName[0] == '\\';
-        const std::string name = extended ? AstNode::encodeName(literal(vhdlName)) : vhdlName;
-        const auto it = m_names.find(VString::downcase(name));
-        if (it == m_names.end()) return {};
-        if (!extended) return it->second;
-        return it->second.count(name) ? std::set<std::string>{name} : std::set<std::string>{};
-    }
-    //! The characters that an extended identifier stands for, or any other name itself
-    static std::string literal(const std::string& vhdlName) {
-        if (vhdlName[0] != '\\') return vhdlName;
-        std::string result;
-        for (std::size_t i = 1; i + 1 < vhdlName.size(); ++i) {
-            result += vhdlName[i];
-            if (vhdlName[i] == '\\') ++i;  // Doubled
-        }
-        return result;
-    }
-    //! Report a name that may stand for several
-    static void ambiguous(FileLine* flp, const std::string& what,
-                          const std::set<std::string>& names) {
-        std::string list;
-        for (const std::string& name : names) {
-            list += (list.empty() ? "" : ", ") + AstNode::prettyNameQ(name);
-        }
-        flp->v3error("VHDL: " << what << " may be any of " << list
-                              << " in Verilog, which differ only in case; write an extended"
-                                 " identifier such as \\"
-                              << AstNode::prettyName(*names.begin()) << "\\ to choose one.");
-    }
-};
-
 //! Find the Verilog module of each component without an entity, and its ports. Read it from the
 //! directories of the libraries if no file on the command line has it. V3LinkCells cannot do
 //! that, as it needs the exact names.
@@ -1519,15 +1564,11 @@ class ForeignModules final {
             add(VN_AS(nodep, NodeModule));
         }
     }
-    //! Read the files of the module, by the name as VHDL writes it and in lower case. With both,
-    //! the name is ambiguous.
+    //! Read the files of the module. With two, the name may be ambiguous.
     void load(const Foreign& foreign) {
         if (!m_names.find(foreign.name).empty()) return;
-        const std::string name = VerilogNames::literal(foreign.name);
-        for (const std::string& tryName : {name, VString::downcase(name)}) {
+        for (const std::string& tryName : libraryModules(foreign.flp, foreign.name)) {
             if (!m_tried.insert(tryName).second) continue;
-            const std::string path = v3Global.opt.filePath(foreign.flp, tryName, "", "");
-            if (path.empty() || v3Global.opt.fileSourceLang(path) == V3SourceLang::VHDL) continue;
             if (!m_ctx.m_rootp->stdPackagep() && v3Global.opt.stdPackage()) {
                 // Not read yet if all files on the command line are VHDL
                 parse(foreign.flp, V3Options::getStdPackagePath(), "Cannot find ");

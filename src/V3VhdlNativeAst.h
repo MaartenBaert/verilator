@@ -1024,16 +1024,16 @@ struct ContextUnit final : DesignUnit {
     FileLine* flp = nullptr;  // Source location
 };
 
-//! The part of a file from an unsupported construct on, which is not parsed
-struct UnparsedUnits final {
+//! A design unit with an unsupported construct, which is not parsed from there on
+struct UnparsedUnit final {
     FileLine* flp;  // Source location of the construct
     std::string what;  // What it is
-    std::set<std::string> names;  // Of the design units that are at least partly in there
+    std::set<std::string> names;  // Of the unit, and of the entity that it belongs to
 };
 
 //! Design units parsed from all source files, in source order
 struct DesignLibrary final {
-    std::vector<UnparsedUnits> unparsed;  // One for each file that has any
+    std::vector<UnparsedUnit> unparsed;
     std::vector<EntityUnit> entities;  // Entity units
     std::vector<Architecture> archs;  // Architecture units
     std::vector<PackageUnit> packages;  // Specs and bodies, in source order

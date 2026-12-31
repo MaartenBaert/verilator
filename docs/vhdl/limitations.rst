@@ -178,17 +178,19 @@ if ``-work`` with that library is the last option for a library.
 vector and a character may be left out, but ``x"5A"`` needs them. The name may be written as in
 the source, in lower case or in upper case. A value outside the subtype of the generic is an error, and so is a name
 that the top does not have. A top with a generic that has neither a default nor a value is refused.
+``-G`` is also refused for a top that the design instantiates too, as in a recursion.
 A generic of a composite type other than a vector or a string, and a generic that is a type or a
 subprogram, do not get a value from ``-G``.
 
 With ``--top-module``, a design unit is only checked and elaborated if the top needs it: if its name
 is anywhere in the text of the top, or of a unit that the top needs, or if a Verilog module
 instantiates it. So a file with models for simulation next to the design does not matter. Syntax errors are
-reported in every unit. The parser stops at the first construct in a file that it does not support, so
-that is an error if any unit from there to the end of the file is needed. Without ``--top-module`` every unit is needed.
+reported in every unit, but not behind the first construct that is not supported in one that is not needed: the
+parser goes on with the next unit. Without ``--top-module`` every unit is needed.
 
 The words that VHDL-2008 reserves only for PSL, such as ``default``, ``sequence``, ``property`` and
-``cover``, are accepted as names, as in code of before 2008. ``std_logic_vector`` is a
+``cover``, are accepted as names, as in code of before 2008. What follows such a word tells whether it begins a
+directive of PSL. ``std_logic_vector`` is a
 subtype of ``std_ulogic_vector``, as it is since VHDL-2008, so a unit cannot declare the same function for both.
 
 A context clause applies to one design unit and to that entity's architectures,
@@ -661,7 +663,14 @@ Known limitations
   ``+``, ``-`` and the comparisons, and its ``to_integer``, ``to_stdlogicvector``,
   ``to_stdulogicvector`` and their ``to_slv``/``to_sulv`` aliases take a
   ``std_logic_vector`` or a natural.
-- PSL directives are skipped rather than checked.
+- PSL directives are skipped rather than checked, and so is an assertion with something that only PSL has. In
+  one, ``always (``, ``never (``, ``eventually (`` and ``nexttime (`` count as that, unless the name is also used
+  elsewhere in the unit before it.
+- A value that elaboration knows is checked against the range of its subtype if a generic, a constant, or the
+  initial value of a signal or a variable of a scalar type gets it. In a subprogram that a process calls, it is
+  an error of the simulation that gets there. Other values are not checked, such as those of elements,
+  assignments and qualified expressions, and neither are the values of ``std_logic`` other than the levels.
+- The type of an alias in a package may not depend on a function of that package, which its body completes.
 - The length of a value is checked against its target when the module is elaborated, for every
   assignment that may run: one under a condition over signals that never holds is refused too,
   where a simulator fails only when it runs.

@@ -1,0 +1,5 @@
+%Error: t/t_vhdl_unneeded_unit_syntax_bad.vhdl:14:27: VHDL: expected an expression, got ';'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error-UNSUPPORTED: t/t_vhdl_unneeded_unit_syntax_bad.vhdl:10:15: Unsupported: VHDL type definition 'access'.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

@@ -178,7 +178,9 @@ Elaboration
 
 0. **Leave out what the top does not need.** ``UnneededUnits`` follows the names in the text of each unit
    (``DesignUnit::mentions``) from the top and from the instances in Verilog, before the binder runs. The parser
-   leaves what it does not support to this step, in ``DesignLibrary::unparsed``.
+   leaves what it does not support to this step, in ``DesignLibrary::unparsed``, and ``leaveUnit`` finds where the
+   next unit begins. A Verilog module that is read later may need any unit, so this step and ``ForeignModules``
+   find its file with the same function, ``libraryModules``.
 1. **Bind entities to architectures.** The last analyzed architecture of an
    entity is the default. A map from entity name to architecture is built once
    and shared.

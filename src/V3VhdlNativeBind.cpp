@@ -38,6 +38,10 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 
 namespace vhdlnative {
 
+std::string foldedName(const std::string& name) {
+    return !name.empty() && name[0] == '\\' ? name : VString::downcase(name);
+}
+
 namespace {
 
 //! One way to read an expression
@@ -84,10 +88,6 @@ bool isOperatorName(const std::string& name) {
     return s_words.count(name)
            || (!std::isalpha(static_cast<unsigned char>(name[0])) && name[0] != '\''
                && name[0] != '\\');
-}
-
-std::string foldedName(const std::string& name) {
-    return !name.empty() && name[0] == '\\' ? name : VString::downcase(name);
 }
 
 class Binder final {

@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_vhdl_verilog_needs_generic_bad.v:13:20: Unsupported: VHDL entity 'sub' in a Verilog module, as it has generic 'Width' without a default value.
+   13 |   sub #(.Width(5)) u_sub (.*);
+      |                    ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

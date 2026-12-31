@@ -230,6 +230,7 @@ private:
     bool m_timedUpdates = false;  // See DesignLibrary
     // Packages named by the context clauses seen so far
     ContextClause m_context;  // The context clause before the next design unit
+    Begin m_unitBegin;  // Of this design unit with its context clause
     std::vector<std::string> m_tokens;  // Text of the tokens of this design unit so far
     std::set<std::string> m_mentions;  // Identifiers among them
     FileLine* m_unsupportedFlp = nullptr;  // Unsupported construct that stopped the parse
@@ -275,6 +276,11 @@ private:
         m_tokens.clear();
         std::swap(unit.mentions, m_mentions);
         m_mentions.clear();
+        beginUnit();
+    }
+    void beginUnit() {
+        m_pslNames.clear();
+        m_unitBegin = place();
         SourcePlace::nextUnit();
         noteToken();
     }
@@ -286,7 +292,7 @@ private:
     // Labels of the loop statements around the statement being parsed, innermost last; an
     // unlabelled loop has an empty entry
     std::vector<std::string> m_loopLabels;
-    //! Whether this matters is only known once all files are read, see UnparsedUnits
+    //! Whether this matters is only known once all files are read, see UnparsedUnit
     void unsupported(FileLine* flp, const std::string& what) {
         if (m_failed) return;
         m_unsupportedFlp = flp;
@@ -709,26 +715,29 @@ private:
     StmtP parseFor(FileLine* flp, const std::string& label);
     bool parseLoopRange(ExprP& left, ExprP& right, bool& ascending, const char* what);
     bool parseLoopEnd(const char* what, const std::string& label);
+    //! How a design unit begins
+    struct UnitHead final {
+        std::string kind;  // Its first word
+        std::string name;  // The one that may follow `end`
+        std::set<std::string> names;  // Those that others use it by
+        bool instance = false;  // It is an instance of a package, which has no `end`
+    };
+    UnitHead unitHead();
+    bool skipToUnitEnd(const UnitHead& head);
 
 public:
     Parser(std::string filename, std::string text, std::string libname, bool inLibrary)
         : m_filename{filename}
         , m_lexer{m_filename, std::move(text)}
+        , m_unitBegin{Token{}, m_lexer.state()}
         , m_libname{std::move(libname)}
         , m_inLibrary{inLibrary} {}
 
-    void parseDesignFile();
-    std::vector<EntityUnit>& entities() { return m_entities; }
-    std::vector<Architecture>& archs() { return m_archs; }
-    std::vector<PackageUnit>& packages() { return m_packages; }
-    std::vector<PackageInstance>& packageInstances() { return m_packageInstances; }
-    std::vector<ConfigurationUnit>& configurations() { return m_configurations; }
-    std::vector<ContextUnit>& contexts() { return m_contexts; }
-    std::set<std::string>& externalConstants() { return m_externalConstants; }
-    std::set<std::string>& readAttributes() { return m_readAttributes; }
-    bool timedUpdates() const { return m_timedUpdates; }
+    //! Parse the units of the file, from `beginp` on if that is not null
+    void parseDesignFile(const Begin* beginp);
+    void moveTo(DesignLibrary& library);
     bool stoppedAtUnsupported() const { return m_unsupportedFlp; }
-    UnparsedUnits unparsedUnits();
+    bool leaveUnit(std::vector<UnparsedUnit>& unparsed, Begin& next);
     ExprP parseLiteral();
 };
 
@@ -4650,8 +4659,13 @@ void Parser::parseConfiguration(FileLine* flp) {
     if (!m_failed) m_configurations.push_back(std::move(unit));
 }
 
-void Parser::parseDesignFile() {
-    advance();
+void Parser::parseDesignFile(const Begin* const beginp) {
+    if (beginp) {
+        goTo(*beginp);
+    } else {
+        m_cur = m_lexer.next();
+    }
+    beginUnit();
     while (!m_failed && m_cur.kind != Token::END) {
         if (isId("use")) {
             parseUseClauseInto(m_context.uses);
@@ -4709,28 +4723,83 @@ void Parser::parseDesignFile() {
     }
 }
 
-//! The names of the design units from the current one on. After an unsupported construct only the
-//! words that begin a unit are looked for, which may find too many of them.
-UnparsedUnits Parser::unparsedUnits() {
-    while (m_cur.kind != Token::END) advance();
-    UnparsedUnits out{m_unsupportedFlp, m_unsupported, {}};
-    const auto word = [&](const std::size_t i) -> const std::string& {
-        static const std::string none;
-        return i < m_tokens.size() ? m_tokens[i] : none;
-    };
-    for (std::size_t i = 0; i < m_tokens.size(); ++i) {
-        const std::string& kind = word(i);
-        if (kind == "entity" || kind == "context" || kind == "package") {
-            const std::size_t at = i + (word(i + 1) == "body" ? 2 : 1);
-            if (word(at + 1) == "is") out.names.insert(word(at));
-        } else if ((kind == "architecture" || kind == "configuration") && word(i + 2) == "of") {
-            if (kind == "configuration") out.names.insert(word(i + 1));
-            std::size_t at = i + 3;
-            while (word(at + 1) == ".") at += 2;
-            out.names.insert(word(at));
-        }
+//! What a design unit begins with after its context clause. No kind if the current token begins
+//! something else, but a package may also be one in a declarative part.
+Parser::UnitHead Parser::unitHead() {
+    UnitHead head;
+    if (!isId("entity") && !isId("architecture") && !isId("package") && !isId("configuration")
+        && !isId("context")) {
+        return head;
     }
-    return out;
+    const auto saved = m_lexer.state();
+    head.name = m_lexer.next().text;
+    if (isId("package") && head.name == "body") head.name = m_lexer.next().text;
+    head.names.insert(head.name);
+    std::string word = m_lexer.next().text;
+    const bool ofEntity = isId("architecture") || isId("configuration");
+    if (ofEntity) {
+        if (isId("architecture")) head.names.clear();
+        const bool of = word == "of";
+        std::string entity;
+        do {
+            entity = m_lexer.next().text;
+            word = m_lexer.next().text;
+        } while (word == ".");
+        if (!of) word.clear();
+        head.names.insert(entity);
+    }
+    if (word == "is") head.kind = m_cur.text;
+    head.instance = m_lexer.next().text == "new";
+    m_lexer.restore(saved);
+    return head;
+}
+
+//! Go to the next `;`, through any parentheses. Whether that ends a unit, as far as one can see:
+//! `end;` may also be that of a package in its declarative part.
+bool Parser::skipToUnitEnd(const UnitHead& head) {
+    int depth = 0;
+    bool ends = head.instance;
+    while (m_cur.kind != Token::END && (depth > 0 || !isSym(";"))) {
+        if (acceptId("end")) {
+            if (acceptId(head.kind.c_str())) (void)acceptId("body");
+            (void)acceptId(head.name.c_str());
+            ends = isSym(";");
+            continue;
+        }
+        if (isSym("(") || isSym("{") || isSym("[")) ++depth;
+        if (isSym(")") || isSym("}") || isSym("]")) --depth;
+        advance();
+    }
+    return ends;
+}
+
+//! After an unsupported construct, note the unit that has it and find where the next one begins,
+//! with its context clause. False if there is none.
+bool Parser::leaveUnit(std::vector<UnparsedUnit>& unparsed, Begin& next) {
+    goTo(m_unitBegin);
+    const auto skipClauses = [this]() {
+        while (isId("library") || isId("use") || (isId("context") && unitHead().kind.empty())) {
+            skipToSemicolon();
+        }
+    };
+    skipClauses();
+    const UnitHead head = unitHead();
+    while (m_cur.kind != Token::END) {
+        const bool ends = skipToUnitEnd(head);
+        (void)acceptSym(";");
+        next = place();
+        skipClauses();
+        const bool atEnd = m_cur.kind == Token::END;
+        const std::string kind = unitHead().kind;
+        if (ends && !head.kind.empty() && (atEnd || !kind.empty())) {
+            unparsed.push_back({m_unsupportedFlp, m_unsupported, head.names});
+            return !atEnd;
+        }
+        if (!kind.empty() && kind != "package") break;
+    }
+    // There is also a syntax error, so what the rest of the file has is not known
+    unsupportedError(m_unsupportedFlp, m_unsupported);
+    return false;
 }
 
 ExprP Parser::parseLiteral() {
@@ -4771,28 +4840,33 @@ void parseFile(const V3VhdlNativeFile& file, DesignLibrary& library) {
     }
     const std::string text{std::istreambuf_iterator<char>{*ifsp},
                            std::istreambuf_iterator<char>{}};
-    Parser parser{file.filename, text, file.libname, file.inLibrary};
-    SourcePlace::nextUnit();
-    parser.parseDesignFile();
-    if (parser.stoppedAtUnsupported()) library.unparsed.push_back(parser.unparsedUnits());
+    const Parser::Begin* beginp = nullptr;
+    Parser::Begin next{Token{}, Lexer{file.filename, ""}.state()};
+    bool more = true;
+    while (more) {
+        Parser parser{file.filename, text, file.libname, file.inLibrary};
+        parser.parseDesignFile(beginp);
+        parser.moveTo(library);
+        more = parser.stoppedAtUnsupported() && parser.leaveUnit(library.unparsed, next);
+        beginp = &next;
+    }
     SourcePlace::endFile();
-    for (EntityUnit& entity : parser.entities()) library.entities.push_back(std::move(entity));
-    for (Architecture& arch : parser.archs()) library.archs.push_back(std::move(arch));
-    for (PackageUnit& pkg : parser.packages()) library.packages.push_back(std::move(pkg));
-    for (ConfigurationUnit& config : parser.configurations()) {
+}
+
+void Parser::moveTo(DesignLibrary& library) {
+    for (EntityUnit& entity : m_entities) library.entities.push_back(std::move(entity));
+    for (Architecture& arch : m_archs) library.archs.push_back(std::move(arch));
+    for (PackageUnit& pkg : m_packages) library.packages.push_back(std::move(pkg));
+    for (ConfigurationUnit& config : m_configurations) {
         library.configurations.push_back(std::move(config));
     }
-    for (PackageInstance& inst : parser.packageInstances()) {
+    for (PackageInstance& inst : m_packageInstances) {
         library.packageInstances.push_back(std::move(inst));
     }
-    for (ContextUnit& context : parser.contexts()) {
-        library.contexts.push_back(std::move(context));
-    }
-    for (const std::string& name : parser.externalConstants()) {
-        library.externalConstants.insert(name);
-    }
-    for (const std::string& name : parser.readAttributes()) library.readAttributes.insert(name);
-    library.timedUpdates |= parser.timedUpdates();
+    for (ContextUnit& context : m_contexts) { library.contexts.push_back(std::move(context)); }
+    for (const std::string& name : m_externalConstants) { library.externalConstants.insert(name); }
+    for (const std::string& name : m_readAttributes) library.readAttributes.insert(name);
+    library.timedUpdates |= m_timedUpdates;
 }
 
 }  // namespace vhdlnative

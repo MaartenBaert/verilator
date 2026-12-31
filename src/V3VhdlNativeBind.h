@@ -47,6 +47,9 @@ struct Declaration;
 struct StdPackageTable;
 class Region;
 
+//! A name as the binder compares it: without regard to case, unless it is an extended identifier
+std::string foldedName(const std::string& name);
+
 //! A base type
 struct TypeDef final {
     enum Kind : uint8_t {

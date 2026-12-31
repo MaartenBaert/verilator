@@ -23,6 +23,15 @@ begin
   end process;
 end architecture sim;
 
+package shared_state is
+  type cell is record
+    value : integer;
+    nextp : integer;
+  end record cell;
+  type ptr is access cell;
+  shared variable head : ptr;
+end package shared_state;
+
 package leaf is
   constant width : natural := 4;
 end package leaf;
@@ -44,16 +53,6 @@ begin
     wait;
   end process check;
 end architecture sim;
-
--- The parser stops at an access type, so no unit that is needed may follow in this file
-package shared_state is
-  type cell is record
-    value : integer;
-    nextp : integer;
-  end record cell;
-  type ptr is access cell;
-  shared variable head : ptr;
-end package shared_state;
 
 entity unused is
   port (x : inout integer);
