@@ -103,7 +103,7 @@ lowered value:
   the one at the start;
 - the lexer checks the basic identifier spelling of IEEE 1076-2008 15.4.2
   (leading, trailing and doubled underscores), and a declared name may not be a
-  reserved word (15.10). A reserved word that the grammar itself uses -- an
+  reserved word (15.10), except the words of PSL. A reserved word that the grammar itself uses -- an
   attribute name, `others` -- stays legal, so the name reader and the
   name-taking helper are separate;
 - an association list is either all positional or all named (6.5.7.2), and a
@@ -176,6 +176,9 @@ Elaboration
 
 ``V3VhdlNative::emit`` is the ordered part. Order is the design:
 
+0. **Leave out what the top does not need.** ``UnneededUnits`` follows the names in the text of each unit
+   (``DesignUnit::mentions``) from the top and from the instances in Verilog, before the binder runs. The parser
+   leaves what it does not support to this step, in ``DesignLibrary::unparsed``.
 1. **Bind entities to architectures.** The last analyzed architecture of an
    entity is the default. A map from entity name to architecture is built once
    and shared.
@@ -225,12 +228,15 @@ the call being lowered, and then in ``m_objects`` or in the package that declare
 ``lowerExpr`` returns null only with a diagnostic, as its caller then drops the statement: it
 reports the expression itself when nothing else was reported.
 
-**Types.** ``registerTypes`` walks a declarative part and models each type as a
+**Types.** Each type is modelled as a
 ``VType``: ``LOGIC``, ``BIT``, ``BOOLEAN``, ``INT``, ``VECTOR``, ``ARRAY``,
-``RECORD``, ``ENUM``, ``REAL``. Registration is deferred per part when a type's
-range names a constant the part declares later, and retried when that constant
-is elaborated. ``resolveType`` retries a first use the same way, so a type is
-never resolved against a half-built part.
+``RECORD``, ``ENUM``, ``REAL``.
+
+**Declarative parts.** ``elaborateInOrder`` takes the types, objects, aliases and subprograms of a part in the
+order of the source, so that everything a declaration needs is there. Only a package
+declaration may need something later: a constant whose value calls a function with its body in the
+package body. ``deferConstant`` and ``deferType`` leave that constant, and what names it, to
+``completeDeferred`` when the body is there.
 
 **The type of a value.** The base type of an expression comes from the binder, and ``openType``
 gives the ``VType`` for it, without ranges. At the end of ``lowerExpr``, ``noteSubtype`` adds the

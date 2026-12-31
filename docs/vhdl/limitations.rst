@@ -170,9 +170,26 @@ alternative is selected, as a latch.
 
 Library clauses, ``work`` as the default library, case-insensitive name lookup,
 source locations in diagnostics, and ``.vhd``/``.vhdl`` extension detection are
-supported. ``--top-module`` selects the top entity. ``-G`` does not set a VHDL
-generic, so a top entity's generics need defaults; one without a default is
-refused.
+supported. ``--top-module`` selects the top entity, also one in another library than ``work``
+if ``-work`` with that library is the last option for a library.
+
+``-G<name>=<value>`` gives a generic of the top a value: a literal of its type, such as ``-Gwidth=8``,
+``-Gratio=-2.5``, ``-Gdelay=2ns``, ``-Gfast=true``, ``-Ginit=1010`` or ``-Gmode=idle``. The quotes of a string, a
+vector and a character may be left out, but ``x"5A"`` needs them. The name may be written as in
+the source, in lower case or in upper case. A value outside the subtype of the generic is an error, and so is a name
+that the top does not have. A top with a generic that has neither a default nor a value is refused.
+A generic of a composite type other than a vector or a string, and a generic that is a type or a
+subprogram, do not get a value from ``-G``.
+
+With ``--top-module``, a design unit is only checked and elaborated if the top needs it: if its name
+is anywhere in the text of the top, or of a unit that the top needs, or if a Verilog module
+instantiates it. So a file with models for simulation next to the design does not matter. Syntax errors are
+reported in every unit. The parser stops at the first construct in a file that it does not support, so
+that is an error if any unit from there to the end of the file is needed. Without ``--top-module`` every unit is needed.
+
+The words that VHDL-2008 reserves only for PSL, such as ``default``, ``sequence``, ``property`` and
+``cover``, are accepted as names, as in code of before 2008. ``std_logic_vector`` is a
+subtype of ``std_ulogic_vector``, as it is since VHDL-2008, so a unit cannot declare the same function for both.
 
 A context clause applies to one design unit and to that entity's architectures,
 as in a VHDL analyzer. The IEEE library's predefined contexts
@@ -332,8 +349,7 @@ may have different bounds, but only one length unless they are strings. Where th
 different directions, the bounds of the result can be used in an assignment, but not read, also
 not a ``'low`` and ``'high`` in which the returns agree. Such an integer subtype as the element of an array or
 record that needs a default value, and such a subtype of a physical, real or enumeration type, are
-refused. Types are declared before the aliases of the same declarative part, so their bounds
-cannot name one.
+refused.
 
 The length of a slice may depend on a signal or variable only in an assignment, as its target or
 as its whole value, ``v(n downto 0) := w(n downto 0)``, in a process or a subprogram.

@@ -312,10 +312,8 @@ What this example adds over the counter:
 
 - The generic ``WIDTH`` specializes per binding, like a SystemVerilog
   parameter: each ``generic map`` gets its own generated code. A top-level
-  generic takes its declared default; :vlopt:`-G \<-G\<name\>\>` overrides
-  SystemVerilog parameters, not VHDL generics, so give the entity the
-  default the design needs, or wrap it under a top that binds the generic
-  with a ``generic map``.
+  generic takes its declared default, or the value that
+  :vlopt:`-G \<-G\<name\>\>` gives it, as in ``-GWIDTH=4``.
 
 - In the testbench, ``d`` and ``q`` are byte-wide members, since ``WIDTH``
   defaults to 8.
