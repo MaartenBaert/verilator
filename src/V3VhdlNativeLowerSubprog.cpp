@@ -228,6 +228,7 @@ static const Declaration* changingObject(const Declaration* declp) {
 //! later, so it only matters which assignment is the last one.
 const Declaration* Lowering::Effects::conflict(const Effects& that) const {
     for (const auto& pair : {std::make_pair(this, &that), std::make_pair(&that, this)}) {
+        if (pair.first->unknownp && !pair.second->empty()) return pair.first->unknownp;
         for (const Declaration* const declp : pair.first->writeps) {
             if (pair.second->writeps.count(declp)
                 || (declp->cls == NameClass::VARIABLE && pair.second->readps.count(declp))) {
@@ -238,8 +239,9 @@ const Declaration* Lowering::Effects::conflict(const Effects& that) const {
     return nullptr;
 }
 
-//! Add what an expression does. `scopep` is that of its place, null for the current one.
-void Lowering::addEffects(const Expr& expr, const ScopeSave* scopep, Effects& effects) const {
+//! Add what an expression does. `callerp` is what it is written in, null for what is being
+//! lowered.
+void Lowering::addEffects(const Expr& expr, const Caller* callerp, Effects& effects) const {
     if (expr.kind == Expr::NAME) {
         if (const Declaration* const declp = changingObject(expr.declp)) {
             effects.readps.insert(declp);
@@ -248,16 +250,15 @@ void Lowering::addEffects(const Expr& expr, const ScopeSave* scopep, Effects& ef
     }
     const std::vector<Declaration::Formal>* formalsp = nullptr;
     if (expr.kind == Expr::CALL && expr.declp) {
-        const SubprogramRef ref = calledRef(*expr.declp, scopep);
-        if (ref.declp) effects.add(effectsOf(ref));
+        addCall(*expr.declp->targetp(), callerp, effects);
         formalsp = &expr.declp->targetp()->formals;
     }
     for (const Expr* const partp : {expr.a.get(), expr.b.get(), expr.c.get()}) {
-        if (partp) addEffects(*partp, scopep, effects);
+        if (partp) addEffects(*partp, callerp, effects);
     }
     for (std::size_t i = 0; i < expr.args.size(); ++i) {
         if (!expr.args[i]) continue;
-        addEffects(*expr.args[i], scopep, effects);
+        addEffects(*expr.args[i], callerp, effects);
         const std::size_t formal = formalsp ? expr.formalOf(i) : 0;
         if (!formalsp || formal >= formalsp->size()
             || (*formalsp)[formal].mode == PortMode::INPUT) {
@@ -282,41 +283,64 @@ void Lowering::addTarget(const Expr& target, Effects& effects) {
     }
 }
 
-void Lowering::addEffects(const std::vector<StmtP>& stmts, const ScopeSave& scope,
+void Lowering::addEffects(const std::vector<StmtP>& stmts, const Caller& caller,
                           Effects& effects) const {
     for (const StmtP& stmtp : stmts) {
         if (!stmtp) continue;
-        for (const Expr* const exprp : expressionsOf(*stmtp)) addEffects(*exprp, &scope, effects);
+        for (const Expr* const exprp : expressionsOf(*stmtp)) addEffects(*exprp, &caller, effects);
         if (stmtp->target) addTarget(*stmtp->target, effects);
-        for (const auto& branch : stmtp->branches) addEffects(branch.second, scope, effects);
-        for (const auto& item : stmtp->caseItems) addEffects(item.second, scope, effects);
-        addEffects(stmtp->body, scope, effects);
+        for (const auto& branch : stmtp->branches) addEffects(branch.second, caller, effects);
+        for (const auto& item : stmtp->caseItems) addEffects(item.second, caller, effects);
+        addEffects(stmtp->body, caller, effects);
     }
 }
 
-//! What a call does to objects outside of the subprogram, without its actuals
-const Lowering::Effects& Lowering::effectsOf(const SubprogramRef& ref) const {
-    const auto pair = m_effects.emplace(textOf(ref), Effects{});
-    Effects& result = pair.first->second;
+//! Add what a call does to objects outside of the subprogram, without its actuals
+void Lowering::addCall(const Declaration& decl, const Caller* callerp, Effects& effects) const {
+    SubprogramRef ref = calledRef(decl, callerp ? &declaredScope(callerp->ref) : nullptr);
+    if (ref.standardp) return;
+    const auto nestedIt = m_designp->nestedSubprograms.find(&decl);
+    if (!ref.declp && nestedIt != m_designp->nestedSubprograms.end()) {
+        // It is written in the caller, and sees what that does
+        if (callerp) ref = callerp->ref;
+        if (!callerp) ref.unitp = m_unitp;
+        ref.declp = nestedIt->second;
+    }
+    if (!ref.declp || !ref.declp->hasBody) {
+        effects.unknownp = &decl;
+        return;
+    }
     const SubprogramDecl& subp = *ref.declp;
     // A pure function neither changes such an object nor calls what does
-    if (!pair.second || (subp.kind == SubprogramDecl::FUNCTION && !subp.impure)) return result;
-    Effects effects;
-    const ScopeSave& scope = declaredScope(ref);
-    addEffects(subp.body, scope, effects);
+    if (subp.kind == SubprogramDecl::FUNCTION && !subp.impure) return;
+    const auto knownIt = m_effects.find(textOf(ref));
+    if (knownIt != m_effects.end()) {
+        effects.add(knownIt->second);
+        return;
+    }
+    for (const Caller* outerp = callerp; outerp; outerp = outerp->outerp) {
+        if (textOf(outerp->ref) != textOf(ref)) continue;
+        effects.partial = true;  // A recursive call, whose effects are being collected
+        return;
+    }
+    const Caller self{ref, callerp};
+    Effects inner;
+    addEffects(subp.body, self, inner);
     std::set<const Declaration*> ownps;
-    for (const Decl& decl : subp.decls) {
-        if (decl.init) addEffects(*decl.init, &scope, effects);
-        for (const DeclaredName& name : decl.names) ownps.insert(name.declp);
+    for (const Decl& object : subp.decls) {
+        if (object.init) addEffects(*object.init, &self, inner);
+        for (const DeclaredName& name : object.names) ownps.insert(name.declp);
     }
     for (const FormalDecl& formal : subp.formals) {
+        if (formal.init) addEffects(*formal.init, &self, inner);
         for (const DeclaredName& name : formal.names) ownps.insert(name.declp);
     }
-    for (std::set<const Declaration*>* const setp : {&effects.readps, &effects.writeps}) {
+    for (std::set<const Declaration*>* const setp : {&inner.readps, &inner.writeps}) {
         for (const Declaration* const declp : ownps) setp->erase(declp);
     }
-    result = std::move(effects);
-    return result;
+    if (!callerp) inner.partial = false;
+    effects.add(inner);
+    if (!inner.partial) m_effects.emplace(textOf(ref), std::move(inner));
 }
 
 //! Report the parts of an expression whose order matters. Returns what the whole expression does.
@@ -344,10 +368,11 @@ Lowering::Effects Lowering::noteOperands(const Expr& expr) const {
     if (expr.kind == Expr::BINARY && skipsOperand(expr)) {
         sum = noteOperands(*expr.a);
         const Effects effects = noteOperands(*expr.b);
-        if (!effects.writeps.empty()) {
+        const Declaration* const changedp
+            = effects.writeps.empty() ? effects.unknownp : *effects.writeps.begin();
+        if (changedp) {
             auditNote(expr.flp, V3ErrorCode::VHDLAUDIT,
-                      "The right operand of '" + expr.text + "' changes '"
-                          + (*effects.writeps.begin())->name
+                      "The right operand of '" + expr.text + "' changes '" + changedp->name
                           + "'; a VHDL simulator skips it if the left operand decides, but"
                             " synthesis may not; use an 'if' statement");
         }
@@ -1221,7 +1246,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         VL_RESTORER(m_order);
         if (copiesp) m_order = Order::UNKNOWN;
         EvalPlace place;  // Of a variable that is evaluated
-        AstNodeExpr* actualp = backsp && formalp->mode != PortMode::INPUT ? evalPlace(actual, place)
+        AstNodeExpr* actualp = backsp && formalp->mode != PortMode::INPUT
+                                   ? evalPlace(actual, place)
                                : asLvalue && copiesp ? lowerDesignator(actual, true)
                                                      : lowerExpr(actual, ctxp);
         if (!actualp) return false;
@@ -1834,7 +1860,8 @@ bool Lowering::evalFormal(const Expr& actual, InlineBinding& binding, PortMode m
     binding.exprp = nullptr;
     binding.evalp = std::make_shared<EvalVar>(constp);
     // As copyActual does
-    if (mode == PortMode::OUTPUT && !binding.type.isVector() && binding.type.kind != VType::RECORD) {
+    if (mode == PortMode::OUTPUT && !binding.type.isVector()
+        && binding.type.kind != VType::RECORD) {
         AstConst* const startp
             = evalConst(actual.flp, resizeExpr(makeDefaultValue(actual.flp, binding.type),
                                                binding.type, actual.flp));

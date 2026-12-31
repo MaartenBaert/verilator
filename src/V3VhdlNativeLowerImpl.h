@@ -2425,17 +2425,26 @@ class Lowering final {
     struct Effects final {
         std::set<const Declaration*> readps;
         std::set<const Declaration*> writeps;
+        const Declaration* unknownp = nullptr;  // A call whose body is not known, if any
+        bool partial = false;  // Those of a caller are missing
         void add(const Effects& that) {
             readps.insert(that.readps.begin(), that.readps.end());
             writeps.insert(that.writeps.begin(), that.writeps.end());
+            if (that.unknownp) unknownp = that.unknownp;
+            partial |= that.partial;
         }
+        bool empty() const { return readps.empty() && writeps.empty() && !unknownp; }
         const Declaration* conflict(const Effects& that) const;
     };
     mutable std::map<SubprogramText, Effects> m_effects;
-    const Effects& effectsOf(const SubprogramRef& ref) const;
-    void addEffects(const Expr& expr, const ScopeSave* scopep, Effects& effects) const;
-    void addEffects(const std::vector<StmtP>& stmts, const ScopeSave& scope,
-                    Effects& effects) const;
+    //! The subprogram that a statement or expression is written in
+    struct Caller final {
+        SubprogramRef ref;
+        const Caller* outerp;  // What calls it, null for what is being lowered
+    };
+    void addCall(const Declaration& decl, const Caller* callerp, Effects& effects) const;
+    void addEffects(const Expr& expr, const Caller* callerp, Effects& effects) const;
+    void addEffects(const std::vector<StmtP>& stmts, const Caller& caller, Effects& effects) const;
     static void addTarget(const Expr& target, Effects& effects);
     Effects noteOperands(const Expr& expr) const;
     void noteOperands(const Stmt& stmt) const;
