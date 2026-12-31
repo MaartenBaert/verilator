@@ -126,6 +126,7 @@ void Lexer::skipSpace() {
             const size_t start = m_pos + 2;  // Past the comment mark
             while (m_pos < m_text.size() && m_text[m_pos] != '\n') ++m_pos;
             notePragma(pragmaDirection(start, m_pos));
+            noteLint(start, m_pos);
         } else if (c == '/' && peek(1) == '*') {
             m_pos += 2;
             const size_t start = m_pos;
@@ -139,6 +140,7 @@ void Lexer::skipSpace() {
             const size_t end = m_pos;
             if (m_pos < m_text.size()) m_pos += 2;
             notePragma(pragmaDirection(start, end));
+            noteLint(start, end);
         } else {
             return;
         }
@@ -175,6 +177,34 @@ void Lexer::notePragma(const int direction) {
     } else if (direction < 0 && m_translateOff > 0) {
         // A translate_on without its translate_off closes nothing
         --m_translateOff;
+    }
+}
+
+//! `verilator lint_off CODE, CODE` and `verilator lint_on CODE, CODE`, as in Verilog. What was off
+//! before is still off after `lint_on`, as another way to disable it was not meant for a part.
+void Lexer::noteLint(const size_t start, const size_t end) {
+    size_t at = m_text.find_first_not_of(" \t\r\n", start);
+    for (const char* const wordp : {"verilator", "lint_"}) {
+        if (at >= end || m_text.compare(at, std::strlen(wordp), wordp) != 0) return;
+        at = m_text.find_first_not_of(" \t", at + std::strlen(wordp));
+    }
+    if (at >= end) return;
+    const bool off = m_text.compare(at, 3, "off") == 0;
+    if (!off && m_text.compare(at, 2, "on") != 0) return;
+    at += off ? 3 : 2;
+    if (at < end && !std::isspace(static_cast<unsigned char>(m_text[at]))) return;
+    for (const std::string& part : VString::split(m_text.substr(at, end - at), ',')) {
+        const std::string name = VString::removeWhitespace(part);
+        const V3ErrorCode code{name};
+        if (code.hardError()) {
+            if (!v3Global.opt.isFuture(name)) {
+                newFileLine()->v3error("Unknown verilator lint message code: '" << name << "'");
+            }
+        } else if (off) {
+            m_lintOffs.insert(code);
+        } else {
+            m_lintOffs.erase(code);
+        }
     }
 }
 

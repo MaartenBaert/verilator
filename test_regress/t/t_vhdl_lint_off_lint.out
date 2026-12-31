@@ -1,0 +1,7 @@
+%Warning-VHDLSENS: t/t_vhdl_lint_off_lint.vhdl:34:3: Process reads 'd', missing from its sensitivity list; simulated as if listed, as synthesis does
+                   ... For warning description see https://verilator.org/warn/VHDLSENS?v=latest
+                   ... Use "/* verilator lint_off VHDLSENS */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_lint_off_lint.vhdl:31:3: Process without a clock does not assign 'q3' on every path, which infers a latch; give it a value at the start of the process
+                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
+                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
+%Error: Exiting due to
