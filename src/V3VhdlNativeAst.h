@@ -625,6 +625,10 @@ struct GenericDecl final {
     DeclaredNames names;
     TypeSpec type;  // Subtype indication
     ExprP init;  // Default value, if any
+    // Text of the value that -G gives it. The binder makes it the default, as its type is known
+    // there; `givenFlp` is null if there is none.
+    std::string given;
+    FileLine* givenFlp = nullptr;
     std::shared_ptr<const SubprogramDecl> spec;  // The specification of a generic subprogram
     std::vector<std::string> defaultName;  // Its default: the name, or `<>`
     // The generic subprograms it declares: itself, or the `=` and `/=` of a generic type
@@ -739,6 +743,7 @@ struct ContextClause VL_NOT_FINAL {
 //! constructor of a std::set may throw, and a growing std::vector then copies its elements,
 //! unless they have no copy constructor.
 struct DesignUnit VL_NOT_FINAL : ContextClause {
+    std::set<std::string> mentions;  // Every identifier in its text, folded
     DesignUnit() = default;
     DesignUnit(DesignUnit&&) = default;
     DesignUnit& operator=(DesignUnit&&) = default;
@@ -981,7 +986,7 @@ struct PackageInstance final : DesignUnit {
     std::vector<SubprogramActual> subprogramActuals;  // What the binder found for them
     const Region* regionp = nullptr;  // Of its declarations, from the binder
     const Region* templatep = nullptr;  // The one of the generic package
-    bool inner = false;  // In an entity or an architecture, see ContextClause
+    bool inner = true;  // In an entity or an architecture, see ContextClause
 };
 
 //! One component binding of a configuration: `for <instances> : <comp> use entity <lib>.<ent>;`
@@ -1018,8 +1023,16 @@ struct ContextUnit final : DesignUnit {
     FileLine* flp = nullptr;  // Source location
 };
 
+//! The part of a file from an unsupported construct on, which is not parsed
+struct UnparsedUnits final {
+    FileLine* flp;  // Source location of the construct
+    std::string what;  // What it is
+    std::set<std::string> names;  // Of the design units that are at least partly in there
+};
+
 //! Design units parsed from all source files, in source order
 struct DesignLibrary final {
+    std::vector<UnparsedUnits> unparsed;  // One for each file that has any
     std::vector<EntityUnit> entities;  // Entity units
     std::vector<Architecture> archs;  // Architecture units
     std::vector<PackageUnit> packages;  // Specs and bodies, in source order
@@ -1037,6 +1050,10 @@ struct DesignLibrary final {
 
 //! Parse one design file and append its design units to the library
 void parseFile(const V3VhdlNativeFile& file, DesignLibrary& library) VL_MT_DISABLED;
+
+//! The literal that is the whole of a text, maybe with a sign, or the name of one. Null for
+//! anything else.
+ExprP parseLiteral(const std::string& text, FileLine* flp) VL_MT_DISABLED;
 
 //! Give every name, operator, literal and call of the design its declaration and base type
 void bindDesign(DesignLibrary& library) VL_MT_DISABLED;

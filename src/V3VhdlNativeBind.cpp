@@ -2652,6 +2652,34 @@ class Binder final {
     //==================================================================
     // Interfaces and design units
 
+    //! Make the text that -G gives a generic its default. A shell takes quotes away, so a string
+    //! and a character may come without them.
+    void takeGiven(GenericDecl& generic, const TypeDef& type) {
+        std::string text = generic.given;
+        if (type.isVector() && type.elementp && type.elementp->isCharacter()
+            && text.find('"') == std::string::npos) {
+            text = '"' + text + '"';
+        } else if (type.isCharacter() && text.size() == 1) {
+            const std::string literal = "'" + text + "'";
+            const std::vector<std::string>& all = type.literals;
+            if (std::find(all.begin(), all.end(), literal) != all.end()) text = literal;
+        }
+        ExprP valuep = parseLiteral(text, generic.givenFlp);
+        if (!valuep) {
+            error(generic.givenFlp, "generic '" + generic.names[0].second + "' cannot be '"
+                                        + generic.given + "': expected a literal of type "
+                                        + type.name);
+            return;
+        }
+        if (type.isReal()) {  // An integer is one too
+            Expr& literal = valuep->a ? *valuep->a : *valuep;
+            if (literal.kind == Expr::INT_LIT) {
+                literal.kind = Expr::REAL_LIT;
+                literal.realValue = static_cast<double>(literal.intValue);
+            }
+        }
+        generic.init = std::move(valuep);
+    }
     void declareGenerics(std::vector<GenericDecl>& generics, Declaration& decl) {
         for (GenericDecl& generic : generics) declareGeneric(generic, decl);
     }
@@ -2706,6 +2734,7 @@ class Binder final {
             Pending pending{m_regionp};
             for (const auto& name : generic.names) pending.add(name.first);
             out.typep = bindType(generic.type);
+            if (generic.givenFlp && out.typep) takeGiven(generic, *out.typep);
             valuep = bindValue(generic.init, out.typep);
         }
         out.hasDefault = generic.init != nullptr;
@@ -3716,11 +3745,6 @@ public:
             }
         }
         for (PackageInstance& inst : library.packageInstances) {
-            inst.inner
-                = std::any_of(library.entities.begin(), library.entities.end(),
-                              [&](const auto& u) { return isWithin(u, inst.place.begin); })
-                  || std::any_of(library.archs.begin(), library.archs.end(),
-                                 [&](const auto& u) { return isWithin(u, inst.place.begin); });
             if (inst.inner) continue;
             if (m_packages.count(inst.name)) {
                 duplicate("package", inst.spelling, inst.flp);

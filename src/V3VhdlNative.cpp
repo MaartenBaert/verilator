@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <cctype>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -174,6 +175,185 @@ void collectInstanceStmts(const std::vector<std::unique_ptr<vhdlnative::Concurre
         collectInstanceStmts(statement->body, out);
         for (const vhdlnative::GenBranch& branch : statement->branches) {
             collectInstanceStmts(branch.stmts, out);
+        }
+    }
+}
+
+//! Remove the design units that the top does not need, so that these may have constructs that are
+//! not supported. A unit needs those whose names are anywhere in its text, which may be too many.
+class UnneededUnits final {
+    // STATE
+    vhdlnative::DesignLibrary& m_library;  // The units
+    std::multimap<std::string, const vhdlnative::DesignUnit*> m_units;  // By name
+    std::set<std::string> m_verilog;  // Names of the Verilog modules, in lower case
+    std::set<std::string> m_needed;  // Names of units, maybe also of something else
+    bool m_all = false;  // It is not known what is needed, so everything may be
+
+    // METHODS
+    //! Whether a name, as in the source, is one of a Verilog module that is only read later, and
+    //! that may then instantiate any entity
+    bool readLater(const std::string& spelling) const {
+        const std::string name = VString::downcase(spelling);
+        if (m_units.count(name) || m_verilog.count(name)
+            || std::any_of(m_library.unparsed.begin(), m_library.unparsed.end(),
+                           [&](const auto& part) { return part.names.count(name); })) {
+            return false;
+        }
+        FileLine* const flp = v3Global.rootp()->fileline();
+        return !v3Global.opt.filePath(flp, spelling, "", "").empty()
+               || !v3Global.opt.filePath(flp, name, "", "").empty();
+    }
+    template <typename T_Unit>
+    static void addSpellings(const std::vector<T_Unit>& units, std::set<std::string>& names) {
+        std::set<std::string> added;
+        for (const T_Unit& unit : units) {
+            for (const vhdlnative::ComponentDecl& component : unit.components) {
+                if (names.count(component.name)) added.insert(component.spelling);
+            }
+        }
+        names.insert(added.begin(), added.end());
+    }
+    void findNeeded(std::vector<std::string> pending) {
+        while (!pending.empty()) {
+            const std::string name = std::move(pending.back());
+            pending.pop_back();
+            if (!m_needed.insert(name).second) continue;
+            const auto range = m_units.equal_range(name);
+            for (auto it = range.first; it != range.second; ++it) {
+                pending.insert(pending.end(), it->second->mentions.begin(),
+                               it->second->mentions.end());
+            }
+        }
+    }
+    template <typename T_Unit>
+    static void keep(std::vector<T_Unit>& units, const std::function<bool(const T_Unit&)>& test) {
+        std::vector<T_Unit> kept;
+        for (T_Unit& unit : units) {
+            if (test(unit)) kept.push_back(std::move(unit));
+        }
+        units = std::move(kept);
+    }
+
+public:
+    // CONSTRUCTORS
+    UnneededUnits(AstNetlist* rootp, vhdlnative::DesignLibrary& library)
+        : m_library{library} {
+        using namespace vhdlnative;
+        for (const EntityUnit& unit : library.entities) m_units.emplace(unit.name, &unit);
+        for (const Architecture& unit : library.archs) m_units.emplace(unit.entityName, &unit);
+        for (const PackageUnit& unit : library.packages) m_units.emplace(unit.name, &unit);
+        for (const ContextUnit& unit : library.contexts) m_units.emplace(unit.name, &unit);
+        for (const PackageInstance& unit : library.packageInstances) {
+            if (!unit.inner) m_units.emplace(unit.name, &unit);
+        }
+        for (const ConfigurationUnit& unit : library.configurations) {
+            m_units.emplace(unit.name, &unit);
+            m_units.emplace(unit.entityName, &unit);  // It applies to that also when not named
+        }
+        // Any Verilog module may be needed
+        const std::string top = VString::downcase(v3Global.opt.topModule());
+        std::vector<std::string> roots{top};
+        for (const AstNodeModule* modp = rootp->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            m_verilog.insert(VString::downcase(modp->name()));
+        }
+        // A top that is not known is reported later
+        m_all = !m_units.count(top) && !m_verilog.count(top);
+        rootp->foreach([&](const AstCell* cellp) {
+            roots.push_back(VString::downcase(cellp->modName()));
+            m_all = m_all || readLater(cellp->modName());
+        });
+        if (m_all) return;
+        findNeeded(std::move(roots));
+        std::set<std::string> instances;
+        for (const Architecture& arch : library.archs) {
+            if (m_needed.count(arch.entityName)) collectInstances(arch.stmts, instances);
+        }
+        addSpellings(library.packages, instances);
+        addSpellings(library.entities, instances);
+        addSpellings(library.archs, instances);
+        for (const std::string& name : instances) m_all = m_all || readLater(name);
+    }
+    ~UnneededUnits() = default;
+
+    // METHODS
+    //! Report what is unsupported in the units that are needed
+    void report() const {
+        for (const vhdlnative::UnparsedUnits& part : m_library.unparsed) {
+            if (m_all
+                || std::any_of(part.names.begin(), part.names.end(),
+                               [&](const std::string& name) { return m_needed.count(name); })) {
+                vhdlnative::unsupportedError(part.flp, part.what);
+            }
+        }
+    }
+    void remove() {
+        using namespace vhdlnative;
+        if (m_all) return;
+        const auto needed = [&](const std::string& name) { return m_needed.count(name) != 0; };
+        keep<EntityUnit>(m_library.entities, [&](const auto& unit) { return needed(unit.name); });
+        keep<Architecture>(m_library.archs,
+                           [&](const auto& unit) { return needed(unit.entityName); });
+        keep<PackageUnit>(m_library.packages,
+                          [&](const auto& unit) { return needed(unit.name); });
+        keep<ContextUnit>(m_library.contexts,
+                          [&](const auto& unit) { return needed(unit.name); });
+        keep<ConfigurationUnit>(m_library.configurations, [&](const auto& unit) {
+            return needed(unit.name) || needed(unit.entityName);
+        });
+        const auto around = [](const PackageInstance& inst) {
+            return [&](const auto& unit) { return inst.place.begin.sameUnit(unit.place.begin); };
+        };
+        keep<PackageInstance>(m_library.packageInstances, [&](const PackageInstance& inst) {
+            if (!inst.inner) return needed(inst.name);
+            return std::any_of(m_library.entities.begin(), m_library.entities.end(), around(inst))
+                   || std::any_of(m_library.archs.begin(), m_library.archs.end(), around(inst));
+        });
+    }
+};
+
+//! Give the generics of the top the values of -G. V3LinkDot does it for the parameters of a Verilog
+//! top, and what is left after that is reported.
+void takeParameters(AstNetlist* rootp, vhdlnative::DesignLibrary& library,
+                    const std::string& topName) {
+    std::set<std::string> instances;  // Of any unit
+    for (const vhdlnative::Architecture& arch : library.archs) {
+        collectInstances(arch.stmts, instances);
+    }
+    for (const vhdlnative::ConfigurationUnit& config : library.configurations) {
+        for (const vhdlnative::ConfigBinding& binding : config.bindings) {
+            instances.insert(binding.entity);
+        }
+    }
+    rootp->foreach([&](const AstCell* cellp) {  //
+        instances.insert(VString::downcase(cellp->modName()));
+    });
+    for (vhdlnative::EntityUnit& entity : library.entities) {
+        const bool instantiated = instances.count(entity.name);
+        if (topName.empty() ? instantiated : entity.name != topName) continue;
+        for (vhdlnative::GenericDecl& generic : entity.generics) {
+            const vhdlnative::DeclaredName& name = generic.names[0];
+            // The options only tell whether they have an exact name
+            for (const std::string& option :
+                 {name.second, name.first, VString::upcase(name.first)}) {
+                if (!v3Global.opt.hasParameter(option)) continue;
+                generic.given = v3Global.opt.parameter(option);
+                FileLine* const flp = new FileLine{FileLine::commandLineFilename()};
+                generic.givenFlp = flp;
+                flp->newContent();
+                flp->contentp()->pushText("-G" + option + '=' + generic.given + '\n');
+                flp->contentLineno(1);
+                const int column = static_cast<int>(option.size()) + 4;
+                flp->column(column, column);
+                if (generic.isType || generic.isSubprogram) {
+                    vhdlnative::unsupportedError(flp, "-G for a generic that is not a constant");
+                } else if (instantiated) {
+                    // An instance without a value for it needs the default that is written
+                    vhdlnative::unsupportedError(
+                        flp, "-G for an entity that the design also instantiates");
+                }
+                break;
+            }
         }
     }
 }
@@ -562,8 +742,7 @@ void reportUnboundTop(const vhdlnative::EntityUnit& entity) {
         "VHDL: top entity '" + entity.spelling + "' "
         + (generic.empty() ? "has a generic whose default does not elaborate"
                            : "has generic '" + generic + "' without a default value")
-        + ". --top-module does not set VHDL generics; give it a default, or instantiate it "
-          "under a wrapper entity.");
+        + ". Give it a value with -G, or a default, or instantiate it under a wrapper entity.");
 }
 
 //! What each module instantiates, also by the binds that name it, and through components
@@ -1520,17 +1699,21 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
     }
     EmitContext ctx{rootp};
     for (const V3VhdlNativeFile& file : files) vhdlnative::parseFile(file, ctx.library);
+    UnneededUnits unneeded{rootp, ctx.library};
+    unneeded.report();
     // A parse error may have dropped design units, so elaboration would report spurious
     // missing-architecture and unknown-entity errors on top of the real diagnostic
     if (V3Error::errorCount() != errorsBefore) return {};
+    unneeded.remove();
+    ctx.topConfigp = findTopConfiguration(ctx.library);
+    ctx.topName = ctx.topConfigp ? ctx.topConfigp->entityName
+                                 : VString::downcase(v3Global.opt.topModule());
+    takeParameters(rootp, ctx.library, ctx.topName);
     resolveUsedConfigurations(ctx.library);
     vhdlnative::bindDesign(ctx.library);
     RuleChecker{V3Error::errorCount() == errorsBefore}.check(ctx.library);
     if (V3Error::errorCount() != errorsBefore) return {};
 
-    ctx.topConfigp = findTopConfiguration(ctx.library);
-    ctx.topName = ctx.topConfigp ? ctx.topConfigp->entityName
-                                 : VString::downcase(v3Global.opt.topModule());
     ctx.archByEntity = resolveArchitectures(ctx.library, ctx.topConfigp);
     prepareModules(ctx);
     createSelectedArchModules(ctx);

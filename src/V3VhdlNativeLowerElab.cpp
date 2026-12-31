@@ -116,7 +116,8 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                 }
                 continue;
             }
-            emitConstant({name}, gen.type, gen.init.get(), gen.flp, false);
+            emitConstant({name}, gen.type, gen.init.get(), gen.givenFlp ? gen.givenFlp : gen.flp,
+                         false);
         }
     }
     return ok;
@@ -1051,6 +1052,9 @@ bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& it
     bool bound = false;
     if (declared.isInt()) {
         bound = evalInt(*assoc.actual, binding.intValue);
+        if (bound) {
+            checkIntRange(assoc.flp, "generic actual", gen.type, declared, binding.intValue);
+        }
         binding.isInt = bound;
     } else if (declared.kind == VType::REAL) {
         bound = staticRealFold(*assoc.actual, binding.realValue);

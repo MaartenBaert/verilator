@@ -204,12 +204,25 @@ class Parser final {
     bool m_timedUpdates = false;  // See DesignLibrary
     // Packages named by the context clauses seen so far
     ContextClause m_context;  // The context clause before the next design unit
-    std::vector<std::string> m_tokens;  // Text of the tokens since the last design unit
+    std::vector<std::string> m_tokens;  // Text of the tokens of this design unit so far
+    std::set<std::string> m_mentions;  // Identifiers among them
+    FileLine* m_unsupportedFlp = nullptr;  // Unsupported construct that stopped the parse
+    std::string m_unsupported;  // What it is
 
     void advance() {
         SourcePlace::nextToken();
         m_cur = m_lexer.next();
+        noteToken();
+    }
+    void noteToken() {
         m_tokens.push_back(m_cur.text);
+        if (m_cur.kind != Token::ID) return;
+        // The declaration of a component does not need the entity, only an instance does, also as
+        // `label : component name`
+        const std::size_t at = m_tokens.size() - 1;
+        const bool declares
+            = at >= 1 && m_tokens[at - 1] == "component" && (at < 2 || m_tokens[at - 2] != ":");
+        if (!declares) m_mentions.insert(m_cur.text);
     }
     bool isSym(const char* symText) const {
         return m_cur.kind == Token::SYM && m_cur.text == symText;
@@ -231,16 +244,22 @@ class Parser final {
         m_failed = true;
     }
     void error(const std::string& message) { error(m_cur.flp, message); }
-    void endUnit() {
+    //! The current token is the first one of the next unit
+    void endUnit(DesignUnit& unit) {
         m_tokens.clear();
+        std::swap(unit.mentions, m_mentions);
+        m_mentions.clear();
         SourcePlace::nextUnit();
+        noteToken();
     }
     // Labels of the loop statements around the statement being parsed, innermost last; an
     // unlabelled loop has an empty entry
     std::vector<std::string> m_loopLabels;
+    //! Whether this matters is only known once all files are read, see UnparsedUnits
     void unsupported(FileLine* flp, const std::string& what) {
         if (m_failed) return;
-        unsupportedError(flp, what);
+        m_unsupportedFlp = flp;
+        m_unsupported = what;
         m_failed = true;
     }
     void unsupported(const std::string& what) { unsupported(m_cur.flp, what); }
@@ -395,7 +414,7 @@ class Parser final {
         (void)acceptId("context");
         parseEndName(context.name, "context", "13.4");
         expectSym(";");
-        endUnit();
+        endUnit(context);
         m_contexts.push_back(std::move(context));
     }
 
@@ -643,6 +662,9 @@ public:
     std::set<std::string>& externalConstants() { return m_externalConstants; }
     std::set<std::string>& readAttributes() { return m_readAttributes; }
     bool timedUpdates() const { return m_timedUpdates; }
+    bool stoppedAtUnsupported() const { return m_unsupportedFlp; }
+    UnparsedUnits unparsedUnits();
+    ExprP parseLiteral();
 };
 
 //######################################################################
@@ -1786,14 +1808,26 @@ void Parser::parseGenericClauseInto(std::vector<GenericDecl>& generics) {
             unsupported("generic mode '" + m_cur.text + "'");
             return;
         }
-        parseTypeSpec(generic.type);
-        if (m_failed) return;
-        if (acceptSym(":=")) {
-            generic.init = parseExpr();
-            if (!generic.init) return;
+        // Each name gets a declaration of its own, which reads the type and the default again, as
+        // -G may give one of them another default
+        const Token typeTok = m_cur;
+        const auto typeState = m_lexer.state();
+        for (const DeclaredName& name : generic.names) {
+            m_cur = typeTok;
+            m_lexer.restore(typeState);
+            GenericDecl single;
+            single.flp = generic.flp;
+            single.place = generic.place;
+            single.names.push_back(name);
+            parseTypeSpec(single.type);
+            if (m_failed) return;
+            if (acceptSym(":=")) {
+                single.init = parseExpr();
+                if (!single.init) return;
+            }
+            single.place.close();
+            generics.push_back(std::move(single));
         }
-        generic.place.close();
-        generics.push_back(std::move(generic));
         if (acceptSym(";")) continue;
         if (acceptSym(")")) break;
         error("expected ';' or ')' in a generic clause, got '" + m_cur.text + "'");
@@ -1926,7 +1960,7 @@ void Parser::parseEntity(FileLine* flp) {
         error("expected ';' after 'end' of entity");
         return;
     }
-    endUnit();
+    endUnit(entity);
     m_entities.push_back(std::move(entity));
 }
 
@@ -2867,7 +2901,7 @@ void Parser::parseArchitecture(FileLine* flp) {
         error("expected ';' after 'end' of architecture");
         return;
     }
-    endUnit();
+    endUnit(arch);
     m_archs.push_back(std::move(arch));
 }
 
@@ -4124,7 +4158,9 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
     if (!expectId("is")) return;
     if (isId("new")) {  // `package X is new G ...;` generic-package instance
         parsePackageInstanceTail(flp, pkg.name, pkg.spelling, pkg);
-        endUnit();
+        if (m_failed) return;
+        m_packageInstances.back().inner = false;
+        endUnit(m_packageInstances.back());
         return;
     }
     while (true) {
@@ -4231,7 +4267,7 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
         error("expected ';' after 'end' of package");
         return;
     }
-    endUnit();
+    endUnit(pkg);
     m_packages.push_back(std::move(pkg));
 }
 
@@ -4534,7 +4570,7 @@ void Parser::parseConfiguration(FileLine* flp) {
     (void)acceptId("configuration");
     parseEndName(unit.name, "configuration", "3.4.1");
     if (!acceptSym(";")) error("expected ';' after 'end configuration'");
-    endUnit();
+    endUnit(unit);
     if (!m_failed) m_configurations.push_back(std::move(unit));
 }
 
@@ -4597,6 +4633,56 @@ void Parser::parseDesignFile() {
     }
 }
 
+//! The names of the design units from the current one on. After an unsupported construct only the
+//! words that begin a unit are looked for, which may find too many of them.
+UnparsedUnits Parser::unparsedUnits() {
+    while (m_cur.kind != Token::END) advance();
+    UnparsedUnits out{m_unsupportedFlp, m_unsupported, {}};
+    const auto word = [&](const std::size_t i) -> const std::string& {
+        static const std::string none;
+        return i < m_tokens.size() ? m_tokens[i] : none;
+    };
+    for (std::size_t i = 0; i < m_tokens.size(); ++i) {
+        const std::string& kind = word(i);
+        if (kind == "entity" || kind == "context" || kind == "package") {
+            const std::size_t at = i + (word(i + 1) == "body" ? 2 : 1);
+            if (word(at + 1) == "is") out.names.insert(word(at));
+        } else if ((kind == "architecture" || kind == "configuration") && word(i + 2) == "of") {
+            if (kind == "configuration") out.names.insert(word(i + 1));
+            std::size_t at = i + 3;
+            while (word(at + 1) == ".") at += 2;
+            out.names.insert(word(at));
+        }
+    }
+    return out;
+}
+
+ExprP Parser::parseLiteral() {
+    advance();
+    const bool negative = isSym("-");
+    if (negative || isSym("+")) advance();
+    if (m_cur.kind == Token::SYM || m_cur.kind == Token::END) return nullptr;
+    if (m_cur.kind == Token::ID && isReservedWord(m_cur.text)) return nullptr;
+    ExprP valuep = parsePrimary();
+    if (m_failed || !valuep || m_cur.kind != Token::END) return nullptr;
+    if (!negative) return valuep;
+    ExprP signp = std::make_unique<Expr>(Expr::UNARY);
+    signp->flp = valuep->flp;
+    signp->text = "-";
+    signp->a = std::move(valuep);
+    return signp;
+}
+
+ExprP parseLiteral(const std::string& text, FileLine* flp) {
+    const Speculation speculation;  // The caller has the message
+    ExprP valuep = Parser{flp->filename(), text, "", false}.parseLiteral();
+    if (speculation.failed() || !valuep) return nullptr;
+    for (Expr* const partp : {valuep.get(), valuep->a.get()}) {
+        if (partp) partp->flp = flp;
+    }
+    return valuep;
+}
+
 //######################################################################
 // File entry point
 
@@ -4612,6 +4698,7 @@ void parseFile(const V3VhdlNativeFile& file, DesignLibrary& library) {
     Parser parser{file.filename, text, file.libname, file.inLibrary};
     SourcePlace::nextUnit();
     parser.parseDesignFile();
+    if (parser.stoppedAtUnsupported()) library.unparsed.push_back(parser.unparsedUnits());
     SourcePlace::endFile();
     for (EntityUnit& entity : parser.entities()) library.entities.push_back(std::move(entity));
     for (Architecture& arch : parser.archs()) library.archs.push_back(std::move(arch));

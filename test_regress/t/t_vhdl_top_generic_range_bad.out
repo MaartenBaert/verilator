@@ -1,0 +1,11 @@
+%Error: <command-line>:1:5: VHDL: constant value is out of the range of subtype 'positive' (IEEE 1076-2008 5.2.1).
+    1 | -Gn=0
+      |     ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: <command-line>:1:9: VHDL: constant value is out of the range of subtype 'integer' (IEEE 1076-2008 5.2.1).
+    1 | -Gsmall=4
+      |         ^
+%Error: <command-line>:1:5: VHDL: constant value does not have the type's length.
+    1 | -Gv=10101
+      |     ^
+%Error: Exiting due to

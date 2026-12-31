@@ -1,0 +1,8 @@
+%Error: <command-line>:1:5: VHDL: unknown identifier 'maybe'.
+    1 | -Gb=maybe
+      |     ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: <command-line>:1:5: VHDL: generic 'r' cannot be '1+2': expected a literal of type real.
+    1 | -Gr=1+2
+      |     ^
+%Error: Exiting due to

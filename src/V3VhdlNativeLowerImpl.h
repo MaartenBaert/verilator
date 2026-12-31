@@ -1475,6 +1475,8 @@ class Lowering final {
                                  const Expr& init, FileLine* flp);
     bool resolveConstantType(const TypeSpec& type, const Expr& init, FileLine* flp,
                              ConstantTypeInfo& info);
+    void checkIntRange(FileLine* flp, const char* what, const TypeSpec& spec, const VType& type,
+                       int64_t& value);
     bool storeIntConstant(const DeclaredNames& names, const TypeSpec& type, const Expr& init,
                           FileLine* flp, const VType& constType);
     bool registerGenerics(const std::vector<GenericDecl>& generics,

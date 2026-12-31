@@ -3083,8 +3083,8 @@ bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark
         predefinedIntegerType(flp, mark, bounds);
         out = intType(flp);
         out.leftValue = bounds.leftValue;
-        out.intLow = mark == "positive" ? 1 : 0;
-        out.intHigh = mark == "integer" ? 0x7fffffff : 0x7fffffff;
+        out.intLow = mark == "positive" ? 1 : mark == "natural" ? 0 : -0x7fffffff - 1;
+        out.intHigh = 0x7fffffff;
         return applyRange(spec, out);
     }
     if (mark == "severity_level") {

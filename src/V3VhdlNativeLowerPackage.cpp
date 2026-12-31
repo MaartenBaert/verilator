@@ -223,21 +223,23 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
 }
 
 //! Store an integer constant's folded value, including its subtype range check
+//! IEEE 1076-2008 5.2.1: a value is within the bounds of the subtype that it is given to. What
+//! follows takes one that is, as after an integer overflow.
+void Lowering::checkIntRange(FileLine* flp, const char* what, const TypeSpec& spec,
+                             const VType& type, int64_t& value) {
+    if (!type.isInt() || type.isPhysical()) return;  // The bounds of a physical one are not known
+    if (value >= type.intLow && value <= type.intHigh) return;
+    m_designp->lengthErrors.push_back({m_modp, flp,
+                                       "VHDL: "s + what + " is out of the range of subtype '"
+                                           + spec.mark + "' (IEEE 1076-2008 5.2.1)."});
+    value = type.intLow;
+}
+
 bool Lowering::storeIntConstant(const DeclaredNames& names, const TypeSpec& type, const Expr& init,
                                 FileLine* flp, const VType& constType) {
     int64_t value = 0;
     if (!evalInt(init, value)) return false;
-    // IEEE 1076-2008 5.2.1: the value is within its declared subtype's bounds. Only
-    // a subtype of a predefined integer type carries bounds that are complete here
-    // (a physical type is modelled as an integer too, without them).
-    const VType* const subtypep = findType(type.declp);
-    const bool integerSubtype
-        = subtypep && subtypep->kind == VType::INT && !subtypep->isPhysical();
-    if (integerSubtype && (value < subtypep->intLow || value > subtypep->intHigh)) {
-        flp->v3error("VHDL: constant value is out of the range of subtype '" + type.mark
-                     + "' (IEEE 1076-2008 5.2.1).");
-        return true;  // The diagnostic ends this declaration
-    }
+    checkIntRange(flp, "constant value", type, constType, value);
     for (const DeclaredName& name : names) declareInteger(name.declp, value, &constType);
     return true;
 }
