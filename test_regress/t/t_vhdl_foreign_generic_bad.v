@@ -7,11 +7,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 module leaf #(
-    parameter W = 8,
-    parameter Depth = 1,
-    parameter depth = 2,
-    localparam L = 3
+  parameter W = 8,
+  parameter Depth = 1,
+  parameter depth = 2,
+  localparam L = 3
 ) (
-    input [W-1:0] d
+  input [W-1:0] d
 );
 endmodule

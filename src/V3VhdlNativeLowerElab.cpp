@@ -1576,9 +1576,7 @@ bool Lowering::lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
         return modp;
     }
     if (modIt == m_modulesp->end()) {
-        flp->v3error("Cannot find VHDL entity '" + conc.instanceName + "' for instance '"
-                     + conc.instanceLabel + "'");
-        return false;
+        flp->v3fatalSrc("Entity '" + conc.instanceName + "' was bound, but has no module");
     }
     modp = modIt->second;
     if (m_designp) {
