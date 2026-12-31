@@ -168,6 +168,15 @@ bool isReservedWord(const std::string& folded) {
     return false;
 }
 
+//! Whether an identifier may be a declared name. VHDL-2008 reserves the words of PSL too. They are
+//! names in older code, and what follows one tells whether it begins a directive.
+static bool mayBeName(const std::string& folded) {
+    static const std::set<std::string> s_psl{
+        "assume",             "assume_guarantee", "cover",  "default", "fairness", "property", "restrict",
+        "restrict_guarantee", "sequence",         "strong", "vmode",   "vprop",    "vunit"};
+    return !isReservedWord(folded) || s_psl.count(folded);
+}
+
 //######################################################################
 // Parser
 
@@ -280,7 +289,7 @@ class Parser final {
     //! (IEEE 1076-2008 15.10), unlike an attribute name or a choice keyword
     bool takeName(Token& out) {
         if (!takeId(out)) return false;
-        if (!isReservedWord(out.text)) return true;
+        if (mayBeName(out.text)) return true;
         error("'" + out.text + "' is a reserved word, not an identifier");
         return false;
     }
@@ -297,6 +306,9 @@ class Parser final {
         advance();
         return true;
     }
+    //! Report an operator symbol that does not exist, or that names no function with as many
+    //! parameters as the operator has operands (IEEE 1076-2008 4.5.2)
+    void checkOperator(const Token& name, bool function, std::size_t parameters);
     bool expectId(const char* expected) {
         if (acceptId(expected)) return true;
         error(std::string{"expected '"} + expected + "', got '" + m_cur.text + "'");
@@ -307,7 +319,7 @@ class Parser final {
     void parseEndName(const std::string& name, const char* what, const char* clause) {
         if (m_failed || (m_cur.kind != Token::ID && m_cur.kind != Token::STRING)) return;
         // A reserved word is a missing ';', which the caller reports
-        if (m_cur.kind == Token::ID && isReservedWord(m_cur.text)) return;
+        if (m_cur.kind == Token::ID && !mayBeName(m_cur.text)) return;
         const bool op = m_cur.kind == Token::STRING;  // An operator symbol, of either case
         if (op ? VString::downcase(m_cur.text) != VString::downcase(name) : m_cur.text != name) {
             // Not error(): the parse can go on, and report the next one too
@@ -508,6 +520,14 @@ class Parser final {
         return false;
     }
 
+    //! `default clock is`, and not a use of something with the name `default`
+    bool isPslDefault() {
+        if (!isId("default")) return false;
+        const auto saved = m_lexer.state();
+        const Token ahead = m_lexer.next();
+        m_lexer.restore(saved);
+        return ahead.kind == Token::ID;
+    }
     //! Skip to the next ';' at depth 0 over (), [] and {} (PSL statement bodies nest ';')
     void skipToStatementEnd() {
         int depth = 0;
@@ -697,6 +717,21 @@ static std::string foldedOperator(const Token& tok) {
     std::string op = tok.text;
     for (char& c : op) c = std::tolower(static_cast<unsigned char>(c));
     return isOperator(op, 1) || isOperator(op, 2) ? op : std::string{};
+}
+
+void Parser::checkOperator(const Token& name, bool function, std::size_t parameters) {
+    if (m_failed || name.kind != Token::STRING) return;
+    const std::string op = foldedOperator(name);
+    std::string what;
+    if (op.empty()) {
+        what = " is not an operator symbol";
+    } else if (!function) {
+        what = " is an operator symbol, which can only name a function";
+    } else if (!isOperator(op, parameters)) {
+        what = " is an operator, which a function with " + std::to_string(parameters)
+               + (parameters == 1 ? " parameter" : " parameters") + " cannot be";
+    }
+    if (!what.empty()) name.flp->v3error("VHDL: " + name.spelling + what + ".");
 }
 
 //! Whether a name is `std.pkg.x` or `ieee.pkg.x`
@@ -1317,7 +1352,7 @@ void Parser::parseSeverity(Stmt::Severity& severity, ExprP& expr, ExprP& name,
 bool Parser::parseRange(TypeSpec& type) {
     if (!type.flp) type.flp = m_cur.flp;  // An index constraint has no mark to take one from
     // `mark range l to r`: the bounds alone give the range, as in `natural range 3 downto 0`
-    if (m_cur.kind == Token::ID && !isReservedWord(m_cur.text)) {
+    if (m_cur.kind == Token::ID && mayBeName(m_cur.text)) {
         const auto saved = m_lexer.state();
         const Token markTok = m_cur;
         advance();
@@ -1529,7 +1564,7 @@ void Parser::parseTypeSpec(TypeSpec& type) {
     type.resolution = elementResolution;
     type.resolvesElements = !elementResolution.empty();
     // A name directly before the mark is a resolution function (IEEE 1076-2008 6.3)
-    if (m_cur.kind == Token::ID && !isReservedWord(m_cur.text)) {
+    if (m_cur.kind == Token::ID && mayBeName(m_cur.text)) {
         type.resolution = markTok.text;  // A second function name would be an error anyway
         type.resolvesElements = false;
         type.resolutionPrefix = type.prefix;
@@ -2099,6 +2134,9 @@ bool Parser::parseSubprogramSpec(SubprogramDecl& sub) {
         parseTypeSpec(sub.returnType);
         if (m_failed) return false;
     }
+    std::size_t parameters = 0;
+    for (const FormalDecl& formal : sub.formals) parameters += formal.names.size();
+    checkOperator(nameTok, sub.kind == SubprogramDecl::FUNCTION, parameters);
     sub.place.close();
     return true;
 }
@@ -2374,7 +2412,11 @@ void Parser::parseSubtypeInto(std::vector<TypeDecl>& types) {
 //! Parse `alias name [: mark] is designator [ signature ];`
 void Parser::parseAliasInto(std::vector<AliasDecl>& aliases) {
     Token nameTok;
-    if (!takeName(nameTok)) return;
+    if (m_cur.kind == Token::STRING) {
+        if (!takeDesignator(nameTok)) return;
+    } else if (!takeName(nameTok)) {
+        return;
+    }
     AliasDecl alias;
     alias.flp = nameTok.flp;
     alias.name = nameTok.text;
@@ -2403,6 +2445,7 @@ void Parser::parseAliasInto(std::vector<AliasDecl>& aliases) {
         error("expected ';' after an alias declaration");
         return;
     }
+    checkOperator(nameTok, alias.signatureReturn.isGiven(), alias.signature.size());
     alias.place.close();
     aliases.push_back(std::move(alias));
 }
@@ -2990,7 +3033,7 @@ void Parser::parseConcurrentBody(Architecture& arch, FileLine* flp, const std::s
 }
 
 bool Parser::parseConcurrentPreamble(Architecture& arch, FileLine* flp, std::string& label) {
-    if (isId("default")) {  // A PSL directive has no synthesis meaning
+    if (isPslDefault()) {  // A PSL directive has no synthesis meaning
         skipContextClause();
         return true;
     }
@@ -4662,7 +4705,7 @@ ExprP Parser::parseLiteral() {
     const bool negative = isSym("-");
     if (negative || isSym("+")) advance();
     if (m_cur.kind == Token::SYM || m_cur.kind == Token::END) return nullptr;
-    if (m_cur.kind == Token::ID && isReservedWord(m_cur.text)) return nullptr;
+    if (m_cur.kind == Token::ID && !mayBeName(m_cur.text)) return nullptr;
     ExprP valuep = parsePrimary();
     if (m_failed || !valuep || m_cur.kind != Token::END) return nullptr;
     if (!negative) return valuep;

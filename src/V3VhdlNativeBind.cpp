@@ -2443,8 +2443,13 @@ class Binder final {
         }
         if (earlierp) {
             if (!subp.hasBody || !earlierp->subprogramp || earlierp->subprogramp->hasBody) {
-                error(subp.flp, earlierp->describe()
-                                    + " is already declared in this region (IEEE 1076-2008 12.3)");
+                const std::string what = earlierp->describe();
+                error(subp.flp,
+                      what + " is already declared in this region (IEEE 1076-2008 12.3)"
+                          + (what.find("std_ulogic_vector") == std::string::npos
+                                 ? ""
+                                 : "; std_logic_vector is a subtype of std_ulogic_vector since "
+                                   "VHDL-2008, and no other type"));
             }
         } else {
             add(declp);

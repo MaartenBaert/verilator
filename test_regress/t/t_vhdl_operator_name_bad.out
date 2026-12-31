@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_operator_name_bad.vhdl:18:12: VHDL: "plus" is not an operator symbol.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_operator_name_bad.vhdl:22:12: VHDL: "not" is an operator, which a function with 2 parameters cannot be.
+%Error: t/t_vhdl_operator_name_bad.vhdl:26:13: VHDL: "or" is an operator symbol, which can only name a function.
+%Error: t/t_vhdl_operator_name_bad.vhdl:29:9: VHDL: "+" is an operator symbol, which can only name a function.
+%Error: t/t_vhdl_operator_name_bad.vhdl:30:9: VHDL: "and" is an operator, which a function with 3 parameters cannot be.
+%Error: t/t_vhdl_operator_name_bad.vhdl:31:9: VHDL: "plus" is not an operator symbol.
+%Error: Exiting due to
