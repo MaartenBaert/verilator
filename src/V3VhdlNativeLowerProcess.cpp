@@ -2162,6 +2162,385 @@ void Lowering::addStatementSignals(const Stmt& stmt, std::vector<AstNodeExpr*>& 
 namespace {
 
 //######################################################################
+// Follow a process body or a port association bit by bit, to find which bits that it drives depend
+// on which bits that it reads
+//
+// Adds a vertex for each bit that an assignment gives a value, with an edge from all that the value
+// depends on: what the expression reads, and the conditions that decide whether the assignment
+// runs. A variable is the assignments that may have given it its value, so using it again for
+// something else connects nothing. An operator that does not work bit by bit connects all bits.
+
+class BitFlow final {
+public:
+    //! The vertex of a bit of a signal, null if that is not to be followed
+    using SignalBit = std::function<V3GraphVertex*(AstVar*, uint64_t)>;
+
+private:
+    // TYPES
+    //! An assignment that may have given some bits their value
+    struct Value final {
+        uint64_t lo, hi;  // The bits
+        const std::vector<V3GraphVertex*>* vertexps;  // One for all bits, or one for each
+        uint64_t origin;  // The bit that the first of vertexps is for
+        V3GraphVertex* at(uint64_t bit) const {
+            return (*vertexps)[vertexps->size() == 1 ? 0 : bit - origin];
+        }
+        bool operator==(const Value& that) const {
+            return lo == that.lo && hi == that.hi && vertexps == that.vertexps;
+        }
+    };
+    using Values = std::unordered_map<AstVar*, std::vector<Value>>;
+    struct State final {
+        Values variables;  // What a read of each variable may give
+        Values signals;  // What each signal may get at the end
+        void join(const State& that) {
+            for (const auto& pair : {std::make_pair(&variables, &that.variables),
+                                     std::make_pair(&signals, &that.signals)}) {
+                for (const auto& entry : *pair.second) {
+                    std::vector<Value>& values = (*pair.first)[entry.first];
+                    for (const Value& value : entry.second) {
+                        if (std::find(values.begin(), values.end(), value) == values.end()) {
+                            values.push_back(value);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    //! A loop or a jump block around the current statement
+    struct Exit final {
+        const AstNode* nodep;
+        V3GraphVertex* vtxp;  // What decides whether it ends early
+        bool jumped = false;  // Some path has done so
+        bool reached = false;  // Some path gets to what follows
+        State state;  // That of all of these paths
+    };
+    //! Where the bits of an expression go
+    using Target = std::function<V3GraphVertex*(uint64_t)>;
+
+    // CONSTANTS
+    static constexpr uint64_t MAX_BITS = 1 << 12;  // A wider value has one vertex
+
+    // STATE
+    V3Graph& m_graph;
+    const SignalBit m_signalBit;
+    std::deque<std::vector<V3GraphVertex*>> m_vertexps;  // Those of each Value
+    std::vector<V3GraphVertex*> m_allps;  // Every vertex made here
+    State m_state;  // On the current path
+    std::vector<Exit> m_exits;
+    int m_jumps = 0;  // Number of jumps so far
+    V3GraphVertex* m_controlp = nullptr;  // What decides whether the current statement runs
+    bool m_live = true;  // Some run gets here
+    bool m_followed = true;  // No statement or expression of an unknown kind
+
+    // METHODS
+    V3GraphVertex* newVertex() {
+        m_allps.push_back(new V3GraphVertex{&m_graph});
+        return m_allps.back();
+    }
+    void connect(V3GraphVertex* fromp, V3GraphVertex* top) {
+        if (fromp && top) new V3GraphEdge{&m_graph, fromp, top, 1};
+    }
+    //! Bits lo to hi - 1 of a variable go to those of a target from `at` on
+    void read(AstVar* varp, uint64_t lo, uint64_t hi, const Target& target, uint64_t at) {
+        if (varp->isParam()) return;
+        const auto it = m_state.variables.find(varp);
+        if (it != m_state.variables.end()) {
+            for (const Value& value : it->second) {
+                for (uint64_t bit = std::max(lo, value.lo); bit < std::min(hi, value.hi); ++bit) {
+                    connect(value.at(bit), target(at + bit - lo));
+                }
+            }
+        }
+        for (uint64_t bit = lo; bit < hi; ++bit) {
+            V3GraphVertex* const vtxp = m_signalBit(varp, bit);
+            if (!vtxp && bit == lo) break;  // It is not to be followed
+            connect(vtxp, target(at + bit - lo));
+        }
+    }
+    //! All that an expression reads goes to one vertex
+    void readAll(AstNode* nodep, V3GraphVertex* vtxp) {
+        nodep->foreach([&](AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) {
+                if (refp->access().isRW()) m_followed = false;
+                return;
+            }
+            bool exact = false;
+            refBits(refp, exact).foreach([&](uint64_t lo, uint64_t hi) {
+                read(refp->varp(), lo, hi, [&](uint64_t) { return vtxp; }, 0);
+            });
+        });
+    }
+    //! Bits lo to hi - 1 of an expression go to those of a target from `at` on
+    void readBits(AstNodeExpr* exprp, uint64_t lo, uint64_t hi, const Target& target,
+                  uint64_t at) {
+        if (lo >= hi || VN_IS(exprp, Const)) return;
+        const auto widthOf = [](const AstNodeExpr* partp) -> uint64_t {
+            return partp->dtypep() ? std::max(partp->width(), 0) : 0;
+        };
+        const uint64_t width = widthOf(exprp);
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            if (refp->access().isWriteOrRW()) m_followed = false;
+            read(refp->varp(), lo, hi, target, at);
+            return;
+        }
+        if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (AstConst* const lsbp = Lowering::foldStatic(selp->lsbp())) {
+                const uint64_t lsb = lsbp->toUInt();
+                lsbp->deleteTree();
+                readBits(selp->fromp(), lsb + lo, lsb + hi, target, at);
+                return;
+            }
+        } else if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            const uint64_t split = widthOf(concatp->rhsp());
+            if (split && widthOf(concatp->lhsp()) + split == width) {
+                readBits(concatp->rhsp(), lo, std::min(hi, split), target, at);
+                const uint64_t from = std::max(lo, split);
+                readBits(concatp->lhsp(), from - split, std::max(hi, split) - split, target,
+                         at + from - lo);
+                return;
+            }
+        } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            if (widthOf(condp->thenp()) == width && widthOf(condp->elsep()) == width) {
+                V3GraphVertex* const vtxp = newVertex();
+                readAll(condp->condp(), vtxp);
+                for (uint64_t bit = 0; bit < hi - lo; ++bit) connect(vtxp, target(at + bit));
+                readBits(condp->thenp(), lo, hi, target, at);
+                readBits(condp->elsep(), lo, hi, target, at);
+                return;
+            }
+        } else if (VN_IS(exprp, And) || VN_IS(exprp, Or) || VN_IS(exprp, Xor)) {
+            AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
+            if (widthOf(biopp->lhsp()) == width && widthOf(biopp->rhsp()) == width) {
+                readBits(biopp->lhsp(), lo, hi, target, at);
+                readBits(biopp->rhsp(), lo, hi, target, at);
+                return;
+            }
+        } else if (VN_IS(exprp, Not) || VN_IS(exprp, Signed) || VN_IS(exprp, Unsigned)
+                   || VN_IS(exprp, Extend)) {
+            AstNodeExpr* const lhsp = VN_AS(exprp, NodeUniop)->lhsp();
+            const uint64_t inner = widthOf(lhsp);
+            if (inner == width || (inner && inner < width && VN_IS(exprp, Extend))) {
+                readBits(lhsp, lo, std::min(hi, inner), target, at);
+                return;
+            }
+        }
+        V3GraphVertex* const vtxp = newVertex();
+        readAll(exprp, vtxp);
+        for (uint64_t bit = 0; bit < hi - lo; ++bit) connect(vtxp, target(at + bit));
+    }
+    //! These bits have another value now
+    static void forget(std::vector<Value>& values, uint64_t lo, uint64_t hi) {
+        std::vector<Value> kept;
+        for (Value value : values) {
+            if (value.lo < lo) {
+                Value below = value;
+                below.hi = std::min(value.hi, lo);
+                kept.push_back(below);
+            }
+            value.lo = std::max(value.lo, hi);
+            if (value.lo < value.hi) kept.push_back(value);
+        }
+        values = std::move(kept);
+    }
+    void assign(AstNodeAssign* assignp) {
+        std::vector<AstVarRef*> refps;
+        assignp->lhsp()->foreach([&](AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) refps.push_back(refp);
+        });
+        Values& values = VN_IS(assignp, Assign) ? m_state.variables : m_state.signals;
+        const uint64_t rhsWidth = assignp->rhsp()->dtypep() ? assignp->rhsp()->width() : 0;
+        std::vector<std::pair<AstVar*, Value>> newValues;
+        for (AstVarRef* const refp : refps) {
+            int lsb = 0;
+            int width = 0;
+            const bool exact = selectedBits(refp, lsb, width);
+            const uint64_t lo = lsb;
+            const uint64_t hi = lo + std::max(width, 1);
+            // The target is the reference with selects around it
+            const bool parallel = exact && refps.size() == 1 && hi - lo == rhsWidth
+                                  && rhsWidth <= MAX_BITS
+                                  && assignp->lhsp()->baseFromp(true) == refp;
+            m_vertexps.emplace_back();
+            std::vector<V3GraphVertex*>& vertexps = m_vertexps.back();
+            for (uint64_t i = 0; i < (parallel ? rhsWidth : 1); ++i) {
+                vertexps.push_back(newVertex());
+                connect(m_controlp, vertexps.back());
+            }
+            if (parallel) {
+                readBits(
+                    assignp->rhsp(), 0, rhsWidth, [&](uint64_t bit) { return vertexps[bit]; }, 0);
+            } else {
+                readAll(assignp->rhsp(), vertexps[0]);
+                readAll(assignp->lhsp(), vertexps[0]);
+            }
+            newValues.emplace_back(refp->varp(), Value{lo, hi, &vertexps, lo});
+            if (exact) forget(values[refp->varp()], lo, hi);
+        }
+        for (const auto& entry : newValues) values[entry.first].push_back(entry.second);
+    }
+    void leave(Exit& exit) {
+        exit.reached = true;
+        exit.state.join(m_state);
+    }
+    void branches(AstNode* selectorp, const std::vector<AstNode*>& stmtps) {
+        VL_RESTORER(m_controlp);
+        V3GraphVertex* const vtxp = newVertex();
+        connect(m_controlp, vtxp);
+        readAll(selectorp, vtxp);
+        m_controlp = vtxp;
+        const State before = m_state;
+        State after;
+        bool live = false;
+        for (AstNode* const stmtp : stmtps) {
+            m_state = before;
+            m_live = true;
+            statements(stmtp);
+            if (!m_live) continue;
+            live = true;
+            after.join(m_state);
+        }
+        m_state = std::move(after);
+        m_live = live;
+    }
+    void loop(AstLoop* nodep) {
+        VL_RESTORER(m_controlp);
+        V3GraphVertex* const vtxp = newVertex();
+        connect(m_controlp, vtxp);
+        m_controlp = vtxp;
+        m_exits.push_back({nodep, vtxp, false, false, {}});
+        // Each iteration may read what an earlier one left
+        std::map<AstVar*, V3GraphVertex*> carriedps;
+        nodep->foreach([&](const AstAssign* assignp) {
+            assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW()) carriedps.emplace(refp->varp(), nullptr);
+            });
+        });
+        for (auto& entry : carriedps) {
+            entry.second = newVertex();
+            m_vertexps.push_back({entry.second});
+            const uint64_t width = std::max(entry.first->width(), 1);
+            m_state.variables[entry.first].push_back({0, width, &m_vertexps.back(), 0});
+        }
+        statements(nodep->stmtsp());
+        for (const auto& entry : carriedps) {
+            for (const Value& value : m_state.variables[entry.first]) {
+                for (V3GraphVertex* const fromp : *value.vertexps) {
+                    if (fromp != entry.second) connect(fromp, entry.second);
+                }
+            }
+        }
+        m_live = m_exits.back().reached;
+        m_state = std::move(m_exits.back().state);
+        m_exits.pop_back();
+    }
+    void statement(AstNode* nodep) {
+        if (AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
+            if (assignp->timingControlp()) m_followed = false;
+            assign(assignp);
+        } else if (AstIf* const ifp = VN_CAST(nodep, If)) {
+            const int value = constantCondition(ifp->condp(), KnownValues{});
+            if (value >= 0) {
+                statements(value ? ifp->thensp() : ifp->elsesp());
+            } else {
+                branches(ifp->condp(), {ifp->thensp(), ifp->elsesp()});
+            }
+        } else if (AstCase* const casep = VN_CAST(nodep, Case)) {
+            std::vector<AstNode*> stmtps;
+            for (AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                stmtps.push_back(itemp->stmtsp());
+            }
+            if (!stmtps.empty()) branches(casep->exprp(), stmtps);
+        } else if (AstLoop* const loopp = VN_CAST(nodep, Loop)) {
+            loop(loopp);
+        } else if (AstLoopTest* const testp = VN_CAST(nodep, LoopTest)) {
+            const auto it = std::find_if(m_exits.rbegin(), m_exits.rend(), [](const Exit& exit) {
+                return VN_IS(exit.nodep, Loop);
+            });
+            const int value = constantCondition(testp->condp(), KnownValues{});
+            readAll(testp->condp(), it->vtxp);
+            if (m_controlp != it->vtxp) connect(m_controlp, it->vtxp);
+            if (value <= 0) leave(*it);
+            if (!value) m_live = false;
+        } else if (AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
+            m_exits.push_back({blockp, newVertex(), false, false, {}});
+            statements(blockp->stmtsp());
+            if (m_live) leave(m_exits.back());
+            m_live = m_exits.back().reached;
+            m_state = std::move(m_exits.back().state);
+            m_exits.pop_back();
+        } else if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
+            // It decides what runs up to the end of the block, and in the loops within that
+            ++m_jumps;
+            for (auto it = m_exits.rbegin(); it != m_exits.rend(); ++it) {
+                const bool found = it->nodep == gop->blockp();
+                if (found || VN_IS(it->nodep, Loop)) {
+                    if (m_controlp != it->vtxp) connect(m_controlp, it->vtxp);
+                    it->jumped = true;
+                }
+                if (!found) continue;
+                leave(*it);
+                break;
+            }
+            m_live = false;
+        } else if (!VN_IS(nodep, Comment) && !VN_IS(nodep, Display) && !VN_IS(nodep, Stop)
+                   && !VN_IS(nodep, Finish)) {
+            m_followed = false;
+        }
+    }
+    void statements(AstNode* stmtsp) {
+        VL_RESTORER(m_controlp);
+        for (; stmtsp && m_live; stmtsp = stmtsp->nextp()) {
+            const int before = m_jumps;
+            statement(stmtsp);
+            if (before == m_jumps || !m_live) continue;
+            V3GraphVertex* const vtxp = newVertex();
+            connect(m_controlp, vtxp);
+            for (const Exit& exit : m_exits) {
+                if (exit.jumped) connect(exit.vtxp, vtxp);
+            }
+            m_controlp = vtxp;
+        }
+    }
+
+public:
+    // CONSTRUCTORS
+    BitFlow(V3Graph& graph, const SignalBit& signalBit)
+        : m_graph(graph)  // Need () or GCC 4.8 false warning
+        , m_signalBit{signalBit} {}
+    ~BitFlow() = default;
+    VL_UNCOPYABLE(BitFlow);
+
+    // METHODS
+    //! Add the statements of a process, or a concurrent assignment. False if some of them could
+    //! not be followed.
+    bool addBlock(AstNode* nodep) {
+        if (const AstAlways* const alwaysp = VN_CAST(nodep, Always)) {
+            statements(alwaysp->stmtsp());
+        } else {
+            statement(nodep);
+        }
+        for (const Values* const valuesp : {&m_state.variables, &m_state.signals}) {
+            for (const auto& entry : *valuesp) {
+                for (const Value& value : entry.second) {
+                    for (uint64_t bit = value.lo; bit < value.hi; ++bit) {
+                        connect(value.at(bit), m_signalBit(entry.first, bit));
+                    }
+                }
+            }
+        }
+        return m_followed;
+    }
+    //! Add an expression that is connected to all bits of a port
+    void addActual(AstNodeExpr* exprp, const Target& port, uint64_t width) {
+        readBits(exprp, 0, width, port, 0);
+    }
+    //! The vertices made here
+    const std::vector<V3GraphVertex*>& vertexps() const { return m_allps; }
+};
+
+//######################################################################
 // Find the registers that delta cycles may decide the value of
 //
 // In VHDL a register runs one delta after each signal between it and the source of its clock.
@@ -3032,10 +3411,63 @@ class TimingAudit final {
                                                        " between");
         }
     }
+    //! Add how the bits of nets depend on each other by a node, false if that is not known. Adds
+    //! the vertices of logic to `logicps`.
+    bool addFlow(V3Graph& graph, const Node& node,
+                 const std::function<V3GraphVertex*(int, uint64_t)>& bitVertex,
+                 std::vector<const V3GraphVertex*>& logicps) {
+        const Block& block = *node.blockp;
+        if (!isLogic(node)) return false;
+        std::unordered_map<const AstVar*, int> nets;
+        for (std::size_t i = 0; i < block.readps.size(); ++i) {
+            nets.emplace(block.readps[i], find(node.readRanges[i].first));
+        }
+        for (std::size_t i = 0; i < block.writeps.size(); ++i) {
+            nets.emplace(block.writeps[i], find(node.writeRanges[i].first));
+        }
+        BitFlow flow{graph, [&](AstVar* varp, uint64_t bit) -> V3GraphVertex* {
+                         const auto it = nets.find(varp);
+                         return it == nets.end() ? nullptr : bitVertex(it->second, bit);
+                     }};
+        if (AstPin* const pinp = VN_CAST(block.nodep, Pin)) {
+            AstNodeExpr* const exprp = VN_AS(pinp->exprp(), NodeExpr);
+            AstVarRef* const refp = VN_CAST(exprp->baseFromp(true), VarRef);
+            const uint64_t width = std::max(pinp->modVarp()->width(), 1);
+            const bool out = !block.writeps.empty();
+            const int port = (out ? node.readRanges : node.writeRanges).back().first;
+            const auto portBit = [&](uint64_t bit) { return bitVertex(find(port), bit); };
+            if (!exprp->dtypep() || static_cast<uint64_t>(exprp->width()) != width) return false;
+            if (!out) {
+                flow.addActual(exprp, portBit, width);
+                return true;
+            }
+            int lsb = 0;
+            int bits = 0;
+            if (!refp || !selectedBits(refp, lsb, bits) || static_cast<uint64_t>(bits) != width) {
+                return false;
+            }
+            const int net = nets.at(refp->varp());
+            for (uint64_t bit = 0; bit < width; ++bit) {
+                V3GraphVertex* const fromp = portBit(bit);
+                V3GraphVertex* const top = bitVertex(net, lsb + bit);
+                if (fromp && top) new V3GraphEdge{&graph, fromp, top, 1};
+            }
+            return true;
+        }
+        const bool followed = flow.addBlock(block.nodep);
+        logicps.insert(logicps.end(), flow.vertexps().begin(), flow.vertexps().end());
+        return followed;
+    }
     //! The loop each net is on, 0 if none
     std::vector<uint32_t> loops(const std::function<bool(int)>& wanted, bool byBit) {
         V3Graph graph;
         std::map<std::pair<int, uint64_t>, V3GraphVertex*> vertexps;
+        const auto bitVertex = [&](int net, uint64_t bit) -> V3GraphVertex* {
+            if (!wanted(net)) return nullptr;
+            V3GraphVertex*& vtxp = vertexps[std::make_pair(net, bit)];
+            if (!vtxp) vtxp = new V3GraphVertex{&graph};
+            return vtxp;
+        };
         const auto each = [&](const std::vector<std::pair<int, VIntervalSet<uint64_t>>>& ranges,
                               const std::function<void(V3GraphVertex*)>& f) {
             for (const auto& range : ranges) {
@@ -3045,15 +3477,14 @@ class TimingAudit final {
                     = byBit ? static_cast<uint64_t>(std::max(m_varps[net]->width(), 1)) : 1;
                 for (uint64_t bit = 0; bit < bits; ++bit) {
                     if (byBit && range.second.minus({bit, bit + 1}) == range.second) continue;
-                    V3GraphVertex*& vtxp = vertexps[std::make_pair(net, bit)];
-                    if (!vtxp) vtxp = new V3GraphVertex{&graph};
-                    f(vtxp);
+                    f(bitVertex(net, bit));
                 }
             }
         };
         std::vector<const V3GraphVertex*> logicps;
         for (const Node& node : m_nodes) {
             if (node.blockp->kind == Kind::REGISTER) continue;
+            if (byBit && addFlow(graph, node, bitVertex, logicps)) continue;
             V3GraphVertex* const nodeVtxp = new V3GraphVertex{&graph};
             if (node.blockp->kind != Kind::PIN) logicps.push_back(nodeVtxp);
             each(node.readRanges,
