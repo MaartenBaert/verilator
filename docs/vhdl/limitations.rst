@@ -404,6 +404,11 @@ These cases have no warning:
   the same time step.
 - The order of two calls of impure functions that only affect each other by a file or a report.
 
+:option:`VHDLAUDIT` also reports some good code, for which ``lint_off`` is meant: parts of an
+expression that use different fields of one record or different elements of one array, ports of a
+memory that always use different addresses, and logic that passes from one bit to another of a
+signal of more than 4096 bits.
+
 Logic has no delay, whatever it drives, so a register behind a gated clock samples what the
 registers in front had before the edge. A process that is more than logic, such as one with a
 report, a call of an impure function or a latch on a combinational loop, runs on events, and what

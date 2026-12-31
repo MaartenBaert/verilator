@@ -28,7 +28,8 @@ entity t is
     addr, addr2 : in unsigned(1 downto 0);
     pad : inout std_logic;
     q_ready, q_valid, q_carry, q_part, q_pads : out std_logic;
-    q_ddr : out std_logic;
+    q_ddr, q_set, q_while, q_deep : out std_logic;
+    q_bits : out std_logic_vector(1 downto 0);
     q_sum, q_mem, q_mem2, q_port, q_port2, q_calls, q_file : out unsigned(3 downto 0));
 end;
 
@@ -56,6 +57,8 @@ architecture a of t is
   shared variable ram : memory_t := start_values;
   constant rom : memory_t := start_values;
   signal wire_or : std_logic;
+  signal bits : std_logic_vector(1 downto 0);
+  signal stage : std_logic;
 begin
   -- Two processes that use fields of each other, but no field depends on itself
   process (all)
@@ -176,6 +179,56 @@ begin
       else
         q_calls <= (next_n xor next_m) + a;
       end if;
+    end if;
+  end process;
+
+  -- A register with an asynchronous set in the condition of its edge
+  process (clk, rst, sel) begin
+    if rst = '1' or rising_edge(clk) then
+      q_set <= '1';
+    elsif sel = '1' then
+      q_set <= '0';
+    end if;
+  end process;
+
+  -- Drivers that hold different bits
+  bits <= 'Z' & a(0);
+  bits(1) <= a(1) when en = '1' else 'Z';
+  q_bits <= bits;
+
+  -- A loop of the program that computes a variable is no loop of the logic
+  process (all)
+    variable v : std_logic;
+    variable n : natural range 0 to 4;
+  begin
+    v := en;
+    stage <= '0';
+    q_while <= '0';
+    n := 0;
+    while n < 4 loop
+      stage <= v;
+      q_while <= stage;
+      v := not v;
+      n := n + 1;
+    end loop;
+  end process;
+
+  -- An effect of a subprogram inside a subprogram on something else
+  process (clk)
+    variable n, m : unsigned(3 downto 0) := "0000";
+    impure function next_odd return std_logic is
+      procedure advance is
+      begin
+        n := n + 1;
+      end;
+    begin
+      advance;
+      return n(0);
+    end;
+  begin
+    if rising_edge(clk) then
+      m := m + 3;
+      q_deep <= m(3) xor next_odd;
     end if;
   end process;
 end;

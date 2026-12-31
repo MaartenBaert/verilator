@@ -1,0 +1,9 @@
+%Warning-VHDLAUDIT: t/t_vhdl_lint_off_entity_bad.vhdl:17:10: Signal 'r' has several drivers; drive it in one process or statement
+                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
+                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_lint_off_entity_bad.vhdl:17:10: Signal 'x' depends on itself without a clock between; put a register in the loop
+%Warning-VHDLCLOCK: t/t_vhdl_lint_off_entity_bad.vhdl:26:3: Clock 'gated' is the output of logic, which may give it extra edges between delta cycles
+                    ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
+                    ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.
+%Warning-VHDLCLOCK: t/t_vhdl_lint_off_entity_bad.vhdl:27:3: Register on derived clock 'gated' samples 'd', which is not driven from that clock alone; delta cycles decide whether it gets the old or the new value
+%Error: Exiting due to 4 warning(s)

@@ -505,16 +505,29 @@ conversion of one, and otherwise gets a signal of its own (IEEE 1076-2008 6.5.6.
 decides that from the source, since a name may be all that is left of an expression after
 lowering. What an association adds to the model is recorded as such in ``Design::processes``.
 
-Loops are first searched by net. What is left of the graph is searched again by bit, and there
-``BitFlow`` follows a process: which bits of each value come from which bits of others, through
-variables, parts, conditions and loops. A statement that it does not know connects all bits that it
-reads with all that it writes, which may give a false alarm but no miss.
+The codes are only a reason to skip the audit if they are off for the whole run. A ``lint_off`` in a
+file disables messages at its own lines, and those of a loop or a signal may be anywhere.
 
-``ActivationEmitter::noteEdges`` finds registers without one clock: it follows the process once for
-each edge, and compares what each run assigns that a run without an edge does not.
+Loops are first searched by net. The nets and processes of each loop, and only those, are searched
+again by bit. There ``BitFlow`` follows a process: which bits of each value come from which bits of
+others, through variables, parts, conditions and loops. A loop in the code carries what one
+iteration leaves to the next, both in variables and in signals. A statement that it does not know
+connects all bits that it reads with all that it writes, which may give a false alarm but no miss.
+
+``BitFlow`` also tells how strongly a driver drives each bit of a signal, by following the values
+back to constants: held if it is never ``'Z'``, or released if it may be. ``auditDrivers`` reports
+a bit that one driver holds and another one drives.
+
+``ActivationEmitter::noteEdges`` finds registers without one clock, and those that do not keep their
+value. That a run without an edge gets to an assignment too does not mean that the edge has no part
+in it: ``if rst = '1' or rising_edge(clk) then``. So ``EdgeFlow`` follows two runs of the process
+side by side for each edge, with the same values and with only that edge as the difference, and
+finds the assignments that only one of them does or that give another value.
+
 ``Lowering::noteOperands`` finds operands with effects on each other, in the syntax tree, as the
-lowering has already put the calls in an order. ``effectsOf`` collects what a subprogram reads and
-changes outside of itself.
+lowering has already put the calls in an order. ``addCall`` collects what a subprogram reads and
+changes outside of itself, including by the subprograms inside of it. A call whose body it does not
+find counts as one that may change anything.
 
 **Self-assignments.** ``V3Const`` refuses a wire that drives itself, so
 ``removeSelfAssigns`` leaves out a concurrent ``x <= x`` that is the only driver of ``x``.

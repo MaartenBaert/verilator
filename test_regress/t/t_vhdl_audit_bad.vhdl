@@ -15,7 +15,9 @@ entity t is
     addr, addr2 : in unsigned(1 downto 0);
     q_loop, q_loops, q_clash, q_ram, q_swap : out unsigned(3 downto 0);
     q_both, q_count, q_two, q_never, q_and, q_short : out std_logic;
-    q_calls, q_index, q_nested, q_local : out unsigned(3 downto 0));
+    q_calls, q_index, q_nested, q_local : out unsigned(3 downto 0);
+    q_set, q_set2, q_kept, q_while, q_deep : out std_logic;
+    q_held : out std_logic_vector(1 downto 0));
 end;
 
 architecture a of t is
@@ -27,6 +29,8 @@ architecture a of t is
   signal two : std_logic_vector(1 downto 0);
   signal clash : unsigned(3 downto 0);
   signal loops : unsigned(3 downto 0);
+  signal held : std_logic_vector(1 downto 0);
+  signal again : std_logic;
   shared variable ram, swap : memory_t;
 begin
   -- Field g depends on itself through two processes, field f does not
@@ -156,6 +160,65 @@ begin
         q_and <= '1';
       end if;
       q_short <= '1' when is_odd or is_odd else '0';
+    end if;
+  end process;
+
+  -- An asynchronous level in the condition of an edge does not hide the edge
+  process (clk, rst, sel) begin
+    if rst = '1' or rising_edge(clk) or falling_edge(clk) then
+      q_set <= '1';
+    elsif sel = '1' then
+      q_set <= '0';
+    end if;
+  end process;
+  process (clk, clk2, rst, sel) begin
+    if rst = '1' or rising_edge(clk) or rising_edge(clk2) then
+      q_set2 <= '1';
+    elsif sel = '1' then
+      q_set2 <= '0';
+    end if;
+  end process;
+  process (clk, rst, en, sel) begin
+    if rst = '1' or rising_edge(clk) then
+      q_kept <= en;
+    else
+      q_kept <= sel;
+    end if;
+  end process;
+
+  -- A driver that releases one bit holds the other one
+  held <= sel & 'Z';
+  held(1) <= '1' when en = '1' else 'Z';
+  q_held <= held;
+
+  -- Each time around the loop, the signal still has its old value
+  process (all)
+    variable n : natural range 0 to 4;
+  begin
+    again <= en;
+    n := 0;
+    while n < 4 loop
+      again <= not again;
+      n := n + 1;
+    end loop;
+  end process;
+  q_while <= again;
+
+  -- An effect of a subprogram inside a subprogram
+  process (clk)
+    variable n : unsigned(3 downto 0) := "0000";
+    impure function next_odd return std_logic is
+      procedure advance is
+      begin
+        n := n + 1;
+      end;
+    begin
+      advance;
+      return n(0);
+    end;
+  begin
+    if rising_edge(clk) then
+      q_deep <= n(3) xor next_odd;
     end if;
   end process;
 end;
