@@ -161,7 +161,9 @@ protected:
         puts("}");
         const bool hasComment
             = !comment.empty() && v3Global.opt.decoration() && !v3Global.opt.protectIds();
-        puts(hasComment ? ", // " + comment + "\n" : ",\n");
+        // A backslash at the end, as of an escaped name, would make the next row part of the comment
+        const std::string end = VString::endsWith(comment, "\\") ? ".\n" : "\n";
+        puts(hasComment ? ", // " + comment + end : ",\n");
     }
 
     // CONSTRUCTORS

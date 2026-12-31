@@ -290,7 +290,7 @@ public:
 //! The names that an instance in a Verilog module can connect: the variables of the module, and
 //! those of the generate blocks around the instance
 class VisibleNames final : public VNVisitorConst {
-    VerilogNames m_names;
+    VerilogNames m_names;  // The names found
     std::set<const AstNode*> m_aroundps;  // These generate blocks
 
     // VISITORS
