@@ -33,8 +33,8 @@ behaves differently here.
 | `--vhdl-comb-inputs` allows more optimization if inputs do not change together with a clock. | Not needed, removed. |
 
 A **timing audit** (`TimingAudit` in `V3VhdlNativeLowerProcess.cpp`) then looks at the graph of all registers and clocks in the
-elaborated design, and reports what a VHDL simulator may show differently: `VHDLSENS`, `VHDLCLOCK`, `VHDLAUDIT`. It may give
-false alarms, but should not miss anything.
+elaborated design, and reports what a VHDL simulator or another synthesis tool may show differently: `VHDLSENS`, `VHDLCLOCK`, `VHDLAUDIT`. It is on by
+default, except for waits, delays and time (`VHDLUNCHECKED`). It may give false alarms, but should not miss anything. On 23 entities of open-source projects it gives one message, which is right.
 
 ## 2. Names and types are decided once, before elaboration
 
@@ -78,19 +78,27 @@ One function, `choiceRange`, says which values a choice holds, for each statemen
 - `V3Tristate` gives a copy of a released signal the value 0. It is an error here if that could give a wrong value, and so is a default that
   has no meaning for a signal with several drivers.
 
-## 6. Verilog modules in VHDL
+## 6. Which units and declarations are used
+
+- With `--top-module`, units that the top does not need are left out (`UnneededUnits`), so they may have unsupported code. That is a guess from the names in the text. An entity that is left
+  out keeps its name as a placeholder, so that a wrong guess is an error and nothing else can take its place.
+- Each declarative part is elaborated in the order of the source. hun's fork registers the types and constants first, and tries again what needs a later one.
+- `-G` sets generics of the top.
+- PSL is skipped in both. Attila gives a warning for each statement.
+
+## 7. Verilog modules in VHDL
 
 VHDL can instantiate a Verilog module through a component declaration, and both languages can nest in any order. The frontend works with an empty stand-in for the module
 and replaces it at the end. A component that does not fit the module is an error. `docs/vhdl/limitations.rst` lists what is supported.
 
-## 7. Outside the frontend
+## 8. Outside the frontend
 
 Changes of files that belong to Verilator, against the official commit that each version contains (`git diff --numstat --diff-filter=M`):
 
 | | Lines | Files |
 |---|---|---|
 | hun, `3e67d1e2d` | +206 -50 | 11 |
-| Attila | +430 -114 | 35 |
+| Attila | +432 -114 | 35 |
 
 Added for Verilog, in files of their own:
 
@@ -120,9 +128,9 @@ null ranges and `'range` as a choice, which are rare. Attila also accepts an ele
 
 ## What is not better, or not done
 
-- The frontend has grown, from about 37,600 to 41,300 lines, of which 2,400 are the generated table.
+- The frontend has grown, from about 37,600 to 44,200 lines, of which 2,400 are the generated table.
 - More code is refused, on purpose.
-- Attila has not been run on the corpus of open-source projects that hun's fork is tested with. That would be a very useful check.
+- Attila has not been run on the corpus of open-source projects that hun's fork is tested with. It has been run on 13 others, against GHDL.
 
 ## Working together
 
