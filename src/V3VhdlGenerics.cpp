@@ -26,6 +26,7 @@
 
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <limits>
@@ -115,7 +116,11 @@ bool isValue(const std::string& text) {
     char* endp;
     errno = 0;
     const double value = std::strtod(text.c_str(), &endp);
-    if (*endp || std::isspace(text[0]) || errno == ERANGE) return false;
+    // A number that is close to zero gives ERANGE too, but not one that cannot be read
+    if (*endp || text.find_first_not_of("0123456789+-.einfa") != std::string::npos
+        || (errno == ERANGE && std::isinf(value))) {
+        return false;
+    }
     return text.find_first_of(".en") != std::string::npos
            || (value >= std::numeric_limits<int32_t>::min()
                && value <= std::numeric_limits<int32_t>::max());
@@ -246,6 +251,8 @@ bool findInCopies(VInFilter* filterp) {
         while (std::getline(in, line)) {
             std::getline(in, place);
             Variant variant = parseLine(line, places.find(place));
+            UASSERT(lineOf(variant) == line,
+                    "Copy of the process misses what cannot be read: " << line);
             for (auto& entry : variant.values) {
                 std::getline(in, place);
                 entry.second.flp = places.find(place);

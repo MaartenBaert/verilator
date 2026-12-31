@@ -1036,6 +1036,7 @@ bool Lowering::bindVerilogValue(const PortAssoc& assoc, VType declared, GenericB
         if (declared.kind != VType::REAL) return refuse("it is a real number");
         binding.isReal = true;
         binding.realValue = std::strtod(text.c_str(), nullptr);
+        if (!std::isfinite(binding.realValue)) return refuse("it is not finite");
         checkRange(flp, what.c_str(), declared, binding.realValue);
         return true;
     }
@@ -1077,6 +1078,9 @@ bool Lowering::bindVerilogValue(const PortAssoc& assoc, VType declared, GenericB
         } else {
             binding.isReal = true;
             binding.realValue = static_cast<double>(value);
+            if (static_cast<int64_t>(binding.realValue) != value) {
+                return refuse("type real cannot hold it exactly");
+            }
             checkRange(flp, what.c_str(), declared, binding.realValue);
         }
         return true;
@@ -1086,10 +1090,16 @@ bool Lowering::bindVerilogValue(const PortAssoc& assoc, VType declared, GenericB
         if (!valueOfBits(value) || (value != 0 && value != 1)) {
             return refuse("it is neither 0 nor 1");
         }
+        const int64_t position
+            = value + (declared.kind == VType::LOGIC && !declared.isBoolean() ? 2 : 0);
+        if (declared.scalarRange
+            && (position < declared.staticLow() || position > declared.staticHigh())) {
+            return refuse("it is out of the range of the subtype");
+        }
         binding.valuep = makeBitsConst(flp, declared.dtp, value ? "1" : "0");
         return true;
     }
-    if (declared.kind != VType::VECTOR) {
+    if (declared.kind != VType::VECTOR || declared.isCharacter()) {
         unsupportedError(flp,
                          "generic of type '" + declared.basep->describe() + "' that Verilog sets");
         return false;

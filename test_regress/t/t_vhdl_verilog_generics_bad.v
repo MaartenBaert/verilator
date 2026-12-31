@@ -16,4 +16,10 @@ module t;
   sub #(.n(4), .r("a")) no_real (q);
   sub #(.b(1)) no_value (q);
   sub #(.N(4)) fine (q);
+  ranges #(.b(0)) no_false (q);
+  ranges #(.l(1'b1)) no_1 (q);
+  ranges #(.r(2.0e18)) no_large (q);
+  ranges #(.r(64'd9007199254740993)) not_exact (q);
+  ranges #(.r(1.0e308 * 10.0)) infinite (q);
+  ranges #(.b(1), .l(0), .r(1.0e-310)) fine_too (q);
 endmodule

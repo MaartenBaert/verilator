@@ -300,7 +300,7 @@ expression, also of parameters and genvars. The type of the generic decides what
 
 - An integer type, such as ``natural``, takes a number that is in the range of the subtype. A number with a
   width, such as ``8'hff``, is 255, or -1 if it is signed.
-- ``real`` takes a real number or an integer.
+- ``real`` takes a finite real number, or an integer that it can hold exactly.
 - ``boolean``, ``std_logic``, ``std_ulogic`` and ``bit`` take 0 or 1, of any width.
 - A vector of ``std_logic``, ``std_ulogic`` or ``bit`` with a range, such as ``signed(7 downto 0)``, takes a
   value with its number of bits, of which the first one is the leftmost one. A number without a width has to fit,
@@ -309,12 +309,12 @@ expression, also of parameters and genvars. The type of the generic decides what
 - ``string`` takes a string literal, or a parameter or an expression of type ``string``. Without that type a string
   is a number in SystemVerilog, such as ``{"a", "b"}``, and that is refused.
 
-A value of any other kind, or one that does not fit, is an error, and so is one with ``x`` or ``z``. Nothing is
+A value of any other kind, or one that does not fit or is not in the range of the subtype, is an error, and so is one with ``x`` or ``z``. Nothing is
 converted or cut off, unlike for a parameter of a module, as other tools do not agree on that.
 
 These are not supported, and give an error:
 
-- Generics of enumeration types other than those above, physical types such as ``time``, records and other arrays,
+- Generics of enumeration types other than those above, such as ``character``, physical types such as ``time``, records and other arrays,
   vectors without a range, and generics that are types or subprograms. They may be there if SystemVerilog leaves
   them out and they have a default.
 - An entity with a port with a mode view, or, as without generics, with a port without a range.

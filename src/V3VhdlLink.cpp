@@ -58,7 +58,8 @@ std::map<std::string, std::map<std::string, Found>> s_declared;
 //! By the location of the instance, which is one of its own and stays when a module is cloned
 std::map<const FileLine*, V3VhdlLink::Boundary> s_boundaries;
 
-//! For each module of VHDL, by origName, the variables whose type Verilog does not have, and that
+//! For each module of VHDL, by origName, the variables whose type Verilog does not have, with a
+//! description of the type
 std::map<std::string, std::map<std::string, std::string>> s_types;
 
 //! What to report for each entity without a module, by name

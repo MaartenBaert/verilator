@@ -1,7 +1,19 @@
+%Error: t/t_vhdl_verilog_generics_bad.v:19:13: VHDL: generic 'b' of type 'boolean' cannot be 0 of Verilog: it is out of the range of the subtype.
+   19 |   ranges #(.b(0)) no_false (q);
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_verilog_generics_bad.v:20:13: VHDL: generic 'l' of type 'std_logic_1164.std_ulogic' cannot be 1'h1 of Verilog: it is out of the range of the subtype.
+   20 |   ranges #(.l(1'b1)) no_1 (q);
+      |             ^
+%Error: t/t_vhdl_verilog_generics_bad.v:22:13: VHDL: generic 'r' of type 'real' cannot be 64'h20000000000001 of Verilog: type real cannot hold it exactly.
+   22 |   ranges #(.r(64'd9007199254740993)) not_exact (q);
+      |             ^
+%Error: t/t_vhdl_verilog_generics_bad.v:23:13: VHDL: generic 'r' of type 'real' cannot be inf of Verilog: it is not finite.
+   23 |   ranges #(.r(1.0e308 * 10.0)) infinite (q);
+      |             ^
 %Error: t/t_vhdl_verilog_generics_bad.v:17:16: VHDL: generic 'n' of entity 'sub' has no default value and no association.
    17 |   sub #(.b(1)) no_value (q);
       |                ^~~~~~~~
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_vhdl_verilog_generics_bad.v:12:17: VHDL: generic 'b' of type 'boolean' cannot be 2 of Verilog: it is neither 0 nor 1.
    12 |   sub #(.n(4), .b(2)) boolean_2 (q);
       |                 ^
@@ -23,6 +35,9 @@
 %Error: t/t_vhdl_verilog_generics_bad.v:10:10: VHDL: generic 'n' of type 'integer' cannot be 4.5 of Verilog: it is a real number.
    10 |   sub #(.n(4.5)) real_for_integer (q);
       |          ^
+%Error: t/t_vhdl_verilog_generics_bad.v:21:13: VHDL: generic 'r' is out of the range of its subtype (IEEE 1076-2008 5.2.1).
+   21 |   ranges #(.r(2.0e18)) no_large (q);
+      |             ^
 %Error: t/t_vhdl_verilog_generics_bad.v:9:10: VHDL: generic 'n' is out of the range of its subtype (IEEE 1076-2008 5.2.1).
     9 |   sub #(.n(0)) range (q);
       |          ^
