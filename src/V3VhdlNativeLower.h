@@ -228,7 +228,8 @@ struct Design final {
         const ComponentDecl* componentp;  // The component
         std::string label;  // Of the instance
         FileLine* flp;  // Of the instance
-        std::map<std::string, int32_t> generics;  // Value of each generic of the component
+        // Value of each generic of the component. An integer or a boolean has no width there.
+        std::map<std::string, std::shared_ptr<AstConst>> generics;
         AstNodeModule* modp = nullptr;  // The Verilog module
         std::map<std::string, std::string> names{};  // Its name for each generic and port
     };

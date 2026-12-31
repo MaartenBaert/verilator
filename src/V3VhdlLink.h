@@ -22,6 +22,7 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 class AstNodeModule;
 class AstPin;
@@ -48,6 +49,17 @@ public:
     //! the port in a message.
     static void bindPin(AstPin* pinp, FileLine* portFlp, const std::string& what,
                         const VDirection& direction, int width) VL_MT_DISABLED;
+    //! A generic of a component that sets a parameter of a Verilog module
+    struct ComponentGeneric final {
+        FileLine* flp;  // Declaration of the generic
+        std::string what;  // Its name for a message
+        std::string name;  // Name of the parameter
+        enum Kind : uint8_t { NUMBER, VECTOR, STRING, REAL } kind;  // VECTOR: of one bit or more
+        int width;  // Number of bits of a vector or a string
+    };
+    //! Check these when that pin of the instance is
+    static void bindGenerics(const AstPin* pinp,
+                             const std::vector<ComponentGeneric>& generics) VL_MT_DISABLED;
     //! Whether such a pin fits the port of the Verilog module, whose type is known by now. True
     //! for any other pin.
     static bool checkPin(const AstPin* pinp) VL_MT_DISABLED;

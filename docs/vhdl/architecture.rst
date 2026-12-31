@@ -614,7 +614,8 @@ directories if needed, and compares the names of ports and parameters. ``V3LinkC
 as VHDL ignores the case. At the end, ``linkForeignModules`` replaces each stand-in by the Verilog
 module, adds the generics as parameters, and leaves the pins to be linked by name like those of
 Verilog. Directions and widths may depend on parameters, so ``V3Width`` calls ``V3VhdlLink::checkPin``
-for each pin once the port has its type. Two passes have to know the stand-ins:
+for each pin once the port has its type. With the first pin of an instance it checks the generics against
+the types of the parameters. Two passes have to know the stand-ins:
 
 - The timing audit takes their outputs as changing from outside, like the inputs of a top.
 - ``CombProcesses`` finds the processes that read their own output back, which then assign a variable

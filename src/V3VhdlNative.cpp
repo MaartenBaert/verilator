@@ -1753,25 +1753,35 @@ void linkForeignModules(EmitContext& ctx) {
         if (it == ctx.design.foreigns.end() || !it->second.modp) return;
         const Foreign& foreign = it->second;
         cellp->modName(foreign.modp->name());
+        const std::string component = " of component '" + foreign.componentp->spelling + "'";
         int params = 0;
-        for (const auto& generic : foreign.generics) {
-            const auto nameIt = foreign.names.find(generic.first);
-            if (nameIt == foreign.names.end()) continue;  // Reported
-            FileLine* const flp = cellp->fileline();
-            // As a number without a width in Verilog
-            V3Number num{flp, 32, static_cast<uint32_t>(generic.second), false};
-            num.isSigned(true);
-            AstPin* const paramp
-                = new AstPin{flp, ++params, nameIt->second, new AstConst{flp, num}};
-            paramp->param(true);
-            cellp->addParamsp(paramp);
+        std::vector<V3VhdlLink::ComponentGeneric> generics;
+        for (const vhdlnative::GenericDecl& gen : foreign.componentp->generics) {
+            for (const vhdlnative::DeclaredName& name : gen.names) {
+                const auto nameIt = foreign.names.find(name.first);
+                if (nameIt == foreign.names.end()) continue;  // Reported
+                AstConst* const valuep = foreign.generics.at(name.first)->cloneTree(false);
+                using ComponentGeneric = V3VhdlLink::ComponentGeneric;
+                const V3Number& num = valuep->num();
+                generics.push_back({gen.flp, "generic '" + name.second + "'" + component,
+                                    nameIt->second,
+                                    num.isDouble()       ? ComponentGeneric::REAL
+                                    : num.isFromString() ? ComponentGeneric::STRING
+                                    : num.sized()        ? ComponentGeneric::VECTOR
+                                                         : ComponentGeneric::NUMBER,
+                                    num.width()});
+                AstPin* const paramp
+                    = new AstPin{cellp->fileline(), ++params, nameIt->second, valuep};
+                paramp->param(true);
+                cellp->addParamsp(paramp);
+            }
         }
         for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
             const AstVar* const portp = pinp->modVarp();
             V3VhdlLink::bindPin(pinp, portp->fileline(),
-                                "port " + portp->prettyNameQ() + " of component '"
-                                    + foreign.componentp->spelling + "'",
-                                portp->direction(), portp->width());
+                                "port " + portp->prettyNameQ() + component, portp->direction(),
+                                portp->width());
+            if (pinp == cellp->pinsp()) V3VhdlLink::bindGenerics(pinp, generics);
             pinp->modVarp(nullptr);
             const auto portIt = foreign.names.find(portp->name());
             if (portIt != foreign.names.end()) pinp->name(portIt->second);  // Else reported

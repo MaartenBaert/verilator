@@ -1429,18 +1429,66 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
     return true;
 }
 
+//! The value of a generic as Verilog has it, or null after a message
+AstConst* Lowering::foreignValue(FileLine* flp, const std::string& name,
+                                 const Object& object) const {
+    const VType& type = object.type;
+    if (object.isInteger()) {  // A number without a width
+        V3Number num{flp, 32, static_cast<uint32_t>(object.intValue), false};
+        num.isSigned(true);
+        return new AstConst{flp, num};
+    }
+    if (object.kind == Object::REAL) {
+        return new AstConst{flp, AstConst::RealDouble{}, object.realValue};
+    }
+    const V3Number& value = object.valuep->num();
+    if (type.isBoolean()) {
+        V3Number num{flp, 32, value.isNeqZero() ? 1U : 0U, false};
+        num.isSigned(true);
+        return new AstConst{flp, num};
+    }
+    if (type.basep == m_std.stringp) {
+        const std::string text = type.isNull() ? "" : stringTextOfConst(object.valuep.get());
+        return new AstConst{flp, AstConst::VerilogStringLiteral{}, text};
+    }
+    if (type.isNull()) {
+        unsupportedError(flp, "value without elements of generic '" + name
+                                  + "' for a parameter of a Verilog module");
+        return nullptr;
+    }
+    if (value.isFourState()) {
+        unsupportedError(flp, "value of generic '" + name
+                                  + "' for a parameter of a Verilog module, as an element of it is"
+                                    " neither '0' nor '1'");
+        return nullptr;
+    }
+    V3Number num{flp, type.width, 0};
+    num.opAssign(value);
+    num.isSigned(type.kind == VType::VECTOR && type.signing.isSigned());
+    return new AstConst{flp, num};
+}
+
 //! Find the values of the generics of a component that no entity has, and declare them for the
 //! types and defaults of its ports
 bool Lowering::bindForeignGenerics(const Concurrent& conc,
-                                   std::map<std::string, int32_t>& values) {
-    static const std::set<std::string> marks{"integer", "natural", "positive", "boolean"};
+                                   std::map<std::string, std::shared_ptr<AstConst>>& values) {
     for (const GenericDecl& gen : conc.componentp->generics) {
         VType type;
-        if (gen.isType || gen.isSubprogram || !marks.count(standardMark(gen.type))
-            || !resolveType(gen.type, type)) {
-            unsupportedError(gen.flp, "generic of component '" + conc.componentp->spelling
-                                          + "', which has no entity, that is no integer, natural,"
-                                            " positive or boolean");
+        const bool known = !gen.isType && !gen.isSubprogram
+                           && openType(gen.flp, gen.type.basep, type)
+                           && ((type.isInt() && !type.isPhysical()) || type.kind == VType::REAL
+                               || type.kind == VType::LOGIC || type.kind == VType::BIT
+                               || (type.kind == VType::VECTOR && !type.isCharacter())
+                               || type.basep == m_std.stringp);
+        if (!known) {
+            const std::string what = gen.isType ? "generic type"
+                                     : gen.isSubprogram
+                                         ? "generic subprogram"
+                                         : "generic of type '" + gen.type.mark + "'";
+            unsupportedError(gen.flp, what + " of component '" + conc.componentp->spelling
+                                          + "', which has no entity; the parameters of a Verilog"
+                                            " module are integers, real, boolean, std_logic, bit,"
+                                            " vectors of these, or string");
             return false;
         }
         for (const DeclaredName& name : gen.names) {
@@ -1455,23 +1503,13 @@ bool Lowering::bindForeignGenerics(const Concurrent& conc,
                                   + "' has no default value and is not associated.");
                 return false;
             }
-            AstNodeExpr* const valuep = lowerExpr(*exprp, &type);
-            AstConst* const constp = valuep ? foldStatic(valuep) : nullptr;
-            if (valuep) VL_DO_DANGLING(valuep->deleteTree(), valuep);
-            if (!constp) {
-                if (!Speculation::errorCount()) {
-                    unsupportedError(exprp->flp, "generic actual that is not static");
-                }
-                return false;
-            }
-            const int32_t value = type.isInt() ? constp->toSInt() : constp->num().isNeqZero();
-            values[name.first] = value;
-            if (type.isInt()) {
-                declareInteger(name.declp, value, &type);
-                VL_DO_DANGLING(constp->deleteTree(), constp);
-            } else {
-                declareConstant(name.declp, constp, &type);
-            }
+            m_objects.erase(name.declp);  // Of another instance
+            emitConstant({name}, gen.type, exprp, exprp->flp, false, nullptr, "generic actual");
+            const Object* const objectp = findObject(name.declp);
+            if (!objectp) return false;
+            AstConst* const valuep = foreignValue(exprp->flp, name.second, *objectp);
+            if (!valuep) return false;
+            values[name.first].reset(valuep);
         }
     }
     return true;
@@ -1481,7 +1519,7 @@ bool Lowering::bindForeignGenerics(const Concurrent& conc,
 //! that name until the design is lowered.
 AstModule* Lowering::newForeignModule(const Concurrent& conc) {
     const ComponentDecl& component = *conc.componentp;
-    std::map<std::string, int32_t> generics;
+    std::map<std::string, std::shared_ptr<AstConst>> generics;
     if (!bindForeignGenerics(conc, generics)) return nullptr;
     AstModule* const modp = new AstModule{
         component.flp, component.name + "__Vforeign" + std::to_string(++m_designp->specSeq),

@@ -1461,10 +1461,12 @@ class Lowering final {
         AstNodeExpr* valuep = nullptr;  // Initial value, owned by the receiver
         FileLine* flp = nullptr;  // Source location
     };
-    //! Emit a constant; a non-static value goes to `runtimeOut` when given, else is refused
+    //! Emit a constant; a non-static value goes to `runtimeOut` when given, else is refused.
+    //! `what` is the value in a message.
     void emitConstant(const DeclaredNames& names, const TypeSpec& type, const Expr* initp,
                       FileLine* flp, bool deferredOk,
-                      std::vector<RuntimeConst>* runtimeOut = nullptr);
+                      std::vector<RuntimeConst>* runtimeOut = nullptr,
+                      const char* what = "constant value");
     //! Emit a constant declared outside a subprogram; a value known only when the declaration
     //! is elaborated becomes a variable initialized then
     void emitModuleConstant(const Decl& decl, const std::string& prefix);
@@ -1483,8 +1485,8 @@ class Lowering final {
                             AstNodeExpr* valuep);
     void checkRange(FileLine* flp, const char* what, const VType& type, int64_t& value);
     void checkRange(FileLine* flp, const char* what, const VType& type, double& value);
-    bool storeIntConstant(const DeclaredNames& names, const TypeSpec& type, const Expr& init,
-                          FileLine* flp, const VType& constType);
+    bool storeIntConstant(const DeclaredNames& names, const Expr& init, FileLine* flp,
+                          const VType& constType, const char* what);
     bool registerGenerics(const std::vector<GenericDecl>& generics,
                           const GenericBindings* bindingsp, bool probe);
     void freeInstanceBindings();  // Releases the bindings kept for one instance's ports
@@ -2662,7 +2664,9 @@ public:
                               GenericBindings& bindings);
 
     AstModule* newForeignModule(const Concurrent& conc);
-    bool bindForeignGenerics(const Concurrent& conc, std::map<std::string, int32_t>& values);
+    AstConst* foreignValue(FileLine* flp, const std::string& name, const Object& object) const;
+    bool bindForeignGenerics(const Concurrent& conc,
+                             std::map<std::string, std::shared_ptr<AstConst>>& values);
     bool lookupInstanceModule(const Concurrent& conc, AstModule*& modp,
                               const EntityUnit*& entityp);
     bool checkComponentConformance(const Concurrent& conc, const EntityUnit& entity);

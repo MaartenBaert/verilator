@@ -225,9 +225,13 @@ work.name``. A component stands for a module if no entity has its name:
 
 - Its ports are ``std_logic``, ``std_ulogic``, ``bit``, or vectors of these with static bounds, such as
   ``unsigned`` or ``bit_vector``. Integers, enumerations, records and arrays of vectors are refused.
-- Its generics are of type ``integer``, ``natural``, ``positive`` or ``boolean`` (1 or 0), and set the
-  parameters of the same name. Others are refused. A parameter that the component does not declare
-  keeps its default. A generic of a VHDL entity cannot be set from SystemVerilog.
+- Its generics set the parameters of the same name. An integer type or ``boolean`` (1 or 0) gives a number
+  without a width, ``real`` a real, and ``string`` a string literal. ``std_logic``, ``std_ulogic``, ``bit`` and
+  vectors of these, also without a range, give exactly their bits, the leftmost one first; the value is signed
+  if the type is ``signed``. Their number of bits has to be that of the parameter, if it declares a type or a
+  range. A string may be shorter, as in Verilog. A value with ``'U'``, ``'X'``, ``'Z'``, ``'W'`` or ``'-'``
+  is refused, and so are generics of other types. A parameter that the component does not declare keeps its
+  default. A generic of a VHDL entity cannot be set from SystemVerilog.
 - Names match in any case. If the module or two of its ports differ only in case from another, an
   extended identifier such as ``\Name\`` chooses one, as it has to match exactly. A module that is in
   several libraries is refused.

@@ -13,6 +13,7 @@ package t_pkg is
   type rec_t is record
     f : std_logic;
   end record;
+  type color_t is (red, green);
   type arr_t is array (0 to 1) of std_logic_vector(3 downto 0);
 end;
 
@@ -25,12 +26,24 @@ entity t is
 end;
 
 architecture rtl of t is
-  component with_string is
-    generic (s : string := "a");
+  component with_record_generic is
+    generic (r : rec_t := (f => '1'));
     port (a : in std_logic);
   end component;
-  component with_vector is
+  component with_metavalue is
     generic (v : std_logic_vector(1 downto 0));
+    port (a : in std_logic);
+  end component;
+  component with_enumeration is
+    generic (c : color_t := red);
+    port (a : in std_logic);
+  end component;
+  component with_time is
+    generic (d : time := 1 ns);
+    port (a : in std_logic);
+  end component;
+  component with_character is
+    generic (c : character := 'a');
     port (a : in std_logic);
   end component;
   component with_natural is
@@ -57,8 +70,15 @@ architecture rtl of t is
   signal m : arr_t;
 begin
   u_signal : with_natural generic map (i) port map (a);
-  u_string : with_string port map (a);
-  u_vector : with_vector generic map ("00") port map (a);
+  u_record_generic : with_record_generic port map (a);
+  u_enumeration : with_enumeration port map (a);
+  u_time : with_time port map (a);
+  u_character : with_character port map (a);
+  u_unknown : with_metavalue generic map ("0X") port map (a);
+  u_high_z : with_metavalue generic map ("Z0") port map (a);
+  u_dont_care : with_metavalue generic map ("1-") port map (a);
+  u_weak : with_metavalue generic map ("W1") port map (a);
+  u_initial : with_metavalue generic map ((others => 'U')) port map (a);
   u_integer : with_integer port map (i);
   u_record : with_record port map (r);
   u_array : with_array port map (m);

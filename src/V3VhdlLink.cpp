@@ -36,11 +36,52 @@ struct ComponentPort final {
 };
 //! By the location of the pin, which is one of its own and stays when a module is cloned
 std::map<const FileLine*, ComponentPort> s_componentPorts;
+//! The generics of the component, by the location of one pin of the instance
+std::map<const FileLine*, std::vector<V3VhdlLink::ComponentGeneric>> s_componentGenerics;
 
 //! What to report for each entity without a module, by name
 std::map<std::string, std::string> s_absent;
 //! The other modules of each entity, by its name
 std::multimap<std::string, const AstNodeModule*> s_versions;
+
+//! Report a port or generic of a component that does not fit the Verilog module
+void misfit(FileLine* flp, const std::string& what, const std::string& problem,
+            const std::string& kind, const AstVar* varp) {
+    flp->v3error("VHDL: " << what << ' ' << problem << " in the Verilog module\n"
+                          << flp->warnContextPrimary() << '\n'
+                          << varp->warnOther() << "... Location of " << kind << ' '
+                          << varp->prettyNameQ() << " of the module\n"
+                          << varp->warnContextSecondary());
+}
+
+std::string bits(int width) { return std::to_string(width) + (width == 1 ? " bit" : " bits"); }
+
+//! Check that a parameter with a type of its own can have the value of a generic
+void checkGeneric(const V3VhdlLink::ComponentGeneric& generic, const AstVar* varp) {
+    const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+    using Generic = V3VhdlLink::ComponentGeneric;
+    static const std::map<Generic::Kind, const char*> kinds{{Generic::NUMBER, "number"},
+                                                            {Generic::VECTOR, "vector"},
+                                                            {Generic::STRING, "string"},
+                                                            {Generic::REAL, "real"}};
+    const bool isString = generic.kind == Generic::STRING;
+    const bool isReal = generic.kind == Generic::REAL;
+    const bool fits = (dtypep->isIntegralOrPacked() && !isReal)
+                      || (dtypep->isDouble() && (isReal || generic.kind == Generic::NUMBER))
+                      || (dtypep->isString() && isString);
+    std::string problem;
+    if (!fits) {
+        problem
+            = "is a "s + kinds.at(generic.kind) + ", but of type " + dtypep->prettyDTypeNameQ();
+    } else if (dtypep->isIntegralOrPacked()
+               && generic.kind != Generic::NUMBER
+               // As in Verilog, a string is filled up with zeros on the left
+               && !(isString && generic.width < dtypep->width())
+               && generic.width != dtypep->width()) {
+        problem = "has " + bits(generic.width) + ", but " + std::to_string(dtypep->width());
+    }
+    if (!problem.empty()) misfit(generic.flp, generic.what, problem, "parameter", varp);
+}
 
 //! Report what a bind in a file that V3LinkCells has read put only into the module with the name
 //! of the entity. The frontend has done the others for all modules.
@@ -85,9 +126,24 @@ void V3VhdlLink::bindPin(AstPin* pinp, FileLine* portFlp, const std::string& wha
     s_componentPorts.emplace(pinp->fileline(), ComponentPort{portFlp, what, direction, width});
 }
 
+void V3VhdlLink::bindGenerics(const AstPin* pinp, const std::vector<ComponentGeneric>& generics) {
+    if (!generics.empty()) s_componentGenerics.emplace(pinp->fileline(), generics);
+}
+
 bool V3VhdlLink::checkPin(const AstPin* pinp) {
     const auto it = s_componentPorts.find(pinp->fileline());
     if (it == s_componentPorts.end()) return true;
+    const auto genericsIt = s_componentGenerics.find(pinp->fileline());
+    if (genericsIt != s_componentGenerics.end()) {
+        const AstCell* const cellp = VN_AS(pinp->firstAbovep(), Cell);
+        for (const AstNode* nodep = cellp->modp()->stmtsp(); nodep; nodep = nodep->nextp()) {
+            const AstVar* const varp = VN_CAST(nodep, Var);
+            if (!varp || !varp->isParam()) continue;
+            for (const ComponentGeneric& generic : genericsIt->second) {
+                if (generic.name == varp->name()) checkGeneric(generic, varp);
+            }
+        }
+    }
     const ComponentPort& port = it->second;
     const AstVar* const varp = pinp->modVarp();
     const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
@@ -98,15 +154,10 @@ bool V3VhdlLink::checkPin(const AstPin* pinp) {
     } else if (!dtypep->isIntegralOrPacked()) {
         problem = "is a vector, but of type " + dtypep->prettyDTypeNameQ();
     } else if (dtypep->width() != port.width) {
-        problem = "has " + std::to_string(port.width) + (port.width == 1 ? " bit" : " bits")
-                  + ", but " + std::to_string(dtypep->width());
+        problem = "has " + bits(port.width) + ", but " + std::to_string(dtypep->width());
     }
     if (problem.empty()) return true;
-    port.flp->v3error("VHDL: " << port.what << ' ' << problem << " in the Verilog module\n"
-                               << port.flp->warnContextPrimary() << '\n'
-                               << varp->warnOther() << "... Location of port "
-                               << varp->prettyNameQ() << " of the module\n"
-                               << varp->warnContextSecondary());
+    misfit(port.flp, port.what, problem, "port", varp);
     return false;
 }
 

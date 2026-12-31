@@ -1,10 +1,17 @@
-%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:59:40: Unsupported: VHDL generic actual that is not static.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:72:40: Unsupported: VHDL generic actual that is not static.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:29:14: Unsupported: VHDL generic of component 'with_string', which has no entity, that is no integer, natural, positive or boolean.
-%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:33:14: Unsupported: VHDL generic of component 'with_vector', which has no entity, that is no integer, natural, positive or boolean.
-%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:41:11: Unsupported: VHDL port of type 'natural' of component 'with_integer', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
-%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:44:11: Unsupported: VHDL port of type 'rec_t' of component 'with_record', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
-%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:47:11: Unsupported: VHDL port of type 'arr_t' of component 'with_array', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
-%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:50:11: Unsupported: VHDL port of type 'std_logic_vector' without a range of component 'without_range', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
-%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:53:11: Unsupported: VHDL port of type 'std_logic_vector' without elements of component 'without_elements', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:30:14: Unsupported: VHDL generic of type 'rec_t' of component 'with_record_generic', which has no entity; the parameters of a Verilog module are integers, real, boolean, std_logic, bit, vectors of these, or string.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:38:14: Unsupported: VHDL generic of type 'color_t' of component 'with_enumeration', which has no entity; the parameters of a Verilog module are integers, real, boolean, std_logic, bit, vectors of these, or string.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:42:14: Unsupported: VHDL generic of type 'time' of component 'with_time', which has no entity; the parameters of a Verilog module are integers, real, boolean, std_logic, bit, vectors of these, or string.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:46:14: Unsupported: VHDL generic of type 'character' of component 'with_character', which has no entity; the parameters of a Verilog module are integers, real, boolean, std_logic, bit, vectors of these, or string.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:77:43: Unsupported: VHDL value of generic 'v' for a parameter of a Verilog module, as an element of it is neither '0' nor '1'.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:78:42: Unsupported: VHDL value of generic 'v' for a parameter of a Verilog module, as an element of it is neither '0' nor '1'.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:79:45: Unsupported: VHDL value of generic 'v' for a parameter of a Verilog module, as an element of it is neither '0' nor '1'.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:80:40: Unsupported: VHDL value of generic 'v' for a parameter of a Verilog module, as an element of it is neither '0' nor '1'.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:81:54: Unsupported: VHDL value of generic 'v' for a parameter of a Verilog module, as an element of it is neither '0' nor '1'.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:54:11: Unsupported: VHDL port of type 'natural' of component 'with_integer', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:57:11: Unsupported: VHDL port of type 'rec_t' of component 'with_record', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:60:11: Unsupported: VHDL port of type 'arr_t' of component 'with_array', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:63:11: Unsupported: VHDL port of type 'std_logic_vector' without a range of component 'without_range', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
+%Error-UNSUPPORTED: t/t_vhdl_foreign_unsup.vhdl:66:11: Unsupported: VHDL port of type 'std_logic_vector' without elements of component 'without_elements', which has no entity; the ports of a Verilog module are std_logic, bit, or vectors of these.
 %Error: Exiting due to
