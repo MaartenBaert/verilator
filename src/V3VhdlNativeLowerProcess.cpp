@@ -4726,7 +4726,7 @@ public:
 };
 
 //! The tops of the design, and what a Verilog module instantiates, which is not linked yet
-std::vector<AstNodeModule*> outerModules(AstNetlist* rootp,
+std::vector<AstNodeModule*> outerModules(AstNetlist* rootp, const Design& design,
                                          const std::vector<AstNodeModule*>& topps) {
     std::set<std::string> names;
     for (const AstNodeModule* const modp : topps) names.insert(modp->name());
@@ -4735,6 +4735,11 @@ std::vector<AstNodeModule*> outerModules(AstNetlist* rootp,
             if (!pinp->modVarp()) names.insert(cellp->modName());
         }
     });
+    for (const Design::Instance& instance : design.instances) {
+        // One that sets generics is of a stand-in until V3Param
+        const AstPin* const pinp = instance.cellp->pinsp();
+        if (instance.modp && pinp && !pinp->modVarp()) names.insert(instance.modp->name());
+    }
     std::vector<AstNodeModule*> resultps;
     for (AstNodeModule* const modp : rootp->modulespList()) {
         if (names.count(modp->name())) resultps.push_back(modp);
@@ -4849,7 +4854,8 @@ class CombProcesses final {
         };
         for (const auto& entry : m_design.foreigns) add(entry.second.standInp, false, addBlock());
         Block& outside = addBlock();
-        for (const AstNodeModule* const modp : outerModules(rootp, {})) add(modp, true, outside);
+        for (const AstNodeModule* const modp : outerModules(rootp, m_design, {}))
+            add(modp, true, outside);
     }
     //! The variables that depend on themselves through the combinational blocks, and with
     //! 'foreign' maybe through Verilog
@@ -5115,7 +5121,7 @@ class DefaultDrops final {
             }
         });
         // Something else may drive the inout ports of these
-        for (AstNodeModule* const modp : outerModules(rootp, topps)) {
+        for (AstNodeModule* const modp : outerModules(rootp, m_design, topps)) {
             for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
                 AstVar* const varp = VN_CAST(nodep, Var);
                 if (varp && varp->isInout()) m_driven[varp].add(wholeOf(varp));

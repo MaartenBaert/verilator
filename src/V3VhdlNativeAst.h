@@ -835,6 +835,7 @@ struct PortAssoc final {
     // A formal that names part of a port, `p(1).f(3 downto 0) => ...`: its name, from `p` on
     ExprP formalPart;
     ExprP actual;  // Null for `open`
+    std::string verilog;  // A generic that Verilog sets: its value, see V3VhdlGenerics
     ExprP partDefault;  // For an `open` part: the whole port's default in the component
     // `f(port) => actual`: the conversion from the formal to the actual, if any. The binder takes
     // it from formalPart, which keeps the part of the port that is its operand.

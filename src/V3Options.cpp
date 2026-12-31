@@ -599,6 +599,8 @@ int V3Options::stripOptionsForChildRun(const string& opt, bool forTop) {
         {"threads", 2},
         {"top", 2},
         {"top-module", 2},
+        {"vhdl-instances", 2},
+        {"vhdl-instances-output", 2},
         //
         {"build", 1},
         {"hierarchical", 1},
@@ -2056,6 +2058,13 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
                 []() { FileLine::globalWarnOff(V3ErrorCode::I_LINT, false); });
     DECL_OPTION("-Wwarn-style", CbCall,
                 []() { FileLine::globalWarnOff(V3ErrorCode::I_STYLE, false); });
+    DECL_OPTION("-vhdl-instances", CbVal, [this, &optdir](const char* valp) {
+        m_vhdlInstances = parseFileArg(optdir, valp);
+    });
+    DECL_OPTION("-vhdl-instances-output", CbVal, [this, &optdir](const char* valp) {
+        m_vhdlInstancesOutput = parseFileArg(optdir, valp);
+    });
+
     DECL_OPTION("-waiver-multiline", OnOff, &m_waiverMultiline);
     DECL_OPTION("-waiver-output", Set, &m_waiverOutput);
 

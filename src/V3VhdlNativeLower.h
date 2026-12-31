@@ -20,6 +20,7 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include "V3VhdlGenerics.h"
 #include "V3VhdlNativeAst.h"
 
 #include <algorithm>
@@ -257,6 +258,11 @@ struct Design final {
     // Specializations of one entity active on the lowering stack, by folded entity name
     std::unordered_map<std::string, int> specActive;
 };
+
+//! Lower an entity with the generics that Verilog gives it. The module, or null after an error.
+AstModule* lowerForVerilog(AstNetlist* rootp, const EntityUnit& entity,
+                           const V3VhdlGenerics::Variant& variant, const PackageTable& table,
+                           const ModuleMap& modules, Design& design) VL_MT_DISABLED;
 
 //! Whether a successful specialization of this entity exists. withPorts restricts the
 //! test to unconstrained-port specializations; otherwise all specializations count.

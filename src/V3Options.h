@@ -439,6 +439,8 @@ private:
     string      m_protectKey;   // main switch: --protect-key
     string      m_topModule;    // main switch: --top-module
     string      m_unusedRegexp; // main switch: --unused-regexp
+    string      m_vhdlInstances;  // main switch: --vhdl-instances {filename}
+    string      m_vhdlInstancesOutput;  // main switch: --vhdl-instances-output {filename}
     string      m_waiverOutput;  // main switch: --waiver-output {filename}
     string      m_work = "work";  // main switch: --work {libname}
     string      m_xAssign;      // main switch: --x-assign
@@ -779,6 +781,8 @@ public:
     string topModule() const { return m_topModule; }  // As AstNode::encodeName()
     bool noTraceTop() const { return m_noTraceTop; }
     string unusedRegexp() const { return m_unusedRegexp; }
+    string vhdlInstances() const { return m_vhdlInstances; }
+    string vhdlInstancesOutput() const { return m_vhdlInstancesOutput; }
     string waiverOutput() const { return m_waiverOutput; }
     string work() const { return m_work; }
     bool isWaiverOutput() const { return !m_waiverOutput.empty(); }

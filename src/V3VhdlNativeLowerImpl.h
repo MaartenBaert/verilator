@@ -2603,6 +2603,13 @@ public:
               const GenericBindings* bindingsp = nullptr,
               const PortBoundsMap* portBoundsp = nullptr);
     AstNode* lowerInstance(const Concurrent& conc);
+    AstModule* lowerForVerilog(const Concurrent& conc, const EntityUnit& entity) {
+        AstModule* const modp
+            = specializeInstance(conc, entity, m_modulesp->at(entity.name), PortBoundsMap{});
+        freeInstanceBindings();
+        if (modp) m_designp->instantiated.insert(entity.name);
+        return modp;
+    }
     //! The generic map of an instance of an entity or a package
     struct GenericMap final {
         FileLine* flp;  // Of the instance
@@ -2655,6 +2662,7 @@ public:
                          GenericBindings& bindings);
     bool bindGenericSubprograms(FileLine* flp, const GenericDecl& gen, const GenericDecl* likep,
                                 const std::vector<SubprogramActual>& actuals);
+    bool bindVerilogValue(const PortAssoc& assoc, VType declared, GenericBinding& binding);
     bool bindValueGeneric(const GenericMap& map, const InstanceGeneric& item,
                           const PortAssoc& assoc, GenericBindings& bindings);
     bool bindOneGeneric(const GenericMap& map, const InstanceGeneric& item,

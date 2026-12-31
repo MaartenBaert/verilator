@@ -211,6 +211,7 @@ set(HEADERS
     V3Unroll.h
     V3VNUserAllocator.h
     V3VariableOrder.h
+    V3VhdlGenerics.h
     V3VhdlLink.h
     V3VhdlNative.h
     V3VhdlNativeAst.h
@@ -414,6 +415,7 @@ set(COMMON_SOURCES
     V3Unroll.cpp
     V3UnrollGen.cpp
     V3VariableOrder.cpp
+    V3VhdlGenerics.cpp
     V3VhdlLink.cpp
     V3VhdlNative.cpp
     V3VhdlNativeBind.cpp

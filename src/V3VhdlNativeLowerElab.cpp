@@ -988,6 +988,142 @@ bool Lowering::bindGenericSubprograms(FileLine* flp, const GenericDecl& gen,
     return true;
 }
 
+//! Bind a generic to a constant of Verilog. What the value is has to be clear in both languages:
+//! a number for an integer or a real, 0 or 1 for a scalar, and for a vector either all its bits or
+//! an integer that fits.
+bool Lowering::bindVerilogValue(const PortAssoc& assoc, VType declared, GenericBinding& binding) {
+    FileLine* const flp = assoc.flp;
+    const std::string& text = assoc.verilog;
+    const auto refuse = [&](const std::string& why) {
+        flp->v3error("VHDL: generic '" + assoc.formalSpelling + "' of type '"
+                     + declared.basep->describe() + "' cannot be " + text + " of Verilog: " + why
+                     + ".");
+        return false;
+    };
+    const std::string what = "generic '" + assoc.formalSpelling + "'";
+    const bool based = text.find('\'') != std::string::npos;
+    if (text[0] == '"') {
+        if (!declared.isString()) return refuse("it is a string");
+        std::string value;
+        for (std::size_t i = 1; i + 1 < text.size(); ++i) {
+            if (text[i] == '\\') {  // \xNN
+                value += static_cast<char>(std::stoi(text.substr(i + 2, 2), nullptr, 16));
+                i += 3;
+            } else {
+                value += text[i];
+            }
+        }
+        const int64_t length = static_cast<int64_t>(value.size());
+        if (!declared.isConstrained()) {
+            declared.setBounds(1, length, true);
+            declared.setArrayWidth();
+            declared.dtp = rangeDType(flp, declared);
+        } else if (declared.rangeLength() != length) {
+            return refuse("it has " + std::to_string(length) + " characters and the generic "
+                          + std::to_string(declared.rangeLength()));
+        }
+        binding.valueType = declared;
+        binding.valuep = makeStringConst(flp, value);
+        return true;
+    }
+    binding.valueType = declared;
+    if (declared.isString())
+        return refuse("it is no string; a string needs a literal or type string");
+    const bool isReal = !based && text.find_first_of(".en") != std::string::npos;
+    if (isReal) {
+        if (declared.kind != VType::REAL) return refuse("it is a real number");
+        binding.isReal = true;
+        binding.realValue = std::strtod(text.c_str(), nullptr);
+        checkRange(flp, what.c_str(), declared, binding.realValue);
+        return true;
+    }
+    // An integer, or bits with the most significant one first
+    std::string bits;
+    bool isSigned = true;
+    bool fill = false;  // '0 or '1
+    if (based) {
+        const V3Number num{flp, V3Number::VerilogNumberLiteral{}, text.c_str()};
+        if (num.isAnyXZ()) return refuse("it has x or z bits");
+        fill = num.autoExtend();
+        isSigned = num.isSigned();
+        for (int i = num.width() - 1; i >= 0; --i) bits += num.bitIs1(i) ? '1' : '0';
+    } else {
+        const int32_t value = static_cast<int32_t>(std::stoll(text));
+        for (int i = 31; i >= 0; --i) bits += (value >> i) & 1 ? '1' : '0';
+    }
+    const auto valueOfBits = [&](int64_t& value) {
+        const char upper = isSigned ? bits[0] : '0';
+        value = upper == '1' ? -1 : 0;
+        const std::size_t first = bits.find(upper == '1' ? '0' : '1');
+        if (first != std::string::npos && bits.size() - first > 62) return false;
+        for (std::size_t i = first; i < bits.size(); ++i) value = value * 2 + (bits[i] - '0');
+        return true;
+    };
+    int64_t value = 0;
+    if (declared.isInt() || declared.kind == VType::REAL) {
+        if (declared.isPhysical()) {
+            unsupportedError(flp, "generic of type '" + declared.basep->describe()
+                                      + "' that Verilog sets");
+            return false;
+        }
+        if (fill && bits == "1") return refuse("its width is not known");
+        if (!valueOfBits(value)) return refuse("it is too large");
+        if (declared.isInt()) {
+            binding.isInt = true;
+            binding.intValue = value;
+            checkRange(flp, what.c_str(), declared, binding.intValue);
+        } else {
+            binding.isReal = true;
+            binding.realValue = static_cast<double>(value);
+            checkRange(flp, what.c_str(), declared, binding.realValue);
+        }
+        return true;
+    }
+    if (declared.kind == VType::LOGIC || declared.kind == VType::BIT || declared.isBoolean()) {
+        if (bits.size() == 1) isSigned = false;
+        if (!valueOfBits(value) || (value != 0 && value != 1)) {
+            return refuse("it is neither 0 nor 1");
+        }
+        binding.valuep = makeBitsConst(flp, declared.dtp, value ? "1" : "0");
+        return true;
+    }
+    if (declared.kind != VType::VECTOR) {
+        unsupportedError(flp,
+                         "generic of type '" + declared.basep->describe() + "' that Verilog sets");
+        return false;
+    }
+    if (!declared.isConstrained()) {
+        unsupportedError(flp, "generic of type '" + declared.basep->describe()
+                                  + "' without a range that Verilog sets");
+        return false;
+    }
+    const std::size_t length = static_cast<std::size_t>(declared.rangeLength());
+    if (fill) {
+        bits = std::string(length, bits[0]);
+    } else if (bits.size() != length) {
+        if (based) {
+            return refuse("it has " + std::to_string(bits.size()) + " bits and the generic "
+                          + std::to_string(length));
+        }
+        // An integer has no width that means anything in Verilog, so only its value counts
+        const bool signedType = declared.dtp->isSigned();
+        const char sign = bits[0];
+        if (length < bits.size()) {
+            const std::string upper = bits.substr(0, bits.size() - length + (signedType ? 1 : 0));
+            if (upper.find(sign == '1' ? '0' : '1') != std::string::npos
+                || (sign == '1' && !signedType)) {
+                return refuse("it does not fit in " + std::to_string(length) + " bits");
+            }
+            bits = bits.substr(bits.size() - length);
+        } else {
+            if (sign == '1' && !signedType) return refuse("it is negative");
+            bits = std::string(length - bits.size(), sign) + bits;
+        }
+    }
+    binding.valuep = makeBitsConst(flp, declared.dtp, bits);
+    return true;
+}
+
 //! Bind a generic that is an object to a static value
 bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& item,
                                 const PortAssoc& assoc, GenericBindings& bindings) {
@@ -1009,6 +1145,12 @@ bool Lowering::bindValueGeneric(const GenericMap& map, const InstanceGeneric& it
             haveType = (isBuiltinGenericMark(mark) || mark == "string" || findType(gen.type.declp))
                        && resolveType(gen.type, declared);
         }
+    }
+    if (haveType && !assoc.actual) {
+        GenericBinding binding;
+        if (!bindVerilogValue(assoc, declared, binding)) return false;
+        bindings[item.folded] = binding;
+        return true;
     }
     if (haveType && !declared.isConstrained()) {
         // What the declared type leaves open comes from the actual, as for a port of that type
@@ -1083,7 +1225,7 @@ bool Lowering::bindOneGeneric(const GenericMap& map, const InstanceGeneric& item
         bindings[item.folded].isSubprogram = true;
         return true;
     }
-    if (!assocp || !assocp->actual) {
+    if (!assocp || (!assocp->actual && assocp->verilog.empty())) {
         if (!gen.init) {
             map.flp->v3error("VHDL: generic '" + item.spelling + "' of " + map.what
                              + " has no default value and no association.");

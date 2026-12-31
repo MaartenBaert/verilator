@@ -250,4 +250,33 @@ bool lower(AstNetlist* rootp, const EntityUnit& entity, const Architecture& arch
     return lowering.emit(entity, arch, modp, nullptr, portBoundsp);
 }
 
+AstModule* lowerForVerilog(AstNetlist* rootp, const EntityUnit& entity,
+                           const V3VhdlGenerics::Variant& variant, const PackageTable& table,
+                           const ModuleMap& modules, Design& design) {
+    Concurrent conc{Concurrent::INSTANCE};
+    conc.flp = variant.flp;
+    conc.instanceName = entity.name;
+    std::map<std::string, DeclaredName> names;  // By those in the AST
+    for (const GenericDecl& generic : entity.generics) {
+        for (const DeclaredName& name : generic.names) {
+            names.emplace(encodedName(name.first), name);
+        }
+    }
+    for (const auto& value : variant.values) {
+        const auto it = names.find(value.first);
+        if (it == names.end()) {  // The list is older than the entity
+            variant.flp->v3error("VHDL: entity '" + entity.spelling + "' has no generic '"
+                                 + AstNode::prettyName(value.first) + "'.");
+            return nullptr;
+        }
+        PortAssoc assoc;
+        assoc.flp = value.second.flp;
+        assoc.formal = it->second.first;
+        assoc.formalSpelling = it->second.second;
+        assoc.verilog = value.second.text;
+        conc.genericAssociations.push_back(std::move(assoc));
+    }
+    return Lowering{rootp, &table.impl(), &modules, &design}.lowerForVerilog(conc, entity);
+}
+
 }  // namespace vhdlnative

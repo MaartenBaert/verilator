@@ -65,6 +65,7 @@
 #include "V3Simulate.h"
 #include "V3Stats.h"
 #include "V3Unroll.h"
+#include "V3VhdlGenerics.h"
 #include "V3Width.h"
 
 #include <cctype>
@@ -2387,6 +2388,8 @@ private:
     }
 
     AstNodeModule* cellDeparam(AstCell* nodep, AstNodeModule* srcModp) {
+        srcModp = V3VhdlGenerics::choose(nodep, srcModp, m_deleter);
+        if (!srcModp) return nullptr;
         // Must always clone __Vrcm (recursive modules)
         AstNodeModule* const newModp = nodeDeparamCommon(nodep, srcModp, nodep->paramsp(),
                                                          nodep->pinsp(), nodep->recursive());
