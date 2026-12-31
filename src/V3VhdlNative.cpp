@@ -2267,7 +2267,8 @@ void linkForeignModules(EmitContext& ctx) {
             for (const vhdlnative::DeclaredName& name : gen.names) {
                 const auto nameIt = foreign.names.find(name.first);
                 if (nameIt == foreign.names.end()) continue;  // Reported
-                AstConst* const valuep = foreign.generics.at(name.first)->cloneTree(false);
+                const Foreign::Generic& generic = foreign.generics.at(name.first);
+                AstConst* const valuep = generic.valuep->cloneTree(false);
                 using ComponentGeneric = V3VhdlLink::ComponentGeneric;
                 const V3Number& num = valuep->num();
                 generics.push_back({gen.flp, "generic '" + name.second + "'" + component,
@@ -2276,19 +2277,19 @@ void linkForeignModules(EmitContext& ctx) {
                                     : num.isFromString() ? ComponentGeneric::STRING
                                     : num.sized()        ? ComponentGeneric::VECTOR
                                                          : ComponentGeneric::NUMBER,
-                                    num.width()});
+                                    num.width(), generic.hasNul});
                 AstPin* const paramp
                     = new AstPin{cellp->fileline(), ++params, nameIt->second, valuep};
                 paramp->param(true);
                 cellp->addParamsp(paramp);
             }
         }
+        V3VhdlLink::bindGenerics(cellp, generics);
         for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
             const AstVar* const portp = pinp->modVarp();
             V3VhdlLink::bindPin(pinp, portp->fileline(),
                                 "port " + portp->prettyNameQ() + component, portp->direction(),
                                 portp->width());
-            if (pinp == cellp->pinsp()) V3VhdlLink::bindGenerics(pinp, generics);
             pinp->modVarp(nullptr);
             const auto portIt = foreign.names.find(portp->name());
             if (portIt != foreign.names.end()) pinp->name(portIt->second);  // Else reported

@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+class AstCell;
 class AstNodeModule;
 class AstPin;
 class FileLine;
@@ -54,10 +55,13 @@ public:
         std::string name;  // Name of the parameter
         enum Kind : uint8_t { NUMBER, VECTOR, STRING, REAL } kind;  // VECTOR: of one bit or more
         int width;  // Number of bits of a vector or a string
+        bool hasNul;  // A string with a NUL character
     };
-    //! Check these when that pin of the instance is
-    static void bindGenerics(const AstPin* pinp,
+    //! Remember them for an instance
+    static void bindGenerics(AstCell* cellp,
                              const std::vector<ComponentGeneric>& generics) VL_MT_DISABLED;
+    //! Check them against the parameters, whose types are known by now
+    static void checkCell(const AstCell* cellp) VL_MT_DISABLED;
     //! Whether such a pin fits the port of the Verilog module, whose type is known by now. True
     //! for any other pin.
     static bool checkPin(const AstPin* pinp) VL_MT_DISABLED;

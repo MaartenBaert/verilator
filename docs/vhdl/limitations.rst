@@ -228,7 +228,8 @@ work.name``. A component stands for a module if no entity has its name:
   without a width, ``real`` a real, and ``string`` a string literal. ``std_logic``, ``std_ulogic``, ``bit`` and
   vectors of these, also without a range, give exactly their bits, the leftmost one first; the value is signed
   if the type is ``signed``. Their number of bits has to be that of the parameter, if it declares a type or a
-  range. A string may be shorter, as in Verilog. A value with ``'U'``, ``'X'``, ``'Z'``, ``'W'`` or ``'-'``
+  range. A string may be shorter, as in Verilog, but one with a NUL character is refused for a parameter
+  of type ``string``, which cannot hold it. A value with ``'U'``, ``'X'``, ``'Z'``, ``'W'`` or ``'-'``
   is refused, and so are generics of other types. A parameter that the component does not declare keeps its
   default.
 - If the module or two of its ports differ only in case from another, an extended identifier such as

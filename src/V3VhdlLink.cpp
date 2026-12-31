@@ -36,7 +36,7 @@ struct ComponentPort final {
 };
 //! By the location of the pin, which is one of its own and stays when a module is cloned
 std::map<const FileLine*, ComponentPort> s_componentPorts;
-//! The generics of the component, by the location of one pin of the instance
+//! The generics of the component, by the location of the instance, in the same way
 std::map<const FileLine*, std::vector<V3VhdlLink::ComponentGeneric>> s_componentGenerics;
 
 //! What to report for each entity without a module, by name
@@ -77,6 +77,8 @@ void checkGeneric(const V3VhdlLink::ComponentGeneric& generic, const AstVar* var
                && !(isString && generic.width < dtypep->width())
                && generic.width != dtypep->width()) {
         problem = "has " + bits(generic.width) + ", but " + std::to_string(dtypep->width());
+    } else if (dtypep->isString() && generic.hasNul) {
+        problem = "has a NUL character, which a string cannot have";
     }
     if (!problem.empty()) misfit(generic.flp, generic.what, problem, "parameter", varp);
 }
@@ -97,24 +99,28 @@ void V3VhdlLink::bindPin(AstPin* pinp, FileLine* portFlp, const std::string& wha
     s_componentPorts.emplace(pinp->fileline(), ComponentPort{portFlp, what, direction, width});
 }
 
-void V3VhdlLink::bindGenerics(const AstPin* pinp, const std::vector<ComponentGeneric>& generics) {
-    if (!generics.empty()) s_componentGenerics.emplace(pinp->fileline(), generics);
+void V3VhdlLink::bindGenerics(AstCell* cellp, const std::vector<ComponentGeneric>& generics) {
+    if (generics.empty()) return;
+    cellp->fileline(new FileLine{cellp->fileline()});
+    s_componentGenerics.emplace(cellp->fileline(), generics);
+}
+
+void V3VhdlLink::checkCell(const AstCell* cellp) {
+    if (s_componentGenerics.empty()) return;
+    const auto it = s_componentGenerics.find(cellp->fileline());
+    if (it == s_componentGenerics.end()) return;
+    for (const AstNode* nodep = cellp->modp()->stmtsp(); nodep; nodep = nodep->nextp()) {
+        const AstVar* const varp = VN_CAST(nodep, Var);
+        if (!varp || !varp->isParam()) continue;
+        for (const ComponentGeneric& generic : it->second) {
+            if (generic.name == varp->name()) checkGeneric(generic, varp);
+        }
+    }
 }
 
 bool V3VhdlLink::checkPin(const AstPin* pinp) {
     const auto it = s_componentPorts.find(pinp->fileline());
     if (it == s_componentPorts.end()) return true;
-    const auto genericsIt = s_componentGenerics.find(pinp->fileline());
-    if (genericsIt != s_componentGenerics.end()) {
-        const AstCell* const cellp = VN_AS(pinp->firstAbovep(), Cell);
-        for (const AstNode* nodep = cellp->modp()->stmtsp(); nodep; nodep = nodep->nextp()) {
-            const AstVar* const varp = VN_CAST(nodep, Var);
-            if (!varp || !varp->isParam()) continue;
-            for (const ComponentGeneric& generic : genericsIt->second) {
-                if (generic.name == varp->name()) checkGeneric(generic, varp);
-            }
-        }
-    }
     const ComponentPort& port = it->second;
     const AstVar* const varp = pinp->modVarp();
     const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();

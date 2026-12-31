@@ -20,3 +20,13 @@ module leaf #(
     input a
 );
 endmodule
+
+module alone #(
+    parameter [7:0] VEC = 0,
+    parameter string TXT = "",
+    parameter string NULS = "",
+    parameter string ONE = "",
+    parameter string NONE = "",
+    parameter [15:0] PACKED = 0
+);
+endmodule
