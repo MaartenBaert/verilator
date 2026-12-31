@@ -200,7 +200,10 @@ Elaboration
 5. **Lower each entity** into its module, then remove what cannot be
    elaborated: an entity whose generics have no defaults and no binding, or
    whose unconstrained ports no instance fixes, is dropped when its
-   specializations exist, and reported otherwise.
+   specializations exist, and reported otherwise. The module of an instantiated
+   entity with the defaults of its generics is only lowered once an instance
+   uses it, or at the end if none names the entity (``Design::postponed``), as the
+   architecture may not accept these defaults.
 
 The pass is one ``Lowering`` object per module, sharing a ``Design`` context:
 the entity and architecture maps, the specialization cache, and the counters
@@ -261,7 +264,7 @@ object takes it and the binder found that the code can tell.
 lowered value is its length, whatever expression gives it. A wrong length is an error only when
 the value is assigned, so ``maybeDead`` leaves out the branches that constants may keep from
 running, and the errors are collected in ``Design::lengthErrors`` until every instance is known:
-an entity is also lowered with the defaults of its generics, which no instance may use.
+an instance may be in an entity that is not part of the design.
 
 An unconstrained type has no data type. ``constrainType`` takes the ranges it leaves open, at
 any depth, from the type of an actual or a value, and ``sizeAggregateType`` from the choices and

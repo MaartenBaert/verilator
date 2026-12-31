@@ -157,6 +157,9 @@ struct Design final {
     // Constants without a value yet, whose declaration gives the index ranges
     std::unordered_map<const Declaration*, std::shared_ptr<VType>> deferredConstants;
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
+    // Modules with the defaults of the generics, which are only lowered when an instance uses
+    // them: these defaults may be values that the architecture does not accept
+    std::map<AstModule*, const Architecture*> postponed;
     // First port of each entity whose index ranges are those of the actual, not the entity's
     std::unordered_map<const EntityUnit*, const PortDecl*> unconstrainedPorts;
     // Names some external name reads as a constant, which then needs a variable to be found

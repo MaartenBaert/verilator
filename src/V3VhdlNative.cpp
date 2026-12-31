@@ -781,6 +781,34 @@ void orderEntities(EmitContext& ctx) {
     }
 }
 
+//! Leave the modules with the defaults of the generics to the instances that use these
+void postponeEntity(EmitContext& ctx, const vhdlnative::EntityUnit& entity,
+                    const vhdlnative::Architecture& arch) {
+    ctx.design.postponed.emplace(ctx.modules[entity.name], &arch);
+    for (const auto& entry : ctx.design.archModules) {
+        if (entry.first.first != entity.name) continue;
+        ctx.design.postponed.emplace(entry.second,
+                                     ctx.design.archsByName[entity.name].at(entry.first.second));
+    }
+}
+
+//! Lower the postponed modules that no VHDL instance names, as each can be a top
+void lowerPostponed(EmitContext& ctx) {
+    // Parents first: they tell what their children are
+    for (auto it = ctx.order.rbegin(); it != ctx.order.rend(); ++it) {
+        const vhdlnative::EntityUnit& entity = **it;
+        AstModule* const modp = ctx.modules[entity.name];
+        const auto postponedIt = ctx.design.postponed.find(modp);
+        if (postponedIt == ctx.design.postponed.end()
+            || ctx.design.instantiated.count(entity.name)) {
+            continue;
+        }
+        const vhdlnative::Architecture& arch = *postponedIt->second;
+        ctx.design.postponed.erase(postponedIt);
+        vhdlnative::lower(ctx.m_rootp, entity, arch, modp, ctx.packages, ctx.modules, ctx.design);
+    }
+}
+
 //! Elaborate every entity in dependency order, recording the ones needing an instance
 void elaborateEntities(EmitContext& ctx) {
     for (const vhdlnative::EntityUnit* const entryp : ctx.order) {
@@ -794,6 +822,12 @@ void elaborateEntities(EmitContext& ctx) {
         if (ctx.design.unconstrainedPorts.count(&entity)) {
             // Only an instance's actuals fix the port ranges
             ctx.portUnelaborated.push_back(&entity);
+            continue;
+        }
+        if (!entity.generics.empty() && entity.name != ctx.topName
+            && ctx.design.subEntities.count(entity.name)
+            && !vhdlnative::entityNeedsSpecialization(entity, ctx.design)) {
+            postponeEntity(ctx, entity, *it->second);
             continue;
         }
         if (!vhdlnative::lower(ctx.m_rootp, entity, *it->second, ctx.modules[entity.name],
@@ -941,7 +975,9 @@ void bindToAll(EmitContext& ctx) {
         if (entry.second) modulesp.emplace(entry.first.entity, entry.second);
     }
     for (const auto& entry : ctx.design.archModules) {
-        if (entry.second) modulesp.emplace(entry.first.first, entry.second);
+        if (!ctx.design.postponed.count(entry.second)) {
+            modulesp.emplace(entry.first.first, entry.second);
+        }
     }
     std::vector<AstBind*> bindps;
     ctx.m_rootp->foreach([&](AstBind* bindp) { bindps.push_back(bindp); });
@@ -999,6 +1035,10 @@ void finishElaboration(EmitContext& ctx) {
         if (!ctx.design.instantiated.count(entry.first)) continue;
         if (ctx.design.baseUsed.count(entry.first) || entry.first == topName) continue;
         ctx.deletedModules.insert(entry.first);
+    }
+    // Nor does anything use those that are still not lowered
+    for (const auto& entry : ctx.modules) {
+        if (ctx.design.postponed.count(entry.second)) ctx.deletedModules.insert(entry.first);
     }
     bindToAll(ctx);
     reportLiveNotes(ctx, topName);
@@ -1828,6 +1868,7 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
     createSelectedArchModules(ctx);
     orderEntities(ctx);
     elaborateEntities(ctx);
+    lowerPostponed(ctx);
     ForeignModules{ctx, filterp, otherModules};
     finishElaboration(ctx);
     std::vector<AstNodeModule*>& vhdlModules = ctx.design.moduleps;

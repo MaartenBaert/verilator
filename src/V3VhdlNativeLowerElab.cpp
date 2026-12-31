@@ -1148,6 +1148,13 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
     if (bindings.empty() && portBounds.empty()) {
         // Nothing to bind: an instance uses the entity's own module
         m_designp->baseUsed.insert(entity.name);
+        const auto it = m_designp->postponed.find(basep);
+        if (it != m_designp->postponed.end()) {
+            const Architecture& arch = *it->second;
+            m_designp->postponed.erase(it);  // First, as it may instantiate itself
+            Lowering{m_rootp, m_packagesp, m_modulesp, m_designp}.emit(entity, arch, basep,
+                                                                       nullptr, nullptr);
+        }
         return basep;  // m_instanceBindings is already empty
     }
     SpecKey key;
