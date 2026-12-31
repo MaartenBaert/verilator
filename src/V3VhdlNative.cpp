@@ -1093,6 +1093,11 @@ class RuleChecker final {
         while (declp->partOfp) declp = declp->partOfp;
         return declp;
     }
+    //! Whether an attribute is itself a signal
+    static bool isSignalAttribute(const Expr& expr) {
+        return expr.text == "delayed" || expr.text == "quiet" || expr.text == "stable"
+               || expr.text == "transaction";
+    }
     static bool isVariable(const NameClass cls) {
         return cls == NameClass::SIGNAL || cls == NameClass::VARIABLE;
     }
@@ -1190,10 +1195,7 @@ class RuleChecker final {
                                                       "driving_value", "event",      "last_active",
                                                       "last_event",    "last_value", "quiet",
                                                       "stable",        "transaction"};
-            if (expr.text == "delayed" || expr.text == "quiet" || expr.text == "stable"
-                || expr.text == "transaction") {
-                signalAttribute(expr);
-            }
+            if (isSignalAttribute(expr)) signalAttribute(expr);
             if (values.count(expr.text)) {
                 // An `out` signal parameter has a driver to ask about (IEEE 1076-2008 6.5.2)
                 const Expr* const basep = baseName(*expr.a);
@@ -1225,12 +1227,21 @@ class RuleChecker final {
         case Expr::INDEX:
         case Expr::SLICE:
         case Expr::SELECTED: break;
-        case Expr::ATTR:
+        case Expr::ATTR: return isSignalAttribute(expr) ? Actual::UNKNOWN : Actual::NEITHER;
         case Expr::CALL:
+            // Of a variable it may be a conversion (IEEE 1076-2008 6.5.7.1)
+            if (expr.args.size() == 1 && classOf(*expr.args[0]) != Actual::NEITHER) {
+                return Actual::UNKNOWN;
+            }
+            return Actual::NEITHER;
         case Expr::CONVERSION:
+            return classOf(*expr.a) == Actual::NEITHER ? Actual::NEITHER : Actual::UNKNOWN;
         case Expr::EXTERNAL:
         case Expr::UNAFFECTED: return Actual::UNKNOWN;
         default: return Actual::NEITHER;
+        }
+        if (expr.kind == Expr::NAME && expr.declp && expr.declp->cls == NameClass::LITERAL) {
+            return Actual::NEITHER;
         }
         const Expr* const basep = baseName(expr);
         if (!basep) return Actual::UNKNOWN;

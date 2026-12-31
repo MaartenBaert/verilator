@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_variable_in_bad.vhdl:28:7: VHDL: the actual of a variable parameter of 'p' is not a variable (IEEE 1076-2008 4.2.2.1).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_variable_in_bad.vhdl:29:7: VHDL: the actual of a variable parameter of 'q' is not a variable (IEEE 1076-2008 4.2.2.1).
+%Error: t/t_vhdl_variable_in_bad.vhdl:30:7: VHDL: the actual of a variable parameter of 'q' is not a variable (IEEE 1076-2008 4.2.2.1).
+%Error: t/t_vhdl_variable_in_bad.vhdl:31:7: VHDL: the actual of a variable parameter of 'q' is not a variable (IEEE 1076-2008 4.2.2.1).
+%Error: t/t_vhdl_variable_in_bad.vhdl:32:9: VHDL: the actual of a variable parameter of 'q' is not a variable (IEEE 1076-2008 4.2.2.1).
+%Error: t/t_vhdl_variable_in_bad.vhdl:33:7: VHDL: the actual of a variable parameter of 'q' is not a variable (IEEE 1076-2008 4.2.2.1).
+%Error: Exiting due to

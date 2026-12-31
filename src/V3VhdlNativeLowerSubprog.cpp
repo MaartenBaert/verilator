@@ -1226,10 +1226,14 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             unsupportedError(formalp->flp, "function formal not in mode in");
             return false;
         }
-        // Out and inout parameters, and variables, bind the actual's location itself
-        const bool asLvalue
-            = lvalueFormals
-              && (formalp->mode != PortMode::INPUT || formalp->cls == FormalDecl::VARIABLE);
+        const auto resolvedIt = formalTypes.find(formalp);
+        const bool isFile = formalp->isFile
+                            || (resolvedIt != formalTypes.end()
+                                && (resolvedIt->second.kind == VType::FILE
+                                    || resolvedIt->second.kind == VType::LINE));
+        // Out and inout parameters bind the actual's location itself, and so do files and lines.
+        // Any other variable of mode in is a copy, as a constant is.
+        const bool asLvalue = lvalueFormals && (formalp->mode != PortMode::INPUT || isFile);
         const Expr& actual = *call.args[i];
         if (formalp->cls == FormalDecl::SIGNAL
             && (actual.kind == Expr::BINARY || actual.kind == Expr::UNARY
@@ -1241,7 +1245,6 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         VType formalType;
         bool haveFormalType = false;
         const AheadScope ahead{*this};
-        const auto resolvedIt = formalTypes.find(formalp);
         if (resolvedIt != formalTypes.end()) {
             formalType = resolvedIt->second;
             // An unconstrained formal takes its bounds from the actual: an aggregate names its
