@@ -49,8 +49,52 @@ module imports (
   end
 endmodule
 
+package select_pkg;
+  localparam [1:0] TAP = 2'b01;
+  localparam [1:0] tap = 2'b10;
+  typedef struct packed {
+    logic [1:0] TAP;
+    logic [1:0] tap;
+  } both_t;
+  localparam both_t both = 4'b0110;
+endpackage
+
+class Select;
+  localparam [1:0] TAP = 2'b01;
+  localparam [1:0] tap = 2'b10;
+endclass
+
+module Paths (
+    input [6:0] value,
+    input [2:0] hierarchy
+);
+  always @(value or hierarchy) begin
+    #1 if (value !== {7{value[0]}} || hierarchy !== {3{value[0]}}) $stop;
+  end
+endmodule
+
+module names (
+    output [1:0] q
+);
+  wire \TOP.name = 1'b0;
+  wire name = 1'b1;
+  sink s (
+      .q(q[0]),
+      .*
+  );
+  if (1) begin : inner
+    wire \TOP.name = 1'b1;  // It is not name, which the outer scope has
+    sink s (
+        .q(q[1]),
+        .*
+    );
+  end
+endmodule
+
 module t;
   reg d = 1'b0;
+  wire [1:0] n;
+  names names (.q(n));
   wire [3:0] sum;
   imports imports (.sum(sum));
   wire [3:0] r;
@@ -86,11 +130,24 @@ module t;
   bind value State states (.STATE(STATE[0]), .*);
   bind Target watch watch (.*);
   bind leaf watch_tap watch_tap (.*);  // An entity in an entity
+  // Only the first name of a path is one of the entity: here TAP, and the label below
+  bind tapped Paths paths (
+      .value({
+        TAP ^ select_pkg::TAP[1],
+        TAP ^ select_pkg::TAP[1:1],
+        TAP ^ !select_pkg::both.TAP[0],
+        TAP ^ select_pkg::both.TAP[1],
+        TAP ^ Select::TAP[1],
+        TAP ^ (select_pkg::TAP[TAP] ^ !TAP),
+        TAP
+      }),
+      .hierarchy({below.d, below.q, TAP})
+  );
 
   initial begin
     repeat (4) begin
       #5;
-      if (sum !== 4'd11 || r !== {d, d, !d, d} || s !== {3{d}}) $stop;
+      if (sum !== 4'd11 || n !== 2'b01 || r !== {d, d, !d, d} || s !== {3{d}}) $stop;
       d = !d;
     end
     $display("*-* All Finished *-*");

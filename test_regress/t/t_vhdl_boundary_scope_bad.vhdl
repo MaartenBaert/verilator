@@ -29,3 +29,23 @@ architecture rtl of target is
 begin
   q <= d or \d\;
 end architecture;
+
+entity no_objects is
+  generic (width : positive := 4);
+  port (a : in bit);
+  signal early : bit;
+end entity;
+
+architecture rtl of no_objects is
+  type state is (idle, busy);
+  type two is record
+    x, y : bit;
+  end record;
+  constant limit : bit := '0';
+  constant pair : two := ('0', '1');
+  signal value : bit;
+  alias seen : bit is value;
+begin
+  work : value <= a;
+  early <= a;
+end architecture;

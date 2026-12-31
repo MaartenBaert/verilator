@@ -62,6 +62,7 @@ begin
   b : entity work.leaf(extended) port map (d, q2);
   c : entity work.value generic map (n => 3) port map (d, q3);
   e : entity work.value port map (d, q4);
+  f : entity work.tapped port map (d);
 end architecture;
 
 library ieee;
@@ -109,4 +110,30 @@ end entity;
 architecture rtl of add is
 begin
   sum <= std_logic_vector(unsigned(d) + unsigned(q));
+end architecture;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity tapped is
+  port (d : in std_logic);
+end entity;
+
+architecture rtl of tapped is
+  signal Tap, q : std_logic;
+begin
+  tap <= d;
+  below : entity work.leaf(regular) port map (d, q);
+end architecture;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity sink is
+  port (name, \TOP.name\ : in std_logic; q : out std_logic);
+end entity;
+
+architecture rtl of sink is
+begin
+  q <= name and not \TOP.name\;
 end architecture;

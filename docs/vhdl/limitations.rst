@@ -253,7 +253,9 @@ An instance, or a ``bind`` to an entity, finds the names of the other language i
   first one that has the name in any case. A name that is only visible through ``import pkg::*`` comes after those
   that the same scope declares.
 - A ``bind`` to an entity finds the names of the architecture of each instance, so what another architecture declares
-  does not matter. It cannot connect a constant or a generic of the entity.
+  does not matter. It connects ports, and signals and variables of the architecture. Any other name that the entity
+  or the architecture declares, such as a constant, a generic or an alias, is an error.
+- In a path, such as ``pkg::name[1]`` or ``instance.name``, this is only for the first name and for those in an index.
 - An extended identifier of VHDL has to match exactly, by its text without the backslashes: ``\Ext-Q\`` is
   ``\Ext-Q`` in SystemVerilog, and ``\Ext\`` is ``Ext`` but not ``ext``.
 - A name that fits two modules, two ports, two signals of one scope, or an entity and a module is an error, also if

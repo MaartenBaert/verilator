@@ -964,6 +964,7 @@ struct Architecture final : DesignUnit {
     std::vector<ComponentDecl> components;  // Component declarations of the architecture
     std::vector<std::unique_ptr<Concurrent>> stmts;  // Concurrent statements of the architecture
     std::vector<Decl> files;  // As in LocalDecls
+    const Region* regionp = nullptr;  // Of its declarations, from the binder
     DeclPlace place;
 };
 

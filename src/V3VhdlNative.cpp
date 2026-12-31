@@ -196,23 +196,28 @@ void collectInstanceStmts(const std::vector<std::unique_ptr<vhdlnative::Concurre
 
 //! The names of Verilog modules or ports, which VHDL finds without regard to case
 class VerilogNames final {
-    std::map<std::string, std::set<std::string>> m_names;  // By the name in lower case
+    std::map<std::string, std::set<std::string>> m_names;  // By the identifier in lower case
+
+    static std::string key(const std::string& name) {
+        return VString::downcase(V3VhdlLink::identifier(name));
+    }
 
 public:
-    void add(const std::string& name) { m_names[VString::downcase(name)].insert(name); }
+    void add(const std::string& name) { m_names[key(name)].insert(name); }
     bool has(const std::string& name) const {
-        const auto it = m_names.find(VString::downcase(name));
+        const auto it = m_names.find(key(name));
         return it != m_names.end() && it->second.count(name);
     }
     //! What a VHDL name may stand for. An extended identifier has to match exactly.
     std::set<std::string> find(const std::string& vhdlName) const {
-        const bool extended = vhdlName[0] == '\\';
-        const std::string name
-            = extended ? AstNode::encodeName(V3VhdlLink::literal(vhdlName)) : vhdlName;
-        const auto it = m_names.find(VString::downcase(name));
+        const std::string text = V3VhdlLink::literal(vhdlName);
+        const auto it = m_names.find(VString::downcase(text));
         if (it == m_names.end()) return {};
-        if (!extended) return it->second;
-        return it->second.count(name) ? std::set<std::string>{name} : std::set<std::string>{};
+        if (vhdlName[0] != '\\') return it->second;
+        for (const std::string& name : it->second) {
+            if (V3VhdlLink::identifier(name) == text) return {name};
+        }
+        return {};
     }
     //! Report a name that may stand for several
     static void ambiguous(FileLine* flp, const std::string& what,
@@ -224,7 +229,7 @@ public:
         flp->v3error("VHDL: " << what << " may be any of " << list
                               << " in Verilog, which differ only in case; write an extended"
                                  " identifier such as \\"
-                              << AstNode::prettyName(*names.begin()) << "\\ to choose one.");
+                              << V3VhdlLink::identifier(*names.begin()) << "\\ to choose one.");
     }
 };
 
@@ -250,7 +255,7 @@ using VhdlNames = std::map<std::string, std::string>;
 //! identifier with exactly that text. Folded and as written.
 std::vector<VhdlNames::value_type> findInVhdl(const VhdlNames& declared,
                                               const std::string& verilogName) {
-    const std::string name = AstNode::prettyName(verilogName);
+    const std::string name = V3VhdlLink::identifier(verilogName);
     std::string extended = "\\";
     for (const char c : name) extended += c == '\\' ? "\\\\" : std::string{c};
     std::vector<VhdlNames::value_type> found;
@@ -344,7 +349,7 @@ class VerilogModules final {
     //! Read what V3LinkCells would read for a name in Verilog
     void readNamed(const AstNode* nodep, const std::string& name, const std::string& libname) {
         if (m_known.count(name)) return;
-        const std::string text = AstNode::prettyName(name);
+        const std::string text = AstNode::prettyName(name);  // As V3LinkCells does
         const std::string path = v3Global.opt.filePath(nodep->fileline(), text, "", "");
         if (path.empty() || v3Global.opt.fileSourceLang(path) == V3SourceLang::VHDL) return;
         if (m_tried.insert(text).second) parse(nodep->fileline(), text, libname);
@@ -406,7 +411,7 @@ class VerilogModules final {
         if (found.empty()) return;
         const std::string name = found[0].first;
         const Entity& entity = m_entities.at(name);
-        const std::string written = AstNode::prettyName(cellp->modName());
+        const std::string written = V3VhdlLink::identifier(cellp->modName());
         m_uses.push_back({modp, cellp->modNameFileline(), written, found});
         m_ctx.verilogEntities.insert(name);
         cellp->modName(entity.module);
@@ -416,7 +421,8 @@ class VerilogModules final {
         for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
             const auto ports = findInVhdl(entity.ports, pinp->name());
             if (const auto* const portp = only(ports, modp, pinp, entity.spelling)) {
-                use.spellings.add(pinp->prettyName(), V3VhdlLink::literal(portp->second));
+                use.spellings.add(V3VhdlLink::identifier(pinp->name()),
+                                  V3VhdlLink::literal(portp->second));
                 pinp->name(portp->first);
             }
         }
@@ -438,7 +444,7 @@ class VerilogModules final {
         const std::vector<VhdlNames::value_type> found
             = findInVhdl(m_entityNames, targetp->name());
         if (found.empty()) return;
-        const std::string written = targetp->prettyName();
+        const std::string written = V3VhdlLink::identifier(targetp->name());
         m_uses.push_back({nullptr, targetp->fileline(), written, found});
         targetp->name(moduleOf(found[0].first));
         const std::string& entity = m_entities.at(found[0].first).spelling;
@@ -543,7 +549,7 @@ public:
             ambiguous(use.modp, use.flp, "component '" + use.entity + "'", candidates,
                       "write \"entity work." + use.entity
                           + "\" for the entity, or an extended identifier such as \\"
-                          + AstNode::prettyName(*m_names.find(use.entity).begin())
+                          + V3VhdlLink::identifier(*m_names.find(use.entity).begin())
                           + "\\ for the component of the module");
         }
     }
@@ -1280,6 +1286,20 @@ void bindToAll(EmitContext& ctx, const VerilogModules& verilog) {
             bindp->addNextHere(newp);
         }
     }
+    if (bindps.empty()) return;
+    for (const auto& entry : ctx.design.regionps) {
+        for (const vhdlnative::Region* regionp = entry.second; regionp;
+             regionp = regionp->extendsp) {
+            for (const auto& declps : regionp->all()) {
+                for (const vhdlnative::Declaration* const declp : declps.second) {
+                    if (declp->implicit) continue;
+                    V3VhdlLink::addDeclared(entry.first, vhdlnative::encodedName(declp->name),
+                                            declp->flp,
+                                            declp->cls == vhdlnative::NameClass::LABEL);
+                }
+            }
+        }
+    }
 }
 
 //! Report unelaborated entities and remove the base modules no instance binds to
@@ -1962,7 +1982,8 @@ class ForeignModules final {
                                   << location(foreign.modp, "the module"));
         } else {
             foreign.names.emplace(name.first, *found.begin());
-            spellings.add(V3VhdlLink::literal(name.second), AstNode::prettyName(*found.begin()));
+            spellings.add(V3VhdlLink::literal(name.second),
+                          V3VhdlLink::identifier(*found.begin()));
         }
     }
     void matchNames(Foreign& foreign) {
@@ -1971,7 +1992,8 @@ class ForeignModules final {
         const std::string verilog = "Verilog module " + foreign.modp->prettyNameQ();
         V3VhdlLink::Spellings spellings;
         if (foreign.name == component.spelling) {  // Else a configuration names the module
-            spellings.add(V3VhdlLink::literal(foreign.name), foreign.modp->prettyName());
+            spellings.add(V3VhdlLink::literal(foreign.name),
+                          V3VhdlLink::identifier(foreign.modp->name()));
         }
         for (const vhdlnative::GenericDecl& gen : component.generics) {
             for (const vhdlnative::DeclaredName& name : gen.names) {

@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
+wire WIDTH = 1'b1, limit = 1'b1, seen = 1'b1;  // No bind to an entity with these names finds them
+
 package pkg;
   localparam D = 1'b1;
 endpackage
@@ -75,4 +77,12 @@ module t;
   bind target watch module_star (.*);
   bind target watch module_named (.d(d));
   bind target watch good (.d(D));
+  no_objects u8 (.a(1'b0));
+  bind no_objects watch generic_value (.d(WIDTH));
+  bind no_objects watch constant_value (.d(limit));
+  bind no_objects watch alias_value (.d(!seen));
+  bind no_objects watch type_name (.d(state));
+  bind no_objects watch label_name (.d(work));
+  bind no_objects watch element (.d(pair.x));
+  bind no_objects watch entity_signal (.d(early));
 endmodule

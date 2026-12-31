@@ -618,6 +618,8 @@ later, so that it sees all of them. What an instance may mean besides the entity
 What ``.*`` or a bind connects depends on the scopes around the instance, which only ``V3LinkDot`` knows. For an instance
 that ``V3VhdlLink::boundaryOf`` has marked, it calls ``V3VhdlLink::findNames`` with the scope of the instance, which writes
 each name as the first scope declares it that has it in any case. ``VHDLCASE`` for the whole instance is reported there too.
+``bindToAll`` tells it with ``V3VhdlLink::addDeclared`` what each module declares, as a constant or a generic has no variable
+there. All of this compares names with ``V3VhdlLink::identifier``: ``AstNode::prettyName`` is for messages.
 
 **Verilog modules in VHDL.** An instance of a component that no entity has becomes an instance of a
 stand-in: an empty module with the ports of the component, made by ``newForeignModule`` and listed in

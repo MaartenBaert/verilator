@@ -64,11 +64,17 @@ public:
     static AstNodeModule* newAbsent(FileLine* flp, const std::string& name,
                                     const std::string& libname,
                                     const std::string& why) VL_MT_DISABLED;
+    //! What AstNode::encodeName or encodedName made this name from. AstNode::prettyName is only
+    //! for messages: it also leaves out things like `TOP.`, which an identifier may have.
+    static std::string identifier(const std::string& name);
     //! The characters that an extended identifier stands for, or any other name itself
     static std::string literal(const std::string& name);
     //! How a declaration writes a name, which the AST has in lower case
     static void addSpelling(const FileLine* flp, const std::string& name,
                             const std::string& spelling) VL_MT_DISABLED;
+    //! A name that VHDL declares in a module, which may have no object there
+    static void addDeclared(const std::string& module, const std::string& name,
+                            const FileLine* flp, bool isLabel) VL_MT_DISABLED;
     //! That of an instance, to be filled in
     static Boundary& boundaryOf(AstCell* cellp) VL_MT_DISABLED;
     //! Write the names that such an instance connects as the scope around it, or one further out,

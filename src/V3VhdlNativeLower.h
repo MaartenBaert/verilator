@@ -159,6 +159,8 @@ struct Design final {
     };
     std::vector<Instance> instances;  // Those of both languages, once all are known
     std::vector<AstNodeModule*> moduleps;  // Those of this frontend, once all are lowered
+    std::map<std::string, const Region*>
+        regionps;  // Of the architecture, by the module's origName
     // Constants without a value yet, whose declaration gives the index ranges
     std::unordered_map<const Declaration*, std::shared_ptr<VType>> deferredConstants;
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to
