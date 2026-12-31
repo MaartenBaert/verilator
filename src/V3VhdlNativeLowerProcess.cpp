@@ -2864,8 +2864,9 @@ private:
         Values variables;  // What a read of each variable may give
         Values signals;  // What each signal may get at the end
         void join(const State& that) {
-            for (const auto& pair : {std::make_pair(&variables, &that.variables),
-                                     std::make_pair(&signals, &that.signals)}) {
+            const std::pair<Values*, const Values*> pairs[]{{&variables, &that.variables},
+                                                            {&signals, &that.signals}};
+            for (const auto& pair : pairs) {
                 for (const auto& entry : *pair.second) {
                     std::vector<Value>& values = (*pair.first)[entry.first];
                     if (values == entry.second) continue;

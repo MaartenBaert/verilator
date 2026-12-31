@@ -227,7 +227,8 @@ static const Declaration* changingObject(const Declaration* declp) {
 //! An object that makes the order of two parts matter, null if none. A signal has its new value
 //! later, so it only matters which assignment is the last one.
 const Declaration* Lowering::Effects::conflict(const Effects& that) const {
-    for (const auto& pair : {std::make_pair(this, &that), std::make_pair(&that, this)}) {
+    const std::pair<const Effects*, const Effects*> pairs[]{{this, &that}, {&that, this}};
+    for (const auto& pair : pairs) {
         if (pair.first->unknownp && !pair.second->empty()) return pair.first->unknownp;
         for (const Declaration* const declp : pair.first->writeps) {
             if (pair.second->writeps.count(declp)

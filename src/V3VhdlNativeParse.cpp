@@ -744,9 +744,9 @@ public:
     Parser(std::string filename, std::string text, std::string libname, bool inLibrary)
         : m_filename{filename}
         , m_lexer{m_filename, std::move(text)}
-        , m_unitBegin{Token{}, m_lexer.state()}
         , m_libname{std::move(libname)}
-        , m_inLibrary{inLibrary} {}
+        , m_inLibrary{inLibrary}
+        , m_unitBegin{Token{}, m_lexer.state()} {}
 
     //! Parse the units of the file, from `beginp` on if that is not null
     void parseDesignFile(const Begin* beginp);
