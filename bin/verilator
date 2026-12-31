@@ -624,6 +624,8 @@ detailed descriptions of these arguments.
     --version                   Show program version and exits
     --vpi                       Enable VPI compiles
     --waiver-multiline          Create multiline --match for waivers
+    --vhdl-instances <filename>  Read the VHDL entities and generics that Verilog needs
+    --vhdl-instances-output <filename>  Write the file for --vhdl-instances
     --waiver-output <filename>  Create a waiver file based on linter warnings
      -Wall                      Enable all style warnings
      -Werror-<message>          Convert warnings to errors

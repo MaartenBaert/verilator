@@ -189,7 +189,7 @@ instantiates it. So a file with models for simulation next to the design does no
 reported in every unit, but not behind the first construct that is not supported in one that is not needed: the
 parser goes on with the next unit. Without ``--top-module`` every unit is needed.
 This includes the Verilog modules that are only found in a library directory. Nothing else takes the place of an entity
-that a Verilog module cannot instantiate because of its generics or ports.
+that a Verilog module cannot instantiate because of its ports.
 A Verilog ``bind`` to an entity applies to all its instances, whatever their generics and architecture; one to an entity
 without instances does nothing, as for a Verilog module.
 
@@ -242,9 +242,9 @@ work.name``. A component stands for a module if no entity has its name:
   port that only one of the two has is an error, but a missing output is the warning
   :option:`PINMISSING`, and a missing input with a default is accepted.
 
-An entity in SystemVerilog has the defaults of its generics. Setting one with ``#(...)`` is an error.
-The defaults have to fit the architecture if any SystemVerilog instance names the entity, also one in a
-module that nothing uses or in a generate branch that is not built, which is not known yet at that point.
+SystemVerilog sets the generics of an entity with ``#(...)`` or ``defparam``, see :ref:`vhdl_generics`. An instance
+without these has the defaults, which then have to fit the architecture. That is also so for an instance in a module that
+nothing uses or in a generate branch that is not built, which is not known yet at that point.
 
 An instance, or a ``bind`` to an entity, finds the names of the other language in any case, also with ``.*``:
 
@@ -264,6 +264,56 @@ The audits of VHDL do not follow signals through SystemVerilog. They take what a
 something that may change at any time, so a clock that depends on another one there is not reported
 as derived, and ``COMBDLY`` does not tell if a process that waits for events is part of such a clock.
 A latch in VHDL whose input depends on its own output through SystemVerilog is evaluated as logic.
+
+.. _vhdl_generics:
+
+Generics that SystemVerilog sets
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``#(...)`` and ``defparam`` set the generics of a VHDL entity by name, in any case, or by position. A
+generic that they do not set, or that has ``.name()``, keeps its default. The value may be any constant
+expression, also of parameters and genvars. The type of the generic decides what it may be:
+
+- An integer type, such as ``natural``, takes a number that is in the range of the subtype. A number with a
+  width, such as ``8'hff``, is 255, or -1 if it is signed.
+- ``real`` takes a real number or an integer.
+- ``boolean``, ``std_logic``, ``std_ulogic`` and ``bit`` take 0 or 1, of any width.
+- A vector of ``std_logic``, ``std_ulogic`` or ``bit`` with a range, such as ``signed(7 downto 0)``, takes a
+  value with its number of bits, of which the first one is the leftmost one. A number without a width has to fit,
+  as a signed number if the type is ``signed``, but any one fits 32 bits, and ``'0`` and ``'1`` fill it. The range may depend on
+  other generics.
+- ``string`` takes a string literal, or a parameter or an expression of type ``string``. Without that type a string
+  is a number in SystemVerilog, such as ``{"a", "b"}``, and that is refused.
+
+A value of any other kind, or one that does not fit, is an error, and so is one with ``x`` or ``z``. Nothing is
+converted or cut off, unlike for a parameter of a module, as other tools do not agree on that.
+
+These are not supported, and give an error:
+
+- Generics of enumeration types other than those above, physical types such as ``time``, records and other arrays,
+  vectors without a range, and generics that are types or subprograms. They may be there if SystemVerilog leaves
+  them out and they have a default.
+- An entity with a port with a mode view, or, as without generics, with a port without a range.
+- The size or type of something in such an instance, such as ``$bits(u.q)`` or ``type(u.q)``. It would have to be
+  known before the generics are. Declare a parameter for the size, and use it in both places.
+- Hierarchical names of generics, and of what is below a block, a generate statement or an instance in the entity.
+  Only those of ports, and of signals of the entity and of the declarative part of its architecture work, such as
+  ``u.count``, if they are scalars or vectors. An array or a record may be one long vector there, also without generics.
+- A design in which an entity and a module instantiate each other with new generics on every level, without an end. This is found
+  at 100 levels.
+
+Verilator elaborates VHDL before it knows the parameters of SystemVerilog. So it first runs only as far as is needed
+to see which entities it misses, and starts again with these. A second round is enough unless such an entity contains
+SystemVerilog that sets generics again. The
+rounds are copies of the process, and nothing is shown or left of one that missed something. An error that ends Verilator also ends
+the rounds, so an error in the values or in the entities that a later round adds is only reported once the first ones are fixed.
+
+The option :vlopt:`--vhdl-instances` gives the entities and generics in a file instead, and then there are no copies.
+:vlopt:`--vhdl-instances-output` writes that file. Use it on Windows, and with ``--gdb``, where a debugger otherwise
+only sees the process that waits::
+
+    verilator --vhdl-instances-output instances.txt ...
+    verilator --vhdl-instances instances.txt --gdb ...
 
 Model divergences
 -----------------

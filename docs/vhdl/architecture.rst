@@ -632,6 +632,35 @@ the types of the parameters. Two passes have to know the stand-ins:
   first. For a latch, that starts with the initial value of the signal. Any input of a Verilog module may reach any of its outputs there, and any output of an
   entity that Verilog instantiates any input of such an entity.
 
+**Generics that Verilog sets.** The entities are elaborated before ``V3Param`` knows the values of parameters.
+``V3VhdlGenerics`` keeps a list of ``Variant``, each an entity with values for generics as text, and ``lowerVariants`` makes a
+module for each, through the same ``bindInstanceGenerics`` as an instance in VHDL. ``bindVerilogValue`` checks a value against the
+type of the generic. An instance in Verilog with ``#(...)`` or ``defparam`` has a stand-in until ``V3Param``, made by ``makeStandIns``:
+a module ``<entity>__Vgenerics`` with the ports and signals of the entity, so that names link, and an untyped
+parameter for each generic. ``V3Param`` then calls ``V3VhdlGenerics::choose`` for the cell, which gives it the variant with
+its values, or notes it as missing.
+
+- The types of a stand-in are not real. ``check`` refuses what would use them before ``V3Param``, and ``finish``
+  makes sure that no instance of one is left.
+- ``isVariant`` tells the passes in between about modules that no cell has yet: ``V3LinkDot`` links them on their own.
+- The timing audit takes a variant as instantiated by any Verilog module, as it cannot know which one does.
+
+The list comes from the file of ``--vhdl-instances``, or from copies of the process. ``findVariants`` returns in a copy, made by
+``V3VhdlCopy`` with ``fork``, that goes on to the end of ``V3Param``. ``finish`` is the only place where it is
+given up: if something is missing, it sends the lines to the original, which starts another copy with a longer list.
+If nothing is missing, it is the real run from there on. The original only waits and passes on signals, the
+exit status and the output.
+
+- The output of a copy goes into pipes, one if stdout and stderr are the same file. The original writes it when the copy
+  asks to go on, or ends in any other way than by giving up: with an error, a signal or a failed assertion. So such an
+  end is reported once, as without copies.
+- Errors that do not end a copy which then misses something are dropped, as the next one repeats them.
+- A copy that is given up may have written dumps of the tree. The next one writes these again, with the same names. All other
+  files are only written after ``V3Param``, so do not add one before that.
+- A copy has only the thread that made it, so it gets a new thread pool. It cannot wait for processes of the original, such as
+  that of ``--pipe-filter``.
+- The entities that VHDL and the values of the first round need are elaborated before the first copy, so a design without such instances has no copies.
+
 --------------------------
 The pre-width AST contract
 --------------------------

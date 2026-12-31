@@ -2460,6 +2460,25 @@ Summary:
 
    Displays program version and exits.
 
+.. option:: --vhdl-instances <filename>
+
+   Read which VHDL entities the Verilog modules instantiate with which
+   generics, instead of finding this out with copies of the process. An
+   instance that is not in the file is an error, which shows the line to add,
+   and lines that the design does not need are ignored. This is only needed on
+   Windows, which cannot copy a process, and to run Verilator itself in a
+   debugger. See :ref:`vhdl_generics`.
+
+   Each line has the name of an entity and then ``generic=value`` for each
+   generic that the instance sets, as :vlopt:`--vhdl-instances-output` writes
+   it. A line that starts with ``#`` is a comment. The option is not passed on
+   to the runs of :vlopt:`--hierarchical`.
+
+.. option:: --vhdl-instances-output <filename>
+
+   Write the VHDL entities that Verilog modules instantiate with ``#(...)`` or
+   ``defparam``, and their generics, to a file for :vlopt:`--vhdl-instances`.
+
 .. option:: --vpi
 
    Enable the use of VPI and linking against the :file:`verilated_vpi.cpp` files.
