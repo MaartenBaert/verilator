@@ -19,6 +19,29 @@ end;
 
 library ieee;
 use ieee.std_logic_1164.all;
+
+entity copy_cell is
+  port (i : in std_logic; o : out std_logic);
+end;
+architecture a of copy_cell is
+begin
+  o <= i;
+end;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity copy_pair is
+  port (i : in std_logic_vector(1 downto 0); o : out std_logic_vector(1 downto 0));
+end;
+architecture a of copy_pair is
+begin
+  u_low : entity work.copy_cell port map (i(0), o(0));
+  u_high : entity work.copy_cell port map (i(1), o(1));
+end;
+
+library ieee;
+use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity t is
@@ -29,7 +52,8 @@ entity t is
     pad : inout std_logic;
     q_ready, q_valid, q_carry, q_part, q_pads : out std_logic;
     q_ddr, q_set, q_while, q_deep : out std_logic;
-    q_bits : out std_logic_vector(1 downto 0);
+    q_bits, q_copies : out std_logic_vector(1 downto 0);
+    q_given : out unsigned(3 downto 0);
     q_sum, q_mem, q_mem2, q_port, q_port2, q_calls, q_file : out unsigned(3 downto 0));
 end;
 
@@ -59,6 +83,7 @@ architecture a of t is
   signal wire_or : std_logic;
   signal bits : std_logic_vector(1 downto 0);
   signal stage : std_logic;
+  signal lane, copies : std_logic_vector(1 downto 0);
   signal released : std_logic := 'Z';
 begin
   -- Two processes that use fields of each other, but no field depends on itself
@@ -198,6 +223,22 @@ begin
   bits(1) <= a(1) when en = '1' else released;
   q_bits <= bits;
 
+  -- A copy of a signal releases what that releases, also through the ports of an entity that has
+  -- other copies
+  process (all) begin
+    lane <= "ZZ";
+    copies(0) <= 'Z';
+    if en = '1' then
+      lane(0) <= a(0);
+      copies(0) <= a(1);
+    end if;
+  end process;
+  lane(1) <= a(2);
+  u_copy : entity work.copy_pair port map (i => lane, o(0) => copies(1), o(1) => q_copies(1));
+  copies(1) <= b(0) when en = '0' else 'Z';
+  copies(0) <= b(1) when en = '0' else 'Z';
+  q_copies(0) <= copies(0) xor copies(1);
+
   -- A loop of the program that computes a variable is no loop of the logic
   process (all)
     variable v : std_logic;
@@ -231,6 +272,25 @@ begin
     if rising_edge(clk) then
       m := m + 3;
       q_deep <= m(3) xor next_odd;
+    end if;
+  end process;
+
+  -- A default that a call does not use
+  process (clk)
+    variable n : unsigned(3 downto 0) := "0000";
+    impure function next_n return unsigned is
+    begin
+      n := n + 1;
+      return n;
+    end;
+    impure function given(x : unsigned := next_n) return unsigned is
+    begin
+      return x;
+    end;
+  begin
+    if rising_edge(clk) then
+      q_given <= n - given(a);
+      n := n + 3;
     end if;
   end process;
 end;

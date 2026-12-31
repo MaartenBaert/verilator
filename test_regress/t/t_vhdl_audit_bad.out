@@ -1,24 +1,26 @@
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:67:7: Signal 'q_both' changes on both edges of clock 'clk', which no register does; use one register for each edge
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:80:7: Signal 'q_both' changes on both edges of clock 'clk', which no register does; use one register for each edge
                     ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
                     ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:70:3: Process tests an event that is no clock edge; use rising_edge or falling_edge of one signal, or do not test for events
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:87:9: Signal 'two' changes on edges of clocks 'clk' and 'clk2', which no register does; use one clock and synchronize the other signal to it
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:94:7: Signal 'q_never' only changes if several signals have an event in the same delta cycle, which no register does; use one clock and an enable
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:153:25: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:154:7: The value changes 'n', which selects the target, and VHDL does not define which comes first; do the call in a statement of its own
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:155:7: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:157:31: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:159:19: The right operand of 'and' changes 'n'; a VHDL simulator skips it if the left operand decides, but synthesis may not; use an 'if' statement
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:162:34: The right operand of 'or' changes 'n'; a VHDL simulator skips it if the left operand decides, but synthesis may not; use an 'if' statement
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:169:7: Signal 'q_set' changes on both edges of clock 'clk', which no register does; use one register for each edge
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:176:7: Signal 'q_set2' changes on edges of clocks 'clk' and 'clk2', which no register does; use one clock and synchronize the other signal to it
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:183:7: Signal 'q_kept' does not keep the value that a clock edge gives it, as a register does; use a signal for the register and another one for the logic
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:221:22: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:34:19: Shared variable 'ram' is used by several processes, whose order VHDL does not define; use a signal
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:34:19: Shared variable 'swap' is used by several processes, whose order VHDL does not define; use a signal
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:30:10: Signal 'clash' has several drivers; drive it in one process or statement
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:32:10: Signal 'held' has several drivers; drive it in one process or statement
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:28:10: Signal 'y' depends on itself without a clock between; put a register in the loop
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:31:10: Signal 'loops' depends on itself without a clock between; put a register in the loop
-%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:33:10: Signal 'again' depends on itself without a clock between; put a register in the loop
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:83:3: Process tests an event that is no clock edge; use rising_edge or falling_edge of one signal, or do not test for events
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:100:9: Signal 'two' changes on edges of clocks 'clk' and 'clk2', which no register does; use one clock and synchronize the other signal to it
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:107:7: Signal 'q_never' only changes if several signals have an event in the same delta cycle, which no register does; use one clock and an enable
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:166:25: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:167:7: The value changes 'n', which selects the target, and VHDL does not define which comes first; do the call in a statement of its own
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:168:7: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:170:31: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:172:19: The right operand of 'and' changes 'n'; a VHDL simulator skips it if the left operand decides, but synthesis may not; use an 'if' statement
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:175:34: The right operand of 'or' changes 'n'; a VHDL simulator skips it if the left operand decides, but synthesis may not; use an 'if' statement
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:182:7: Signal 'q_set' changes on both edges of clock 'clk', which no register does; use one register for each edge
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:189:7: Signal 'q_set2' changes on edges of clocks 'clk' and 'clk2', which no register does; use one clock and synchronize the other signal to it
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:196:7: Signal 'q_kept' does not keep the value that a clock edge gives it, as a register does; use a signal for the register and another one for the logic
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:234:22: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:260:22: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:47:19: Shared variable 'ram' is used by several processes, whose order VHDL does not define; use a signal
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:47:19: Shared variable 'swap' is used by several processes, whose order VHDL does not define; use a signal
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:42:10: Signal 'clash' has several drivers; drive it in one process or statement
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:44:10: Signal 'held' has several drivers; drive it in one process or statement
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:46:10: Signal 'held_copy' has several drivers; drive it in one process or statement
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:40:10: Signal 'y' depends on itself without a clock between; put a register in the loop
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:43:10: Signal 'loops' depends on itself without a clock between; put a register in the loop
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:45:10: Signal 'again' depends on itself without a clock between; put a register in the loop
 %Error: Exiting due to

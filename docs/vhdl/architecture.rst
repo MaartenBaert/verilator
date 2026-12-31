@@ -516,7 +516,8 @@ connects all bits that it reads with all that it writes, which may give a false 
 
 ``BitFlow`` also tells how strongly a driver drives each bit of a signal, by following the values
 back to constants: held if it is never ``'Z'``, or released if it may be. ``auditDrivers`` reports
-a bit that one driver holds and another one drives.
+a bit that one driver holds and another one drives. A copy of a signal releases what that releases. An
+input port is such a copy too, so a driver behind one is followed per instance.
 
 ``ActivationEmitter::noteEdges`` finds registers without one clock, and those that do not keep their
 value. That a run without an edge gets to an assignment too does not mean that the edge has no part

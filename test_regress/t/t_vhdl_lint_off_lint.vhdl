@@ -8,7 +8,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 
 entity t is
-  port (clk, en, d : in std_logic; q0, q1, q2, q3, q4 : out std_logic);
+  port (clk, en, d : in std_logic; q0, q1, q2, q3, q4, q5 : out std_logic);
 end;
 
 architecture a of t is
@@ -33,5 +33,17 @@ begin
   end process;
   process (en) begin
     q4 <= en and d;
+  end process;
+
+  -- The second write on the falling edge has no comment
+  process (clk) begin
+    if rising_edge(clk) then
+      q5 <= d;
+    elsif falling_edge(clk) then
+      -- verilator lint_off VHDLAUDIT
+      q5 <= '0';
+      -- verilator lint_on VHDLAUDIT
+      q5 <= en;
+    end if;
   end process;
 end;

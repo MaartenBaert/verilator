@@ -6,6 +6,17 @@
 
 library ieee;
 use ieee.std_logic_1164.all;
+
+entity copy_cell is
+  port (i : in std_logic; o : out std_logic);
+end;
+architecture a of copy_cell is
+begin
+  o <= i;
+end;
+
+library ieee;
+use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity t is
@@ -16,7 +27,8 @@ entity t is
     q_loop, q_loops, q_clash, q_ram, q_swap : out unsigned(3 downto 0);
     q_both, q_count, q_two, q_never, q_and, q_short : out std_logic;
     q_calls, q_index, q_nested, q_local : out unsigned(3 downto 0);
-    q_set, q_set2, q_kept, q_while, q_deep : out std_logic;
+    q_set, q_set2, q_kept, q_while, q_deep, q_copies : out std_logic;
+    q_default : out unsigned(3 downto 0);
     q_held : out std_logic_vector(1 downto 0));
 end;
 
@@ -31,6 +43,7 @@ architecture a of t is
   signal loops : unsigned(3 downto 0);
   signal held : std_logic_vector(1 downto 0);
   signal again : std_logic;
+  signal lane, copied, held_copy : std_logic;
   shared variable ram, swap : memory_t;
 begin
   -- Field g depends on itself through two processes, field f does not
@@ -219,6 +232,32 @@ begin
   begin
     if rising_edge(clk) then
       q_deep <= n(3) xor next_odd;
+    end if;
+  end process;
+
+  -- Two instances of an entity: one copies what may be released, and one what is always driven
+  lane <= a(0) when en = '1' else 'Z';
+  u_copied : entity work.copy_cell port map (lane, copied);
+  u_held : entity work.copy_cell port map (a(1), held_copy);
+  copied <= b(0) when en = '0' else 'Z';
+  held_copy <= b(1) when en = '0' else 'Z';
+  q_copies <= copied xor held_copy;
+
+  -- A default with an effect that the call uses, also of a pure function
+  process (clk)
+    variable n : unsigned(3 downto 0) := "0000";
+    impure function next_n return unsigned is
+    begin
+      n := n + 1;
+      return n;
+    end;
+    function given(x : unsigned := next_n) return unsigned is
+    begin
+      return x;
+    end;
+  begin
+    if rising_edge(clk) then
+      q_default <= n - given;
     end if;
   end process;
 end;

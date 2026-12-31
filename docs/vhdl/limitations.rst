@@ -403,6 +403,7 @@ These cases have no warning:
 - A memory with two ports on two clocks, where one port writes the word that the other one uses in
   the same time step.
 - The order of two calls of impure functions that only affect each other by a file or a report.
+- A register that needs edges of two clocks at the same instant and also has asynchronous controls.
 
 :option:`VHDLAUDIT` also reports some good code, for which ``lint_off`` is meant: parts of an
 expression that use different fields of one record or different elements of one array, ports of a

@@ -1988,15 +1988,16 @@ struct Lowering::ActivationEmitter final {
                          = VN_IS(assignp, AssignDly) || (refp && m_storedps.count(refp->varp()))
                            || (refp && !testp && m_lower.m_variables.count(refp->varp()));
                      if (!refp || !kept || isHold(assignp)) return;
-                     if (testp && VN_IS(assignp, AssignDly) && m_offp->assigns(refp->varp())
-                         && !copiedps.count(refp->varp())
-                         && replacedps.insert(refp->varp()).second) {
-                         m_lower.auditNote(
+                     AstVar* const varp = refp->varp();
+                     if (testp && VN_IS(assignp, AssignDly) && m_offp->assigns(varp)
+                         && !copiedps.count(varp) && !replacedps.count(varp)
+                         && m_lower.auditNote(
                              assignp->fileline(), V3ErrorCode::VHDLAUDIT,
-                             "Signal " + sourceName(refp->varp())
+                             "Signal " + sourceName(varp)
                                  + " does not keep the value that a clock edge gives it, as a"
                                    " register does; use a signal for the register and another"
-                                   " one for the logic");
+                                   " one for the logic")) {
+                         replacedps.insert(varp);
                      }
                      if (!edges) return;
                      std::string what = " only changes if several signals have an event in the"
@@ -2005,14 +2006,16 @@ struct Lowering::ActivationEmitter final {
                      if (testp) {
                          Write write{testp, level, {}, false};
                          write.bits = refBits(refp, write.exact);
-                         std::vector<Write>& others = writes[refp->varp()];
+                         std::vector<Write>& others = writes[varp];
                          what = whatFor(write, others);
                          others.push_back(write);
                      }
-                     if (what.empty() || !reportedps.insert(refp->varp()).second) return;
-                     m_lower.auditNote(assignp->fileline(), code,
-                                       (VN_IS(assignp, AssignDly) ? "Signal " : "Variable ")
-                                           + sourceName(refp->varp()) + what);
+                     if (!what.empty() && !reportedps.count(varp)
+                         && m_lower.auditNote(assignp->fileline(), code,
+                                              (VN_IS(assignp, AssignDly) ? "Signal " : "Variable ")
+                                                  + sourceName(varp) + what)) {
+                         reportedps.insert(varp);
+                     }
                  }};
     }
 
@@ -2895,7 +2898,7 @@ private:
     // STATE
     V3Graph& m_graph;
     const SignalBit m_source;  // That of a signal which is read
-    const SignalBit m_sink;  // That of a signal which is driven
+    const SignalBit m_sink;  // That of a signal which is driven, empty if nothing goes there
     const Constants m_constants;
     std::deque<std::vector<V3GraphVertex*>> m_vertexps;  // Those of each Value
     std::vector<V3GraphVertex*> m_allps;  // Every vertex made here
@@ -3038,6 +3041,12 @@ private:
         V3GraphVertex* const vtxp = newVertex();
         readWhole(exprp, vtxp);
         for (uint64_t bit = 0; bit < hi - lo; ++bit) connect(vtxp, target(at + bit), COPIES);
+    }
+    static void foreachBit(const std::vector<Value>& values,
+                           const std::function<void(uint64_t, V3GraphVertex*)>& f) {
+        for (const Value& value : values) {
+            for (uint64_t bit = value.lo; bit < value.hi; ++bit) f(bit, value.at(bit));
+        }
     }
     //! These bits have another value now
     static void forget(std::vector<Value>& values, uint64_t lo, uint64_t hi) {
@@ -3241,12 +3250,14 @@ private:
 public:
     // CONSTRUCTORS
     BitFlow(V3Graph& graph, const SignalBit& signalBit)
-        : BitFlow{graph, signalBit, signalBit, Constants{}} {}
-    BitFlow(V3Graph& graph, const SignalBit& source, const SignalBit& sink,
-            const Constants& constants)
+        : m_graph(graph)  // Need () or GCC 4.8 false warning
+        , m_source{signalBit}
+        , m_sink{signalBit}
+        , m_constants{} {}
+    //! Only for the values of what is driven, which foreachValue() gives
+    BitFlow(V3Graph& graph, const SignalBit& source, const Constants& constants)
         : m_graph(graph)  // Need () or GCC 4.8 false warning
         , m_source{source}
-        , m_sink{sink}
         , m_constants{constants} {}
     ~BitFlow() = default;
     VL_UNCOPYABLE(BitFlow);
@@ -3264,16 +3275,23 @@ public:
         } else {
             statement(nodep);
         }
+        if (!m_sink) return m_followed;
         for (const Values* const valuesp : {&m_state.variables, &m_state.signals}) {
             for (const auto& entry : *valuesp) {
-                for (const Value& value : entry.second) {
-                    for (uint64_t bit = value.lo; bit < value.hi; ++bit) {
-                        connect(value.at(bit), m_sink(entry.first, bit), COPIES);
-                    }
-                }
+                foreachBit(entry.second, [&](uint64_t bit, V3GraphVertex* vtxp) {
+                    connect(vtxp, m_sink(entry.first, bit), COPIES);
+                });
             }
         }
         return m_followed;
+    }
+    //! Call a function with the bits that a signal gets, and the vertex of each value they may
+    //! have
+    void foreachValue(AstVar* varp, const std::function<void(uint64_t, V3GraphVertex*)>& f) const {
+        for (const Values* const valuesp : {&m_state.variables, &m_state.signals}) {
+            const auto it = valuesp->find(varp);
+            if (it != valuesp->end()) foreachBit(it->second, f);
+        }
     }
     //! Add an expression that is connected to all bits of a port
     void addActual(AstNodeExpr* exprp, const Target& port, uint64_t width) {
@@ -3358,6 +3376,18 @@ class TimingAudit final {
         std::set<const AstNode*> nodeps;
         VIntervalSet<uint64_t> bits;
     };
+    //! Where the bits that a process, statement or input port drives get their values from
+    struct Origin final {
+        V3Graph graph;
+        const BitFlow::Constants constants{new V3GraphVertex{&graph}, new V3GraphVertex{&graph}};
+        std::map<std::pair<AstVar*, uint64_t>, V3GraphVertex*> sourceps;
+        std::unordered_map<const V3GraphVertex*, std::pair<AstVar*, uint64_t>> sources;
+        std::unique_ptr<BitFlow> flowp;
+        std::vector<V3GraphVertex*> portps;  // The bits of a port
+        bool pull = false;
+        bool followed = true;
+        bool highZ = false;  // A 'Z' anywhere may be for any bit
+    };
     struct Module final {
         std::vector<Block> blocks;  // Statements that drive something
         std::vector<Port> instances;  // Instances of modules of this frontend
@@ -3428,9 +3458,16 @@ class TimingAudit final {
     // Bits of each package signal that an instance drives
     std::map<AstVar*, std::vector<Driver>> m_packageDrives;
     std::unordered_map<const AstVar*, std::vector<Driver>> m_drives;  // Of each signal
-    std::unordered_map<const AstVar*, Strength> m_strengths;  // See strengthOf()
     std::unordered_map<const AstVar*, VIntervalSet<uint64_t>> m_initiallyHeld;
-    std::map<std::pair<const AstNode*, const AstVar*>, Strength> m_driverStrengths;
+    // Instances that strengths are asked for, each by that around it and its cell -> number. All
+    // instances of a module together are number 0.
+    std::map<std::pair<int, const AstCell*>, int> m_places;
+    std::vector<std::pair<int, const AstCell*>> m_placeKeys{{0, nullptr}};
+    std::map<std::pair<int, const AstVar*>, Strength> m_strengths;  // See strengthOf()
+    std::map<std::pair<int, const AstVar*>, Strength> m_actuals;  // See strengthOfActual()
+    std::unordered_map<const AstNode*, std::unique_ptr<Origin>> m_origins;
+    // Cells that instantiate a module, null for one that is a top or in Verilog
+    std::unordered_map<const AstNodeModule*, std::vector<const AstCell*>> m_cellps;
     std::vector<AstVar*> m_drivenps;  // Keys of m_drives in the order of the source
     std::vector<std::string> m_names;  // Hierarchical name of each instance, empty for a top
     // Statement and text of each report -> first instance, number of instances
@@ -3600,6 +3637,7 @@ class TimingAudit final {
             if (portp->isWritable()) port.pins.emplace_back(portp, pinBlock(pinp, true));
             if (portp->isNonOutput()) port.pins.emplace_back(portp, pinBlock(pinp, false));
         }
+        if (port.modp) m_cellps[port.modp].push_back(cellp);
         if (!known) {
             if (m_latepsp) return;
             cellp->v3warn(VHDLUNCHECKED, "Instance "
@@ -3778,13 +3816,13 @@ class TimingAudit final {
         return !(a.minus(b) == a);
     }
     //! The bits that are no 'Z' in the initial value of a variable or of a signal without a
-    //! driver, which is what a read gives. A port gets its value from outside.
+    //! driver, which is what a read gives.
     const VIntervalSet<uint64_t>& initiallyHeld(const AstVar* varp) {
         const auto pair = m_initiallyHeld.emplace(varp, VIntervalSet<uint64_t>{});
         VIntervalSet<uint64_t>& result = pair.first->second;
         if (!pair.second) return result;
         const uint64_t width = std::max(varp->width(), 1);
-        AstConst* const constp = varp->isIO() ? nullptr : initial(varp);
+        AstConst* const constp = initial(varp);
         if (!constp) {
             result.add({0, width});
             return result;
@@ -3795,10 +3833,19 @@ class TimingAudit final {
         constp->deleteTree();
         return result;
     }
-    //! How strongly a port association drives a signal, as the drivers of the port do
-    Strength strengthOf(AstPin* pinp, const AstVar* varp) {
+    int placeOf(int outer, const AstCell* cellp) {
+        const auto pair
+            = m_places.emplace(std::make_pair(outer, cellp), static_cast<int>(m_placeKeys.size()));
+        if (pair.second) m_placeKeys.push_back(pair.first->first);
+        return pair.first->second;
+    }
+    //! How strongly a port association in some place drives a signal, as the drivers of the port
+    //! do
+    Strength strengthOf(AstPin* pinp, const AstVar* varp, int place) {
         Strength result;
-        const Strength& port = strengthOf(pinp->modVarp());
+        const AstNode* cellp = pinp;
+        while (!VN_IS(cellp, Cell)) cellp = cellp->backp();
+        const Strength& port = strengthOf(pinp->modVarp(), placeOf(place, VN_AS(cellp, Cell)));
         const uint64_t width = std::max(pinp->modVarp()->width(), 1);
         pinp->exprp()->foreach([&](AstVarRef* refp) {
             if (refp->varp() != varp || !refp->access().isWriteOrRW()) return;
@@ -3822,95 +3869,124 @@ class TimingAudit final {
         });
         return result;
     }
-    //! How strongly a process or statement drives the bits of a signal, by the values that reach
-    //! each of them
-    Strength strengthOf(AstNode* nodep, const AstVar* varp) {
-        Strength result;
-        if (nodep->exists([&](const AstNode* partp) { return m_design.pulls.count(partp); })) {
-            return result;
-        }
-        V3Graph graph;
-        const BitFlow::Constants constants{new V3GraphVertex{&graph}, new V3GraphVertex{&graph}};
-        std::map<std::pair<AstVar*, uint64_t>, V3GraphVertex*> sourceps;
-        std::unordered_map<const V3GraphVertex*, std::pair<AstVar*, uint64_t>> sources;
-        std::map<uint64_t, V3GraphVertex*> sinkps;
-        const auto source = [&](AstVar* readp, uint64_t bit) -> V3GraphVertex* {
-            if (!m_drives.count(readp)) {
+    //! The actual of a pin, or else a process or statement, for all that it drives
+    const Origin& originOf(AstNode* nodep) {
+        std::unique_ptr<Origin>& originp = m_origins[nodep];
+        if (originp) return *originp;
+        originp.reset(new Origin);
+        Origin& origin = *originp;
+        const auto source = [this, &origin](AstVar* readp, uint64_t bit) -> V3GraphVertex* {
+            if (!m_drives.count(readp) && !readp->isNonOutput()) {
                 const bool held = overlaps({bit, bit + 1}, initiallyHeld(readp));
-                return held ? constants.valuep : constants.highZp;
+                return held ? origin.constants.valuep : origin.constants.highZp;
             }
-            V3GraphVertex*& vtxp = sourceps[{readp, bit}];
-            if (!vtxp) sources[vtxp = new V3GraphVertex{&graph}] = {readp, bit};
+            V3GraphVertex*& vtxp = origin.sourceps[{readp, bit}];
+            if (!vtxp) origin.sources[vtxp = new V3GraphVertex{&origin.graph}] = {readp, bit};
             return vtxp;
         };
-        const auto sink = [&](AstVar* drivenp, uint64_t bit) -> V3GraphVertex* {
-            if (drivenp != varp) return nullptr;
-            V3GraphVertex*& vtxp = sinkps[bit];
-            if (!vtxp) vtxp = new V3GraphVertex{&graph};
-            return vtxp;
-        };
-        BitFlow flow{graph, source, sink, constants};
-        const bool followed = flow.addBlock(nodep);
-        // Else a 'Z' anywhere may be for any bit
-        const bool highZ = !followed && nodep->exists([](const AstNode* partp) {
+        origin.flowp.reset(new BitFlow{origin.graph, source, origin.constants});
+        if (AstPin* const pinp = VN_CAST(nodep, Pin)) {
+            const uint64_t width = std::max(pinp->modVarp()->width(), 1);
+            for (uint64_t bit = 0; bit < width; ++bit) {
+                origin.portps.push_back(new V3GraphVertex{&origin.graph});
+            }
+            origin.flowp->addActual(
+                VN_AS(pinp->exprp(), NodeExpr), [&](uint64_t bit) { return origin.portps[bit]; },
+                width);
+            return origin;
+        }
+        origin.pull
+            = nodep->exists([&](const AstNode* partp) { return m_design.pulls.count(partp); });
+        if (origin.pull) return origin;
+        origin.followed = origin.flowp->addBlock(nodep);
+        origin.highZ = !origin.followed && nodep->exists([](const AstNode* partp) {
             const AstConst* const constp = VN_CAST(partp, Const);
             return VN_IS(partp, BufIf1) || (constp && constp->num().hasZ());
         });
-        for (const auto& entry : sinkps) {
-            bool value = !followed;
-            bool released = highZ;
-            std::vector<const V3GraphVertex*> todo{entry.second};
-            std::unordered_set<const V3GraphVertex*> seen{entry.second};
-            while (!todo.empty() && !(value && released)) {
-                const V3GraphVertex* const vtxp = todo.back();
-                todo.pop_back();
-                value |= vtxp == constants.valuep;
-                released |= vtxp == constants.highZp;
-                const auto it = sources.find(vtxp);
-                if (it != sources.end()) {
-                    // A copy of a signal passes a 'Z' on
-                    const Strength& from = strengthOf(it->second.first);
-                    const VIntervalSet<uint64_t> bit{it->second.second, it->second.second + 1};
-                    const bool held = overlaps(bit, from.held);
-                    value |= held || overlaps(bit, from.released);
-                    released |= !held;
-                }
-                for (const V3GraphEdge& edge : vtxp->inEdges()) {
-                    if (edge.weight() == BitFlow::COPIES && seen.insert(edge.fromp()).second) {
-                        todo.push_back(edge.fromp());
-                    }
+        return origin;
+    }
+    //! What a bit does that gets one of these values, by following them to where they come from
+    void addBit(Strength& result, const Origin& origin, int place, uint64_t bit,
+                std::vector<const V3GraphVertex*> todo) {
+        bool value = !origin.followed;
+        bool released = origin.highZ;
+        std::unordered_set<const V3GraphVertex*> seen{todo.begin(), todo.end()};
+        while (!todo.empty() && !(value && released)) {
+            const V3GraphVertex* const vtxp = todo.back();
+            todo.pop_back();
+            value |= vtxp == origin.constants.valuep;
+            released |= vtxp == origin.constants.highZp;
+            const auto it = origin.sources.find(vtxp);
+            if (it != origin.sources.end()) {
+                // A copy of a signal passes a 'Z' on
+                AstVar* const readp = it->second.first;
+                const Strength& from = m_drives.count(readp) ? strengthOf(readp, place)
+                                                             : strengthOfActual(readp, place);
+                const VIntervalSet<uint64_t> fromBit{it->second.second, it->second.second + 1};
+                const bool held = overlaps(fromBit, from.held);
+                value |= held || overlaps(fromBit, from.released);
+                released |= !held;
+            }
+            for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                if (edge.weight() == BitFlow::COPIES && seen.insert(edge.fromp()).second) {
+                    todo.push_back(edge.fromp());
                 }
             }
-            if (value || !released) {
-                (released ? result.released : result.held).add({entry.first, entry.first + 1});
-            }
+        }
+        if (value || !released) (released ? result.released : result.held).add({bit, bit + 1});
+    }
+    //! How strongly a process, statement or instance in some place drives the bits of a signal
+    Strength strengthOfDriver(const AstNode* nodep, AstVar* varp, int place) {
+        AstNode* const driverp = const_cast<AstNode*>(nodep);
+        if (AstPin* const pinp = VN_CAST(driverp, Pin)) return strengthOf(pinp, varp, place);
+        Strength result;
+        const Origin& origin = originOf(driverp);
+        if (origin.pull) return result;
+        std::map<uint64_t, std::vector<const V3GraphVertex*>> values;
+        origin.flowp->foreachValue(
+            varp, [&](uint64_t bit, V3GraphVertex* vtxp) { values[bit].push_back(vtxp); });
+        for (const auto& entry : values) {
+            addBit(result, origin, place, entry.first, entry.second);
         }
         return result;
     }
-    //! That of a statement or instance that drives a signal
-    const Strength& strengthOfDriver(const AstNode* nodep, const AstVar* varp) {
-        const auto pair = m_driverStrengths.emplace(std::make_pair(nodep, varp), Strength{});
-        if (pair.second) {
-            AstNode* const driverp = const_cast<AstNode*>(nodep);
-            AstPin* const pinp = VN_CAST(driverp, Pin);
-            pair.first->second = pinp ? strengthOf(pinp, varp) : strengthOf(driverp, varp);
-        }
-        return pair.first->second;
-    }
-    //! That of all drivers of a signal together, as far as it is known.
-    const Strength& strengthOf(const AstVar* varp) {
-        const auto pair = m_strengths.emplace(varp, Strength{});
+    //! That of all drivers of a signal together, as far as it is known
+    const Strength& strengthOf(AstVar* varp, int place) {
+        const auto pair = m_strengths.emplace(std::make_pair(place, varp), Strength{});
         if (!pair.second) return pair.first->second;
         Strength result;
         const auto it = m_drives.find(varp);
         if (it != m_drives.end()) {
             for (const Driver& driver : it->second) {
                 for (const AstNode* const nodep : driver.nodeps) {
-                    result.add(strengthOfDriver(nodep, varp));
+                    result.add(strengthOfDriver(nodep, varp, place));
                 }
             }
         }
-        return m_strengths[varp] = std::move(result);
+        return pair.first->second = std::move(result);
+    }
+    //! That of what an instance connects to an input port, which passes a 'Z' on like a copy
+    const Strength& strengthOfActual(AstVar* portp, int place) {
+        const auto pair = m_actuals.emplace(std::make_pair(place, portp), Strength{});
+        if (!pair.second) return pair.first->second;
+        const std::pair<int, const AstCell*> key = m_placeKeys[place];
+        Strength result;
+        for (const AstCell* const cellp :
+             place ? std::vector<const AstCell*>{key.second} : m_cellps[m_ownerps.at(portp)]) {
+            AstPin* pinp = cellp ? cellp->pinsp() : nullptr;
+            while (pinp && pinp->modVarp() != portp) pinp = VN_AS(pinp->nextp(), Pin);
+            if (!pinp || !pinp->exprp()) {
+                result.held.add({0, static_cast<uint64_t>(std::max(portp->width(), 1))});
+                continue;
+            }
+            const Origin& origin = originOf(pinp);
+            Strength actual;
+            for (std::size_t bit = 0; bit < origin.portps.size(); ++bit) {
+                addBit(actual, origin, key.first, bit, {origin.portps[bit]});
+            }
+            result.add(actual);
+        }
+        return pair.first->second = std::move(result);
     }
     //! Report a signal if several drivers share a bit, and one of them never releases it
     void auditDrivers(AstVar* varp, const std::vector<Driver>& drivers) {
@@ -3926,7 +4002,7 @@ class TimingAudit final {
         for (const Driver& driver : drivers) {
             Strength own;
             for (const AstNode* const nodep : driver.nodeps) {
-                own.add(strengthOfDriver(nodep, varp));
+                own.add(strengthOfDriver(nodep, varp, 0));
             }
             if (overlaps(own.held, others.held) || overlaps(own.held, others.released)
                 || overlaps(own.released, others.held)) {
@@ -4618,6 +4694,7 @@ public:
                     && options.warnIsOff(V3ErrorCode::VHDLCLOCK)))) {
             return;
         }
+        for (AstNodeModule* const topp : topps) m_cellps[topp].push_back(nullptr);
         std::vector<AstNodeModule*> pending = topps;
         while (!pending.empty()) {
             AstNodeModule* const modp = pending.back();
@@ -4640,6 +4717,7 @@ public:
         }
         for (AstVar* const varp : m_drivenps) auditDrivers(varp, m_drives[varp]);
         for (const auto& entry : m_packageDrives) auditDrivers(entry.first, entry.second);
+        m_origins.clear();
         audit();
     }
     ~TimingAudit() {

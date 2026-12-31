@@ -2387,8 +2387,11 @@ class Lowering final {
     void lowerProcess(const Process& process);
     void noteRange(const std::string& what, FileLine* usep, const VType& type) const;
     //! Note a construct of the module that may simulate unlike the synthesized logic
-    void auditNote(FileLine* flp, V3ErrorCode code, const std::string& message) const {
+    //! False if a comment in the source disables it there
+    bool auditNote(FileLine* flp, V3ErrorCode code, const std::string& message) const {
+        if (flp->warnIsOff(code)) return false;
         m_designp->auditNotes.push_back({m_modp, code, flp, message});
+        return true;
     }
     //! The signals of a sensitivity list. False if one is refused
     bool lowerSensitivity(const Process& process, std::vector<AstNodeExpr*>& signalps);
@@ -2442,7 +2445,7 @@ class Lowering final {
         SubprogramRef ref;
         const Caller* outerp;  // What calls it, null for what is being lowered
     };
-    void addCall(const Declaration& decl, const Caller* callerp, Effects& effects) const;
+    void addCall(const Expr& call, const Caller* callerp, Effects& effects) const;
     void addEffects(const Expr& expr, const Caller* callerp, Effects& effects) const;
     void addEffects(const std::vector<StmtP>& stmts, const Caller& caller, Effects& effects) const;
     static void addTarget(const Expr& target, Effects& effects);

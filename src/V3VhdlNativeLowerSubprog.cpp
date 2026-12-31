@@ -250,7 +250,7 @@ void Lowering::addEffects(const Expr& expr, const Caller* callerp, Effects& effe
     }
     const std::vector<Declaration::Formal>* formalsp = nullptr;
     if (expr.kind == Expr::CALL && expr.declp) {
-        addCall(*expr.declp->targetp(), callerp, effects);
+        addCall(expr, callerp, effects);
         formalsp = &expr.declp->targetp()->formals;
     }
     for (const Expr* const partp : {expr.a.get(), expr.b.get(), expr.c.get()}) {
@@ -296,7 +296,8 @@ void Lowering::addEffects(const std::vector<StmtP>& stmts, const Caller& caller,
 }
 
 //! Add what a call does to objects outside of the subprogram, without its actuals
-void Lowering::addCall(const Declaration& decl, const Caller* callerp, Effects& effects) const {
+void Lowering::addCall(const Expr& call, const Caller* callerp, Effects& effects) const {
+    const Declaration& decl = *call.declp->targetp();
     SubprogramRef ref = calledRef(decl, callerp ? &declaredScope(callerp->ref) : nullptr);
     if (ref.standardp) return;
     const auto nestedIt = m_designp->nestedSubprograms.find(&decl);
@@ -311,6 +312,17 @@ void Lowering::addCall(const Declaration& decl, const Caller* callerp, Effects& 
         return;
     }
     const SubprogramDecl& subp = *ref.declp;
+    const Caller self{ref, callerp};
+    // The defaults of formals without an actual are evaluated for the call
+    const auto slots = formalSlots(subp);
+    std::vector<bool> given(slots.size(), false);
+    for (std::size_t i = 0; i < call.args.size(); ++i) {
+        if (call.args[i]) given.at(call.formalOf(i)) = true;
+    }
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        const Expr* const initp = slots[i].first->init.get();
+        if (!given[i] && initp) addEffects(*initp, &self, effects);
+    }
     // A pure function neither changes such an object nor calls what does
     if (subp.kind == SubprogramDecl::FUNCTION && !subp.impure) return;
     const auto knownIt = m_effects.find(textOf(ref));
@@ -323,7 +335,6 @@ void Lowering::addCall(const Declaration& decl, const Caller* callerp, Effects& 
         effects.partial = true;  // A recursive call, whose effects are being collected
         return;
     }
-    const Caller self{ref, callerp};
     Effects inner;
     addEffects(subp.body, self, inner);
     std::set<const Declaration*> ownps;
@@ -332,7 +343,6 @@ void Lowering::addCall(const Declaration& decl, const Caller* callerp, Effects& 
         for (const DeclaredName& name : object.names) ownps.insert(name.declp);
     }
     for (const FormalDecl& formal : subp.formals) {
-        if (formal.init) addEffects(*formal.init, &self, inner);
         for (const DeclaredName& name : formal.names) ownps.insert(name.declp);
     }
     for (std::set<const Declaration*>* const setp : {&inner.readps, &inner.writeps}) {
