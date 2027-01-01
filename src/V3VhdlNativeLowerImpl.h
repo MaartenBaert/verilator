@@ -2218,7 +2218,8 @@ class Lowering final {
     AstNodeStmt* makeFileClosed(FileLine* flp, AstVar* filevarp);
     AstNodeStmt* lowerFileOpenClose(const Stmt& stmt, const Expr& call, bool open);
     AstNodeStmt* makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
-                              const Expr* modep, const Expr* statusp = nullptr);
+                              const Expr* modep, const Expr* statusp = nullptr,
+                              bool isCall = false);
     AstNodeStmt* assignTo(FileLine* flp, const Expr& place, AstNodeExpr* valuep);
     bool fileOpenMode(const Expr* modep, char& mode);
     AstNodeExpr* lowerEndfile(const Expr& expr);

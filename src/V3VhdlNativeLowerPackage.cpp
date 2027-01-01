@@ -56,6 +56,13 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
         for (const DeclaredName& name : names) m_designp->deferredConstants[name.declp] = typep;
         return;
     }
+    if (runtimeOut && names.size() > 1 && hasToRun(*initp)) {
+        // Each has a declaration of its own (IEEE 1076-2008 6.4.2.1), and so a call of its own
+        for (const DeclaredName& name : names) {
+            emitConstant({name}, type, initp, flp, deferredOk, runtimeOut, what);
+        }
+        return;
+    }
     // An attribute specification may name nothing
     if (names.empty() || isUnreadAttribute(names.front().first)) return;
     ConstantTypeInfo info;

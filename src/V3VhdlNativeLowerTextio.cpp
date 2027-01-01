@@ -440,7 +440,7 @@ AstNodeStmt* Lowering::lowerFileOpenClose(const Stmt& stmt, const Expr& call, bo
     if (!filevarp) return nullptr;
     if (!open) return makeFileClose(flp, filevarp);
     return makeFileOpen(flp, filevarp, *actualOf(call, first + 1), actualOf(call, first + 2),
-                        first ? actualOf(call, 0) : nullptr);
+                        first ? actualOf(call, 0) : nullptr, true);
 }
 
 //! How $fopen names a value of file_open_kind. A declaration without `open` reads (IEEE 1076-2008
@@ -490,9 +490,10 @@ AstNodeStmt* Lowering::assignTo(FileLine* flp, const Expr& place, AstNodeExpr* v
     return newVariableAssign(flp, placep, resizeExpr(valuep, type, flp));
 }
 
-//! `f = $fopen (name, mode)`. Without a place for the status, a failure ends the run.
+//! `f = $fopen (name, mode)`. Without a place for the status, a failure ends the run. A call may
+//! find the file open, but a declaration does not.
 AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
-                                    const Expr* modep, const Expr* statusp) {
+                                    const Expr* modep, const Expr* statusp, bool isCall) {
     char mode = 0;
     if (!fileOpenMode(modep, mode)) {
         unsupportedError(modep->flp, "file open mode that is not static");
@@ -504,26 +505,34 @@ AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr&
     textp->dtypep(findBasic(flp, VBasicDTypeKwd::STRING));
     AstVar* const namevarp = fileNameVar(flp, filevarp);
     const auto nameRef = [&]() { return new AstVarRef{flp, namevarp, VAccess::READ}; };
+    const auto fileRef = [&]() { return new AstVarRef{flp, filevarp, VAccess::READ}; };
     AstNodeStmt* const stmtsp
-        = takePendingFor(new AstAssign{flp, new AstVarRef{flp, namevarp, VAccess::WRITE}, textp});
+        = new AstAssign{flp, new AstVarRef{flp, namevarp, VAccess::WRITE}, textp};
     AstNode::addNext<AstNodeStmt, AstNodeStmt>(
         stmtsp,
         new AstAssign{flp, new AstVarRef{flp, filevarp, VAccess::WRITE},
                       new AstFOpen{flp, nameRef(), makeStringConst(flp, std::string{mode})}});
-    AstNodeExpr* const failedp
-        = new AstEq{flp, new AstVarRef{flp, filevarp, VAccess::READ}, makeIntConst(flp, 0)};
-    failedp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    AstNodeStmt* failp = nullptr;
-    AstNodeStmt* openedp = nullptr;
-    if (statusp) {
+    // Positions of file_open_status
+    enum : uint8_t { OPEN_OK = 0, STATUS_ERROR = 1, NAME_ERROR = 2 };
+    const auto setStatus = [&](int position) {
         const VType type = predefinedEnum(flp, m_std.fileStatusp);
-        openedp = assignTo(flp, *statusp, makeEnumConst(flp, type, 0));  // open_ok
-        failp = assignTo(flp, *statusp, makeEnumConst(flp, type, 2));  // name_error
-    } else {
-        failp = failRun(flp, "Cannot open file \"%s\"", nameRef());
-    }
-    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp,
-                                                      new AstIf{flp, failedp, failp, openedp});
+        return assignTo(flp, *statusp, makeEnumConst(flp, type, position));
+    };
+    AstNodeExpr* const failedp = new AstEq{flp, fileRef(), makeIntConst(flp, 0)};
+    failedp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+        stmtsp, new AstIf{flp, failedp,
+                          statusp ? setStatus(NAME_ERROR)
+                                  : failRun(flp, "Cannot open file \"%s\"", nameRef()),
+                          statusp ? setStatus(OPEN_OK) : nullptr});
+    if (!isCall) return takePendingFor(stmtsp);
+    // A file that is open stays as it is (IEEE 1076-2008 5.5.2)
+    AstNodeExpr* const isOpenp = new AstNeq{flp, fileRef(), makeIntConst(flp, 0)};
+    isOpenp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    AstNodeStmt* const refusep
+        = statusp ? setStatus(STATUS_ERROR)
+                  : failRun(flp, "file_open of a file that is open, \"%s\"", nameRef());
+    return takePendingFor(new AstIf{flp, isOpenp, refusep, stmtsp});
 }
 
 //! `readline (f, l)`: the next line of the file without the characters that end it
@@ -712,8 +721,9 @@ public:
     }
 
     //! Characters of `bits` bits each, the first one on the left. `logic` takes the other values
-    //! of std_ulogic, and `separated` an underscore between two digits.
-    AstVar* readDigits(int width, int bits, bool logic, bool separated) {
+    //! of std_ulogic, and `separated` an underscore between two digits. Where the digits have more
+    //! bits than the value, `isSigned` tells how they extend it.
+    AstVar* readDigits(int width, int bits, bool logic, bool separated, bool isSigned) {
         const int count = (width + bits - 1) / bits;
         AstNodeDType* const dtp = m_lowering.findVectorWidth(m_flp, VBasicDTypeKwd::LOGIC,
                                                              VSigning::UNSIGNED, count * bits);
@@ -764,10 +774,13 @@ public:
                  new AstIf{m_flp, inLine(), list({assign(charp, peek()), bump(m_posp), takep}),
                            fail()}));
         if (const int extra = count * bits - width) {
-            // The bits that the value has no place for have to be zero
-            AstNodeExpr* const cutp
-                = new AstRedOr{m_flp, new AstSel{m_flp, ref(valuep), width, extra}};
-            add(new AstIf{m_flp, test(cutp), fail(), nullptr});
+            // The bits that the value has no place for have to be zero, or equal to its sign
+            const int lsb = isSigned ? width - 1 : width;
+            const auto cut
+                = [&]() { return new AstSel{m_flp, ref(valuep), lsb, width + extra - lsb}; };
+            AstNodeExpr* lostp = test(new AstRedOr{m_flp, cut()});
+            if (isSigned) lostp = both(lostp, negated(test(new AstRedAnd{m_flp, cut()})));
+            add(new AstIf{m_flp, lostp, fail(), nullptr});
         }
         add(new AstIf{m_flp, negated(ok()), assign(valuep, zero(dtp)), nullptr});
         return valuep;
@@ -892,9 +905,9 @@ AstNodeStmt* Lowering::lowerTextRead(const Stmt& stmt, const Expr& call, int bit
     if (!isText) reader.skipBlanks();
     AstVar* const valuep = isBoolean   ? reader.readBoolean()
                            : isInteger ? reader.readInteger()
-                           : isText
-                               ? reader.readDigits(type.width, 8, false, false)
-                               : reader.readDigits(type.width, bits, logic, logic || bits > 1);
+                           : isText ? reader.readDigits(type.width, 8, false, false, false)
+                                    : reader.readDigits(type.width, bits, logic, logic || bits > 1,
+                                                        type.signing == VSigning::SIGNED);
     if (call.args.size() == 3) {
         reader.add(assignTo(flp, *call.args[2], reader.ok()));
     } else {

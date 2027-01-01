@@ -639,12 +639,12 @@ string, and ``hwrite`` and ``owrite`` append what ``to_hstring`` and ``to_ostrin
 ``file f : text open read_mode is "name";``, ``file_open(f, "name", mode)`` with
 ``read_mode``, ``write_mode`` or ``append_mode``, ``file_close``, ``readline`` and
 ``endfile`` read and write real files, relative to the directory the model runs in.
-``file_open`` may have a status, which becomes ``open_ok`` or ``name_error``. Without one, a file that
-cannot be opened ends the run with a message that names it, and so does ``readline`` at the end of a file.
+``file_open`` may have a status, which becomes ``open_ok``, ``name_error``, or ``status_error`` if the file
+is open already. Without one, a file that cannot be opened ends the run with a message that names it, and so does ``readline`` at the end of a file.
 
 ``read`` takes an integer, a ``boolean``, a ``character``, a ``string``, a ``bit``, a ``std_logic`` or a
 vector from the front of a line, and ``hread``, ``oread`` and ``bread`` take a vector, of which the
-digits may have more bits than the vector if these are zero. A ``std_logic`` other than ``1`` and ``H``
+digits may have more bits than the vector if these are zero, or copies of the sign for ``signed``. A ``std_logic`` other than ``1`` and ``H``
 reads as 0. A ``good`` argument tells if there was such a value. Without one, a line that has none is an
 error: for ``std_logic`` and its vectors the run goes on with zeros, and for other types it ends.
 ``l'length``, ``l'range`` and the other bounds of a line can be read, and so can one

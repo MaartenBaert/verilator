@@ -97,6 +97,10 @@ AstNodeExpr* Lowering::lowerStringLiteral(FileLine* flp, const Expr& expr, const
 //! Report a name that stands for nothing here, although it is declared. After an error, that may
 //! be because its declaration was reported.
 AstNodeExpr* Lowering::unknownName(const Expr& expr) const {
+    if (!expr.declp && expr.text == "null") {  // Of an access type, such as a line
+        unsupportedError(expr.flp, "value 'null'");
+        return nullptr;
+    }
     UASSERT_OBJ(expr.declp, expr.flp, "Name without a declaration");
     if (m_foldedLines.count(expr.declp)) {
         unsupportedError(expr.flp, "value of a line in a function that is folded");
@@ -3614,6 +3618,10 @@ void Lowering::resolveAttrNameType(FileLine* flp, const Expr& prefix, AttrTypeIn
     const std::string& mark = standardMark(prefix.declp);
     if (!info.typep && predefinedIntegerType(flp, mark, info.predefined)) {
         info.typep = &info.predefined;
+        info.typeMark = true;
+    }
+    if (!info.typep && predefinedEnum(flp, mark, info.resolved)) {
+        info.typep = &info.resolved;
         info.typeMark = true;
     }
     if (!info.typep

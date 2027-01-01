@@ -3199,9 +3199,10 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     // The discrete range is evaluated once, at loop entry (IEEE 1076-2008 10.10), so a
     // bound the body writes must not re-read on every test: capture it first
     AstNodeStmt* capturep = nullptr;
-    // A static range is not empty here. Its test is after the body, which tells the analysis
-    // of 'event that the body runs.
-    const bool testLast = VN_IS(initp, Const) && VN_IS(boundp, Const);
+    // The test for the last value is after the body and before the step, as that may not fit in an
+    // integer. It also tells the analysis of 'event that the body runs: a static range is not
+    // empty here, and another one has a test of its own in front.
+    const bool isStatic = VN_IS(initp, Const) && VN_IS(boundp, Const);
     if (!VN_CAST(boundp, Const)) {
         AstVar* const boundVarp
             = new AstVar{flp, VVarType::VAR, "__Vbound_" + std::to_string(++m_loopSeq), intT.dtp};
@@ -3213,28 +3214,33 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
                     stmt.loopLabel};
     m_loops.push_back(frame);
     AstLoop* const loopp = new AstLoop{flp};
-    AstNodeExpr* const rangep
-        = up ? static_cast<AstNodeExpr*>(
-                   new AstLte{flp, new AstVarRef{flp, varp, VAccess::READ}, boundp})
-             : static_cast<AstNodeExpr*>(
-                   new AstGte{flp, new AstVarRef{flp, varp, VAccess::READ}, boundp});
-    rangep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    AstLoopTest* const loopTestp = new AstLoopTest{flp, loopp, rangep};
-    if (!testLast) loopp->addStmtsp(loopTestp);
+    const auto indexRef = [&](VAccess access = VAccess::READ) -> AstNodeExpr* {
+        return new AstVarRef{flp, varp, access};
+    };
+    const auto typed = [](AstNodeExpr* nodep, AstNodeDType* dtp) {
+        nodep->dtypep(dtp);
+        return nodep;
+    };
+    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    AstNodeExpr* rangep = nullptr;
+    if (!isStatic) {
+        AstNodeExpr* const lastp = boundp->cloneTree(false);
+        rangep = up ? typed(new AstLteS{flp, indexRef(), lastp}, bitDtp)
+                    : typed(new AstGteS{flp, indexRef(), lastp}, bitDtp);
+    }
     loopp->addStmtsp(closeBlock(frame.nextp, lowerStmtList(stmt.body)));
     m_loops.pop_back();
-    AstNodeExpr* const stepp
-        = up ? static_cast<AstNodeExpr*>(
-                   new AstAdd{flp, new AstVarRef{flp, varp, VAccess::READ}, new AstConst{flp, 1}})
-             : static_cast<AstNodeExpr*>(
-                   new AstSub{flp, new AstVarRef{flp, varp, VAccess::READ}, new AstConst{flp, 1}});
-    stepp->dtypep(intT.dtp);
-    loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, stepp});
-    if (testLast) loopp->addStmtsp(loopTestp);
+    loopp->addStmtsp(
+        new AstLoopTest{flp, loopp, typed(new AstNeq{flp, indexRef(), boundp}, bitDtp)});
+    AstNodeExpr* const onep = new AstConst{flp, 1};
+    loopp->addStmtsp(new AstAssign{flp, indexRef(VAccess::WRITE),
+                                   up ? typed(new AstAdd{flp, indexRef(), onep}, intT.dtp)
+                                      : typed(new AstSub{flp, indexRef(), onep}, intT.dtp)});
     m_objects.erase(stmt.loopDeclp);
+    AstNodeStmt* runp = closeBlock(frame.exitp, loopp);
+    if (rangep) runp = new AstIf{flp, rangep, runp, nullptr};
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-        new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initp},
-        closeBlock(frame.exitp, loopp));
+        new AstAssign{flp, indexRef(VAccess::WRITE), initp}, runp);
     if (capturep) resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(capturep, resultp);
     return resultp;
 }
