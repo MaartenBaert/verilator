@@ -40,6 +40,4 @@ linted
 divides
   @( clk)
   @( x)
-  @( x[6:4])
-  @( x[9:8])
   @(posedge clk)

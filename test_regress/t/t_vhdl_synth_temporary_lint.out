@@ -1,0 +1,10 @@
+%Warning-VHDLSENS: t/t_vhdl_synth_temporary_lint.vhdl:98:3: Process reads 'a', 'd', 'b', 'c', missing from its sensitivity list; simulated as if listed, as synthesis does
+                   ... For warning description see https://verilator.org/warn/VHDLSENS?v=latest
+                   ... Use "/* verilator lint_off VHDLSENS */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_synth_temporary_lint.vhdl:100:7: Signal 'q7' takes the value of other signals outside of a clock edge, but not on every path, which infers a latch; assign it on every path, or at the edge only
+                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
+                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
+%Warning-VHDLCLOCK: t/t_vhdl_synth_temporary_lint.vhdl:98:3: Asynchronous controls 'en', 'd', 'c', 'b', 'a' may change in different delta cycles, which may give a pulse
+                    ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
+                    ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.
+%Error: Exiting due to
