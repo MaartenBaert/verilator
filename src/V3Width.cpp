@@ -1452,7 +1452,7 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(nodep->fromp(), WidthVP{CONTEXT_DET, PRELIM}.p());
             userIterateAndNext(nodep->lsbp(), WidthVP{SELF, PRELIM}.p());
             checkCvtUS(nodep->fromp(), false);
-            iterateCheckSizedSelf(nodep, "Select LHS", nodep->fromp(), SELF, BOTH);
+            iterateCheckSizedSelf(nodep, "Select LHS", nodep->fromp(), SELF, FINAL);
             int width = nodep->widthConst();
             if (width <= 0) {
                 nodep->v3error("Width of bit extract must be positive (IEEE 1800-2023 11.5.1)");
