@@ -1,0 +1,19 @@
+%Warning-UNSIGNED: t/t_vhdl_constant_ordering_bad.vhdl:81:22: Comparison is constant due to unsigned arithmetic
+                                                            : ... note: In instance 't'
+                   ... For warning description see https://verilator.org/warn/UNSIGNED?v=latest
+                   ... Use "/* verilator lint_off UNSIGNED */" and lint_on around source to disable this message.
+%Warning-UNSIGNED: t/t_vhdl_constant_ordering_bad.vhdl:82:22: Comparison is constant due to unsigned arithmetic
+                                                            : ... note: In instance 't'
+%Warning-CMPCONST: t/t_vhdl_constant_ordering_bad.vhdl:83:22: Comparison is constant due to limited range
+                                                            : ... note: In instance 't'
+                   ... For warning description see https://verilator.org/warn/CMPCONST?v=latest
+                   ... Use "/* verilator lint_off CMPCONST */" and lint_on around source to disable this message.
+%Warning-CMPCONST: t/t_vhdl_constant_ordering_bad.vhdl:84:31: Comparison is constant due to limited range
+                                                            : ... note: In instance 't'
+%Warning-CMPCONST: t/t_vhdl_constant_ordering_bad.vhdl:85:22: Comparison is constant due to limited range
+                                                            : ... note: In instance 't'
+%Warning-UNSIGNED: t/t_vhdl_constant_ordering_bad.vhdl:86:40: Comparison is constant due to unsigned arithmetic
+                                                            : ... note: In instance 't'
+%Warning-CMPCONST: t/t_vhdl_constant_ordering_bad.vhdl:87:26: Comparison is constant due to limited range
+                                                            : ... note: In instance 't'
+%Error: Exiting due to

@@ -289,7 +289,9 @@ AstNodeExpr* Lowering::lowerFixedBinary(const Expr& expr, const Expr& lhs, const
         l.nodep = fixedAlign(flp, l.nodep, l.type, high, low);
         r.nodep = fixedAlign(flp, r.nodep, r.type, high, low);
     }
-    if (relational) return makeComparison(flp, op, l.nodep, r.nodep, isSigned);
+    if (relational) {
+        return makeComparison(orderingLine(flp, expr), op, l.nodep, r.nodep, isSigned);
+    }
     AstNodeExpr* resultp = nullptr;
     if (minMax) {
         resultp = makeMinMax(flp, l.nodep, r.nodep, op == "maximum");

@@ -777,6 +777,42 @@ AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
     return nullptr;
 }
 
+//! Whether the source gives a value with literals alone
+static bool isLiteral(const Expr& expr) {
+    switch (expr.kind) {
+    case Expr::INT_LIT:
+    case Expr::REAL_LIT:
+    case Expr::BITS_LIT:
+    case Expr::STRING_LIT:
+    case Expr::CHAR_LIT:
+    case Expr::TRUE_LIT:
+    case Expr::FALSE_LIT: return true;
+    case Expr::NAME: return expr.declp && expr.declp->cls == NameClass::LITERAL;
+    case Expr::PAREN:
+    case Expr::UNARY:
+    case Expr::CONVERSION:
+    case Expr::QUAL: return isLiteral(*expr.a);
+    case Expr::BINARY: return isLiteral(*expr.a) && isLiteral(*expr.b);
+    default: return false;
+    }
+}
+
+//! The place for a comparison that the source does not have as it is
+FileLine* Lowering::quietComparison(FileLine* flp) {
+    if (flp->warnIsOff(V3ErrorCode::UNSIGNED) && flp->warnIsOff(V3ErrorCode::CMPCONST)) return flp;
+    FileLine* const quietFlp = new FileLine{flp};
+    quietFlp->modifyWarnOff(V3ErrorCode::UNSIGNED, true);
+    quietFlp->modifyWarnOff(V3ErrorCode::CMPCONST, true);
+    return quietFlp;
+}
+
+//! The place for an ordering. Verilator reports one that is always true or false, which is only a
+//! mistake if it is so wherever the source is used: against a literal. A loop parameter, a
+//! generic, a constant or a parameter of a function has another value elsewhere.
+FileLine* Lowering::orderingLine(FileLine* flp, const Expr& expr) {
+    return isLiteral(*expr.a) || isLiteral(*expr.b) ? flp : quietComparison(flp);
+}
+
 //! Lexicographic ordering of two VHDL arrays. Arrays of signed integers flip each
 //! element's sign bit, which turns signed element order into unsigned packed order.
 AstNodeExpr* Lowering::lowerArrayRelation(FileLine* flp, const std::string& cmpOp, const VType& lt,
@@ -1108,7 +1144,9 @@ AstNodeExpr* Lowering::compareNumbers(FileLine* flp, const Expr& expr, const std
             (*nodepp)->dtypep(type.dtp);
         }
     }
-    return unlessApart(apartp, makeComparison(flp, cmpOp, ops.lp, ops.rp, sign), cmpOp == "/=");
+    return unlessApart(apartp,
+                       makeComparison(orderingLine(flp, expr), cmpOp, ops.lp, ops.rp, sign),
+                       cmpOp == "/=");
 }
 
 //! Whether two values of one record type have every array element at the same length, so
@@ -1361,9 +1399,9 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
     // smaller when the common prefix is equal (IEEE 1076-2008 9.2.3).
     if ((cmpOp == "<" || cmpOp == "<=" || cmpOp == ">" || cmpOp == ">=") && lt.isVhdlArray()
         && rt.isVhdlArray()) {
-        return lowerArrayRelation(flp, cmpOp, lt, rt, lp, rp, bitDtp);
+        return lowerArrayRelation(orderingLine(flp, expr), cmpOp, lt, rt, lp, rp, bitDtp);
     }
-    return makeComparison(flp, cmpOp, lp, rp, lt.isSigned());
+    return makeComparison(orderingLine(flp, expr), cmpOp, lp, rp, lt.isSigned());
 }
 
 AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops) {
@@ -2452,9 +2490,10 @@ AstNodeExpr* Lowering::makeMinMax(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr*
     AstNodeExpr* const smallp = maximum ? rhsp : lhsp;
     AstNodeExpr* const largep = maximum ? lhsp : rhsp;
     AstNodeExpr* const cmpp
-        = dtp->isDouble()   ? static_cast<AstNodeExpr*>(new AstLtD{flp, smallp, largep})
-          : dtp->isSigned() ? static_cast<AstNodeExpr*>(new AstLtS{flp, smallp, largep})
-                            : static_cast<AstNodeExpr*>(new AstLt{flp, smallp, largep});
+        = dtp->isDouble() ? static_cast<AstNodeExpr*>(new AstLtD{flp, smallp, largep})
+          : dtp->isSigned()
+              ? static_cast<AstNodeExpr*>(new AstLtS{flp, smallp, largep})
+              : static_cast<AstNodeExpr*>(new AstLt{quietComparison(flp), smallp, largep});
     cmpp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
     AstCond* const resultp
         = new AstCond{flp, cmpp, lhsp->cloneTree(false), rhsp->cloneTree(false)};
@@ -2541,8 +2580,8 @@ AstNodeExpr* Lowering::lowerIntrinsicMinMax(const Expr& expr, const std::string&
         AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
         AstNodeExpr* testLp = lp->cloneTree(false);
         AstNodeExpr* testRp = rp->cloneTree(false);
-        AstNodeExpr* const testp = lowerArrayRelation(flp, fn == "maximum" ? ">=" : "<", lt, rt,
-                                                      testLp, testRp, bitDtp);
+        AstNodeExpr* const testp = lowerArrayRelation(
+            quietComparison(flp), fn == "maximum" ? ">=" : "<", lt, rt, testLp, testRp, bitDtp);
         AstConst* const constp = testp ? foldStatic(testp) : nullptr;
         if (constp || !testp || lt.width != rt.width) {
             const bool left = constp && !constp->num().isEqZero();
