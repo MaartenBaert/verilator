@@ -236,7 +236,8 @@ struct Design final {
     AstVar* startVarp = nullptr;  // See newStartRef
     std::vector<RunCheckSite> runCheckSites;
     std::unordered_map<const AstVar*, std::size_t> runCheckFlags;  // The site of each flag
-    std::unordered_set<const AstVar*> runCheckOperandps;  // Indexes that checks read
+    //! What the checks compute for themselves, null once it is in a module
+    std::unordered_map<const AstVar*, std::unique_ptr<AstVar, NodeDeleter>> runCheckOperandps;
     std::vector<RunCheck> runChecks;
     //! A place whose simulation may differ from the synthesized logic. Reported once all
     //! instances are known, as lengthErrors.

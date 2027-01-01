@@ -1368,30 +1368,13 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call) {
             }
         }
         AstNodeExpr* valuep = nullptr;
-        bool outside = false;
         {
             const Trying trying{*this};
-            VL_RESTORER(m_outsidep);
-            m_outsidep = &outside;
             valuep = evaluate(call, ref, evalEnv, base);
             if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
         }
         const bool endless = !valuep && m_evalIterations > MAX_EVAL_ITERATIONS;
         if (endless) unsupportedError(call.flp, tooManyIterations());
-        if (valuep && outside) {
-            // The body runs for its report only, and the value stays as it is without the checks
-            const auto it = m_exprTypes.find(call.serial);
-            const bool typed = it != m_exprTypes.end();
-            const LoweredType type = typed ? it->second : LoweredType{};
-            FnExpansion fn;
-            AstNodeStmt* const stmtsp = runBody(call, ref, env, base, prologsp, copies, &fn);
-            if (stmtsp) addPendingStmt(stmtsp);
-            noteCall(call, ref);
-            if (fn.valuep) VL_DO_DANGLING(fn.valuep->deleteTree(), fn.valuep);
-            m_exprTypes.erase(call.serial);
-            if (typed) m_exprTypes[call.serial] = type;
-            return valuep;
-        }
         if (valuep || endless) {
             deleteInlineEnv(env);
             dropCopies(copies);
@@ -2183,6 +2166,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
         AstVarRef* refp;
         int at;  // Number of the statement of the list it is in
         bool later;  // Writes a signal, whose value changes after a delta
+        AstIf* checkp;  // The check at run time that it is in. That decides nothing here.
     };
     // The largest first, as another one may have to stay a copy because of it. The positions
     // last, as the places use them.
@@ -2193,6 +2177,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
     for (const FormalCopy& copy : copies) {
         std::unordered_map<const AstVar*, std::vector<Use>> uses;
         std::vector<int> waits;
+        const std::unordered_map<const AstNode*, AstIf*> checkRefps = refsOfChecks(stmtsp);
         int start = -1;
         int end = -1;
         int at = 0;
@@ -2202,7 +2187,9 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
             stmtp->foreach([&](AstNode* nodep) {
                 if (nodep->isTimingControl()) waits.push_back(at);
                 if (AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-                    uses[refp->varp()].push_back({refp, at, false});
+                    const auto it = checkRefps.find(refp);
+                    AstIf* const checkp = it == checkRefps.end() ? nullptr : it->second;
+                    uses[refp->varp()].push_back({refp, at, false, checkp});
                 }
             });
             stmtp->foreach([&](AstAssignDly* assignp) {
@@ -2218,7 +2205,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
         int firstWrite = copy.fresh ? start : INT_MAX;
         int reads = 0;
         for (const Use& use : own) {
-            if (use.at == start || use.at == end) continue;
+            if (use.at == start || use.at == end || use.checkp) continue;
             last = std::max(last, use.at);
             if (use.refp->access().isWriteOrRW()) firstWrite = std::min(firstWrite, use.at);
             if (use.refp->access().isReadOrRW()) ++reads;
@@ -2252,7 +2239,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
                 width = varp->width();
             }
             for (const Use& use : uses[varp]) {
-                if (use.at <= start || use.at > last || use.at == end) continue;
+                if (use.at <= start || use.at > last || use.at == end || use.checkp) continue;
                 int useLsb = 0;
                 int useWidth = 0;
                 if (selectedBits(use.refp, useLsb, useWidth)
@@ -2276,13 +2263,29 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
                       " a copy");
         }
         if (keep || aliased) continue;
+        // No check where only that reads the copy, after something that may change the actual
+        std::unordered_set<AstIf*> lateps;
+        for (const Use& use : own) {
+            if (!use.checkp || use.at <= last) continue;
+            const auto between
+                = [&](int place) { return place > start && place >= last && place <= use.at; };
+            bool late = std::any_of(waits.begin(), waits.end(), between);
+            copy.actualp->foreach([&](const AstVarRef* readp) {
+                for (const Use& other : uses[readp->varp()]) {
+                    late |= other.refp->access().isWriteOrRW() && between(other.at);
+                }
+            });
+            if (late) lateps.insert(use.checkp);
+        }
         for (const Use& use : own) {
             if ((use.at == start && !copy.fresh) || use.at == end) continue;
+            if (lateps.count(use.checkp)) continue;
             AstNodeExpr* const newp = copy.actualp->cloneTree(false);
             if (use.refp->access().isWriteOrRW()) { placeBase(newp)->access(use.refp->access()); }
             use.refp->replaceWith(newp);
             use.refp->deleteTree();
         }
+        for (AstIf* const ifp : lateps) dropStmt(stmtsp, ifp);
         if (!copy.fresh) dropStmt(stmtsp, copy.startp);
         if (copy.backp) dropStmt(stmtsp, copy.backp);
     }
@@ -2307,7 +2310,7 @@ void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stm
     AstNodeExpr* const valuep = assignp->rhsp();
     if (!VN_IS(valuep, Const)
         && (m_order == Order::FIXED
-            || (assignp != stmtsp && !VN_IS(valuep, VarRef)
+            || (assignp != afterChecks(stmtsp) && !VN_IS(valuep, VarRef)
                 && valuep->nodeCount() > MAX_LOCAL_VALUE_NODES))) {
         return;
     }

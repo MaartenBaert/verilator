@@ -2479,14 +2479,7 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(const Expr& expr) {
         = vectorType(flp, type.isVector() ? type.kwd : VBasicDTypeKwd{VBasicDTypeKwd::LOGIC},
                      signing, static_cast<int>(width));
     if (expr.text == "resize" && signing == VSigning::SIGNED && width && width < type.width) {
-        if (v3Global.opt.runtimeCheckResize() && canCheck()) {
-            valuep = forManyReads(valuep);
-            AstNodeExpr* const numberp = valuep->cloneTree(false);
-            AstNodeExpr* const resultp = signedNarrow(flp, valuep, target);
-            checkResize(flp, numberp, resultp);
-            numberp->deleteTree();
-            return resultp;
-        }
+        checkResize(flp, valuep, target);
         return signedNarrow(flp, valuep, target);
     }
     return resizeExpr(valuep, target, flp);
@@ -3029,13 +3022,13 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write, WholeValue*
             return nullptr;
         }
         const VType type = typeOfLowered(prefix, basep);
+        if (prefix.kind == Expr::CALL) noteRange("this value", expr.flp, type);
         if (expr.a.get() != &prefix && checksIndex() && type.isVector() && type.hasBounds()) {
             CheckBounds bounds = boundsOf(flp, type);
             const CheckBounds* const withinp
                 = checkSkipped(*expr.a, prefix, type, bounds) ? &bounds : nullptr;
             return lowerSel(expr, basep, type, withinp);
         }
-        if (prefix.kind == Expr::CALL) noteRange("this value", expr.flp, type);
         return lowerSel(expr, basep, type);
     }
     if (expr.kind == Expr::SELECTED) {
@@ -3103,10 +3096,12 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep, con
         const int levelWidth = levelType.elemWidth;
         const VType* const typep = levelType.indexp.get();
         VBound relative{0};
-        // One out of range goes on to the check
-        if (!withinp && !levelType.hasStaticBounds()
-            && indexIn(levelType, *expr.args[ai], relative)
-            && (!checksIndex() || levelType.holds(relative))) {
+        if (!levelType.hasStaticBounds() && indexIn(levelType, *expr.args[ai], relative)) {
+            if (withinp || (checksIndex() && !levelType.holds(relative))) {
+                const std::unique_ptr<AstNodeExpr, NodeDeleter> indexp{makeIndex(flp, relative)};
+                checkIndex(flp, indexp.get(), levelType, withinp);
+            }
+            withinp = nullptr;
             const int offset = levelType.indexOffset(relative);
             AstSel* const selp = new AstSel{flp, curp, offset * levelWidth, levelWidth};
             curp = packedElementValue(flp, selp, levelElem);
@@ -3428,9 +3423,11 @@ AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
     if (value.kind == Expr::PAREN) return lowerWideValue(*value.a, type);
     FileLine* const flp = value.flp;
     std::unique_ptr<AstNodeExpr, NodeDeleter> leftp;
-    if (hasToRun(*value.b) || checksIndex()) {  // Else only what it executes matters
+    if (hasToRun(*value.b)) {  // Else only what it executes matters
         leftp.reset(lowerExpr(*value.b, nullptr));
         if (!leftp) return nullptr;
+    } else if (checksIndex()) {
+        leftp.reset(lowerForCheck(*value.b, nullptr));
     }
     AstNodeExpr* const basep = lowerExpr(*value.a, nullptr);
     if (!basep) return nullptr;
@@ -3445,7 +3442,7 @@ AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
         basep->deleteTree();
         return nullptr;
     }
-    if (checksIndex()) {
+    if (checksIndex() && leftp) {
         checkSlice(
             flp,
             CheckBounds{leftp->cloneTree(false), rightp->cloneTree(false), baseType.ascending},

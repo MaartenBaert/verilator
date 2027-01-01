@@ -2063,9 +2063,10 @@ Summary:
    :vlopt:`--hierarchical`) and a library (see :vlopt:`--lib-create`), as the model around
    it evaluates them several times.
 
-   The checks change nothing about the simulation. As without them, an access out of range
-   does what the logic happens to do: it can read or write another part of the same
-   object.
+   As long as every access is in range, the checks change nothing about the simulation. The
+   result of an access out of range is arbitrary, with and without the checks: it does what the
+   logic happens to do, such as reading or writing another part of the same object. So the
+   values that follow from it can be others with the checks than without.
 
    - Only what is evaluated is checked. So there is no message about ``i < 8 and v(i) = '1'``,
      or about the branch of an ``if`` or a conditional assignment that is not taken.
@@ -2073,7 +2074,9 @@ Summary:
    - Each level of an array of arrays has its own range. For an index of an enumeration type,
      the message has the positions of the values.
    - Expressions that are evaluated when the design is elaborated, because their value is needed
-     there, are not checked. That includes the values of constants, ranges and generics.
+     there, are not checked. That includes the values of constants, ranges and generics, and
+     what is done in a call of a function whose arguments are constants.
+   - An access out of range may not be reported if it is in a statement without any effect.
    - For a check in a subprogram, the message also has the place of the call.
 
    Registers without a reset may have any value at the start, which can give messages

@@ -580,7 +580,6 @@ class Lowering final {
     void forgetResults();
     void rememberResult(const std::string& key, AstConst* valuep, const VType& type);
     bool m_evaluating = false;  // Within `evaluate`
-    bool* m_outsidep = nullptr;  // Set in there for an index out of range, if that is checked
     //! With --debug-check: each call that may have an effect, in the expressions of one statement,
     //! has to be lowered once in the longest path
     class CallCheck final {
@@ -2636,23 +2635,32 @@ class Lowering final {
     void enterCheckPlace(const std::string& label);
     bool canCheck() const;
     bool checksIndex() const;
+    const AstNode* afterChecks(const AstNode* nodesp) const;
     bool onlyChecks(const AstNode* nodesp) const;
+    std::unordered_map<const AstNode*, AstIf*> refsOfChecks(AstNode* nodesp) const;
+    AstNodeExpr* lowerForCheck(const Expr& expr, const VType* contextp);
+    //! The statements with which a check computes what it reads
+    struct CheckOperands final {
+        Design& m_design;
+        AstNodeStmt* m_stmtsp = nullptr;
+        AstNodeExpr* hold(const AstNodeExpr* exprp);
+        CheckBounds hold(const CheckBounds& bounds);
+    };
     bool guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds) const;
     void markChecks(AstNodeStmt*& stmtsp);
     void addCheck(FileLine* flp, const std::string& text, const std::string& what,
-                  AstNodeExpr* badp, const std::vector<AstNodeExpr*>& valueps);
+                  AstNodeExpr* badp, const std::vector<AstNodeExpr*>& valueps,
+                  const CheckOperands& operands);
     CheckBounds boundsOf(FileLine* flp, const VType& type) const;
-    void addGuarded(AstIf* ifp);
-    AstNodeExpr* holdIndex(AstNodeExpr* indexp);
-    void checkIndex(FileLine* flp, AstNodeExpr*& indexp, const VType& type,
+    void checkIndex(FileLine* flp, const AstNodeExpr* indexp, const VType& type,
                     const CheckBounds* withinp = nullptr);
     void checkSlice(FileLine* flp, const CheckBounds& slice, const VType& type,
                     const CheckBounds* withinp = nullptr);
-    void checkSliceAt(FileLine* flp, AstNodeExpr*& rightp, int64_t length, bool ascending,
+    void checkSliceAt(FileLine* flp, const AstNodeExpr* rightp, int64_t length, bool ascending,
                       const VType& type, const CheckBounds* withinp = nullptr);
     bool checkSkipped(const Expr& outer, const Expr& prefix, const VType& type,
                       CheckBounds& bounds);
-    void checkResize(FileLine* flp, const AstNodeExpr* valuep, const AstNodeExpr* resultp);
+    void checkResize(FileLine* flp, const AstNodeExpr* valuep, const VType& target);
     void resolveChecks(const EventTest& test, AstNode* nodesp, const AstNodeExpr* eventp,
                        const AstNodeExpr* levelp);
     void settleChecks(AstNode* nodesp, const std::function<bool(const AstNode*)>& mayRerun = {});

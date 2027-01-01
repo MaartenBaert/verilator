@@ -337,7 +337,7 @@ signal q, q2, q3 : std_logic := '0';
 signal en : std_logic := '0';
 signal s : signed(7 downto 0) := x"00";
 signal c1, c2, c3, c4 : std_logic;
--- Calls of constants
+-- Calls of constants. Elaboration evaluates f, which then is not checked.
 function f(i : integer) return std_logic is
 variable w : std_logic_vector(3 downto 0) := "0011";
 begin
@@ -487,7 +487,7 @@ architecture a of copies is
   signal h : by_char;
   signal e : by_color;
   signal z : std_logic_vector(6 downto 5);
-  -- Elaboration computes the value of a call of constants, and the body runs for the report
+  -- Elaboration evaluates a call of constants, which then is not checked
   constant TABLE : std_logic_vector(0 to 4) := "11011";
   function get(i : integer) return std_logic_vector is
     variable r : std_logic_vector(1 to 3) := "010";
