@@ -558,8 +558,7 @@ public:
                || anyBranch(nodep, [&](AstNode* stmtsp) { return anyEffect(stmtsp, storedps); });
     }
     //! The same for one that runs, without the statements in it
-    static bool hasOwnEffect(AstNode* nodep,
-                             const std::unordered_set<const AstVar*>& storedps) {
+    static bool hasOwnEffect(AstNode* nodep, const std::unordered_set<const AstVar*>& storedps) {
         if (VN_IS(nodep, Comment) || VN_IS(nodep, JumpGo) || VN_IS(nodep, Loop)
             || VN_IS(nodep, JumpBlock)) {
             return false;
@@ -585,8 +584,7 @@ public:
             return onlyReports(stmtp->resultp());
         }
         bool any = false;  // An operand is why it is not pure
-        for (AstNode* childp :
-             {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
+        for (AstNode* childp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
             for (; childp; childp = childp->nextp()) {
                 if (childp->isPure()) continue;
                 if (!onlyReports(childp)) return false;
@@ -4443,9 +4441,8 @@ class TimingAudit final {
             const auto it = std::find(readps.begin(), readps.end(), refp->varp());
             const AstConst* const constp
                 = ownIt != temporaries.end() ? ownIt->second.get()
-                  : it == readps.end()
-                      ? nullptr
-                      : settled(find(node.readRanges[it - readps.begin()].first));
+                  : it == readps.end() ? nullptr
+                                       : settled(find(node.readRanges[it - readps.begin()].first));
             // A net of an inout port may be wider than the port
             if (!constp || constp->width() != refp->varp()->width() || constp->num().isAnyXZ()) {
                 known = false;
