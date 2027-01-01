@@ -226,3 +226,30 @@ begin
   q(2) <= xor u;
   q(3) <= v(to_integer(minimum(u, "0000")) + 2);
 end;
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+-- Indexes whose value comes with the report of an error, which is the design's: a division by a
+-- value that could be zero, also within another one
+entity divides is
+  port (clk : in std_logic; x : in std_logic_vector(63 downto 0); q : out std_logic_vector(1 to 5));
+end;
+architecture a of divides is
+  signal u : natural range 0 to 7;
+  signal v : natural range 0 to 3;
+begin
+  u <= to_integer(unsigned(x(6 downto 4)));
+  v <= to_integer(unsigned(x(9 downto 8)));
+  q(1) <= x(0) when x(2) = '1' else x(u mod (v + 62));
+  q(2) <= x(0) when u mod (v + 3) = 2 else x(v + 62);
+  process begin
+    wait until rising_edge(clk) and x(u mod (v + 62)) = '1';
+    q(3) <= x(0);
+  end process;
+  process (clk) begin
+    if rising_edge(clk) then
+      q(4) <= x(60 / (v / (u + 1)));
+    end if;
+  end process;
+  q(5) <= x(63 downto u / (v / (u + 1)))(40);
+end;

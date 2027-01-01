@@ -190,12 +190,26 @@ AstNodeStmt* Lowering::computeHeld(AstNode* nodesp,
     return stmtsp;
 }
 
+//! Leave the reports of errors, such as a division by zero, out of a check: the design has them.
+//! In this frontend an expression with statements always is a value and such a report.
+static void dropReports(AstIf* ifp) {
+    std::vector<AstExprStmt*> exprps;
+    ifp->foreach([&](AstExprStmt* exprp) { exprps.push_back(exprp); });
+    // The inner ones first, as a report can have others in its condition
+    for (auto it = exprps.rbegin(); it != exprps.rend(); ++it) {
+        AstExprStmt* const exprp = *it;
+        exprp->replaceWith(exprp->resultp()->unlinkFrBack());
+        exprp->deleteTree();
+    }
+}
+
 static void guardCheck(AstIf* ifp, const AstNodeExpr* condp, bool holds) {
     FileLine* const flp = ifp->fileline();
     AstNodeExpr* guardp = const_cast<AstNodeExpr*>(condp)->cloneTree(false);
     if (!holds) guardp = newTest(new AstLogNot{flp, guardp});
     AstNodeExpr* const badp = ifp->condp()->unlinkFrBack();
     ifp->condp(newTest(new AstLogAnd{flp, guardp, badp}));
+    dropReports(ifp);
 }
 //! Let the checks in these statements only count where a condition holds, or where it does not.
 //! True if there are any.
@@ -213,10 +227,12 @@ AstNodeStmt* Lowering::guardLater(const AstNodeExpr* condp, AstNode* laterp) {
     AstNodeExpr* const refp = new AstVarRef{flp, varp, VAccess::READ};
     guardChecks(laterp, refp, true);
     refp->deleteTree();
-    return new AstIf{
+    AstIf* const ifp = new AstIf{
         flp, newTest(new AstLogNot{flp, const_cast<AstNodeExpr*>(condp)->cloneTree(false)}),
         new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
                       new AstConst{flp, AstConst::BitTrue{}}}};
+    dropReports(ifp);
+    return ifp;
 }
 //! Add the checks that depend on a guard among these. A guard is before them.
 void Lowering::addDependentChecks(AstNode* nodesp, std::unordered_set<AstIf*>& checkps) const {
@@ -299,6 +315,7 @@ void Lowering::addCheck(FileLine* flp, const std::string& text, const std::strin
     if (AstNodeStmt* const heldp = computeHeld(ifp, heldps)) ifp->addThensp(heldp);
     if (AstNodeStmt* const heldp = computeHeld(operands.m_stmtsp, heldps)) ifp->addThensp(heldp);
     if (operands.m_stmtsp) ifp->addThensp(operands.m_stmtsp);
+    dropReports(ifp);
     addPendingStmt(ifp);
 }
 

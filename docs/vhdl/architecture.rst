@@ -634,6 +634,7 @@ values. So it runs where VHDL evaluates the expression, and what later rewrites 
   ``if``, and any other one takes the place of its variable. What only a check needs is lowered by ``lowerForCheck``. If that is not possible without
   an error or other statements, such as those of a call, there is no check. A large operand that ``forManyReads`` would put into a temporary needs no
   statement there: ``holdForCheck`` keeps it, and ``computeHeld`` makes it an operand of each check that reads it.
+- The report that is a part of some values, such as that of a division by zero, is for the design only: ``dropReports`` takes it out of a check.
 - What a check reads is no use in the design. ``quietFileline`` keeps it out of the coverage and of all lint warnings.
 - A condition that VHDL evaluates first, but which is not a statement here, has to guard the checks after it: ``CheckGuard`` for the left operand of a
   short circuit, ``guardChecks`` for the alternatives of a concurrent assignment. There, ``guardLater`` makes a check whose result is a variable

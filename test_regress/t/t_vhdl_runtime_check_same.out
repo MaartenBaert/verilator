@@ -37,3 +37,9 @@ linted
   @( v)
   @(posedge clk)
   @(posedge u[0])
+divides
+  @( clk)
+  @( x)
+  @( x[6:4])
+  @( x[9:8])
+  @(posedge clk)
