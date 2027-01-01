@@ -75,9 +75,11 @@ Known errors, which give **no message**:
 Other limits:
 
 - VHDL instantiates a Verilog module through a component declaration, whose ports are ``std_logic``, ``bit`` or
-  vectors of these, and whose generics are integers or booleans.
+  vectors of these, and whose generics are numbers, booleans, strings, or logic values and vectors.
+- Verilog instantiates a VHDL entity, also with generics, but only simple types cross the boundary.
 - There are no range checks at run time.
-- Large memories and some large designs take much memory to compile.
+- An object has at most 2**28 bits. Large constants with many different words, such as a ROM of 1M words, and
+  some large designs take much memory to compile.
 
 `docs/vhdl/limitations.rst <docs/vhdl/limitations.rst>`_ has the supported subset and
 all known limits.

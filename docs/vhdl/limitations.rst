@@ -257,6 +257,7 @@ SystemVerilog reaches ports, and signals and variables of the architecture, with
 An input that an instance in SystemVerilog leaves open, also with ``.name()`` or because ``.*`` finds no name for it, has its
 default of VHDL. An input without a default is the warning :option:`PINMISSING`, or an error with ``.*``. A default without a
 known value of the type, such as one of another length with these generics, is an error if an instance needs it.
+A ``'U'``, ``'X'``, ``'W'`` or ``'-'`` in a default is 0, as in other values.
 
 Any other type, such as a record, an array of vectors, an array type of the design with bits as elements, an enumeration,
 ``character``, ``string`` or ``time``, is an error where SystemVerilog uses the object, also in ``$bits``. Connect a
