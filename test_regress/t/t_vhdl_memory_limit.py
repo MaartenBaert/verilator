@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: a constant too wide to fold
+# DESCRIPTION: Verilator: memory of as many bits as an object may have
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -9,12 +9,13 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
+test.scenarios('simulator')
+test.top_filename = 't/t_vhdl_memory_limit.vhdl'
 
-test.top_filename = 't/t_vhdl_const_wide_unsup.vhdl'
+test.compile(verilator_flags2=[
+    '--language', 'vhdl', '--binary', '--top-module', 't', '-Wno-VHDLAUDIT', '-Wno-VHDLSENS'
+])
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.execute()
 
 test.passes()

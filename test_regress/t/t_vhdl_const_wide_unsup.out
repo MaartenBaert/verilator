@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_const_wide_unsup.vhdl:24:12: Unsupported: VHDL constant value that is too wide to fold.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

@@ -68,7 +68,7 @@ end architecture;
 use work.pk.all;
 entity t is end entity;
 architecture rtl of t is
-  type mem_t is array (0 to 2**25) of bit_vector(7 downto 0);  -- 2**28 + 8 bits
+  type mem_t is array (0 to 2**25 - 1) of bit_vector(7 downto 0);  -- 2**28 bits, the limit
   signal n : integer := 5;
   signal q : bit_vector(7 downto 0);
 begin
@@ -84,7 +84,7 @@ begin
     m(n) := x"5A";
     m(m'high) := x"A5";
     m(m'high - n) := x"C3";
-    assert m(5) = x"5A" and m(2**25) = x"A5" and m(2**25 - 5) = x"C3" and m(6) = x"00"
+    assert m(5) = x"5A" and m(2**25 - 1) = x"A5" and m(2**25 - 6) = x"C3" and m(6) = x"00"
       severity failure;
     report "*-* All Finished *-*";
     std.env.finish;

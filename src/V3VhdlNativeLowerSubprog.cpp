@@ -1210,7 +1210,8 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         if (it == defaults.end()) continue;
         if (copiesp) {
             copyActual(slot.second->first, it->second, PortMode::INPUT, nullptr, *copiesp);
-        } else if (!evalFormal(call, it->second, PortMode::INPUT, EvalPlace{}, *backsp)) {
+        } else if (!evalFormal(call, it->second, PortMode::INPUT, EvalPlace{}, WholeValue{},
+                               *backsp)) {
             it->second.exprp = nullptr;
             deleteInlineEnv(defaults);
             return false;
@@ -1259,9 +1260,10 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         // other ones change does not matter
         VL_RESTORER(m_order);
         if (copiesp) m_order = Order::UNKNOWN;
+        WholeValue whole;
         EvalPlace place;  // Of a variable that is evaluated
         AstNodeExpr* actualp = backsp && formalp->mode != PortMode::INPUT
-                                   ? evalPlace(actual, place)
+                                   ? evalPlace(actual, place, whole)
                                : asLvalue && copiesp ? lowerDesignator(actual, true)
                                                      : lowerExpr(actual, ctxp);
         if (!actualp) return false;
@@ -1283,7 +1285,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         }
         if (copiesp) holdOrigins(binding.type);
         if (backsp) {
-            if (!evalFormal(actual, binding, formalp->mode, std::move(place), *backsp)) {
+            if (!evalFormal(actual, binding, formalp->mode, std::move(place), whole, *backsp)) {
                 return false;
             }
         } else if (formalp->cls != FormalDecl::SIGNAL && binding.type.kind != VType::FILE
@@ -1757,6 +1759,35 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call) {
 // condition is one, so each statement that runs is lowered on its own and the next one follows.
 // Whatever this cannot do is an error, which the caller hides if the call can run as statements.
 
+//! The value and the type of a number, as a part of a key. An array may have millions of bits, so
+//! it is not written out.
+static std::string valueBytes(const V3Number& num) {
+    if (num.isDouble()) return exactText(num.toDouble());
+    if (!num.isNumber() || num.isFourState()) return num.ascii();
+    std::string bytes = std::to_string(num.width()) + (num.isSigned() ? "s" : "u");
+    const int words = VL_WORDS_I(num.width());
+    bytes.reserve(bytes.size() + words * sizeof(uint32_t));
+    for (int i = 0; i < words; ++i) {
+        const uint32_t word = num.edataWord(i);
+        bytes.append(reinterpret_cast<const char*>(&word), sizeof(word));
+    }
+    return bytes;
+}
+
+void Lowering::forgetResults() {
+    m_evalResults.clear();
+    m_evalResultBytes = 0;
+}
+
+//! Keep what a call gave, or that it runs if there is no value yet
+void Lowering::rememberResult(const std::string& key, AstConst* valuep, const VType& type) {
+    // Without a result, only the time to compute it again is lost
+    m_evalResultBytes += key.size() + (valuep ? valuep->widthWords() * 2 * sizeof(uint32_t) : 0);
+    if (m_evalResultBytes > MAX_RESULT_BYTES) forgetResults();
+    m_evalResults[key]
+        = {valuep ? std::make_shared<EvalVar>(valuep->cloneTree(false)) : nullptr, type};
+}
+
 //! The value of a call whose formals are bound to constants in `env`, which is deleted here. Null
 //! after an error.
 AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, InlineEnv& env,
@@ -1765,7 +1796,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
     VL_RESTORER(m_evaluating);
     if (!m_evaluating) {
         m_evalIterations = 0;
-        m_evalResults.clear();
+        forgetResults();
     }
     m_evaluating = true;
     const auto finish = [&](AstConst* resultp, const VType& type) {
@@ -1785,9 +1816,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
                 key.clear();
                 break;
             }
-            const V3Number& num = constp->num();
-            key += "," + entry.second.type.keyText() + "="
-                   + (num.isDouble() ? exactText(num.toDouble()) : num.ascii());
+            key += "," + entry.second.type.keyText() + "=" + valueBytes(constp->num());
         }
     }
     if (!key.empty()) {
@@ -1800,7 +1829,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
             unsupportedError(call.flp, "call that cannot be evaluated");
             return nullptr;
         }
-        m_evalResults[key];  // Until it succeeds
+        rememberResult(key, nullptr, VType{});  // Until it succeeds
     }
     const std::size_t lengthErrors = m_designp->lengthErrors.size();
     VL_RESTORER(m_order);
@@ -1835,8 +1864,7 @@ AstNodeExpr* Lowering::evaluate(const Expr& call, const SubprogramRef& ref, Inli
     m_evalResultp = nullptr;
     const VType type = m_evalResultType;
     if (!key.empty() && m_designp->lengthErrors.size() == lengthErrors) {
-        m_evalResults[key]
-            = std::make_pair(std::make_shared<EvalVar>(resultp->cloneTree(false)), type);
+        rememberResult(key, resultp, type);
     }
     return finish(resultp, type);
 }
@@ -1865,8 +1893,17 @@ bool Lowering::evalTest(const Expr& cond, bool& value) {
 //! Give a formal the value of its actual, which `binding` has. One of mode out or inout is a
 //! variable, and `backs` takes `place`, where its last value goes.
 bool Lowering::evalFormal(const Expr& actual, InlineBinding& binding, PortMode mode,
-                          EvalPlace&& place, EvalBacks& backs) {
-    AstConst* const constp = evalConst(actual.flp, binding.exprp);
+                          EvalPlace&& place, const WholeValue& whole, EvalBacks& backs) {
+    const bool composite = binding.type.isVector() || binding.type.kind == VType::RECORD;
+    // A whole array or record may be passed by reference (IEEE 1076-2008 4.2.2.2). A procedure
+    // that sets one element of a memory then does not copy all of it.
+    if (mode != PortMode::INPUT && composite && place.isWhole()) {
+        VL_DO_CLEAR(binding.exprp->deleteTree(), binding.exprp = nullptr);
+        binding.evalp = place.evalp;
+        binding.lvalue = false;
+        return true;
+    }
+    AstConst* const constp = evalConst(actual.flp, readPart(actual, binding.exprp, whole));
     binding.exprp = constp;
     binding.lvalue = false;
     if (!constp) return false;
@@ -1874,8 +1911,7 @@ bool Lowering::evalFormal(const Expr& actual, InlineBinding& binding, PortMode m
     binding.exprp = nullptr;
     binding.evalp = std::make_shared<EvalVar>(constp);
     // As copyActual does
-    if (mode == PortMode::OUTPUT && !binding.type.isVector()
-        && binding.type.kind != VType::RECORD) {
+    if (mode == PortMode::OUTPUT && !composite) {
         AstConst* const startp
             = evalConst(actual.flp, resizeExpr(makeDefaultValue(actual.flp, binding.type),
                                                binding.type, actual.flp));
@@ -1911,42 +1947,9 @@ const Expr* Lowering::evalBase(const Expr& name, EvalPlace& place) const {
     return basep;
 }
 
-//! Find where in the variable of `place` the value `readp` of a name is. The calls in its indices
-//! may have changed the variable after it was read, so `readp` gets what it holds now.
-bool Lowering::findPlace(const Expr& name, AstNodeExpr*& readp, EvalPlace& place) {
-    if (!place.evalp) return true;
-    place.width = isNullDType(readp->dtypep()) ? 0 : readp->width();
-    if (!place.width) return true;
-    AstBitsToRealD* const realp = VN_CAST(readp, BitsToRealD);
-    place.real = realp;
-    AstNodeExpr* nodep = realp ? realp->lhsp() : readp;
-    bool known = true;
-    while (AstSel* const selp = VN_CAST(nodep, Sel)) {
-        AstConst* const lsbp = foldStatic(selp->lsbp());
-        known &= lsbp != nullptr;
-        if (lsbp) place.lsb += lsbp->toSInt();
-        if (lsbp) lsbp->deleteTree();
-        nodep = selp->fromp();
-    }
-    // The width tells that no part was folded, which would not tell its place
-    const int whole = place.evalp->valuep->width();
-    known = known && VN_IS(nodep, Const) && nodep->width() == whole && place.lsb >= 0
-            && place.lsb + place.width <= whole;
-    if (!known) {
-        unsupportedError(name.flp, "part of a variable that elaboration cannot find");
-        return false;
-    }
-    if (nodep == readp) return true;  // It has no index
-    AstConst* const valuep = place.evalp->valuep->cloneTree(false);
-    valuep->dtypep(nodep->dtypep());
-    nodep->replaceWith(valuep);
-    nodep->deleteTree();
-    return true;
-}
-
-//! The variable, or a part of one, that the target of an assignment names now. Returns its value,
-//! or null after an error.
-AstNodeExpr* Lowering::evalPlace(const Expr& target, EvalPlace& place) {
+//! The variable, or a part of one, that the target of an assignment names now. Returns the name,
+//! for `readPart`, or null after an error.
+AstNodeExpr* Lowering::evalPlace(const Expr& target, EvalPlace& place, WholeValue& whole) {
     const Expr* const basep = evalBase(target, place);
     if (!basep) {
         unsupportedError(target.flp, "assignment target form, where elaboration needs the value");
@@ -1958,30 +1961,22 @@ AstNodeExpr* Lowering::evalPlace(const Expr& target, EvalPlace& place) {
                                          + "', where elaboration needs the value of the call");
         return nullptr;
     }
-    AstNodeExpr* readp = lowerDesignator(target, false);
-    if (!readp) return nullptr;
-    place.type = typeOfLowered(target, readp);
-    if (findPlace(target, readp, place)) return readp;
-    readp->deleteTree();
-    return nullptr;
+    AstNodeExpr* const namep = lowerDesignator(target, false, &whole);
+    if (!namep) return nullptr;
+    place.type = typeOfLowered(target, namep);
+    if (isNullDType(namep->dtypep())) return namep;  // It has no place
+    if (!findPart(namep, whole, place.part)) {
+        unsupportedError(target.flp, "part of a variable that elaboration cannot find");
+        namep->deleteTree();
+        return nullptr;
+    }
+    return namep;
 }
 
 //! Give a variable or a part of one a value, which this takes
 void Lowering::evalStore(const EvalPlace& place, AstConst* valuep) {
-    if (m_typeProbep) m_typeProbep->noteChange(place.evalp);
-    AstConst*& varp = place.evalp->valuep;
-    if (place.width == varp->width()) {
-        valuep->dtypep(varp->dtypep());
-        std::swap(varp, valuep);
-    } else {
-        for (int bit = 0; bit < place.width; ++bit) {
-            const V3Number& from = valuep->num();
-            varp->num().setBit(place.lsb + bit, from.bitIs1(bit)   ? '1'
-                                                : from.bitIsX(bit) ? 'x'
-                                                : from.bitIsZ(bit) ? 'z'
-                                                                   : '0');
-        }
-    }
+    if (m_typeProbep) { m_typeProbep->noteChange(place.evalp, place.part.lsb, place.part.width); }
+    if (place.part.width) place.evalp->store(place.part.lsb, valuep->num());
     valuep->deleteTree();
 }
 
@@ -1989,18 +1984,21 @@ bool Lowering::evalAssign(const Stmt& stmt) {
     const CallCheck check{*this, expressionsOf(stmt)};
     FileLine* const flp = stmt.flp;
     EvalPlace place;
-    AstNodeExpr* const readp = evalPlace(*stmt.target, place);
-    if (!readp) return false;
-    readp->deleteTree();
+    {
+        WholeValue whole;
+        AstNodeExpr* const namep = evalPlace(*stmt.target, place, whole);
+        if (!namep) return false;
+        namep->deleteTree();
+    }
     // The target constrains the value, e.g. an aggregate's width
     const VType* const typep = place.type.dtp ? &place.type : nullptr;
     AstNodeExpr* valuep = typep && place.type.width > 0
                               ? lowerValue(*stmt.value, place.type, "assignment value")
                               : lowerExpr(*stmt.value, typep);
-    if (valuep && place.real) valuep = new AstRealToBits{flp, valuep};
+    if (valuep && place.part.real) valuep = new AstRealToBits{flp, valuep};
     AstConst* const constp = evalConst(flp, valuep);
     if (!constp) return false;
-    if (place.width && constp->width() != place.width) {
+    if (place.part.width && constp->width() != place.part.width) {
         unsupportedError(flp, "assignment of a value of another width");
         constp->deleteTree();
         return false;

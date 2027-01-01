@@ -376,6 +376,7 @@ RAW_OBJS_PCH_ASTNOMT = \
   V3Unknown.o \
   V3Unroll.o \
   V3UnrollGen.o \
+  V3VhdlConst.o \
   V3VhdlGenerics.o \
   V3VhdlLink.o \
   V3VhdlNative.o \
