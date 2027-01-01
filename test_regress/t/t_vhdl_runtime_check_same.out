@@ -6,24 +6,24 @@ enables
   @(posedge clk)
   @(posedge rst)
 reset
-  %Warning-UNUSEDSIGNAL: t/t_vhdl_runtime_check_same.vhdl:64:9: Signal is not used: 'rst'
+  Warning-UNUSEDSIGNAL: t/t_vhdl_runtime_check_same.vhdl:64:9: Signal is not used: 'rst'
   @( clk)
   @( rst)
   @( x)
   @(posedge (4'sh2 < {$unsigned(1'(((((((((x[7:0] + x[15:8]) + x[23:16]) + x[31:24]) + x[39:32]) + x[47:40]) + x[55:48]) + x[63:56])) >> (4'hb))), ((((((($unsigned(3'(x[7:0])) + $unsigned(3'(x[15:8]))) + $unsigned(3'(x[23:16]))) + $unsigned(3'(x[31:24]))) + $unsigned(3'(x[39:32]))) + $unsigned(3'(x[47:40]))) + $unsigned(3'(x[55:48]))) + $unsigned(3'(x[63:56])))}))
   @(posedge clk)
 load
-  %Warning-VHDLSENS: t/t_vhdl_runtime_check_same.vhdl:87:3: Process reads 'x', missing from its sensitivity list; simulated as if listed, as synthesis does
-  %Warning-VHDLAUDIT: t/t_vhdl_runtime_check_same.vhdl:89:7: Signal 'r' takes the value of other signals outside of a clock edge, but not on every path, which infers a latch; assign it on every path, or at the edge only
+  Warning-VHDLSENS: t/t_vhdl_runtime_check_same.vhdl:87:3: Process reads 'x', missing from its sensitivity list; simulated as if listed, as synthesis does
+  Warning-VHDLAUDIT: t/t_vhdl_runtime_check_same.vhdl:89:7: Signal 'r' takes the value of other signals outside of a clock edge, but not on every path, which infers a latch; assign it on every path, or at the edge only
   @( $unit.__Vstart)
   @( clk)
   @( rst)
   @( x)
 calls
-  %Warning-UNUSEDSIGNAL: t/t_vhdl_runtime_check_same.vhdl:101:9: Bits of signal are not used: 'x'[7:1]
+  Warning-UNUSEDSIGNAL: t/t_vhdl_runtime_check_same.vhdl:101:9: Bits of signal are not used: 'x'[7:1]
   @( x)
 keeps
-  %Warning-VHDLAUDIT: t/t_vhdl_runtime_check_same.vhdl:163:3: Process without a clock reads variable 'first' before assigning it, so it keeps a value; give it one at the start of the process
+  Warning-VHDLAUDIT: t/t_vhdl_runtime_check_same.vhdl:163:3: Process without a clock reads variable 'first' before assigning it, so it keeps a value; give it one at the start of the process
   @( $unit.__Vstart)
   @( x)
 copies

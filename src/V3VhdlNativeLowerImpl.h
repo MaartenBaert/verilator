@@ -2641,8 +2641,8 @@ class Lowering final {
     AstNodeExpr* lowerForCheck(const Expr& expr, const VType* contextp);
     //! The statements with which a check computes what it reads
     struct CheckOperands final {
-        Design& m_design;
-        AstNodeStmt* m_stmtsp = nullptr;
+        Design& m_design;  // Owns the variables
+        AstNodeStmt* m_stmtsp = nullptr;  // Assigns them
         AstNodeExpr* hold(const AstNodeExpr* exprp);
         CheckBounds hold(const CheckBounds& bounds);
     };

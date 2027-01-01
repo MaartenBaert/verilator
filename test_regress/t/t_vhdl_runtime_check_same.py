@@ -25,11 +25,11 @@ for top in ('enables', 'reset', 'load', 'calls', 'keeps', 'copies'):
                      out_dir, *flags, test.top_filename
                  ],
                  verilator_run=True)
-        messages = re.findall(r'^%.*', test.file_contents(out_dir + '/verilator.log'), re.M)
+        messages = re.findall(r'^%(.*)', test.file_contents(out_dir + '/verilator.log'), re.M)
         events = set()  # What the processes wait for
         for filename in test.glob_some(out_dir + '/*.cpp'):
             events.update(re.findall(r'is active: (@\(.*?\))\\n', test.file_contents(filename)))
-        results.append([m for m in messages if not m.startswith('%Warning: ')] + sorted(events))
+        results.append([m for m in messages if not m.startswith('Warning: ')] + sorted(events))
     for result in results[1:]:
         if result != results[0]:
             test.error(f'{top} differs with checks: {set(result) ^ set(results[0])}')
