@@ -161,6 +161,11 @@ bool Lowering::associatedLength(const Expr& value, int64_t& length) {
     length = 1;
     if (!isArrayPart(value)) return true;
     if (!typeAhead(value, part)) return false;
+    if (part.varies()) {
+        unsupportedError(value.flp, "string whose length is only known at run time, as a part of"
+                                    " an aggregate");
+        return false;
+    }
     length = part.length();
     return true;
 }
@@ -308,11 +313,6 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
                                  WideRanges* wideOut) {
     AstNodeDType* const dtp = selectorp->dtypep();
     const bool stringSelector = isCharacterArray(selType);
-    if (stringSelector && !choices.empty() && isPaddedString(selectorp)) {
-        unsupportedError(choices.front()->flp,
-                         "choice for a string whose length is only known at run time");
-        return false;
-    }
     VType choiceType = selType;
     if (!choiceType.dtp) choiceType.dtp = dtp;
     // A source spelling for the choices of one item, so a value shared by two different
@@ -363,6 +363,9 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNod
             }
             constp = foldedp;
         }
+        if (selType.varies() && valueWidth(constp) < selType.width) {
+            constp = VN_AS(padText(constp, selType, choicep->flp), Const);
+        }
         if (constp->width() != dtp->width()) {
             // For a vector the width pass warns, as the case may be in an arm that never runs
             if (stringSelector) {
@@ -410,23 +413,6 @@ bool astHasZ(const AstNode* nodep) {
     });
 }
 
-//! Whether a string may be shorter than its packed value: joining strings of different
-//! lengths, as a function returns them, pads the shorter ones on the left
-bool Lowering::isPaddedString(const AstNodeExpr* valuep) const {
-    if (const AstVarRef* const refp = VN_CAST(valuep, VarRef)) {
-        return m_paddedVarps.count(refp->varp());
-    }
-    if (const AstCond* const condp = VN_CAST(valuep, Cond)) {
-        return VN_IS(condp->thenp(), Extend) || VN_IS(condp->elsep(), Extend)
-               || isPaddedString(condp->thenp()) || isPaddedString(condp->elsep());
-    }
-    if (const AstSel* const selp = VN_CAST(valuep, Sel)) return isPaddedString(selp->fromp());
-    if (const AstConcat* const concatp = VN_CAST(valuep, Concat)) {
-        return isPaddedString(concatp->lhsp()) || isPaddedString(concatp->rhsp());
-    }
-    return false;
-}
-
 //! Find an 'H' or 'L' that is written as a value, or as an element of it. With `named`, also in
 //! the value of a constant.
 const Expr* findWeak(const Expr& value, bool named) {
@@ -463,11 +449,8 @@ bool refuseWeak(const Expr& value) {
 
 //! Assign a variable, which unlike a signal is no tristate driver (see HighZVariables)
 AstAssign* Lowering::newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
-    const bool padded = isPaddedString(rhsp);
     lhsp->foreach([&](const AstVarRef* refp) {
-        if (!refp->access().isWriteOrRW()) return;
-        m_designp->variableps.insert(refp->varp());
-        if (padded) m_paddedVarps.insert(refp->varp());
+        if (refp->access().isWriteOrRW()) m_designp->variableps.insert(refp->varp());
     });
     return new AstAssign{flp, lhsp, rhsp};
 }
@@ -3040,7 +3023,7 @@ bool Lowering::needsStatic(const Expr& expr, const DeclSet& names, bool inReport
     case Expr::QUAL:
     case Expr::SELECTED:
     case Expr::AGG_OTHERS: return needs(*expr.a) || (expr.b && needs(*expr.b));
-    case Expr::ATTR:  // The image of a run-time value is only modelled in a message
+    case Expr::ATTR:  // The image of a static value has a length that is static
         return !inReport || expr.text != "image" || expr.args.size() != 1 || needs(*expr.args[0]);
     case Expr::SLICE:  // Its length has to be static
         return dependsOn(*expr.b, names) || dependsOn(*expr.c, names) || needs(*expr.a);
@@ -3183,6 +3166,7 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
         return true;
     }
     if (stmt.b && namedRange(*stmt.b, range) && range.hasBounds()) return true;
+    explainVarying(stmt.b.get());
     unsupportedError(flp, "loop range whose bounds are not static");
     return false;
 }
@@ -3318,11 +3302,8 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
 
 //! The literal of an enumeration or character value as a string, picked by position. The
 //! literals are chained as SystemVerilog strings, so the differing lengths need no padding.
-AstNodeExpr* Lowering::lowerEnumImage(const Expr& expr, const VType& type) {
-    FileLine* const flp = expr.flp;
-    AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
-    if (!valuep) return nullptr;
-    AstNodeExpr* const argp = resizeExpr(valuep, type, flp);
+AstNodeExpr* Lowering::lowerEnumImage(FileLine* flp, AstNodeExpr* argp, const VType& type) {
+    argp = resizeExpr(argp, type, flp);
     if (type.kind != VType::ENUM) {
         // Too many characters for a chain: an entry of a table of all images, each with NULs
         // in front that a conversion to a string leaves out
@@ -3485,9 +3466,10 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         if (!constp) return false;
         // The null string has no whole character, and its text is empty
         const bool characters = constp->width() < 8 || constp->width() % 8 == 0;
-        const std::string text = stringTextOfConst(constp);
+        std::string text = stringTextOfConst(constp);
         constp->deleteTree();
         if (!characters) return false;
+        if (noted(expr, type) && type.varies()) text.resize(text.find_last_not_of('\0') + 1);
         appendFormatText(fmt, text);
         return true;
     }
@@ -3621,56 +3603,11 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             || !formalType(specOf(*expr.a, expr.flp), type)) {
             break;
         }
-        // The value as written: the decimal of an integer, the literal of a Boolean,
-        // enumeration, logic or character value, IEEE 1076-2008 16.2.2
-        if (type.kind == VType::INT) {
-            const VType valueType = type.isPhysical() ? type : intType(expr.flp);
-            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &valueType);
-            if (!valuep) break;
-            fmt += "%0d" + unitSuffix(type);
-            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
-            return true;
-        }
-        if (type.kind == VType::ENUM || type.isCharacter()) {
-            AstNodeExpr* const textp = lowerEnumImage(expr, type);
-            if (!textp) break;
-            fmt += "%s";
-            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
-            return true;
-        }
-        // A one-bit logic value images as its literal in apostrophes, a Boolean as its name
-        if ((type.kind == VType::LOGIC || type.kind == VType::BIT) && type.width == 1) {
-            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
-            if (!valuep) break;
-            const bool boolean = type.isBoolean();
-            AstConst* const constp = boolean ? nullptr : foldStatic(valuep);
-            if (constp) {
-                valuep->deleteTree();
-                fmt += "'" + logicTextOfConst(constp) + "'";
-                constp->deleteTree();
-                return true;
-            }
-            const auto textOf = [&](const char* text) -> AstNodeExpr* {
-                AstNodeExpr* const stringp
-                    = new AstCvtPackString{expr.flp, makeStringConst(expr.flp, text)};
-                stringp->dtypep(findBasic(expr.flp, VBasicDTypeKwd::STRING));
-                return stringp;
-            };
-            AstNodeExpr* const truep = textOf(boolean ? "true" : "'1'");
-            AstNodeExpr* const falsep = textOf(boolean ? "false" : "'0'");
-            AstConst* const onep
-                = new AstConst{expr.flp, V3Number{expr.flp, 1, static_cast<uint32_t>(1)}};
-            onep->dtypep(type.dtp);
-            AstNodeExpr* const eqp
-                = new AstEqCase{expr.flp, resizeExpr(valuep, type, expr.flp), onep};
-            eqp->dtypep(findBasic(expr.flp, VBasicDTypeKwd::LOGIC));
-            AstNodeExpr* const imagep = new AstCond{expr.flp, eqp, truep, falsep};
-            imagep->dtypep(truep->dtypep());
-            fmt += "%s";
-            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, imagep);
-            return true;
-        }
         if (type.kind == VType::REAL && appendRealText(expr, fmt, argsp)) return true;
+        const VType valueType = type.isInt() && !type.isPhysical() ? intType(expr.flp) : type;
+        AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &valueType);
+        if (!valuep) break;
+        if (appendScalarText(expr.flp, type, valuep, fmt, argsp)) return true;
         // Refuse rather than print a placeholder
         unsupportedError(expr.flp, "attribute 'image' of this type in a report message");
         return true;
@@ -3685,22 +3622,14 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         if (!actualType(*expr.args[0], type)) break;
         // The literals of an enumeration without character literals are their own text
         const std::vector<std::string>& literals = type.literals.data();
-        if (type.kind == VType::ENUM
-            && std::none_of(literals.begin(), literals.end(),
-                            [](const std::string& literal) { return literal[0] == '\''; })) {
-            AstNodeExpr* const textp = lowerEnumImage(expr, type);
-            if (!textp) break;
-            fmt += "%s";
-            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
-            return true;
-        }
-        if (!type.isInt()) break;
-        if (!type.isPhysical()) type = intType(expr.flp);
+        const bool named
+            = type.kind == VType::ENUM
+              && std::none_of(literals.begin(), literals.end(),
+                              [](const std::string& text) { return text[0] == '\''; });
+        if (!named && !type.isInt()) break;
+        if (type.isInt() && !type.isPhysical()) type = intType(expr.flp);
         AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
-        if (!valuep) break;
-        fmt += "%0d" + unitSuffix(type);
-        argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
-        return true;
+        return valuep && appendScalarText(expr.flp, type, valuep, fmt, argsp);
     }
     default: break;
     }

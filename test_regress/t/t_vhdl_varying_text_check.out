@@ -1,0 +1,22 @@
+[1000] -Info: t_vhdl_varying_text_check.vhdl:24: t: 4 at 1
+[1000] -Info: t_vhdl_varying_text_check.vhdl:26: t: 42
+[1000] -Info: t_vhdl_varying_text_check.vhdl:26: t: ab
+[2000] -Info: t_vhdl_varying_text_check.vhdl:26: t: 2 
+[2000] -Info: t_vhdl_varying_text_check.vhdl:26: t: b4
+[2000] %Warning: t_vhdl_varying_text_check.vhdl:26: t: in look called at t_vhdl_varying_text_check.vhdl:34: Slice 2 to 3 is out of range 1 to 2
+[3000] -Info: t_vhdl_varying_text_check.vhdl:26: t:   
+[3000] -Info: t_vhdl_varying_text_check.vhdl:24: t: 4 at 3
+[3000] -Info: t_vhdl_varying_text_check.vhdl:26: t: 42
+[3000] %Warning: t_vhdl_varying_text_check.vhdl:23: t: in look called at t_vhdl_varying_text_check.vhdl:34: Index 3 is out of range 1 to 2
+[4000] -Info: t_vhdl_varying_text_check.vhdl:26: t: x 
+[4000] -Info: t_vhdl_varying_text_check.vhdl:26: t:   
+[4000] %Warning: t_vhdl_varying_text_check.vhdl:23: t: in look called at t_vhdl_varying_text_check.vhdl:35: Index 11 is out of range 1 to 4
+[4000] %Warning: t_vhdl_varying_text_check.vhdl:26: t: in look called at t_vhdl_varying_text_check.vhdl:35: Slice 11 to 12 is out of range 1 to 4
+[5000] -Info: t_vhdl_varying_text_check.vhdl:26: t: x 
+[5000] -Info: t_vhdl_varying_text_check.vhdl:26: t:   
+[6000] -Info: t_vhdl_varying_text_check.vhdl:26: t:  4
+[6000] -Info: t_vhdl_varying_text_check.vhdl:26: t:  a
+[6000] %Warning: t_vhdl_varying_text_check.vhdl:23: t: in look called at t_vhdl_varying_text_check.vhdl:34: Index out of range: 4 times
+[6000] %Warning: t_vhdl_varying_text_check.vhdl:26: t: in look called at t_vhdl_varying_text_check.vhdl:34: Slice out of range: 5 times
+[6000] %Warning: t_vhdl_varying_text_check.vhdl:23: t: in look called at t_vhdl_varying_text_check.vhdl:35: Index out of range: 3 times
+[6000] %Warning: t_vhdl_varying_text_check.vhdl:26: t: in look called at t_vhdl_varying_text_check.vhdl:35: Slice out of range: 3 times

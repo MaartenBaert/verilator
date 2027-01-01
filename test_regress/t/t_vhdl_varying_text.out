@@ -1,0 +1,197 @@
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: image: [0] 1 1 1
+image 0|0           |           0|0
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: range: [0] 1 1 1
+range 0|0           |           0|0
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: state: [idle] 4 1 4
+state idle|idle        |        idle|idle
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: fixed: [a'0'] 4 1 4
+fixed a'0'|a'0'        |        a'0'|a'0'
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: bool: [false] 5 1 5
+bool false|false       |       false|false
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: time: [1000000 fs] 10 1 10
+time 1000000 fs|1000000 fs  |  1000000 fs|1000000 fs
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: real: [0.00] 4 1 4
+real 0.00|0.00        |        0.00|0.00
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: to_string: [0false] 6 1 6
+to_string 0false|0false      |      0false|0false
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: kind: [] 0 1 0
+kind |            |            |
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: part: [<three>] 7 1 7
+part <three>|<three>     |     <three>|<three>
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: twice: [<>,<>] 5 1 5
+twice <>,<>|<>,<>       |       <>,<>|<>,<>
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: operands: [x0, 0(x0)] 9 1 9
+operands x0, 0(x0)|x0, 0(x0)   |   x0, 0(x0)|x0, 0(x0)
+[1000] -Info: t_vhdl_varying_text.vhdl:83: t: nested: [<<>; <idle>,<idle>>] 19 1 19
+nested <<>; <idle>,<idle>>|<<>; <idle>,<idle>>|<<>; <idle>,<idle>>|<<>; <idle>,<idle>>
+[1000] -Info: t_vhdl_varying_text.vhdl:129: t: digits 0 flag '0'
+[1000] -Info: t_vhdl_varying_text.vhdl:130: t: 2
+[1000] -Info: t_vhdl_varying_text.vhdl:96: t: false false true true false false false
+[1000] -Info: t_vhdl_varying_text.vhdl:96: t: true false true true false false false
+[1000] -Info: t_vhdl_varying_text.vhdl:96: t: false false true false false false false
+[1000] -Info: t_vhdl_varying_text.vhdl:149: t: 0...........
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: image: [-7] 2 1 2
+image -7|-7          |          -7|-7
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: range: [88] 2 1 2
+range 88|88          |          88|88
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: state: [run] 3 1 3
+state run|run         |         run|run
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: fixed: [a'0'] 4 1 4
+fixed a'0'|a'0'        |        a'0'|a'0'
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: bool: [false] 5 1 5
+bool false|false       |       false|false
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: time: [2000000 fs] 10 1 10
+time 2000000 fs|2000000 fs  |  2000000 fs|2000000 fs
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: real: [-7.00] 5 1 5
+real -7.00|-7.00       |       -7.00|-7.00
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: to_string: [-7false] 7 1 7
+to_string -7false|-7false     |     -7false|-7false
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: kind: [negative] 8 1 8
+kind negative|negative    |    negative|negative
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: part: [<one>] 5 1 5
+part <one>|<one>       |       <one>|<one>
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: twice: [<negative>,<negative>] 21 1 21
+twice <negative>,<negative>|<negative>,<negative>|<negative>,<negative>|<negative>,<negative>
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: operands: [x9, -7(x25)] 11 1 11
+operands x9, -7(x25)|x9, -7(x25) | x9, -7(x25)|x9, -7(x25)
+[2000] -Info: t_vhdl_varying_text.vhdl:83: t: nested: [<<negative>negative; <run>,<run>>] 33 1 33
+nested <<negative>negative; <run>,<run>>|<<negative>negative; <run>,<run>>|<<negative>negative; <run>,<run>>|<<negative>negative; <run>,<run>>
+[2000] -Info: t_vhdl_varying_text.vhdl:129: t: digits 1 flag '0'
+[2000] -Info: t_vhdl_varying_text.vhdl:130: t: 2
+[2000] -Info: t_vhdl_varying_text.vhdl:96: t: false true false false false false false
+[2000] -Info: t_vhdl_varying_text.vhdl:96: t: false true false false false false false
+[2000] -Info: t_vhdl_varying_text.vhdl:96: t: true false true true false false false
+[2000] -Info: t_vhdl_varying_text.vhdl:143: t: ege
+[2000] -Info: t_vhdl_varying_text.vhdl:149: t: -7..........
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: image: [5] 1 1 1
+image 5|5           |           5|5
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: range: [5] 1 1 1
+range 5|5           |           5|5
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: state: ['x'] 3 1 3
+state 'x'|'x'         |         'x'|'x'
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: fixed: [a'0'] 4 1 4
+fixed a'0'|a'0'        |        a'0'|a'0'
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: bool: [true] 4 1 4
+bool true|true        |        true|true
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: time: [3000000 fs] 10 1 10
+time 3000000 fs|3000000 fs  |  3000000 fs|3000000 fs
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: real: [5.00] 4 1 4
+real 5.00|5.00        |        5.00|5.00
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: to_string: [5true] 5 1 5
+to_string 5true|5true       |       5true|5true
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: kind: [+5] 2 1 2
+kind +5|+5          |          +5|+5
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: part: [<three>] 7 1 7
+part <three>|<three>     |     <three>|<three>
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: twice: [<+5>,<+5>] 9 1 9
+twice <+5>,<+5>|<+5>,<+5>   |   <+5>,<+5>|<+5>,<+5>
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: operands: [x18, 5(x5)] 10 1 10
+operands x18, 5(x5)|x18, 5(x5)  |  x18, 5(x5)|x18, 5(x5)
+[3000] -Info: t_vhdl_varying_text.vhdl:83: t: nested: [<<+5>+2; <'x'>,<'x'>>] 21 1 21
+nested <<+5>+2; <'x'>,<'x'>>|<<+5>+2; <'x'>,<'x'>>|<<+5>+2; <'x'>,<'x'>>|<<+5>+2; <'x'>,<'x'>>
+[3000] -Info: t_vhdl_varying_text.vhdl:129: t: digits 0 flag '0'
+[3000] -Info: t_vhdl_varying_text.vhdl:130: t: 2
+[3000] -Info: t_vhdl_varying_text.vhdl:96: t: false false true false false false false
+[3000] -Info: t_vhdl_varying_text.vhdl:96: t: true false true true false false false
+[3000] -Info: t_vhdl_varying_text.vhdl:96: t: false false true false false false false
+[3000] -Info: t_vhdl_varying_text.vhdl:138: t: five
+[3000] -Info: t_vhdl_varying_text.vhdl:149: t: 5...........
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: image: [12] 2 1 2
+image 12|12          |          12|12
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: range: [7] 1 1 1
+range 7|7           |           7|7
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: state: [stopped] 7 1 7
+state stopped|stopped     |     stopped|stopped
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: fixed: [a'0'] 4 1 4
+fixed a'0'|a'0'        |        a'0'|a'0'
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: bool: [true] 4 1 4
+bool true|true        |        true|true
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: time: [4000000 fs] 10 1 10
+time 4000000 fs|4000000 fs  |  4000000 fs|4000000 fs
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: real: [12.00] 5 1 5
+real 12.00|12.00       |       12.00|12.00
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: to_string: [12true] 6 1 6
+to_string 12true|12true      |      12true|12true
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: kind: [+12] 3 1 3
+kind +12|+12         |         +12|+12
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: part: [<three>] 7 1 7
+part <three>|<three>     |     <three>|<three>
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: twice: [<+12>,<+12>] 11 1 11
+twice <+12>,<+12>|<+12>,<+12> | <+12>,<+12>|<+12>,<+12>
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: operands: [x27, 12(x12)] 12 1 12
+operands x27, 12(x12)|x27, 12(x12)|x27, 12(x12)|x27, 12(x12)
+[4000] -Info: t_vhdl_varying_text.vhdl:83: t: nested: [<<+12>+6; <stopped>,<stopped>>] 30 1 30
+nested <<+12>+6; <stopped>,<stopped>>|<<+12>+6; <stopped>,<stopped>>|<<+12>+6; <stopped>,<stopped>>|<<+12>+6; <stopped>,<stopped>>
+[4000] -Info: t_vhdl_varying_text.vhdl:129: t: digits 0 flag '0'
+[4000] -Info: t_vhdl_varying_text.vhdl:130: t: 3
+[4000] -Info: t_vhdl_varying_text.vhdl:96: t: false false true false true false false
+[4000] -Info: t_vhdl_varying_text.vhdl:96: t: false true false false true false false
+[4000] -Info: t_vhdl_varying_text.vhdl:96: t: false false true false false false false
+[4000] -Info: t_vhdl_varying_text.vhdl:143: t: 122
+[4000] -Info: t_vhdl_varying_text.vhdl:149: t: 12..........
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: image: [2147483647] 10 1 10
+image 2147483647|2147483647  |  2147483647|2147483647
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: range: [47] 2 1 2
+range 47|47          |          47|47
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: state: [idle] 4 1 4
+state idle|idle        |        idle|idle
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: fixed: [a'0'] 4 1 4
+fixed a'0'|a'0'        |        a'0'|a'0'
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: bool: [true] 4 1 4
+bool true|true        |        true|true
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: time: [5000000 fs] 10 1 10
+time 5000000 fs|5000000 fs  |  5000000 fs|5000000 fs
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: real: [2147483647.00] 13 1 13
+real 2147483647.00|2147483647.00|2147483647.00|2147483647.00
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: to_string: [2147483647true] 14 1 14
+to_string 2147483647true|2147483647true|2147483647true|2147483647true
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: kind: [+2147483647] 11 1 11
+kind +2147483647|+2147483647 | +2147483647|+2147483647
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: part: [<three>] 7 1 7
+part <three>|<three>     |     <three>|<three>
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: twice: [<+2147483647>,<+2147483647>] 27 1 27
+twice <+2147483647>,<+2147483647>|<+2147483647>,<+2147483647>|<+2147483647>,<+2147483647>|<+2147483647>,<+2147483647>
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: operands: [x36, 2147483647(x31)] 20 1 20
+operands x36, 2147483647(x31)|x36, 2147483647(x31)|x36, 2147483647(x31)|x36, 2147483647(x31)
+[5000] -Info: t_vhdl_varying_text.vhdl:83: t: nested: [<<+2147483647>+1073741823; <idle>,<idle>>] 41 1 41
+nested <<+2147483647>+1073741823; <idle>,<idle>>|<<+2147483647>+1073741823; <idle>,<idle>>|<<+2147483647>+1073741823; <idle>,<idle>>|<<+2147483647>+1073741823; <idle>,<idle>>
+[5000] -Info: t_vhdl_varying_text.vhdl:129: t: digits 2 flag '0'
+[5000] -Info: t_vhdl_varying_text.vhdl:130: t: 3
+[5000] -Info: t_vhdl_varying_text.vhdl:96: t: false false true false false false false
+[5000] -Info: t_vhdl_varying_text.vhdl:96: t: false true false false false false false
+[5000] -Info: t_vhdl_varying_text.vhdl:96: t: false false true false false false false
+[5000] -Info: t_vhdl_varying_text.vhdl:143: t: 217
+[5000] -Info: t_vhdl_varying_text.vhdl:149: t: 2147483647..
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: image: [-2147483647] 11 1 11
+image -2147483647|-2147483647 | -2147483647|-2147483647
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: range: [48] 2 1 2
+range 48|48          |          48|48
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: state: [run] 3 1 3
+state run|run         |         run|run
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: fixed: [a'0'] 4 1 4
+fixed a'0'|a'0'        |        a'0'|a'0'
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: bool: [false] 5 1 5
+bool false|false       |       false|false
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: time: [6000000 fs] 10 1 10
+time 6000000 fs|6000000 fs  |  6000000 fs|6000000 fs
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: real: [-2147483647.00] 14 1 14
+real -2147483647.00|-2147483647.00|-2147483647.00|-2147483647.00
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: to_string: [-2147483647false] 16 1 16
+to_string -2147483647false|-2147483647false|-2147483647false|-2147483647false
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: kind: [negative] 8 1 8
+kind negative|negative    |    negative|negative
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: part: [<one>] 5 1 5
+part <one>|<one>       |       <one>|<one>
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: twice: [<negative>,<negative>] 21 1 21
+twice <negative>,<negative>|<negative>,<negative>|<negative>,<negative>|<negative>,<negative>
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: operands: [x45, -2147483647(x1)] 20 1 20
+operands x45, -2147483647(x1)|x45, -2147483647(x1)|x45, -2147483647(x1)|x45, -2147483647(x1)
+[6000] -Info: t_vhdl_varying_text.vhdl:83: t: nested: [<<negative>negative; <run>,<run>>] 33 1 33
+nested <<negative>negative; <run>,<run>>|<<negative>negative; <run>,<run>>|<<negative>negative; <run>,<run>>|<<negative>negative; <run>,<run>>
+[6000] -Info: t_vhdl_varying_text.vhdl:129: t: digits 2 flag '0'
+[6000] -Info: t_vhdl_varying_text.vhdl:130: t: 3
+[6000] -Info: t_vhdl_varying_text.vhdl:96: t: false true false false false false false
+[6000] -Info: t_vhdl_varying_text.vhdl:96: t: false true false false false false false
+[6000] -Info: t_vhdl_varying_text.vhdl:96: t: true false true true false false false
+[6000] -Info: t_vhdl_varying_text.vhdl:143: t: ege
+[6000] -Info: t_vhdl_varying_text.vhdl:149: t: -2147483647.

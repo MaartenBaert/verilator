@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL case on a string whose length is only known at run time
+# DESCRIPTION: Verilator: index after the last character of a VHDL string
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,10 +10,10 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_case_string_len_unsup.vhdl'
+test.top_filename = 't/t_vhdl_varying_text_check.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--runtime-check-index'])
+
+test.execute(all_run_flags=['+verilator+quiet'], expect_filename=test.golden_filename)
 
 test.passes()

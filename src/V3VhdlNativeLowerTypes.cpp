@@ -328,7 +328,9 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     }
     if (attribute == "length") {
         // Only an array has a length, which lowering reports
-        if (typep->kind == VType::INT || typep->kind == VType::ENUM) return false;
+        if (typep->kind == VType::INT || typep->kind == VType::ENUM || typep->varies()) {
+            return false;
+        }
         value = typep->length();
         return true;
     }
@@ -438,6 +440,7 @@ bool Lowering::staticRealFold(const Expr& expr, double& value) {
 //! tell: a call in it, or in the value of a constant, may do what elaboration cannot
 void Lowering::explainNotStatic(const Expr* exprp) {
     if (Speculation::active() || !exprp) return;
+    explainVarying(exprp);
     VL_RESTORER(m_materializeLocals);
     VL_RESTORER(m_onlyFolds);
     m_materializeLocals = false;
@@ -2552,6 +2555,7 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         VType range;
         if (!constraintBounds(spec, range, type.indexp.get()) || !range.hasBounds()) {
             if (spec.right) explainNotStatic(spec.left.get());
+            if (!spec.right) explainVarying(spec.left.get());
             explainNotStatic(spec.right.get());
             unsupportedError(flp, "non-static range constraint");
             return false;
@@ -2724,6 +2728,11 @@ void Lowering::sizeAggregateType(const Expr& agg, VType& type) {
             sizeAggregateType(value, elem);
         } else if (typeAhead(value, valueType)) {
             constrainType(value.flp, elem, isArrayPart(value) ? *valueType.elemp : valueType);
+        }
+        if (elem.varies()) {
+            unsupportedError(value.flp, "string whose length is only known at run time as an"
+                                        " element of an array or a record");
+            elem = openStringType(value.flp);
         }
         elemp = std::make_shared<VType>(elem);
     };
@@ -2901,7 +2910,9 @@ bool Lowering::resolveDeclaredType(const TypeSpec& spec, VType& out) {
             out = arrayElement(base, flp);
             return true;
         }
-        return typeOfObject(spec, out);
+        if (!typeOfObject(spec, out)) return false;
+        if (out.varies()) refuseVarying(flp, "subtype");
+        return !out.varies();
     }
     const Declaration* const targetp = spec.declp ? spec.declp->targetp() : nullptr;
     if (!targetp) return false;  // Reported when it was bound

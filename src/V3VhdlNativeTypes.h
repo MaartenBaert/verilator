@@ -139,6 +139,7 @@ class VType final {
     int m_right = 0;  // Index range right bound
     bool m_runtimeBounds = false;  // The bounds are only known at run time
     bool m_eitherDirection = false;  // `ascending` is only known at run time too
+    bool m_varies = false;  // Elaboration only knows the longest length, see setVarying
     AstNodeExpr* m_originp = nullptr;  // What run time bounds are counted from
 
 public:
@@ -196,6 +197,7 @@ public:
         m_originp = originp;
         m_runtimeBounds = originp != nullptr;
         m_eitherDirection = false;
+        m_varies = false;
         boundsOfp = nullptr;
     }
     //! The index range of so many elements from a left bound on
@@ -209,6 +211,23 @@ public:
         m_runtimeBounds = true;
         m_eitherDirection = either;
     }
+    //! The index range of a string whose length is only known at run time, of at most `longest`
+    //! characters. The value has the room for these, with the characters first, and NUL in the
+    //! places after the last one. It ascends from `left`, or is not known at all if that is null.
+    //! Nothing takes the longest length for the length: numbers are only to be had from room().
+    void setVarying(int64_t longest, const VBound* leftp) {
+        setBounds(leftp ? *leftp : VBound{1}, true, longest);
+        m_runtimeBounds = true;
+        m_eitherDirection = !leftp;
+        m_varies = true;
+    }
+    bool varies() const { return m_varies; }
+    //! The type of all the room that a string of varying length has
+    VType room() const {
+        VType type = *this;
+        type.setBounds(m_left, m_right, ascending);
+        return type;
+    }
     void takeBounds(const VType& other) {
         m_left = other.m_left;
         m_right = other.m_right;
@@ -216,11 +235,13 @@ public:
         m_originp = other.m_originp;
         m_runtimeBounds = other.m_runtimeBounds;
         m_eitherDirection = other.m_eitherDirection;
+        m_varies = other.m_varies;
         boundsOfp = other.boundsOfp;
     }
     bool sameBounds(const VType& other) const {
         return m_left == other.m_left && m_right == other.m_right && m_originp == other.m_originp
-               && ascending == other.ascending && m_runtimeBounds == other.m_runtimeBounds;
+               && ascending == other.ascending && m_runtimeBounds == other.m_runtimeBounds
+               && m_varies == other.m_varies;
     }
     //! The same bounds, which are `shift` more if they count from `originp`
     void rebase(AstNodeExpr* originp, int64_t shift) {
@@ -303,8 +324,8 @@ public:
     //! Number of values in the index range. An ascending one that ends below its start (or a
     //! descending one that ends above it) has none: IEEE 1076-2008 5.2.1 calls it a null range
     int64_t rangeLength() const {
-        const int64_t distance = static_cast<int64_t>(m_right) - m_left;
-        return std::max<int64_t>((ascending ? distance : -distance) + 1, 0);
+        UASSERT(!m_varies, "The longest length of a string used as its length");
+        return places();
     }
     //! Number of elements of an array, or 1 for a scalar
     int length() const {
@@ -316,7 +337,7 @@ public:
         width = static_cast<int>(std::min<int64_t>(bits, MAX_TYPE_WIDTH + 1));
     }
     //! Set the width of an array from those of its elements and its index range
-    void setArrayWidth() { setWidth(elemWidth * rangeLength()); }
+    void setArrayWidth() { setWidth(elemWidth * places()); }
     //! Give the elements of a record their places, the first one most significant, and set its
     //! width
     void layOutFields() {
@@ -382,8 +403,8 @@ public:
         if (kind != RECORD) {
             for (const int value :
                  {m_left, m_right, int(ascending), int(m_runtimeBounds), int(m_eitherDirection),
-                  int(indexLeft.offset()), int(indexAscending), int(unconstrainedBase),
-                  int(dtp != nullptr)}) {
+                  int(m_varies), int(indexLeft.offset()), int(indexAscending),
+                  int(unconstrainedBase), int(dtp != nullptr)}) {
                 add(value);
             }
             out += '@' + cvtToHex(m_originp);
@@ -435,6 +456,10 @@ public:
     }
 
 private:
+    int64_t places() const {
+        const int64_t distance = static_cast<int64_t>(m_right) - m_left;
+        return std::max<int64_t>((ascending ? distance : -distance) + 1, 0);
+    }
     VBound boundAt(int64_t offset) const {
         UASSERT(hasBounds(), "Bounds of which only the length is known");
         return VBound{offset, m_originp};

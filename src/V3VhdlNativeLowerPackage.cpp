@@ -95,6 +95,7 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     AstConst* constp = VN_CAST(valuep, Const);
     if (!constp) {
         if (runtimeOut) {
+            checkLength(constType, *initp, valuep, what);
             runtimeOut->push_back(RuntimeConst{names, constType, valuep, flp});
             return;
         }
@@ -146,6 +147,13 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
         if (AstConst* const foldedp = foldStatic(valuep)) {
             if (foldedp != valuep) valuep->deleteTree();
             valuep = foldedp;
+            if (range.varies()) {
+                std::string text = stringTextOfConst(foldedp);
+                text.resize(text.find_last_not_of('\0') + 1);
+                range = stringType(flp, static_cast<int>(text.size()));
+                foldedp->deleteTree();
+                valuep = makeStringConst(flp, text);
+            }
         }
         holdOrigins(range);
         constrainArray(flp, constType, range);

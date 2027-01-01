@@ -435,6 +435,7 @@ set(COMMON_SOURCES
     V3VhdlNativeLowerProcess.cpp
     V3VhdlNativeLowerStmt.cpp
     V3VhdlNativeLowerSubprog.cpp
+    V3VhdlNativeLowerText.cpp
     V3VhdlNativeLowerTextio.cpp
     V3VhdlNativeLowerTypes.cpp
     V3VhdlNativeParse.cpp

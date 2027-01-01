@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL 'image of the character type is unsupported
+# DESCRIPTION: Verilator: VHDL strings whose length depends on a value
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -9,11 +9,11 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_char_attr_image_unsup.vhdl'
+test.scenarios('simulator')
+test.top_filename = 't/t_vhdl_varying_text.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--debug-check'])
+
+test.execute(all_run_flags=['+verilator+quiet'], expect_filename=test.golden_filename)
 
 test.passes()

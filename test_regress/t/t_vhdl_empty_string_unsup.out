@@ -1,4 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_empty_string_unsup.vhdl:18:34: Unsupported: VHDL function returns values of different lengths.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_empty_string_unsup.vhdl:24:22: Unsupported: VHDL function returns values of different lengths.
-%Error: Exiting due to

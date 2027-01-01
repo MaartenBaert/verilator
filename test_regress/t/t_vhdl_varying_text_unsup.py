@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL 'image of an enumeration type is unsupported
+# DESCRIPTION: Verilator: uses of VHDL strings that need a length at elaboration
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,9 +10,9 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_enum_attr_image_unsup.vhdl'
+test.top_filename = 't/t_vhdl_varying_text_unsup.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
+test.lint(verilator_flags2=['--language', 'vhdl', '--timing'],
           fails=True,
           expect_filename=test.golden_filename)
 

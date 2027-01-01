@@ -3,5 +3,5 @@
 %Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:29:5: Unsupported: VHDL 'sread'.
 %Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:30:5: Unsupported: VHDL assignment to a part of a line.
 %Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:31:5: Unsupported: VHDL 'write' with a field width that is not a constant.
-%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:32:26: Unsupported: VHDL attribute 'image' with arguments.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:32:20: Unsupported: VHDL qualified operand is a string whose length is only known at run time, and its target has a static length.
 %Error: Exiting due to

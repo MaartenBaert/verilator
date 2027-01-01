@@ -284,6 +284,8 @@ std::string logicTextOfConst(const AstConst* constp) {
 AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std::string& name) {
     std::string realText;
     if (staticRealText(expr, realText)) return makeStringConst(flp, realText);
+    int64_t unit = 0;
+    if (realTextFormat(expr, realText, unit)) return lowerRealText(expr);
     if (expr.args.size() != 1 || !expr.args[0]) {
         unsupportedError(flp,
                          "'" + name + "' with " + std::to_string(expr.args.size()) + " arguments");
@@ -302,9 +304,10 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
     if (!bitwise || boolean) {
         // The text of a scalar value is its literal or its decimal digits
         AstConst* constp = name == "to_string" ? foldStatic(argp) : nullptr;
+        if (!constp && name == "to_string") return lowerScalarToString(expr, argp);
         if (!constp || !(type.isInt() || type.kind == VType::ENUM || boolean)) {
             argp->deleteTree();
-            unsupportedError(flp, "'" + name + "' of a value whose text length is not static");
+            unsupportedError(flp, "'" + name + "' of a value of this type");
             return nullptr;
         }
         std::string text;
@@ -423,8 +426,8 @@ AstNodeExpr* Lowering::lowerCall(FileLine* flp, const Expr& expr, const VType* c
     if (isToStringFunction(name) && !isFixedType(expr.declp->targetp()->formals[0].typep)) {
         AstNodeExpr* const stringp = lowerToString(flp, expr, name);
         // A comparison with a string literal reads the literal as characters
-        if (stringp) {
-            m_exprTypes[expr.serial] = LoweredType{stringp, stringType(flp, stringp->width() / 8)};
+        if (stringp && !m_exprTypes.count(expr.serial)) {
+            noteCallType(expr, stringp, stringType(flp, stringp->width() / 8));
         }
         return stringp;
     }
@@ -467,7 +470,10 @@ AstNodeExpr* Lowering::lowerTypeConversion(FileLine* flp, const Expr& expr,
     if (number && (valueKind == VType::INT || valueKind == VType::REAL)) {
         return convertNumber(flp, valuep, target.kind);
     }
-    if (target.dtp) return resizeExpr(valuep, target, flp);
+    if (target.dtp) {
+        checkLength(target, *expr.a, valuep, "converted operand");
+        return resizeExpr(valuep, target, flp);
+    }
     // A conversion to an unconstrained array takes its bounds from the
     // operand. Closely related arrays have the same packed form, so the
     // operand is the result; anything else has no representable size.
@@ -1444,6 +1450,11 @@ AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperan
     const VType& part = lt.isNull() ? rt : lt;
     type.elemp = part.elemp;
     type.elemWidth = part.elemWidth;
+    if (lt.varies() || rt.varies()) {
+        AstNodeExpr* const textp = concatTexts(flp, type, ops);
+        noteCallType(expr, textp, type);
+        return textp;
+    }
     type.width = lt.width + rt.width;
     type.setBounds(type.indexLeft, type.indexAscending, type.width / type.elemWidth);
     type.dtp = findVectorWidth(flp, type.kwd, type.signing, type.width);
@@ -2116,14 +2127,7 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr) {
         return nullptr;
     }
     if (relational) {
-        if (isCharacterArray(lt) && lt.width && rt.width
-            && (isPaddedString(lp) || isPaddedString(rp))) {
-            const VType common = stringType(flp, std::max(lt.width, rt.width) / 8);
-            lp = resizeExpr(lp, common, flp);
-            rp = resizeExpr(rp, common, flp);
-            lt = common;
-            rt = common;
-        }
+        if (lt.varies() || rt.varies()) alignTexts(flp, ops);
         return lowerRelation(flp, expr, cmpOp, ops, findBasic(flp, VBasicDTypeKwd::LOGIC));
     }
     if (op == "sll" || op == "srl" || op == "sla" || op == "sra" || op == "rol" || op == "ror") {
@@ -2515,7 +2519,8 @@ AstNodeExpr* Lowering::lowerArrayMinMax(const Expr& array, bool maximum) {
     const VType type = typeOfLowered(array, arrayp);
     if (!type.isVector()
         || (type.elemp && (type.elemp->isVector() || type.elemp->elemp)
-            && !type.elemp->isCharacter())) {
+            && !type.elemp->isCharacter())
+        || type.varies()) {
         unsupportedError(flp, "minimum or maximum of a value that is not an array of scalars");
         arrayp->deleteTree();
         return nullptr;
@@ -2581,6 +2586,21 @@ AstNodeExpr* Lowering::lowerIntrinsicMinMax(const Expr& expr, const std::string&
         const VType& to = lt.isInt() || (rt.isVector() && lt.width < rt.width) ? rt : lt;
         lp = resizeExpr(lp, to, flp);
         rp = resizeExpr(rp, to, flp);
+    } else if (lt.varies() || rt.varies()) {
+        lp = holdText(lp);
+        rp = holdText(rp);
+        const VType type = joinedText(flp, lt, rt);
+        BinaryOperands copies{lp->cloneTree(false), rp->cloneTree(false), lt, rt};
+        alignTexts(flp, copies);
+        AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+        AstNodeExpr* const testp
+            = lowerArrayRelation(quietComparison(flp), fn == "maximum" ? ">=" : "<", copies.lt,
+                                 copies.rt, copies.lp, copies.rp, bitDtp);
+        AstCond* const resultp
+            = new AstCond{flp, testp, padText(lp, type, flp), padText(rp, type, flp)};
+        resultp->dtypep(type.dtp);
+        noteCallType(expr, resultp, type);
+        return resultp;
     } else if (lt.isVhdlArray()) {
         // The one that "<" says, of the length that it has (IEEE 1076-2008 5.3.2.4)
         AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
@@ -3008,9 +3028,11 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write, WholeValue*
     }
     if (expr.kind == Expr::INDEX || expr.kind == Expr::SLICE) {
         const Expr& prefix = indexedPrefix(expr);
-        // A slice of a function result is an expression, not a variable designator
+        // A slice of the result of a function, as is x'image(y), is an expression, not a variable
+        // designator
         const bool expressionPrefix = prefix.kind == Expr::CALL || prefix.kind == Expr::CONVERSION
-                                      || isDrivingValue(prefix);
+                                      || isDrivingValue(prefix)
+                                      || (prefix.kind == Expr::ATTR && !prefix.args.empty());
         if (!expressionPrefix && prefix.kind != Expr::NAME && prefix.kind != Expr::INDEX
             && prefix.kind != Expr::SLICE && prefix.kind != Expr::SELECTED) {
             unsupportedError(flp, "selection of a non-name expression");
@@ -3311,6 +3333,21 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
         basep->deleteTree();
         return nullptr;
     }
+    if (baseType.varies() && baseType.hasDirection()) {
+        // The places after the last character are still in the room for the longest string
+        const VType room = baseType.room();
+        if (!checksIndex()) return lowerSel(expr, basep, room, withinp);
+        basep = holdText(basep);
+        CheckBounds bounds = boundsOf(flp, room);
+        bounds.rightp.reset(textLength(basep->cloneTree(false), baseType));
+        if (const int64_t before = room.left().offset() - 1) {
+            AstNodeExpr* const lastp
+                = new AstAdd{flp, bounds.rightp.release(), makeIntConst(flp, before)};
+            lastp->dtypep(intType(flp).dtp);
+            bounds.rightp.reset(lastp);
+        }
+        return lowerSel(expr, basep, room, &bounds);
+    }
     if (!baseType.hasBounds()) {
         unsupportedError(flp, "element or slice of a value whose bounds are not static");
         basep->deleteTree();
@@ -3419,9 +3456,15 @@ bool Lowering::isRunWidthSlice(const Expr& value) {
 }
 
 //! A value for a slice of `type` whose width is only known at run time. A slice of such a width
-//! is the array shifted down to its right bound, with other elements above it.
+//! is the array shifted down to its right bound, with other elements above it. So is a string of
+//! varying length, with NULs above it.
 AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
-    if (!isRunWidthSlice(value)) return lowerExpr(value, &type);
+    if (!isRunWidthSlice(value)) {
+        AstNodeExpr* const valuep = lowerExpr(value, &type);
+        VType valueType;
+        if (!valuep || !noted(value, valueType) || !valueType.varies()) return valuep;
+        return rightAligned(valuep, valueType);
+    }
     if (value.kind == Expr::PAREN) return lowerWideValue(*value.a, type);
     FileLine* const flp = value.flp;
     std::unique_ptr<AstNodeExpr, NodeDeleter> leftp;
@@ -3684,7 +3727,8 @@ bool Lowering::typeOfPrefix(const Expr& prefix, VType& out) const {
 
 //! The type a function call returns, whose bounds only the call itself fixes
 bool Lowering::typeOfCall(const Expr& call, VType& out) {
-    return call.kind == Expr::CALL && typeOfUnused(call, out);
+    const bool image = call.kind == Expr::ATTR && call.text == "image";  // Also a function
+    return (call.kind == Expr::CALL || image) && typeOfUnused(call, out);
 }
 
 bool Lowering::resolveAttrDesignator(FileLine* flp, const Expr& prefix, AttrTypeInfo& info) {
@@ -3926,27 +3970,6 @@ AstNodeExpr* Lowering::lowerAttrWithArgs(FileLine* flp, const Expr& expr,
     int64_t folded = 0;
     if (evalInt(expr, folded)) {
         return type.isPhysical() ? makeTimeConst(flp, folded) : makeIntConst(flp, folded);
-    }
-    // The value as written: the decimal of an integer, the literal of a Boolean or
-    // enumeration value, IEEE 1076-2008 16.2.2
-    if (attribute == "image" && expr.args[0]) {
-        std::string text;
-        bool foldedAll = false;
-        if (standardMark(expr.a->declp) == "boolean") {  // Resolves as a 1-bit logic type
-            bool condValue = false;
-            foldedAll = evalCond(*expr.args[0], condValue);
-            text = condValue ? "true" : "false";
-        } else if (evalInt(*expr.args[0], folded)) {
-            foldedAll = true;
-            if (type.kind == VType::ENUM && folded >= 0
-                && static_cast<size_t>(folded) < type.literals.size()) {
-                text = type.literals[static_cast<size_t>(folded)];
-            } else {
-                text = std::to_string(folded) + unitSuffix(type);
-            }
-        }
-        foldedAll = foldedAll || (type.kind == VType::REAL && staticRealText(expr, text));
-        if (foldedAll) return makeStringConst(flp, text);
     }
     const bool stepAttr = attribute == "succ" || attribute == "pred" || attribute == "leftof"
                           || attribute == "rightof";
@@ -4317,6 +4340,7 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     if (attribute == "driving_value") return lowerDrivingValue(expr);
     if (attribute == "instance_name" || attribute == "path_name") return lowerPathName(expr);
     if (const ExprP literalp = valueLiteral(expr)) return lowerExpr(*literalp, nullptr);
+    if (attribute == "image" && expr.a) return lowerImage(expr);
     if (attribute == "event" && expr.a) return lowerEventAttr(expr);
     if (expr.a && isHistoryAttribute(attribute)) return lowerHistoryAttr(expr);
     AttrTypeInfo info;
@@ -4345,11 +4369,10 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
         return nullptr;
     }
     if (info.typep->kind == VType::LINE) return lineAttribute(flp, attribute, *expr.a);
-    // An image has text, not a value, so it takes the argument path that folds it
-    if (info.typep->isCharacter() && attribute != "image") {
+    if (info.typep->isCharacter()) {
         return lowerCharacterAttr(flp, expr, attribute, *info.typep);
     }
-    if (info.typep->kind == VType::ENUM && attribute != "image") {
+    if (info.typep->kind == VType::ENUM) {
         return lowerEnumAttr(flp, expr, attribute, *info.typep);
     }
     const bool indexRange = isIndexRangeAttribute(attribute);
@@ -4361,6 +4384,7 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
             return nullptr;
         }
         info.typep = levelp;
+        if (levelp->varies()) return lowerTextAttr(expr, VType{*levelp});
     }
     if (!expr.args.empty() && !indexRange) {
         return lowerAttrWithArgs(flp, expr, attribute, *info.typep);
@@ -4479,7 +4503,10 @@ void Lowering::registerAlias(const AliasDecl& alias) {
 //! yet.
 void Lowering::checkAlias(const AliasDecl& alias, const VType& type, const VType& object) {
     UASSERT_OBJ(type.basep == object.basep, alias.flp, "Alias without the type of its object");
-    if (m_maybeDead || sameShape(type, object)) return;
+    if (!checkVarying(alias.flp, type, object, "object of alias '" + alias.spelling + "'")
+        || m_maybeDead || sameShape(type, object)) {
+        return;
+    }
     m_designp->lengthErrors.push_back(
         {m_modp, alias.flp,
          "VHDL: alias '" + alias.spelling
@@ -4698,7 +4725,8 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
         index = VBound{value};
         return true;
     };
-    const auto refuseRange = [&]() {
+    const auto refuseRange = [&](const Expr& range) {
+        explainVarying(&range);
         unsupportedError(flp, "non-static aggregate choice range");
         return false;
     };
@@ -4744,7 +4772,7 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                 VBound left{0};
                 VBound right{0};
                 if (!choiceIndex(*choicep->b, left) || !choiceIndex(*choicep->c, right)) {
-                    return refuseRange();
+                    return refuseRange(*choicep);
                 }
                 VType range;
                 range.setBounds(left.offset(), right.offset(), choicep->text == "to",
@@ -4756,7 +4784,7 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                 VType range;
                 if (!choiceRange(*choicep, type.indexp.get(), range)
                     || !rebaseRange(type, range)) {
-                    return refuseRange();
+                    return refuseRange(*choicep);
                 }
                 addRange(range);
                 continue;

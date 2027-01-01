@@ -33,7 +33,12 @@ namespace vhdlnative {
 bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                                 bool left) {
     FileLine* const flp = expr.flp;
-    if ((expr.kind == Expr::PAREN || expr.kind == Expr::QUAL) && expr.a) {
+    // A qualification may tell the length of an array, which lowerQualification checks
+    if (expr.a
+        && (expr.kind == Expr::PAREN
+            || (expr.kind == Expr::QUAL
+                && (leavesBoundsOpen(expr.declp) || !expr.basep
+                    || expr.basep->kind != TypeDef::ARRAY)))) {
         return appendWriteValue(*expr.a, fmt, argsp, field, left);
     }
     // to_string of a boolean is its image, whose length only the value gives
@@ -50,16 +55,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         fmt += left ? staticFmt + padding : padding + staticFmt;
         return true;
     }
-    // The image of an enumeration or character value is written from its literals (IEEE
-    // 1076-2008 16.2.2)
-    VType enumType;
-    bool enumImage = false;
-    if (expr.kind == Expr::ATTR && expr.text == "image" && expr.args.size() == 1) {
-        enumImage = formalType(specOf(*expr.a, flp), enumType)
-                    && (enumType.kind == VType::ENUM || enumType.isCharacter());
-    }
-    AstNodeExpr* const valuep
-        = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, nullptr);
+    AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
     if (!valuep) return false;
     if (isNullDType(valuep->dtypep())) {  // No characters, only the field
         valuep->deleteTree();
@@ -67,7 +63,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         return true;
     }
     VType type;
-    if (!actualType(expr, type)) type = typeOfLowered(expr, valuep);
+    if (!actualType(expr, type) || type.isString()) type = typeOfLowered(expr, valuep);
     const auto take = [&](char conv, AstNodeExpr* argp) {
         // %b pads with zeros, where a field pads with spaces
         if (field > 0 && conv == 'b') {
@@ -108,7 +104,9 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         return take('s', condp);
     }
     // A string is a vector of character codes, which %s prints as text
-    if (type.isString() && type.elemWidth == 8) return take('s', valuep);
+    if (type.isString() && type.elemWidth == 8) {
+        return take('s', type.varies() ? shownText(valuep, type) : valuep);
+    }
     if (type.kind == VType::VECTOR && !type.isString()) return take('b', valuep);
     valuep->deleteTree();
     unsupportedError(flp, "write of a value of this type to a line");
@@ -534,8 +532,7 @@ AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr&
     }
     AstNodeExpr* const namep = lowerExpr(nameExpr, nullptr);
     if (!namep) return nullptr;
-    AstNodeExpr* const textp = new AstCvtPackString{flp, namep};
-    textp->dtypep(findBasic(flp, VBasicDTypeKwd::STRING));
+    AstNodeExpr* const textp = shownText(namep, typeOfLowered(nameExpr, namep));
     AstVar* const namevarp = fileNameVar(flp, filevarp);
     const auto nameRef = [&]() { return new AstVarRef{flp, namevarp, VAccess::READ}; };
     const auto fileRef = [&]() { return new AstVarRef{flp, filevarp, VAccess::READ}; };

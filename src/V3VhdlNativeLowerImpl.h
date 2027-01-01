@@ -814,7 +814,6 @@ class Lowering final {
         bool sized = false;  // The result type is the declared one
         AstVar* leftp = nullptr;  // Left bound of the result, if the declared type has none
         bool mixed = false;  // The returns have different bounds
-        bool padded = false;  // They are strings of different lengths
     };
     bool noteReturn(FileLine* flp, VType type, AstNodeStmt*& stmtsp);
     void joinReturns(ReturnFrame& frame, AstNodeStmt*& stmtsp);
@@ -862,7 +861,6 @@ class Lowering final {
     //! noteSubtype. An earlier one is dropped when the next starts, as its node may be gone.
     ExprTypes m_exprTypes;
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
-    std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
     // Generic and port associations of an instance, where they are not the ones written: those
     // of a component in its order and with its defaults, one per element of a view port
     std::map<const Concurrent*, std::vector<PortAssoc>> m_genericAssocs;
@@ -1210,6 +1208,7 @@ class Lowering final {
             exprp->deleteTree();
             return makeNullArray(flp, to.dtp);
         }
+        if (to.varies()) return padText(exprp, to, flp);
         AstNodeExpr* resultp = exprp;
         const int fromWidth = exprp->width();
         if (fromWidth < to.width) {
@@ -1847,7 +1846,6 @@ class Lowering final {
                || isTimeMark(name);
     }
 
-    bool isPaddedString(const AstNodeExpr* valuep) const;
     AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerExprKind(const Expr& expr, const VType* contextp);
@@ -2133,6 +2131,28 @@ class Lowering final {
     bool realTextFormat(const Expr& expr, std::string& format, int64_t& unit);
     bool staticRealText(const Expr& expr, std::string& text);
     bool appendRealText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp);
+    bool appendScalarText(FileLine* flp, const VType& type, AstNodeExpr* valuep, std::string& fmt,
+                          AstNodeExpr*& argsp);
+    AstNodeExpr* knownText(const Expr& expr, const std::string& text);
+    AstNodeExpr* packText(const Expr& expr, const std::string& fmt, AstNodeExpr* argp,
+                          const std::pair<int, int>& lengths);
+    AstNodeExpr* lowerImage(const Expr& expr);
+    AstNodeExpr* lowerRealText(const Expr& expr);
+    AstNodeExpr* lowerScalarToString(const Expr& expr, AstNodeExpr* valuep);
+    AstNodeExpr* holdText(AstNodeExpr* textp);
+    VType joinedText(FileLine* flp, const VType& first, const VType& second) const;
+    AstNodeExpr* padText(AstNodeExpr* textp, const VType& to, FileLine* flp) const;
+    AstNodeExpr* unusedBits(AstNodeExpr* textp) const;
+    AstNodeExpr* textLength(AstNodeExpr* textp, const VType& type);
+    AstNodeExpr* rightAligned(AstNodeExpr* textp, const VType& type);
+    AstNodeExpr* shownText(AstNodeExpr* textp, const VType& type);
+    AstNodeExpr* concatTexts(FileLine* flp, VType& type, BinaryOperands& ops);
+    void alignTexts(FileLine* flp, BinaryOperands& ops);
+    AstNodeExpr* lowerTextAttr(const Expr& expr, const VType& type);
+    void refuseVarying(FileLine* flp, const std::string& attribute) const;
+    bool checkVarying(FileLine* flp, const VType& target, const VType& source,
+                      const std::string& what) const;
+    void explainVarying(const Expr* exprp) const;
     //! Append the text of a message part fixed at elaboration; false when the part is
     //! not a string, and reported when it is one the frontend cannot print
     bool appendStaticReportText(const Expr& expr, std::string& fmt);
@@ -2236,7 +2256,7 @@ class Lowering final {
                                     const VType& type);
     AstNodeExpr* lowerCharacterAttr(FileLine* flp, const Expr& expr, const std::string& attribute,
                                     const VType& type);
-    AstNodeExpr* lowerEnumImage(const Expr& expr, const VType& type);
+    AstNodeExpr* lowerEnumImage(FileLine* flp, AstNodeExpr* argp, const VType& type);
     AstNodeExpr* lowerEnumAttr(FileLine* flp, const Expr& expr, const std::string& attribute,
                                const VType& type);
     AstNodeExpr* lowerAttrWithArgs(FileLine* flp, const Expr& expr, const std::string& attribute,

@@ -943,6 +943,7 @@ bool Lowering::openStandardMark(FileLine* flp, const Declaration* markp, const s
 //! unconstrained one is left to the later lowering, which reports it if it matters.
 bool Lowering::sameShape(const VType& target, const VType& value) {
     if (!target.isConstrained() || !value.isConstrained()) return true;
+    if (target.varies() || value.varies()) return target.varies() == value.varies();
     if (target.kind == VType::ARRAY && value.kind == VType::ARRAY) {
         if (target.length() != value.length()) return false;
         if (target.elemp && value.elemp) return sameShape(*target.elemp, *value.elemp);
@@ -963,8 +964,9 @@ bool Lowering::lengthConforms(const VType& target, const Expr& value, const char
     VType source;
     if (m_maybeDead
         || (value.kind != Expr::NAME && value.kind != Expr::SELECTED && value.kind != Expr::SLICE)
-        || !actualType(value, source) || !source.isConstrained() || sameShape(target, source)) {
-        return true;
+        || !actualType(value, source) || !source.isConstrained() || source.varies()
+        || sameShape(target, source)) {
+        return true;  // See checkLength for a length that varies
     }
     value.flp->v3error(std::string{"VHDL: "} + what + " of type '" + source.basep->describe()
                        + "' does not have the target's length.");
@@ -987,13 +989,17 @@ AstNodeExpr* Lowering::lowerValue(const Expr& value, const VType& target, const 
 //! whatever expression gives it.
 void Lowering::checkLength(const VType& target, const Expr& value, const AstNodeExpr* valuep,
                            const char* what) const {
+    VType source;
+    if (target.isVector() && target.dtp && noted(value, source)
+        && !checkVarying(value.flp, target, source, what)) {
+        return;
+    }
     if (m_maybeDead || !(target.isVector() || target.kind == VType::RECORD) || !target.dtp
-        || target.width <= 0 || isPaddedString(valuep)) {
+        || target.width <= 0) {
         return;
     }
     const bool isNull = isNullDType(valuep->dtypep());
     // Arrays of arrays of one width may still differ in shape
-    VType source;
     if (!isNull && valuep->width() == target.width
         && (target.kind != VType::ARRAY || !noted(value, source) || sameShape(target, source))) {
         return;
@@ -1108,7 +1114,7 @@ void Lowering::bindName(InlineEnv& env, const Declaration* declp, InlineBinding&
 //! those of the actual (IEEE 1076-2008 5.3.2.2). Returns whether it has those of the outer level.
 static bool takeArrayBounds(const VType& formalType, VType& type) {
     if (!type.isVector() || !formalType.isVector()) return false;
-    const bool own = formalType.dtp && formalType.length() == type.length();
+    const bool own = formalType.dtp && !type.varies() && formalType.length() == type.length();
     if (own) type.takeBounds(formalType);
     if (type.elemp && formalType.elemp) {
         VType element = *formalType.elemp;
@@ -1169,6 +1175,8 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
             if (!initp) return false;
             InlineBinding binding{initp, false, VType{}, nullptr};
             binding.type = typeOfLowered(*formal.init, initp);
+            checkLength(constrained ? formalType : binding.type, *formal.init, initp,
+                        "default value");
             if (constrained || (resolved && formalType.isVector())) {
                 takeFormalType(formalType, false, binding.type);
             }
@@ -1263,13 +1271,16 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
                                                      : lowerExpr(actual, ctxp);
         if (!actualp) return false;
         InlineBinding binding{actualp, asLvalue, VType{}, nullptr};
+        VType source;
         const bool haveActualType = typeOfDesignator(actual, binding.type);
         if (!haveActualType) { binding.type = ctxp ? *ctxp : typeOfLowered(actual, actualp); }
         const bool ownBounds
             = (haveFormalType || (resolvedIt != formalTypes.end() && formalType.isVector()))
               && takeFormalType(formalType, haveActualType, binding.type);
-        if (haveFormalType && formalType.isVector() && valueWidth(actualp) != formalType.width) {
-            if (haveActualType) checkLength(formalType, actual, actualp, "actual");
+        const bool varies = noted(actual, source) && source.varies();
+        if (haveFormalType && formalType.isVector()
+            && (varies || valueWidth(actualp) != formalType.width)) {
+            if (haveActualType || varies) checkLength(formalType, actual, actualp, "actual");
             // Where only the value of a variable gives the length, the call may never run
             if (!asLvalue) {
                 binding.type = formalType;
@@ -2580,11 +2591,9 @@ bool Lowering::noteReturn(FileLine* flp, VType type, AstNodeStmt*& stmtsp) {
         frame.type = type;
         frame.resultp = newResultVar(flp, "result", type);
     }
-    // Widening the null string would give it characters
-    if (type.width != frame.type.width && isCharacterArray(type)
-        && std::min(type.width, frame.type.width) >= 8) {
-        frame.padded = true;
-        if (type.width > frame.type.width) frame.type = type;
+    if (isCharacterArray(type)
+        && (type.width != frame.type.width || type.varies() || frame.type.varies())) {
+        frame.type = joinedText(flp, frame.type, type);
         return true;
     }
     VType joined = frame.type;
@@ -2624,8 +2633,7 @@ void Lowering::joinReturns(ReturnFrame& frame, AstNodeStmt*& stmtsp) {
         }
         for (AstAssign* const assignp : assignps) f(assignp);
     };
-    if (frame.padded) {
-        frame.type = stringType(frame.resultp->fileline(), frame.type.length());
+    if (frame.type.varies()) {
         frame.resultp->dtypep(frame.type.dtp);
         forAssigns(frame.resultp, [&](AstAssign* assignp) {
             FileLine* const flp = assignp->fileline();
@@ -2633,10 +2641,9 @@ void Lowering::joinReturns(ReturnFrame& frame, AstNodeStmt*& stmtsp) {
             assignp->lhsp()->dtypep(frame.type.dtp);
             assignp->dtypep(frame.type.dtp);
         });
-        m_paddedVarps.insert(frame.resultp);
     }
     if (!frame.leftp) return;
-    if (frame.mixed && frame.type.hasBounds() && !frame.padded) {
+    if (frame.mixed && frame.type.hasBounds()) {
         FileLine* const flp = frame.leftp->fileline();
         m_heldOrigins.insert(frame.leftp);
         m_returnedLefts.insert(frame.leftp);

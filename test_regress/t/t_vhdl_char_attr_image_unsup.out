@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_char_attr_image_unsup.vhdl:19:8: Unsupported: VHDL attribute 'image' with arguments.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

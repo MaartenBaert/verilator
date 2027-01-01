@@ -84,16 +84,14 @@ effect.
 The attributes ``'pos``, ``'val``, ``'succ``, ``'pred``, ``'leftof`` and ``'rightof`` apply to
 integer and enumeration types. The bound check of one of them on a run-time value is part of the
 value, so it only runs where the value is read. ``'value`` takes a string literal or a string
-constant without a based literal, and is refused for a run-time string. ``'image`` of a run-time
-value is printed in a ``report`` message for an integer, a real, an enumeration, a character, a
-Boolean, ``bit``, ``std_logic`` and ``std_ulogic``, and so is one in the argument of ``write``. Elsewhere, only a constant argument folds, and a run-time one is refused. ``to_string``
-of a run-time character is the character itself.
+constant without a based literal, and is refused for a run-time string. ``'image`` and
+``to_string`` of a value that changes give a string whose length may depend on it (see "Strings
+whose length depends on a value" below). ``to_string`` of a character is the character itself.
 
 ``real'image(x)`` and ``to_string(x)`` give up to 15 significant digits without trailing zeros, as
 NVC does: ``2`` and ``1e-10``, where GHDL gives ``2.0`` and ``1.0e-10`` and the standard asks for
 a mantissa and an exponent. ``to_string(x, digits)``, ``to_string(x, "%8.3f")`` and
-``to_string(t, ns)`` are supported for a constant, and for a run-time value in a ``report``
-message.
+``to_string(t, ns)`` are supported.
 
 A user-defined attribute, ``attribute width of s : signal is 4;``, is read as ``s'width``. An
 attribute of an overloaded subprogram, an operator, a character literal or another entity cannot be
@@ -156,12 +154,8 @@ record; choices that are array indexes are refused.
 
 The selector may be a string. A choice that is not as long as a string selector is an error, also
 in a statement or a call that never runs; for an unconstrained formal, each call is checked with
-the length of its actual. A string whose length is only known at run time, such as the result of
-a function that returns strings of different lengths, is refused as a selector with choices other
-than ``others``, and so is a variable assigned one earlier in the source. The length is not checked
-where such a string is assigned, so a signal assigned a shorter one matches no choice. Such a
-``std_logic_vector`` is not refused: it has the longest length, with ``0`` elements added on the
-left, so a wrong length is not detected.
+the length of its actual. A string whose length depends on a value matches no choice of another
+length, where VHDL has an error when the statement runs.
 
 An ``unaffected`` waveform holds its target. A bare ``x <= unaffected;`` never assigns ``x``. An
 ``unaffected`` alternative of a concurrent selected assignment holds the target while that
@@ -639,6 +633,29 @@ a status argument is ignored.
 A function that is evaluated because elaboration needs its value, such as one that gives a constant
 its value, prints nothing: its reports, its assertions and the lines it writes are dropped. In a
 process or a concurrent statement, a call of constants prints what it reports.
+
+Strings whose length depends on a value
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The length of ``integer'image(n)`` depends on ``n``, and so does that of what is made of it with
+``&`` or ``minimum``, and the result of a function that returns strings of different lengths. Such
+a string gets the longest length that the types allow, which is 11 characters for an ``integer``.
+The characters come first, and the places that are not used hold NUL. It can be printed, compared,
+indexed, be the selector of a ``case`` statement, be the value of a constant without bounds of its own, and go to and from subprograms. ``s'length``,
+``s'right`` and ``s'high`` are of the actual text, never of the longest one. Limits:
+
+- A text that itself ends in NUL, such as ``integer'image(n) & NUL``, looks shorter than it is. In
+  a string of fixed length NUL is a character like any other.
+- Where a length has to be known at elaboration, it is refused: ``string(1 to s'length)``,
+  ``for i in s'range`` (``for i in 1 to s'length`` works), ``(1 to 20 - s'length => ' ')``, and a
+  slice such as ``s(2 to s'length)``. ``buf(1 to s'length) := s`` works for a variable ``buf`` of
+  fixed length.
+- An assignment to an object of fixed length is refused, also if the lengths would match whenever
+  it runs. So are such strings in ports and signals, and as an element of an array or a record.
+- If a function returns strings with different left bounds, ``'left``, ``'right`` and indexes of its
+  result are refused. What ``&`` makes of it has bounds again.
+- An index behind the last character reads NUL, or is reported with
+  :vlopt:`--runtime-check-index`.
 
 Text output and files
 ~~~~~~~~~~~~~~~~~~~~~
