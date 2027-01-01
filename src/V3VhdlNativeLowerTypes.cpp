@@ -1503,8 +1503,10 @@ bool Lowering::rejectUnmodelledObject(const VType& type, FileLine* flp, bool all
     }
     // V3 has no packed real, so an object with a real element holds its bits
     static constexpr int MAX_NESTING = 32;
+    bool tooDeep = false;
     const std::function<bool(const VType&, int)> hasReal = [&](const VType& nested, int depth) {
-        if (depth > MAX_NESTING) v3fatalSrc("VHDL type nesting exceeds the supported depth");
+        tooDeep |= depth > MAX_NESTING;
+        if (tooDeep) return false;
         if (nested.kind == VType::REAL) return depth > 0;
         if (nested.isVector() && nested.elemp) return hasReal(*nested.elemp, depth + 1);
         const std::vector<VField>& fields = nested.fields.data();
@@ -1513,7 +1515,11 @@ bool Lowering::rejectUnmodelledObject(const VType& type, FileLine* flp, bool all
         });
     };
     if (hasReal(type, 0)) m_designp->realElements = true;
-    return false;
+    if (tooDeep) {
+        unsupportedError(flp, "object of a type with more than " + std::to_string(MAX_NESTING)
+                                  + " levels of records or arrays");
+    }
+    return tooDeep;
 }
 
 //! How many of a type's scalars start at a value other than 0

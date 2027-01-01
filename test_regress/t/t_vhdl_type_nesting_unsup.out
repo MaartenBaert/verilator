@@ -1,0 +1,3 @@
+%Error-UNSUPPORTED: t/t_vhdl_type_nesting_unsup.vhdl:50:10: Unsupported: VHDL object of a type with more than 32 levels of records or arrays.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
