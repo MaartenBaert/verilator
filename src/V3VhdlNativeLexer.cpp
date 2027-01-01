@@ -22,10 +22,14 @@
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
+#include "V3VhdlNative.h"
 #include "V3VhdlNativeAst.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
 
@@ -125,7 +129,7 @@ void Lexer::skipSpace() {
         } else if (c == '-' && peek(1) == '-') {
             const size_t start = m_pos + 2;  // Past the comment mark
             while (m_pos < m_text.size() && m_text[m_pos] != '\n') ++m_pos;
-            notePragma(pragmaDirection(start, m_pos));
+            notePragma(pragmaDirection(start, m_pos), m_line);
             noteLint(start, m_pos);
         } else if (c == '/' && peek(1) == '*') {
             m_pos += 2;
@@ -139,7 +143,7 @@ void Lexer::skipSpace() {
             }
             const size_t end = m_pos;
             if (m_pos < m_text.size()) m_pos += 2;
-            notePragma(pragmaDirection(start, end));
+            notePragma(pragmaDirection(start, end), m_line);
             noteLint(start, end);
         } else {
             return;
@@ -147,38 +151,64 @@ void Lexer::skipSpace() {
     }
 }
 
-//! Comment pragma named by the given span, which excludes the comment marks: +1 for
-//! translate_off, -1 for translate_on, 0 for any other comment. A tool writes the pragma
-//! with its own prefix (synopsys, synthesis, pragma), so the pragma word is what ends a
-//! directive comment -- prose that only mentions it names no region.
+//! Comment pragma named by the given span, which excludes the comment marks: +1 for the start of
+//! code that is not for synthesis, -1 for its end, 0 for any other comment. These are the forms
+//! that the synthesis tools share: `synthesis`, `synopsys` or `pragma` and then `translate_off` or
+//! `synthesis_off`, and the `rtl_synthesis off` of IEEE 1076.6, each with nothing behind it.
 int Lexer::pragmaDirection(size_t start, size_t end) const {
-    size_t at = start;
-    std::string lastWord;
-    while (true) {
-        while (at < end && std::isspace(static_cast<unsigned char>(m_text[at]))) ++at;
-        if (at >= end) break;
-        std::string word;
-        while (at < end && (isIdChar(m_text[at]) || m_text[at] == '!')) {
-            word.push_back(
-                static_cast<char>(std::tolower(static_cast<unsigned char>(m_text[at]))));
+    std::vector<std::string> words;
+    for (size_t at = start; at < end;) {
+        if (std::isspace(static_cast<unsigned char>(m_text[at]))) {
             ++at;
+            continue;
         }
-        if (word.empty()) return 0;  // Punctuation: not a directive
-        lastWord = word;
+        if (!isIdChar(m_text[at]) || words.size() == 2) return 0;
+        std::string word;
+        for (; at < end && isIdChar(m_text[at]); ++at) {
+            word += static_cast<char>(std::tolower(static_cast<unsigned char>(m_text[at])));
+        }
+        words.push_back(word);
     }
-    if (lastWord == "translate_off") return 1;
-    if (lastWord == "translate_on") return -1;
+    if (words.size() != 2) return 0;
+    if (words[0] == "synthesis" || words[0] == "synopsys" || words[0] == "pragma") {
+        if (words[1] == "translate_off" || words[1] == "synthesis_off") return 1;
+        if (words[1] == "translate_on" || words[1] == "synthesis_on") return -1;
+    } else if (words[0] == "rtl_synthesis") {
+        if (words[1] == "off") return 1;
+        if (words[1] == "on") return -1;
+    }
     return 0;
 }
 
-void Lexer::notePragma(const int direction) {
+//! Regions of translate_off: for each file the first line and the last one
+static std::map<std::string, std::map<int, int>> s_translateOffs;
+
+void Lexer::notePragma(const int direction, const int lineno) {
     if (direction > 0) {
-        ++m_translateOff;
+        if (!m_translateOff++) {
+            m_regionLine = lineno;
+            s_translateOffs[m_filename].emplace(lineno, std::numeric_limits<int>::max());
+        }
     } else if (direction < 0 && m_translateOff > 0) {
         // A translate_on without its translate_off closes nothing
-        --m_translateOff;
+        if (!--m_translateOff) s_translateOffs[m_filename][m_regionLine] = lineno;
     }
 }
+
+}  // namespace vhdlnative
+
+std::string V3VhdlNative::errorHint(const std::string& filename, const int lineno) {
+    if (v3Global.opt.vhdlSkipTranslateOff()) return "";
+    const auto fileIt = vhdlnative::s_translateOffs.find(filename);
+    if (fileIt == vhdlnative::s_translateOffs.end()) return "";
+    auto it = fileIt->second.upper_bound(lineno);
+    if (it == fileIt->second.begin() || (--it)->second < lineno) return "";
+    return V3Error::warnMore()
+           + "... This is between comments translate_off and translate_on. To leave out all such"
+             " code, use --vhdl-skip-translate-off\n";
+}
+
+namespace vhdlnative {
 
 //! `verilator lint_off CODE, CODE` and `verilator lint_on CODE, CODE`, as in Verilog. What was off
 //! before is still off after `lint_on`, as another way to disable it was not meant for a part.
@@ -291,9 +321,11 @@ Token Lexer::lexBits(FileLine* flp, const std::string& base, int length) {
 
 Token Lexer::nextRaw() {
     Token tok = scanToken();
-    // A translate_off region is not part of the design, so its tokens are dropped; a region
-    // left open runs to the end of the file
-    while (m_translateOff > 0 && tok.kind != Token::END) tok = scanToken();
+    // To a simulator these comments mean nothing. With the option, the region is not part of the
+    // design, so its tokens are dropped; one left open runs to the end of the file
+    if (v3Global.opt.vhdlSkipTranslateOff()) {
+        while (m_translateOff > 0 && tok.kind != Token::END) tok = scanToken();
+    }
     return tok;
 }
 
@@ -322,7 +354,8 @@ Token Lexer::makeRealToken(FileLine* flp, size_t start) {
     Token tok;
     tok.kind = Token::REAL;
     tok.flp = flp;
-    tok.realValue = std::stod(clean);
+    tok.realValue = std::strtod(clean.c_str(), nullptr);  // One that is too small is zero
+    if (std::isinf(tok.realValue)) flp->v3error("VHDL real literal is out of range.");
     tok.text = clean;
     return tok;
 }

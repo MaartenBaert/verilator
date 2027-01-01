@@ -117,6 +117,7 @@ class Lexer final {
     bool m_prevId = false;  // The last token was an identifier: `mark'(` needs one
     std::string m_prevText;  // The last identifier, to tell a mark from a keyword
     int m_translateOff = 0;  // Comment pragma translate_off regions still open
+    int m_regionLine = 0;  // Line where the outermost of these starts
     std::set<int>
         m_lintOffs;  // Codes of the warnings that a comment `verilator lint_off` disables
 
@@ -144,7 +145,7 @@ class Lexer final {
     Token lexSymbol(FileLine* flp);
     Token lexBits(FileLine* flp, const std::string& base, int length = -1);
     int pragmaDirection(size_t start, size_t end) const;  // Comment pragma in a source span
-    void notePragma(int direction);
+    void notePragma(int direction, int lineno);
     void noteLint(size_t start, size_t end);  // A comment that disables or enables a warning
     Token scanToken();  // One token, translate_off regions included
     Token nextRaw();  // One token, before the designator-context update
@@ -174,11 +175,13 @@ public:
         bool prevId;  // The last token was an identifier
         std::string prevText;  // The last identifier, to tell a mark from a keyword
         int translateOff;  // Comment pragma translate_off regions still open
+        int regionLine;  // Line where the outermost of these starts
         std::set<int> lintOffs;  // Codes of the warnings that a comment disables
     };
     State state() const {
-        return {m_pos,    m_line,     m_lineStart,    m_prevEndsDesignator,
-                m_prevId, m_prevText, m_translateOff, m_lintOffs};
+        return {m_pos,     m_line,     m_lineStart,    m_prevEndsDesignator,
+                m_prevId,  m_prevText, m_translateOff, m_regionLine,
+                m_lintOffs};
     }
     void restore(const State& st) {
         m_pos = st.pos;
@@ -188,6 +191,7 @@ public:
         m_prevId = st.prevId;
         m_prevText = st.prevText;
         m_translateOff = st.translateOff;
+        m_regionLine = st.regionLine;
         m_lintOffs = st.lintOffs;
     }
 

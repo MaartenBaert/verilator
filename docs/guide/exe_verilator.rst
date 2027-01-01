@@ -2560,6 +2560,25 @@ Summary:
    Write the VHDL entities that Verilog modules instantiate with ``#(...)`` or
    ``defparam``, and their generics, to a file for :vlopt:`--vhdl-instances`.
 
+.. option:: --vhdl-skip-translate-off
+
+   Leave out the VHDL between comments that tell synthesis tools to do so.
+   Without this option, which is the default, these comments mean nothing, as
+   in other simulators, so the code between them is part of the model. Use the
+   option to simulate what is synthesized, or if that code needs files that
+   are not there, such as the library of a vendor. Assertions between these
+   comments are then left out too.
+
+   These comments count, in any case, if there is nothing else in them::
+
+       -- synthesis translate_off     ...  -- synthesis translate_on
+       -- synthesis synthesis_off     ...  -- synthesis synthesis_on
+       -- rtl_synthesis off           ...  -- rtl_synthesis on
+
+   Instead of the first ``synthesis``, there may be ``synopsys`` or
+   ``pragma``. A region inside another one does not end the outer one, and one
+   without an end goes on to the end of the file.
+
 .. option:: --vpi
 
    Enable the use of VPI and linking against the :file:`verilated_vpi.cpp` files.

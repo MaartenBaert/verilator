@@ -340,6 +340,7 @@ private:
     bool m_relativeIncludes = false;  // main switch: --relative-includes
     bool m_reportUnoptflat = false;  // main switch: --report-unoptflat
     bool m_rtmd = false;            // main switch: --rtmd
+    bool m_vhdlSkipTranslateOff = false;  // main switch: --vhdl-skip-translate-off
     bool m_runtimeCheckIndex = false;  // main switch: --runtime-check-index
     bool m_runtimeCheckResize = false;  // main switch: --runtime-check-resize
     bool m_savable = false;         // main switch: --savable
@@ -787,6 +788,7 @@ public:
     string unusedRegexp() const { return m_unusedRegexp; }
     string vhdlInstances() const { return m_vhdlInstances; }
     string vhdlInstancesOutput() const { return m_vhdlInstancesOutput; }
+    bool vhdlSkipTranslateOff() const { return m_vhdlSkipTranslateOff; }
     string waiverOutput() const { return m_waiverOutput; }
     string work() const { return m_work; }
     bool isWaiverOutput() const { return !m_waiverOutput.empty(); }

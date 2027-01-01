@@ -115,6 +115,39 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     return false;
 }
 
+//! Append the text of an argument of `write`. A string made of parts, or of the image of a value,
+//! has the text that it has in a report.
+bool Lowering::appendLineText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
+                              const int field, const bool left) {
+    const Expr* textp = &expr;
+    while (textp->a
+           && (textp->kind == Expr::PAREN
+               || (textp->kind == Expr::QUAL && leavesBoundsOpen(textp->declp)))) {
+        textp = textp->a.get();
+    }
+    const bool built = (textp->kind == Expr::BINARY && textp->text == "&")
+                       || (textp->kind == Expr::ATTR && textp->text == "image")
+                       || isToStringCall(*textp);
+    if (!built || !textp->basep || !textp->basep->isPredefined("string")) {
+        return appendWriteValue(expr, fmt, argsp, field, left);
+    }
+    std::string textFmt;
+    AstNodeExpr* textArgsp = nullptr;
+    FileLine* failp = nullptr;
+    if (!appendReportText(*textp, textFmt, textArgsp, failp)) {
+        if (textArgsp) textArgsp->deleteTree();
+        unsupportedError(failp ? failp : expr.flp, "run-time text in a 'write'");
+        return false;
+    }
+    if (field) {
+        textArgsp = new AstSFormatF{expr.flp, textFmt, false, textArgsp};
+        textFmt = std::string{left ? "%-" : "%"} + std::to_string(field) + "s";
+    }
+    fmt += textFmt;
+    argsp = AstNode::addNextNull(argsp, textArgsp);
+    return true;
+}
+
 //! The text that std.textio writes for a time: a decimal number of the unit, with as many
 //! digits after the point as it needs (IEEE 1076-2008 16.4)
 AstNodeExpr* Lowering::timeText(FileLine* flp, AstNodeExpr* valuep, int64_t unit,
@@ -300,7 +333,7 @@ AstNodeStmt* Lowering::lowerFileWrite(const Stmt& stmt, const Expr& call) {
     }
     std::string fmt;
     AstNodeExpr* argsp = nullptr;
-    if (!appendWriteValue(*call.args[1], fmt, argsp, 0, false)) {
+    if (!appendLineText(*call.args[1], fmt, argsp, 0, false)) {
         if (filep) filep->deleteTree();
         if (argsp) argsp->deleteTree();
         return nullptr;
@@ -380,7 +413,7 @@ AstNodeStmt* Lowering::lowerTextWrite(const Stmt& stmt, const Expr& call,
         rewriteCall(converted, **it);
         valuep = &converted;
     }
-    if (!appendWriteValue(*valuep, fmt, argsp, static_cast<int>(field), left)) {
+    if (!appendLineText(*valuep, fmt, argsp, static_cast<int>(field), left)) {
         argsp->deleteTree();
         return nullptr;
     }

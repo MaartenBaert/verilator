@@ -1,6 +1,7 @@
-%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:27:5: Unsupported: VHDL 'read' into this type.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:28:5: Unsupported: VHDL 'read' into this type.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:28:5: Unsupported: VHDL 'sread'.
-%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:29:5: Unsupported: VHDL assignment to a part of a line.
-%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:30:5: Unsupported: VHDL 'write' with a field width that is not a constant.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:29:5: Unsupported: VHDL 'sread'.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:30:5: Unsupported: VHDL assignment to a part of a line.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:31:5: Unsupported: VHDL 'write' with a field width that is not a constant.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:32:26: Unsupported: VHDL attribute 'image' with arguments.
 %Error: Exiting due to

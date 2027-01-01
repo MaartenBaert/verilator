@@ -27,6 +27,7 @@
 # include "V3Control.h"
 # include "V3File.h"
 # include "V3Stats.h"
+# include "V3VhdlNative.h"
 #endif
 #include "V3Waiver.h"
 // clang-format on
@@ -406,6 +407,8 @@ void FileLine::v3errorEnd(std::ostringstream& sstr, const string& extra)
     wsstr << sstr.str();
     nsstr << '\n';
     wsstr << '\n';
+    if (V3Error::s().errorCode().hardError())
+        nsstr << V3VhdlNative::errorHint(filename(), lineno());
     std::ostringstream extrass;  // extra spaced out for prefix
     if (!extra.empty()) {
         extrass << V3Error::warnContextBegin() << std::setw(ascii().length()) << " " << ": "

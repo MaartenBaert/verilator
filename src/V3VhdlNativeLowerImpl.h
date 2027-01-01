@@ -2223,6 +2223,8 @@ class Lowering final {
     AstVar* textioObject(const Expr& expr, VType::Kind kind, FileLine* flp);
     bool appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                           bool left);
+    bool appendLineText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
+                        bool left);
     AstNodeExpr* timeText(FileLine* flp, AstNodeExpr* valuep, int64_t unit,
                           const std::string& unitName);
     AstNodeExpr* lowerTimeWrite(const Expr& call);

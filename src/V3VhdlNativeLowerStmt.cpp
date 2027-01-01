@@ -3564,6 +3564,9 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
     }
     switch (expr.kind) {
     case Expr::PAREN:
+    case Expr::QUAL:
+        // The value of a type with a length is checked by what lowers it
+        if (expr.kind == Expr::QUAL && !leavesBoundsOpen(expr.declp)) break;
         if (expr.a) return appendReportText(*expr.a, fmt, argsp, failp);
         break;
     case Expr::BINARY:

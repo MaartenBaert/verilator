@@ -14,6 +14,7 @@ entity t is
 end entity t;
 
 architecture sim of t is
+  subtype pair is string(1 to 2);
 begin
   process
     file data : text open read_mode is "t/t_vhdl_textio_read.dat";
@@ -28,6 +29,7 @@ begin
     sread(l, c, n);
     l(1) := 'x';
     write(l, i, right, i);
+    write(l, pair'(":" & integer'image(i)));
     wait;
   end process;
 end architecture sim;

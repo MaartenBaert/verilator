@@ -1,0 +1,5 @@
+%Error: t/t_vhdl_translate_off_bad.vhdl:13:1: VHDL: design unit 'models' was not analyzed (IEEE 1076-2008 13.5).
+        ... This is between comments translate_off and translate_on. To leave out all such code, use --vhdl-skip-translate-off
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_translate_off_bad.vhdl:27:1: VHDL: unknown identifier 'vendor'.
+%Error: Exiting due to

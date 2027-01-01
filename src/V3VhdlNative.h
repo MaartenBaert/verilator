@@ -47,6 +47,9 @@ public:
     static std::set<AstNodeModule*> emit(AstNetlist* rootp,
                                          const std::vector<V3VhdlNativeFile>& files,
                                          VInFilter* filterp) VL_MT_DISABLED;
+    //! What to add to an error at this place: how to leave out a region of translate_off, if it is
+    //! in one
+    static std::string errorHint(const std::string& filename, int lineno);
 };
 
 #endif  // Guard

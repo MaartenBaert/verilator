@@ -18,24 +18,17 @@ int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     VM_PREFIX* const topp = new VM_PREFIX;
 
-    int fails = 0;
-    const auto check = [&](const char* name, int got, int want) {
-        if (got != want) {
-            std::printf("%%Error: %s=%d expected %d\n", name, got, want);
-            ++fails;
-        }
-    };
-    // The live logic either side of the regions still drives both outputs
-    topp->a = 5;
     topp->eval();
-    check("o", topp->o, 7);
-    check("o2", topp->o2, 10);
-
+#ifdef SKIP
+    const int want = 0x1f00;
+#else
+    const int want = 0x1fff;
+#endif
+    const int got = topp->o;
     topp->final();
     delete topp;
-
-    if (fails) {
-        std::printf("%%Error: %d failures\n", fails);
+    if (got != want) {
+        std::printf("%%Error: o=%x expected %x\n", got, want);
         return 1;
     }
     std::printf("*-* All Finished *-*\n");

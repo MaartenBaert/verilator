@@ -2068,6 +2068,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-vhdl-instances-output", CbVal, [this, &optdir](const char* valp) {
         m_vhdlInstancesOutput = parseFileArg(optdir, valp);
     });
+    DECL_OPTION("-vhdl-skip-translate-off", OnOff, &m_vhdlSkipTranslateOff);
 
     DECL_OPTION("-waiver-multiline", OnOff, &m_waiverMultiline);
     DECL_OPTION("-waiver-output", Set, &m_waiverOutput);

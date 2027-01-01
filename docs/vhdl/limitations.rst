@@ -86,8 +86,7 @@ integer and enumeration types. The bound check of one of them on a run-time valu
 value, so it only runs where the value is read. ``'value`` takes a string literal or a string
 constant without a based literal, and is refused for a run-time string. ``'image`` of a run-time
 value is printed in a ``report`` message for an integer, a real, an enumeration, a character, a
-Boolean, ``bit``, ``std_logic`` and ``std_ulogic``, and written to a line for an enumeration and a
-character. Elsewhere, only a constant argument folds, and a run-time one is refused. ``to_string``
+Boolean, ``bit``, ``std_logic`` and ``std_ulogic``, and so is one in the argument of ``write``. Elsewhere, only a constant argument folds, and a run-time one is refused. ``to_string``
 of a run-time character is the character itself.
 
 ``real'image(x)`` and ``to_string(x)`` give up to 15 significant digits without trailing zeros, as
@@ -596,6 +595,22 @@ VCD. A record signal appears as one vector with the fields concatenated, the
 first declared field in the high bits, and :vlopt:`--trace-structs` does not
 split it into fields. An array is one vector in the same way.
 
+Code that is not for synthesis
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Comments such as ``-- synthesis translate_off`` mean nothing, as in a VHDL simulator, unless
+:vlopt:`--vhdl-skip-translate-off` is used. So what RTL files have between them is simulated:
+
+- Supported: ``assert`` and ``report`` with any text that the sections below describe, checks with ``now``,
+  ``'stable`` and ``'last_event``, variables that count or add up, writing to files, loading a memory from
+  a file, and constants that differ between simulation and synthesis. In a process with a clock edge they
+  do not change when its registers load.
+- Checks for ``'U'`` or ``'X'``, such as ``assert not is_x(s)``, never fail, as the model has two states.
+- A report or an assertion in combinational logic may run more or fewer times than in a VHDL simulator.
+- ``wait``, ``after`` and other delays work with :vlopt:`--timing`, but the order of events at the same
+  time may differ from that of a VHDL simulator (see the timing model above).
+- Access and protected types are refused.
+
 Assertions and reports
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -634,7 +649,8 @@ file. ``write(f, "text")`` of a file or ``output`` writes the string without end
 ``write(l, v)`` appends the text ``std.textio`` prints for ``v``: an integer, a ``time``, a
 ``character``, a ``string``, a ``boolean`` (printed ``true`` or ``false``), a ``bit`` or
 ``std_logic`` (its value) or a ``bit_vector`` or ``std_logic_vector`` (its bits). The ``justified``
-and ``field`` arguments are supported for everything but a bit or a vector. ``writeline`` prints a
+and ``field`` arguments are supported for everything but a bit or a vector. A string that is made with ``&``,
+``'image`` and ``to_string`` prints as in a report message. ``writeline`` prints a
 line to ``output`` or to a file and empties it, ``tee`` also prints it to ``output``, and
 ``deallocate`` of a line empties it. ``justify`` is not supported. ``swrite`` is ``write`` of a
 string, and ``hwrite`` and ``owrite`` append what ``to_hstring`` and ``to_ostring`` give.

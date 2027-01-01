@@ -629,6 +629,7 @@ detailed descriptions of these arguments.
     --waiver-multiline          Create multiline --match for waivers
     --vhdl-instances <filename>  Read the VHDL entities and generics that Verilog needs
     --vhdl-instances-output <filename>  Write the file for --vhdl-instances
+    --vhdl-skip-translate-off   Leave out VHDL between translate_off and translate_on
     --waiver-output <filename>  Create a waiver file based on linter warnings
      -Wall                      Enable all style warnings
      -Werror-<message>          Convert warnings to errors
