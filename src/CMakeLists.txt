@@ -170,6 +170,7 @@ set(HEADERS
     V3PreExpr.h
     V3PreLex.h
     V3PreProc.h
+    V3PortDefault.h
     V3PreShell.h
     V3Premit.h
     V3ProtectLib.h
@@ -369,6 +370,7 @@ set(COMMON_SOURCES
     V3ParseLex.cpp
     V3PatternStats.cpp
     V3PreProc.cpp
+    V3PortDefault.cpp
     V3PreShell.cpp
     V3Premit.cpp
     V3ProtectLib.cpp

@@ -22,6 +22,7 @@
 #include "V3File.h"
 #include "V3Hasher.h"
 #include "V3InstrCount.h"
+#include "V3PortDefault.h"
 #include "V3String.h"
 #include "V3Task.h"
 
@@ -560,7 +561,7 @@ class ProtectVisitor final : public VNVisitor {
             portp->direction(VDirection::INOUT);
             portp->varType(VVarType::WIRE);
         }
-        m_modPortsp->add(portp);
+        m_modPortsp->add(V3PortDefault::withDefault(portp, varp->name()));
     }
 
     void restoreInouts() {

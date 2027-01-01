@@ -1,0 +1,171 @@
+// DESCRIPTION: Verilator: the default of an input does not change what an instance connects
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Wilson Snyder
+// SPDX-License-Identifier: CC0-1.0
+
+package pkg;
+  typedef struct packed {
+    logic [2:0] a;
+    logic b;
+  } pair_t;
+  typedef struct {
+    int a;
+    logic [3:0] b;
+  } loose_t;
+  typedef enum logic [1:0] {
+    IDLE,
+    RUN,
+    STOP
+  } state_t;
+endpackage
+
+interface bus (
+    input logic en = 1'b1,
+    input logic [3:0] tag = 4'd7
+);
+  logic [4:0] both;
+  assign both = {en, tag};
+endinterface
+
+module counter (
+    input logic clk,
+    input logic en = 1'b1,
+    output logic [3:0] count = 0
+);
+  always @(posedge clk) if (en) count <= count + 1;
+endmodule
+
+module many #(
+    parameter int W = 4,
+    parameter logic [7:0] D = 5
+) (
+    input logic [7:0] v = D + 1,
+    input logic [7:0] f = triple(W),
+    input logic signed [7:0] s = -3,
+    input pkg::pair_t p = '{a: 3'd5, b: 1'b1},
+    input pkg::state_t e = pkg::STOP,
+    output logic [31:0] q
+);
+  function automatic logic [7:0] triple(input int x);
+    triple = 0;
+    for (int i = 0; i < x; ++i) triple += 3;
+  endfunction
+  assign q = {v, f, s, p, 2'b00, e};
+endmodule
+
+module aggregates (
+    input logic [3:0] a[0:2] = '{1, 2, 3},
+    input pkg::loose_t u = '{a: 40, b: 5},
+    input real r = 2.5,
+    input string t = "default",
+    output logic [31:0] q
+);
+  assign q = {a[0], a[1], a[2], u.b, 8'(u.a), 4'(int'(r * 2.0)), 4'(t.len())};
+endmodule
+
+module star (
+    output logic [31:0] q
+);
+  logic [7:0] v = 8'd1;
+  logic [7:0] f = 8'd2;
+  logic signed [7:0] s = 8'sd3;
+  pkg::pair_t p = '0;
+  pkg::state_t e = pkg::RUN;
+  many u (.*);
+endmodule
+
+module t;
+  logic clk = 0;
+  logic never = 0;
+  logic later = 0;
+  logic [3:0] steps = 0;
+  wire [3:0] c_open, c_never, c_later;
+  counter u_open (
+      .clk(clk),
+      .count(c_open)
+  );
+  counter u_never (
+      .clk(clk),
+      .count(c_never),
+      .en(never)
+  );
+  counter u_later (
+      .clk(clk),
+      .count(c_later),
+      .en(later)
+  );
+  always @(posedge clk) begin
+    steps <= steps + 1;
+    if (steps == 3) later <= 1;
+  end
+
+  logic [7:0] v = 8'd9;
+  logic [7:0] f = 8'd8;
+  logic signed [7:0] s = 8'sd7;
+  pkg::pair_t p = '0;
+  pkg::state_t e = pkg::IDLE;
+  wire [31:0] q_open, q_param, q_empty, q_own, q_star;
+  wire [31:0] q_array[1:0];
+  many u_many (.q(q_open));
+  many #(
+      .W(2),
+      .D(8)
+  ) u_param (
+      .q(q_param)
+  );
+  many u_empty (
+      .v(),
+      .f(),
+      .s(),
+      .p(),
+      .e(),
+      .q(q_empty)
+  );
+  many u_own (
+      .v(v),
+      .f(f),
+      .s(s),
+      .p(p),
+      .e(e),
+      .q(q_own)
+  );
+  many u_array[1:0] (.q(q_array));
+  star u_star (q_star);
+
+  logic [3:0] a[0:2] = '{7, 8, 9};
+  pkg::loose_t u = '{a: 1, b: 2};
+  real r = 1.5;
+  string str = "own";
+  wire [31:0] g_open, g_own;
+  aggregates u_aggregates (.q(g_open));
+  aggregates u_aggregates_own (
+      .a(a),
+      .u(u),
+      .r(r),
+      .t(str),
+      .q(g_own)
+  );
+
+  logic [3:0] tag = 4'd2;
+  bus b_open ();
+  bus b_own (
+      .en(never),
+      .tag(tag)
+  );
+
+  initial begin
+    repeat (16) #1 clk = ~clk;
+    #1;
+    if (c_open !== 8 || c_never !== 0 || c_later !== 4) $stop;
+    if (q_open !== 32'h060cfdb2 || q_empty !== q_open) $stop;
+    if (q_array[0] !== q_open || q_array[1] !== q_open) $stop;
+    if (q_param !== 32'h0906fdb2) $stop;
+    if (q_own !== 32'h09080700 || q_star !== 32'h01020301) $stop;
+    if (g_open !== 32'h12352857 || g_own !== 32'h78920133) $stop;
+    if (b_open.both !== 5'h17 || b_own.both !== 5'h02) $stop;
+    if (never !== 0 || tag !== 2 || v !== 9 || a[0] !== 7 || u.a !== 1 || str != "own") $stop;
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
+endmodule

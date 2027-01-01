@@ -62,9 +62,9 @@ std::map<const FileLine*, V3VhdlLink::Boundary> s_boundaries;
 //! to say about them
 std::map<std::string, std::map<std::string, std::string>> s_types;
 
-//! For each module of VHDL, by origName, the inputs with a default. Null if that is not known, as
-//! for all of a stand-in of V3VhdlGenerics.
-std::map<std::string, std::map<std::string, std::shared_ptr<V3Number>>> s_defaults;
+//! For each module of VHDL, by origName, the inputs with a default, and whether that is known.
+//! None of a stand-in of V3VhdlGenerics is.
+std::map<std::string, std::map<std::string, bool>> s_defaults;
 
 //! What to report for each entity without a module, by name
 std::map<std::string, std::string> s_absent;
@@ -526,36 +526,44 @@ void V3VhdlLink::checkTypes(bool beforeParam) {
 
 void V3VhdlLink::addDefault(const std::string& module, AstVar* varp,
                             const std::shared_ptr<V3Number>& valuep) {
-    s_defaults[module][varp->name()] = valuep;
-    // V3LinkCells accepts an input without a connection if it has a value. link() removes that, as
-    // it would become an assignment in the module, also for the instances that connect the input.
-    varp->valuep(new AstConst{varp->fileline(), AstConst::BitFalse{}});
+    s_defaults[module][varp->name()] = valuep != nullptr;
+    // V3LinkCells accepts an input without a connection if it has a value, also a wrong one
+    FileLine* const flp = varp->fileline();
+    AstConst* const constp
+        = valuep ? new AstConst{flp, *valuep} : new AstConst{flp, AstConst::BitFalse{}};
+    if (valuep) {
+        constp->dtypep(varp->dtypep());
+        constp->num().isSigned(varp->dtypep()->isSigned());
+    }
+    varp->valuep(constp);
 }
 
-void V3VhdlLink::connectDefaults() {
+void V3VhdlLink::checkDefaults() {
+    std::set<const AstNodeModule*> instancedps;
     for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
         if (modp->dead() || modp->parameterizedTemplate()) continue;
-        modp->foreach([](const AstCell* cellp) {
+        modp->foreach([&](const AstCell* cellp) {
             if (!cellp->modp()) return;
+            instancedps.insert(cellp->modp());
             const auto it = s_defaults.find(cellp->modp()->origName());
             if (it == s_defaults.end()) return;
-            for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
                 if (pinp->exprp()) continue;
-                const auto valueIt = it->second.find(pinp->modVarp()->name());
-                if (valueIt == it->second.end()) continue;
-                if (!valueIt->second) {
-                    pinp->v3warn(E_UNSUPPORTED, "Unsupported: default of VHDL port "
-                                                    << pinp->modVarp()->prettyNameQ()
-                                                    << ", which is no known value of its type"
-                                                       " with these generics. Connect the port.");
-                    continue;
-                }
-                AstNodeDType* const dtypep = pinp->modVarp()->dtypep();
-                AstConst* const constp = new AstConst{pinp->fileline(), *valueIt->second};
-                constp->dtypep(dtypep);
-                constp->num().isSigned(dtypep->isSigned());
-                pinp->exprp(constp);
+                const auto knownIt = it->second.find(pinp->modVarp()->name());
+                if (knownIt == it->second.end() || knownIt->second) continue;
+                pinp->v3warn(E_UNSUPPORTED, "Unsupported: default of VHDL port "
+                                                << pinp->modVarp()->prettyNameQ()
+                                                << ", which is no known value of its type"
+                                                   " with these generics. Connect the port.");
             }
+        });
+    }
+    // The inputs of a top have no default in the model
+    for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        const auto it = s_defaults.find(modp->origName());
+        if (it == s_defaults.end() || instancedps.count(modp)) continue;
+        modp->foreach([&](const AstVar* varp) {
+            if (it->second.count(varp->name())) varp->valuep()->unlinkFrBack()->deleteTree();
         });
     }
 }
@@ -564,7 +572,7 @@ void V3VhdlLink::beforeParam() { checkTypes(true); }
 
 void V3VhdlLink::afterParam() {
     checkTypes(false);
-    connectDefaults();
+    checkDefaults();
 }
 
 V3VhdlLink::Boundary& V3VhdlLink::boundaryOf(AstCell* cellp) {
@@ -637,13 +645,6 @@ bool V3VhdlLink::checkPin(const AstPin* pinp) {
 }
 
 void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
-    for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
-        const auto it = s_defaults.find(modp->origName());
-        if (it == s_defaults.end()) continue;
-        modp->foreach([&](const AstVar* varp) {
-            if (it->second.count(varp->name())) varp->valuep()->unlinkFrBack()->deleteTree();
-        });
-    }
     // V3LinkCells has read all modules by now. Which generate branches remain is not known yet, so
     // V3Width reports these, together with the missing module.
     v3Global.rootp()->foreach([](AstCell* cellp) {

@@ -205,6 +205,7 @@ RAW_OBJS = \
   V3ParseImp.o \
   V3ParseLex.o \
   V3PreProc.o \
+  V3PortDefault.o \
   V3PreShell.o \
   V3String.o \
   V3ThreadPool.o \

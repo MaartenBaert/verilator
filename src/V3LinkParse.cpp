@@ -609,7 +609,8 @@ class LinkParseVisitor final : public VNVisitor {
                 // 4. Under modules/class, it's the time 0 initialziation value
                 // Making an AstAssign (vs AstAssignW) to a wire is an error, suppress it
                 UINFO(9, "VarInit case4 " << nodep);
-                if (nodep->valuep()) {
+                // The default of an input is for the instances, see V3PortDefault
+                if (nodep->valuep() && !nodep->isInput()) {
                     nodep->noCReset(true);
                     FileLine* const newfl = new FileLine{fl};
                     newfl->warnOff(V3ErrorCode::PROCASSWIRE, true);
