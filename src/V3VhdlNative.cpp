@@ -2304,9 +2304,7 @@ void linkForeignModules(EmitContext& ctx) {
         V3VhdlLink::bindGenerics(cellp, generics);
         for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
             const AstVar* const portp = pinp->modVarp();
-            V3VhdlLink::bindPin(pinp, portp->fileline(),
-                                "port " + portp->prettyNameQ() + component, portp->direction(),
-                                portp->width());
+            V3VhdlLink::bindPin(pinp, portp, "port " + portp->prettyNameQ() + component);
             pinp->modVarp(nullptr);
             const auto portIt = foreign.names.find(portp->name());
             if (portIt != foreign.names.end()) pinp->name(portIt->second);  // Else reported

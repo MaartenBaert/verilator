@@ -33,7 +33,6 @@ class AstPin;
 class AstVar;
 class FileLine;
 class V3Number;
-class VDirection;
 class VSymEnt;
 
 //! VHDL-specific check of the AST the frontend emitted.
@@ -110,8 +109,7 @@ public:
     static void link(const std::set<AstNodeModule*>& vhdlModules) VL_MT_DISABLED;
     //! Connect a pin to a port of a component, for an instance of a Verilog module. `what` names
     //! the port in a message.
-    static void bindPin(AstPin* pinp, FileLine* portFlp, const std::string& what,
-                        const VDirection& direction, int width) VL_MT_DISABLED;
+    static void bindPin(AstPin* pinp, const AstVar* portp, const std::string& what) VL_MT_DISABLED;
     //! A generic of a component that sets a parameter of a Verilog module
     struct ComponentGeneric final {
         FileLine* flp;  // Declaration of the generic

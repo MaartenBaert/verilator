@@ -16,6 +16,10 @@ module leaf #(
     output integer i,
     output real r,
     output u[1:0],
+    input [7:0] byte_in,
+    input real level,
+    output [63:0] amount,
+    input [1:0] flag,
     output extra
 );
 endmodule

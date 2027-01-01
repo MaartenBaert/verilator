@@ -220,8 +220,10 @@ built as a ``--lib-create`` library and instantiated from SystemVerilog. No type
 VHDL instantiates a SystemVerilog module through a component declaration, not with ``entity
 work.name``. A component stands for a module if no entity has its name:
 
-- Its ports are ``std_logic``, ``std_ulogic``, ``bit``, or vectors of these with static bounds, such as
-  ``unsigned`` or ``bit_vector``. Integers, enumerations, records and arrays of vectors are refused.
+- Its ports have the types that SystemVerilog can connect to an entity too: ``std_logic``, ``std_ulogic``,
+  ``bit``, or vectors of these with static bounds, such as ``unsigned`` or ``bit_vector``, integer types, which
+  have 32 bits whatever their range, ``boolean``, which has one, and ``real``, but not for an ``inout`` port.
+  Enumerations, records, arrays of vectors and physical types are refused.
 - Its generics set the parameters of the same name. An integer type or ``boolean`` (1 or 0) gives a number
   without a width, ``real`` a real, and ``string`` a string literal. ``std_logic``, ``std_ulogic``, ``bit`` and
   vectors of these, also without a range, give exactly their bits, the leftmost one first; the value is signed
@@ -236,7 +238,8 @@ work.name``. A component stands for a module if no entity has its name:
   files with the name as VHDL writes it and with that name in lower case, each with the extensions of
   ``+libext``. For ``LibLeaf`` these are :file:`LibLeaf.v` and :file:`libleaf.v`, for example, but not
   :file:`LIBLEAF.v`. If both exist and have different modules, the name is ambiguous.
-- Each port has the direction and the number of bits that the module has; the bounds do not matter. A
+- Each port has the direction and the number of bits that the module has; the bounds do not matter. ``real``
+  needs ``real`` there. A
   port that only one of the two has is an error, but a missing output is the warning
   :option:`PINMISSING`, and a missing input with a default is accepted.
 

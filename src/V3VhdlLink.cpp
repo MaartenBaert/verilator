@@ -36,6 +36,7 @@ struct ComponentPort final {
     std::string what;  // Its name for a message
     VDirection direction;  // Its mode
     int width;  // Its number of bits
+    bool isReal;
 };
 //! By the location of the pin, which is one of its own and stays when a module is cloned
 std::map<const FileLine*, ComponentPort> s_componentPorts;
@@ -594,10 +595,11 @@ AstNodeModule* V3VhdlLink::newAbsent(FileLine* flp, const std::string& name,
     return modp;
 }
 
-void V3VhdlLink::bindPin(AstPin* pinp, FileLine* portFlp, const std::string& what,
-                         const VDirection& direction, int width) {
+void V3VhdlLink::bindPin(AstPin* pinp, const AstVar* portp, const std::string& what) {
     pinp->fileline(new FileLine{pinp->fileline()});
-    s_componentPorts.emplace(pinp->fileline(), ComponentPort{portFlp, what, direction, width});
+    s_componentPorts.emplace(pinp->fileline(),
+                             ComponentPort{portp->fileline(), what, portp->direction(),
+                                           portp->width(), portp->isDouble()});
 }
 
 void V3VhdlLink::bindGenerics(AstCell* cellp, const std::vector<ComponentGeneric>& generics) {
@@ -629,8 +631,9 @@ bool V3VhdlLink::checkPin(const AstPin* pinp) {
     if (varp->direction() != port.direction) {
         problem = "is an "s + port.direction.prettyName() + ", but an "
                   + varp->direction().prettyName();
-    } else if (!dtypep->isIntegralOrPacked()) {
-        problem = "is a vector, but of type " + dtypep->prettyDTypeNameQ();
+    } else if (port.isReal ? !dtypep->isDouble() : !dtypep->isIntegralOrPacked()) {
+        problem = (port.isReal ? "is a real" : "has " + bits(port.width)) + ", but is of type "
+                  + dtypep->prettyDTypeNameQ();
     } else if (dtypep->width() != port.width) {
         problem = "has " + bits(port.width) + ", but " + std::to_string(dtypep->width());
     }
