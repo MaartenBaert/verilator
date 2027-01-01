@@ -624,13 +624,17 @@ is such a failure runs once, at time zero.
 **Checks at run time.** ``V3VhdlNativeLowerCheck.cpp`` has the checks of ``--runtime-check-index`` and
 ``--runtime-check-resize``. Where the lowering meets an index, ``checkIndex`` adds a pending statement: an ``if`` that sets a flag and keeps the
 values. So it runs where VHDL evaluates the expression, and what later rewrites the statements of a process, such as
-``settleCopies``, takes it along. Three things keep the checks from having an effect on anything else:
+``settleCopies``, takes it along. These keep the checks from having an effect on anything else:
 
 - Once the statements of a process are complete, ``markChecks`` puts a comment in the place of each check. What decides the form of a process, and
   the timing audit, see only the comments. ``addRunChecks`` puts the checks back at the end of the frontend. Before that, code that asks
   whether there are pending statements has to use ``onlyChecks``.
 - A condition that VHDL evaluates first, but which is not a statement here, has to guard the checks after it: ``CheckGuard`` for the left operand of a
   short circuit, ``guardChecks`` for the alternatives of a concurrent assignment.
+- A large index is computed once for the check and the access. ``holdIndex`` puts that under the same guard, or the timing audit would take it
+  for something that the process reads without an edge.
+- ``V3Dfg`` has to take the processes apart as it does without the checks, or there are more ``UNOPTFLAT`` warnings. So combinational logic is the
+  only one that writes the flags of its checks, and ``keepValues`` stores the values without a branch.
 - A flag is reported at the end of the time step, by an ``always_postponed``. Where a process may run again because its inputs had not
   settled, ``settleChecks`` makes each run clear the flags first. The others, of edges, stay until the report.
 
