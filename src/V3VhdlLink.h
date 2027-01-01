@@ -92,6 +92,8 @@ public:
     //! V3PortDefault gives it to the instances in Verilog that leave the input open.
     static void addDefault(const std::string& module, AstVar* varp,
                            const std::shared_ptr<V3Number>& valuep) VL_MT_DISABLED;
+    //! Whether the module is of VHDL and has such inputs
+    static bool hasDefaults(const AstNodeModule* modp) VL_MT_DISABLED;
     //! Report where Verilog uses a variable whose type it does not have, by a hierarchical name
     //! or a pin. Before V3Param only for the type itself, such as $bits, as that may become a
     //! parameter.

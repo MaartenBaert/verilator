@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_module_input_default_z_unsup.v:19:7: Unsupported: tristate in top-level IO: 'a'
+                                                           : ... note: In instance 't'
+   19 |   sub u_open (.q(q[0]));
+      |       ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_module_input_default_z_unsup.v:21:8: Unsupported: tristate in top-level IO: 'a'
+                                                           : ... note: In instance 't'
+   21 |       .a(1'b0),
+      |        ^
+%Error: Exiting due to

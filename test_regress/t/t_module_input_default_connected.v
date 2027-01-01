@@ -20,6 +20,10 @@ package pkg;
   } state_t;
 endpackage
 
+class box;
+  int i;
+endclass
+
 interface bus (
     input logic en = 1'b1,
     input logic [3:0] tag = 4'd7
@@ -74,6 +78,20 @@ module queries (
     output logic [31:0] q
 );
   assign q = {a, b, c, d, e[1], e[5], 4'd0};
+endmodule
+
+// What a pin cannot have as it is. Only the bits that are 0 or 1 count.
+module handles (
+    input box b = null,
+    input virtual bus v = null,
+    input chandle c = null,
+    input logic [7:0] z = 8'bzz01_xx11,
+    input wire pulled = 1'bz,
+    output logic [2:0] nulls,
+    output logic [3:0] bits
+);
+  assign nulls = {b == null, v == null, c == null};
+  assign bits = {z[5:4], z[1:0]};
 endmodule
 
 module star (
@@ -171,6 +189,23 @@ module t;
       .q(t_own)
   );
 
+  box mine = new;
+  virtual bus mine_bus = b_own;
+  logic [7:0] mine_z = 8'h20;
+  wire [2:0] n_open, n_own;
+  wire [3:0] z_open, z_own;
+  handles u_handles (
+      .nulls(n_open),
+      .bits(z_open)
+  );
+  handles u_handles_own (
+      .b(mine),
+      .v(mine_bus),
+      .z(mine_z),
+      .nulls(n_own),
+      .bits(z_own)
+  );
+
   logic [3:0] tag = 4'd2;
   bus b_open ();
   bus b_own (
@@ -188,6 +223,8 @@ module t;
     if (q_own !== 32'h09080700 || q_star !== 32'h01020301) $stop;
     if (g_open !== 32'h12352857 || g_own !== 32'h78920133) $stop;
     if (t_open !== 32'h43bf0990 || t_own !== 32'h22207510) $stop;
+    if (n_open !== 3'b111 || n_own !== 3'b001) $stop;
+    if (z_open !== 4'b0111 || z_own !== 4'b1000) $stop;
     if (b_open.both !== 5'h17 || b_own.both !== 5'h02) $stop;
     if (never !== 0 || tag !== 2 || v !== 9 || a[0] !== 7 || u.a !== 1 || str != "own") $stop;
     $write("*-* All Finished *-*\n");
