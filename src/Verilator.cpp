@@ -94,6 +94,7 @@
 #include "V3Os.h"
 #include "V3Outline.h"
 #include "V3Param.h"
+#include "V3PortDefault.h"
 #include "V3PreShell.h"
 #include "V3Premit.h"
 #include "V3ProtectLib.h"
@@ -228,6 +229,10 @@ static void process() {
         // Calculate and check widths, edit tree to TRUNC/EXTRACT any width mismatches
         V3Width::width(v3Global.rootp());
 
+        V3Error::abortIfErrors();
+
+        // Connect the inputs that take their default
+        V3PortDefault::connectAll(v3Global.rootp());
         V3Error::abortIfErrors();
 
         // Inline property and sequence instances before widths are committed.

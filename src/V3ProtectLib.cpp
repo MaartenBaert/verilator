@@ -22,6 +22,7 @@
 #include "V3File.h"
 #include "V3Hasher.h"
 #include "V3InstrCount.h"
+#include "V3PortDefault.h"
 #include "V3String.h"
 #include "V3Task.h"
 
@@ -187,6 +188,7 @@ class ProtectVisitor final : public VNVisitor {
         // Wrapper ranges preserve the original RTL, including intentional ascending ranges.
         txtp->add("/*verilator lint_save*/\n");
         txtp->add("/*verilator lint_off ASCRANGE*/\n");
+        txtp->add("/*verilator lint_off SENSINIT*/\n");  // init__V starts the clock updates
         txtp->add("/*verilator lint_off SENSMISSING*/\n");  // Clock updates ignore data inputs
         // A hierarchical child's library is its encoded module name, a user's is kept as given
         const string libIdent
@@ -560,7 +562,7 @@ class ProtectVisitor final : public VNVisitor {
             portp->direction(VDirection::INOUT);
             portp->varType(VVarType::WIRE);
         }
-        m_modPortsp->add(portp);
+        m_modPortsp->add(V3PortDefault::withDefault(portp));
     }
 
     void restoreInouts() {
