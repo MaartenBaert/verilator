@@ -52,19 +52,26 @@ static void foreachCheck(Design& design, AstNode* nodesp,
 //######################################################################
 // Lowering
 
+//! A name in the format of a message
+static std::string quoted(const std::string& name) {
+    return VString::replaceSubstr(name, "%", "%%");
+}
+
 //! Add a generate statement or a block to what a message says about the place. The instance only
 //! has the module, which may have many copies of one statement.
 void Lowering::enterCheckPlace(const std::string& label) {
     if (label.empty()) return;
     if (!m_checkPlace.empty()) m_checkPlace += ".";
-    for (const char c : label) m_checkPlace += c == '%' ? std::string{"%%"} : std::string(1, c);
+    m_checkPlace += quoted(label);
 }
 
 //! Whether a check can be made here. What elaboration evaluates has errors of its own.
 bool Lowering::canCheck() const {
     return m_modp && !VN_IS(m_modp, Package) && m_materializeLocals && !m_evaluating;
 }
-bool Lowering::checksIndex() const { return v3Global.opt.runtimeCheckIndex() && canCheck(); }
+bool Lowering::checksIndex() const {
+    return v3Global.opt.runtimeCheckIndex() && (canCheck() || (m_evaluating && m_evalChecks));
+}
 
 //! Whether a statement is a check
 static bool isCheck(const Design& design, const AstNode* nodep) {
@@ -81,10 +88,6 @@ static std::vector<AstIf*> checksIn(const Design& design, AstNode* nodesp) {
         if (isCheck(design, ifp)) checkps.push_back(ifp);
     });
     return checkps;
-}
-//! Whether there are checks among other statements
-bool Lowering::hasMixedChecks(AstNode* nodesp) const {
-    return !onlyChecks(nodesp) && !checksIn(*m_designp, nodesp).empty();
 }
 //! Whether statements do nothing but check
 bool Lowering::onlyChecks(const AstNode* nodesp) const {
@@ -106,32 +109,56 @@ static void guardCheck(AstIf* ifp, const AstNodeExpr* condp, bool holds) {
     AstNodeExpr* const badp = ifp->condp()->unlinkFrBack();
     ifp->condp(newTest(new AstLogAnd{flp, guardp, badp}));
 }
-//! Let the checks in these statements only count where a condition holds, or where it does not
-void Lowering::guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds) const {
-    for (AstIf* const ifp : checksIn(*m_designp, nodesp)) guardCheck(ifp, condp, holds);
+//! Let the checks in these statements only count where a condition holds, or where it does not.
+//! True if there are any.
+bool Lowering::guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds) const {
+    const std::vector<AstIf*> checkps = checksIn(*m_designp, nodesp);
+    for (AstIf* const ifp : checkps) guardCheck(ifp, condp, holds);
+    return !checkps.empty();
 }
 
 //! Check something before the statement being lowered. `text` has a place for each of `valueps`,
 //! and `what` is for the number of times.
 void Lowering::addCheck(FileLine* flp, const std::string& text, const std::string& what,
                         AstNodeExpr* badp, const std::vector<AstNodeExpr*>& valueps) {
+    if (m_evaluating) {
+        // The call then runs, and reports it there
+        AstConst* const constp = foldStatic(badp);
+        if (constp && constp->num().isTrue()) unsupportedError(flp, "index out of range");
+        if (constp) constp->deleteTree();
+        badp->deleteTree();
+        for (AstNodeExpr* const valuep : valueps) valuep->deleteTree();
+        return;
+    }
     std::vector<RunCheckSite>& sites = m_designp->runCheckSites;
-    const std::string key = flp->ascii() + ":" + std::to_string(flp->firstColumn()) + ":"
-                            + m_checkPlace + ":" + text;
+    std::string place = m_checkPlace.empty() ? "" : m_checkPlace + ": ";
+    if (!m_inlineFrames.empty()) {
+        // A call within a call belongs to the outer one, as a recursion can be deep
+        const InlineFrame& frame = m_inlineFrames.front();
+        place += "in " + quoted(frame.declp->spelling) + " called at "
+                 + quoted(frame.callp->filebasename()) + ":"
+                 + std::to_string(frame.callp->firstLineno()) + ": ";
+    }
+    std::string key = flp->ascii() + ":" + std::to_string(flp->firstColumn()) + ":" + place + text;
+    if (!m_inlineFrames.empty()) {
+        key += ":" + std::to_string(m_inlineFrames.front().callp->firstColumn());
+    }
     const auto pair = m_checkSites.emplace(key, sites.size());
     if (pair.second) {
         const std::string name = "__Vcheck_" + std::to_string(sites.size());
         RunCheckSite site;
         site.flp = flp;
         site.key = key;
-        const std::string place = m_checkPlace.empty() ? "" : m_checkPlace + ": ";
         site.text = place + text;
         site.what = place + what;
+        // They are only for the report, which no register reads
+        FileLine* const quietFlp = new FileLine{flp};
+        quietFlp->modifyWarnOff(V3ErrorCode::BLKSEQ, true);
         site.flagp.reset(
-            new AstVar{flp, VVarType::VAR, name, findBasic(flp, VBasicDTypeKwd::LOGIC)});
+            new AstVar{quietFlp, VVarType::VAR, name, findBasic(flp, VBasicDTypeKwd::LOGIC)});
         for (const AstNodeExpr* const valuep : valueps) {
             site.valueps.emplace_back(new AstVar{
-                flp, VVarType::VAR, name + "__value" + std::to_string(site.valueps.size()),
+                quietFlp, VVarType::VAR, name + "__value" + std::to_string(site.valueps.size()),
                 valuep->dtypep()});
         }
         m_designp->runCheckFlags.emplace(site.flagp.get(), sites.size());
@@ -167,8 +194,7 @@ void Lowering::markChecks(AstNodeStmt*& stmtsp) {
             ifp->replaceWith(markp);
         }
         m_designp->runChecks.push_back(RunCheck{m_designp->runCheckFlags.at(flagp),
-                                                std::unique_ptr<AstIf, NodeDeleter>{ifp}, false,
-                                                false});
+                                                std::unique_ptr<AstIf, NodeDeleter>{ifp}, false});
     }
 }
 
@@ -213,6 +239,12 @@ static std::string rangeText(const CheckBounds& range, std::vector<AstNodeExpr*>
     const std::string left = boundText(range.leftp.get(), valueps);
     return left + (range.ascending ? " to " : " downto ") + boundText(range.rightp.get(), valueps);
 }
+//! Text for the final message, which has no values
+static std::string fixedText(const CheckBounds& range) {
+    if (!VN_IS(range.leftp.get(), Const) || !VN_IS(range.rightp.get(), Const)) return "";
+    std::vector<AstNodeExpr*> valueps;  // Stays empty
+    return " " + rangeText(range, valueps);
+}
 
 //! Check an index of a value of `type`, or of a slice of that with the bounds `withinp`. The index
 //! stays that of the caller.
@@ -227,7 +259,7 @@ void Lowering::checkIndex(FileLine* flp, const AstNodeExpr* indexp, const VType&
     }
     std::vector<AstNodeExpr*> valueps{const_cast<AstNodeExpr*>(indexp)->cloneTree(false)};
     const std::string range = rangeText(bounds, valueps);
-    addCheck(flp, "Index %0d is out of range " + range, "Index out of range",
+    addCheck(flp, "Index %0d is out of range " + range, "Index out of range" + fixedText(bounds),
              newOutside(indexp, bounds), valueps);
 }
 //! Check a slice. The bounds of a null slice need not be in the array (IEEE 1076-2008 8.5).
@@ -253,8 +285,9 @@ void Lowering::checkSlice(FileLine* flp, const CheckBounds& slice, const VType& 
     std::vector<AstNodeExpr*> valueps;
     const std::string text = rangeText(slice, valueps);
     const std::string range = rangeText(bounds, valueps);
-    addCheck(flp, "Slice " + text + " is out of range " + range, "Slice out of range",
-             newTest(new AstLogAnd{flp, anyp, outsidep}), valueps);
+    addCheck(flp, "Slice " + text + " is out of range " + range,
+             "Slice out of range" + fixedText(bounds), newTest(new AstLogAnd{flp, anyp, outsidep}),
+             valueps);
 }
 //! Check a slice of `length` elements at a right bound, which stays that of the caller
 void Lowering::checkSliceAt(FileLine* flp, const AstNodeExpr* rightp, int64_t length,
@@ -315,7 +348,8 @@ void Lowering::checkResize(FileLine* flp, const AstNodeExpr* valuep, const AstNo
         = newTest(new AstLogAnd{flp, newTest(new AstRedOr{flp, top()}),
                                 newTest(new AstLogNot{flp, newTest(new AstRedAnd{flp, top()})})});
     addCheck(flp, "Resize of %0d to " + std::to_string(resultp->width()) + " bits gives %0d",
-             "Resize changed the value", mixedp, {copy(valuep), copy(resultp)});
+             "Resize to " + std::to_string(resultp->width()) + " bits changed the value", mixedp,
+             {copy(valuep), copy(resultp)});
 }
 
 //! Replace a test of an event in the checks of these statements too
@@ -334,14 +368,10 @@ void Lowering::resolveChecks(const EventTest& test, AstNode* nodesp, const AstNo
     });
 }
 
-//! Checks in statements that may run again in the same time step, if `mayRerun` tells so. Those of
-//! logic without a clock hold until the next run.
-void Lowering::settleChecks(AstNode* nodesp, bool logic,
-                            const std::function<bool(const AstNode*)>& mayRerun) {
+//! Checks in statements that may run again in the same time step, if `mayRerun` tells so
+void Lowering::settleChecks(AstNode* nodesp, const std::function<bool(const AstNode*)>& mayRerun) {
     foreachCheck(*m_designp, nodesp, [&](RunCheck& check, AstComment* markp) {
-        if (mayRerun && !mayRerun(markp)) return;
-        check.reruns = true;
-        check.holds = logic;
+        if (!mayRerun || mayRerun(markp)) check.holds = true;
     });
 }
 
@@ -371,11 +401,15 @@ class RunChecks final {
     }
     //! Put the checks of a process in the place of the marks
     void addTo(AstNodeProcedure* procedurep) {
-        std::set<std::size_t> reruns;
+        std::vector<const RunCheckSite*> holdps;  // Once each
         foreachCheck(m_design, procedurep->stmtsp(), [&](RunCheck& check, AstComment* markp) {
             RunCheckSite& site = m_design.runCheckSites[check.site];
-            if (check.reruns) reruns.insert(check.site);
-            site.holds = check.holds;
+            if (check.holds) {
+                site.holds = true;
+                if (std::find(holdps.cbegin(), holdps.cend(), &site) == holdps.cend()) {
+                    holdps.push_back(&site);
+                }
+            }
             if (!site.placed) {
                 site.placed = true;
                 Place& place = m_places[site.key];
@@ -385,8 +419,8 @@ class RunChecks final {
             markp->replaceWith(check.stmtp->cloneTree(false));
             VL_DO_DANGLING(markp->deleteTree(), markp);
         });
-        for (const std::size_t index : reruns) {
-            procedurep->stmtsp()->addHereThisAsNext(clear(m_design.runCheckSites[index]));
+        for (const RunCheckSite* const sitep : holdps) {
+            procedurep->stmtsp()->addHereThisAsNext(clear(*sitep));
         }
     }
     //! What runs at the end of each time step
@@ -401,9 +435,14 @@ class RunChecks final {
         m_modp->addStmtsp(countp);
         m_modp->addStmtsp(new AstInitialStatic{
             flp, new AstAssign{flp, new AstVarRef{flp, countp, VAccess::WRITE}, number(0)}});
+        // Logic that holds has no moment of its own. How often a model is evaluated depends on the
+        // test bench.
+        const bool holds = std::any_of(place.siteps.cbegin(), place.siteps.cend(),
+                                       [](const RunCheckSite* sitep) { return sitep->holds; });
+        const char* const unit = holds ? " in %0d evaluations" : ": %0d times";
         m_modp->addStmtsp(new AstFinal{
             flp, new AstIf{flp, newTest(new AstGt{flp, count(), number(1)}),
-                           new AstDisplay{flp, VDisplayType::DT_WARNING, first.what + " %0d times",
+                           new AstDisplay{flp, VDisplayType::DT_WARNING, first.what + unit,
                                           nullptr, count(), 'd'}}});
         AstIf* chainp = nullptr;
         AstNodeStmt* clearsp = nullptr;

@@ -1835,9 +1835,9 @@ struct Lowering::ActivationEmitter final {
     }
     //! Emit a process that finds out itself which signals have an event
     void emitGeneral() {
-        // An edge has the values that its registers take, but the rest follows its inputs
+        // An edge takes the values that are there, but the rest follows its inputs
         if (!m_act.waits) {
-            m_lower.settleChecks(m_act.bodyp, false,
+            m_lower.settleChecks(m_act.bodyp,
                                  [&](const AstNode* markp) { return m_offp->runs(markp); });
         }
         addChanged(m_act.signalps);
@@ -1891,7 +1891,7 @@ struct Lowering::ActivationEmitter final {
         // Without an event to test, nothing happens after a wait
         AstNodeStmt*& stmtsp = m_act.waits ? m_act.firstp : m_act.bodyp;
         if (!m_act.waits) {
-            m_lower.settleChecks(stmtsp, true);
+            m_lower.settleChecks(stmtsp);
             addChanged(m_act.signalps);
         }
         addStart();
@@ -2128,7 +2128,7 @@ void Lowering::noteMissing(FileLine* flp, const std::vector<AstVar*>& missingps,
 void Lowering::emitWire(FileLine* flp, AstNodeStmt* stmtsp,
                         const std::vector<AstNodeExpr*>& signalps, bool association) {
     markChecks(stmtsp);
-    settleChecks(stmtsp, true);
+    settleChecks(stmtsp);
     VarBits listed = selectedBits(signalps);
     for (AstNodeExpr* const signalp : signalps) signalp->deleteTree();
     std::unordered_set<const AstVar*> ownps;

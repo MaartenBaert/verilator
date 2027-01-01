@@ -56,13 +56,17 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
         AstNodeStmt* const valuePendingp = takePendingStmts();
         AstNodeExpr* const condp
             = valuep && alt.second ? lowerExpr(*alt.second, nullptr) : nullptr;
+        AstNodeStmt* const condPendingp = takePendingStmts();
+        bool guarded = false;
         if (condp) {
             UASSERT_OBJ(condp->width() == 1, condp, "Condition that is not a boolean");
-            guardChecks(pendingp, condp, false);
-            guardChecks(valuePendingp, condp, true);
+            guarded = guardChecks(pendingp, condp, false);
+            if (guardChecks(valuePendingp, condp, true)) guarded = true;
         }
-        pendingp = AstNode::addNextNull(AstNode::addNextNull(pendingp, valuePendingp),
-                                        takePendingStmts());
+        pendingp = AstNode::addNextNull(pendingp, valuePendingp);
+        // The checks may read what the statements of the condition compute
+        pendingp = guarded ? AstNode::addNextNull(condPendingp, pendingp)
+                           : AstNode::addNextNull(pendingp, condPendingp);
         if (!valuep || (alt.second && !condp)) {
             if (valuep) valuep->deleteTree();
             if (restp) VL_DO_CLEAR(restp->deleteTree(), restp = nullptr);

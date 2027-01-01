@@ -2867,8 +2867,7 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         m_eventTestsp = &tests;
         stmtsp = lowerWire(stmt);
         // What stops the simulation or prints something must only run for the value that is taken
-        ordered = !stmt.alternatives.empty()
-                  && (canReport(m_pendingStmtp) || hasMixedChecks(m_pendingStmtp));
+        ordered = !stmt.alternatives.empty() && canReport(m_pendingStmtp);
         if (stmtsp) stmtsp = takePendingFor(stmtsp);
         discardPendingStmts();
     }

@@ -454,6 +454,18 @@ actual must conform to the formal it binds. Unsupported constructs are
 refused with a source-located ``Unsupported:`` diagnostic rather than
 accepted silently. The complete support matrix is in :doc:`limitations`.
 
+------------------
+Checks at run time
+------------------
+
+:vlopt:`--runtime-checks` makes the model report each index that is out of range, and each
+``resize`` of a ``signed`` number that changes its value, with the place, the instance and the
+time:
+
+.. code-block:: bash
+
+   verilator --binary --runtime-checks accum.vhdl
+
 ----------------
 Where to go next
 ----------------

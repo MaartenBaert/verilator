@@ -1370,6 +1370,8 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call) {
         AstNodeExpr* valuep = nullptr;
         {
             const Trying trying{*this};
+            VL_RESTORER(m_evalChecks);
+            m_evalChecks = true;  // An index out of range has to be reported when it runs
             valuep = evaluate(call, ref, evalEnv, base);
             if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
         }
@@ -2325,7 +2327,7 @@ Lowering::BodyScope::BodyScope(Lowering& lowering, FileLine* flp, const Subprogr
     m_entered = true;
     m_outerTypes.swap(lowering.m_exprTypes);
     m_outerAhead.swap(lowering.m_ahead);
-    lowering.pushInlineFrame(ref, env);
+    lowering.pushInlineFrame(ref, flp, env);
     lowering.restoreScope(base);
     lowering.m_inlineFrames.back().liveScope = lowering.saveScope();
     lowering.m_inlinep = &env;

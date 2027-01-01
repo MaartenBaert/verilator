@@ -123,8 +123,8 @@ struct RunCheckSite final {
 struct RunCheck final {
     std::size_t site;  // Index of its RunCheckSite
     std::unique_ptr<AstIf, NodeDeleter> stmtp;  // Sets the flag
-    bool reruns;  // The process may run again in the same time step, so that clears the flag
-    bool holds;  // The flag tells what the value is until the next run
+    bool holds;  // The flag tells what the last run found. Else a run only sets it, as an edge
+                 // does.
 };
 
 //! Design context shared by every lowering of one run. Entities whose generics lack

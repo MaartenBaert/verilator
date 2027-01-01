@@ -519,6 +519,7 @@ class Lowering final {
     //! An active inlining: the body, the scope its callee captures, and its bindings
     struct InlineFrame final {
         const SubprogramDecl* declp = nullptr;  // The subprogram body being inlined
+        FileLine* callp = nullptr;  // Where it is called
         const Region* unitp = nullptr;  // As in SubprogramRef
         ScopeSave liveScope;  // Grows with procedure locals
         InlineEnv* envp = nullptr;  // Bindings of this inlining
@@ -533,10 +534,11 @@ class Lowering final {
     const InlineEnv& activeEnv() const { return *m_inlinep; }
     std::deque<InlineFrame> m_inlineFrames;  // Active inlinings, innermost last
     int m_inlineSeq = 0;  // Number of inlinings so far
-    void pushInlineFrame(const SubprogramRef& ref, InlineEnv& env) {
+    void pushInlineFrame(const SubprogramRef& ref, FileLine* callp, InlineEnv& env) {
         m_inlineFrames.emplace_back();
         InlineFrame& frame = m_inlineFrames.back();
         frame.declp = ref.declp;
+        frame.callp = callp;
         frame.unitp = ref.unitp;
         frame.envp = &env;
         frame.serial = ++m_inlineSeq;
@@ -557,6 +559,7 @@ class Lowering final {
     void forgetResults();
     void rememberResult(const std::string& key, AstConst* valuep, const VType& type);
     bool m_evaluating = false;  // Within `evaluate`
+    bool m_evalChecks = false;  // And a call that fails a check can run instead
     //! With --debug-check: each call that may have an effect, in the expressions of one statement,
     //! has to be lowered once in the longest path
     class CallCheck final {
@@ -2618,9 +2621,8 @@ class Lowering final {
     void enterCheckPlace(const std::string& label);
     bool canCheck() const;
     bool checksIndex() const;
-    bool hasMixedChecks(AstNode* nodesp) const;
     bool onlyChecks(const AstNode* nodesp) const;
-    void guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds) const;
+    bool guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds) const;
     void markChecks(AstNodeStmt*& stmtsp);
     void addCheck(FileLine* flp, const std::string& text, const std::string& what,
                   AstNodeExpr* badp, const std::vector<AstNodeExpr*>& valueps);
@@ -2636,8 +2638,7 @@ class Lowering final {
     void checkResize(FileLine* flp, const AstNodeExpr* valuep, const AstNodeExpr* resultp);
     void resolveChecks(const EventTest& test, AstNode* nodesp, const AstNodeExpr* eventp,
                        const AstNodeExpr* levelp);
-    void settleChecks(AstNode* nodesp, bool logic,
-                      const std::function<bool(const AstNode*)>& mayRerun = {});
+    void settleChecks(AstNode* nodesp, const std::function<bool(const AstNode*)>& mayRerun = {});
     AstNodeExpr* lowerExternalName(const Expr& expr);
     const Object* localAlias(const Expr& name) const;
     AstNodeExpr* evaluate(const Expr& call, const SubprogramRef& ref, InlineEnv& env,

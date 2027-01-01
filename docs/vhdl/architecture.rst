@@ -42,7 +42,7 @@ File                                                    Role
 ``src/V3VhdlNativeStd.h``, ``.cpp``                     Declarations of the standard packages
 ``src/V3VhdlNativeStdTable.h``                          Their table, made by ``nodist/vhdl_std_table``
 ``src/V3VhdlNativeLower.h``, ``.cpp``                   Public lowering entry point
-``src/V3VhdlNativeLower*.cpp``                          Nine per-construct lowering units
+``src/V3VhdlNativeLower*.cpp``                          Ten per-construct lowering units
 ``src/V3VhdlNativeLowerImpl.h``                         Shared declarations of the ``Lowering`` pass
 ``src/V3VhdlNativeTypes.h``                             Value types shared by the lowering units
 ``src/V3VhdlLink.h``, ``.cpp``                          Checks the emitted AST shape (debug builds),
@@ -620,6 +620,19 @@ turns into the usual time, file and line prefix, and ``DT_FATAL`` for a
 failure. Only a failure ends the run: it lowers like ``$fatal``, a ``DT_FATAL``
 display and a fatal ``AstStop`` at the statement. A process whose only stopper
 is such a failure runs once, at time zero.
+
+**Checks at run time.** ``V3VhdlNativeLowerCheck.cpp`` has the checks of ``--runtime-check-index`` and
+``--runtime-check-resize``. Where the lowering meets an index, ``checkIndex`` adds a pending statement: an ``if`` that sets a flag and keeps the
+values. So it runs where VHDL evaluates the expression, and what later rewrites the statements of a process, such as
+``settleCopies``, takes it along. Three things keep the checks from having an effect on anything else:
+
+- Once the statements of a process are complete, ``markChecks`` puts a comment in the place of each check. What decides the form of a process, and
+  the timing audit, see only the comments. ``addRunChecks`` puts the checks back at the end of the frontend. Before that, code that asks
+  whether there are pending statements has to use ``onlyChecks``.
+- A condition that VHDL evaluates first, but which is not a statement here, has to guard the checks after it: ``CheckGuard`` for the left operand of a
+  short circuit, ``guardChecks`` for the alternatives of a concurrent assignment.
+- A flag is reported at the end of the time step, by an ``always_postponed``. Where a process may run again because its inputs had not
+  settled, ``settleChecks`` makes each run clear the flags first. The others, of edges, stay until the report.
 
 **VHDL entities in Verilog.** ``V3LinkCells`` and ``V3LinkDot`` link by exact names, and the modules and ports
 of VHDL have their folded ones. So ``VerilogModules`` writes these into the instances and binds of Verilog. It does so
