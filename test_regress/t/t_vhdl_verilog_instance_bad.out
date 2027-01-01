@@ -1,32 +1,8 @@
-%Warning-USERERROR: t/t_vhdl_verilog_instance_bad.v:13:3: Unsupported: VHDL entity 'leaf' with generics that Verilog sets, as it has a port with a mode view.
-                                                        : ... note: In instance 't.u2'
-   13 |   leaf #(.N(3)) u_leaf (
-      |   ^~~~
-                    ... For warning description see https://verilator.org/warn/USERERROR?v=latest
-                    ... Use "/* verilator lint_off USERERROR */" and lint_on around source to disable this message.
-%Error-MODMISSING: t/t_vhdl_verilog_instance_bad.v:13:3: Cannot find file containing module: 'leaf #(...)'
+%Error-MODMISSING: t/t_vhdl_verilog_instance_bad.v:13:3: Unsupported: VHDL entity 'leaf' with generics that Verilog sets, as it has a port with a mode view.
    13 |   leaf #(.N(3)) u_leaf (
       |   ^~~~
                    ... For error description see https://verilator.org/warn/MODMISSING?v=latest
-                   ... Looked in:
-                        t/t_vhdl_verilog_instance_bad/leaf #(...)
-                        t/t_vhdl_verilog_instance_bad/leaf #(...).v
-                        t/t_vhdl_verilog_instance_bad/leaf #(...).sv
-                        t/leaf #(...)
-                        t/leaf #(...).v
-                        t/leaf #(...).sv
-                        leaf #(...)
-                        leaf #(...).v
-                        leaf #(...).sv
-                        obj_vlt/t_vhdl_verilog_instance_bad/leaf #(...)
-                        obj_vlt/t_vhdl_verilog_instance_bad/leaf #(...).v
-                        obj_vlt/t_vhdl_verilog_instance_bad/leaf #(...).sv
-                   ... With current working directory '...'
-%Warning-USERERROR: t/t_vhdl_verilog_instance_bad.v:17:3: Unsupported: VHDL entity 'open_port' in a Verilog module, as it has port 'a' of an unconstrained type.
-                                                        : ... note: In instance 't.u2'
-   17 |   open_port u_open (
-      |   ^~~~~~~~~
-%Error-MODMISSING: t/t_vhdl_verilog_instance_bad.v:17:3: Cannot find file containing module: 'open_port'
+%Error-MODMISSING: t/t_vhdl_verilog_instance_bad.v:17:3: Unsupported: VHDL entity 'open_port' in a Verilog module, as it has port 'a' of an unconstrained type.
    17 |   open_port u_open (
       |   ^~~~~~~~~
 %Error: Exiting due to

@@ -73,6 +73,9 @@ public:
     static AstNodeModule* newAbsent(FileLine* flp, const std::string& name,
                                     const std::string& libname,
                                     const std::string& why) VL_MT_DISABLED;
+    //! Report this at an instance, if that is one of these, in place of the missing module.
+    //! V3Width calls it, as it is not known before which generate branches remain.
+    static void checkAbsent(const AstCell* cellp) VL_MT_DISABLED;
     //! What AstNode::encodeName or encodedName made this name from. AstNode::prettyName is only
     //! for messages: it also leaves out things like `TOP.`, which an identifier may have.
     static std::string identifier(const std::string& name);

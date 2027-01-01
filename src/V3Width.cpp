@@ -8846,6 +8846,7 @@ class WidthVisitor final : public VNVisitor {
                 // We've resolved parameters and hit a module that we couldn't resolve.  It's
                 // finally time to report it.
                 // Note only here in V3Width as this is first visitor after V3Dead.
+                V3VhdlLink::checkAbsent(nodep);
                 nodep->modNameFileline()->v3warn(
                     MODMISSING, "Cannot find file containing module: '"
                                     << nodep->modName() << "'\n"

@@ -595,6 +595,14 @@ AstNodeModule* V3VhdlLink::newAbsent(FileLine* flp, const std::string& name,
     return modp;
 }
 
+void V3VhdlLink::checkAbsent(const AstCell* cellp) {
+    const auto it = s_absent.find(cellp->modp()->origName());
+    if (it == s_absent.end()) return;
+    FileLine* const flp = cellp->modNameFileline();
+    flp->v3warn(MODMISSING, it->second);
+    flp->modifyWarnOff(V3ErrorCode::MODMISSING, true);  // The message of V3Width
+}
+
 void V3VhdlLink::bindPin(AstPin* pinp, const AstVar* portp, const std::string& what) {
     pinp->fileline(new FileLine{pinp->fileline()});
     s_componentPorts.emplace(pinp->fileline(),
@@ -653,16 +661,6 @@ void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
             }
         });
     }
-    // V3LinkCells has read all modules by now. Which generate branches remain is not known yet, so
-    // V3Width reports these, together with the missing module.
-    v3Global.rootp()->foreach([](AstCell* cellp) {
-        if (!VN_IS(cellp->modp(), NotFoundModule)) return;
-        const auto it = s_absent.find(cellp->modp()->origName());
-        if (it == s_absent.end()) return;
-        FileLine* const flp = cellp->modNameFileline();
-        cellp->addHereThisAsNext(new AstElabDisplay{
-            flp, VDisplayType::DT_ERROR, new AstConst{flp, AstConst::String{}, it->second}});
-    });
     UDEBUGONLY({
         // Only the modules this frontend emitted are subject to its contract; a mixed design
         // also holds SystemVerilog modules, whose nodes the width pass has not seen yet
