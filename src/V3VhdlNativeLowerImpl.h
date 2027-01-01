@@ -223,16 +223,13 @@ public:
         layerp->parentp = std::move(m_basep);
         layerp->entries = std::move(m_overlay);
         layerp->erased = std::move(m_erased);
-        layerp->depth = (layerp->parentp ? layerp->parentp->depth : 0) + 1;
-        if (layerp->depth > MAX_LAYERS) {
-            // Lookups walk the chain, so collapse it before it grows long. The collapsed
-            // chain stays owned here: an entry pointer taken before this snapshot must
-            // not dangle.
-            auto flattenedp = std::make_shared<Layer>();
-            flattenedp->serial = nextLayerSerial();
-            flattenedp->entries = layerp->merge();
-            flattenedp->retiredp = std::move(layerp);
-            layerp = std::move(flattenedp);
+        // An entry pointer taken before this snapshot must not dangle
+        layerp->retiredp = layerp->parentp;
+        // Lookups walk the chain, so keep it short: each layer is more than twice as large as the
+        // one written over it. An entry is then copied once each time that its layer grows by
+        // half.
+        while (layerp->parentp && layerp->parentp->size() <= 2 * layerp->size()) {
+            layerp->absorbParent();
         }
         m_basep = layerp;
         snap.m_basep = std::move(layerp);
@@ -261,12 +258,25 @@ public:
 private:
     struct Layer final {
         std::shared_ptr<const Layer> parentp;  // Entries this layer was written over
-        //! The chain this layer collapsed, kept alive so pointers into it stay valid
+        //! The layers that this one absorbed, kept alive so pointers into them stay valid
         std::shared_ptr<const Layer> retiredp;
         size_t serial = 0;  // Identity of this layer, unique for the whole run
         Map entries;  // Entries written since the parent
         std::set<Key> erased;  // Keys this layer hides from the parent
-        int depth = 1;  // Layers to the root of the chain
+        size_t size() const { return entries.size() + erased.size(); }
+        //! Take over what the parent says about other keys
+        void absorbParent() {
+            const std::shared_ptr<const Layer> oldp = std::move(parentp);
+            for (const auto& entry : oldp->entries) {
+                if (!erased.count(entry.first)) entries.insert(entry);
+            }
+            parentp = oldp->parentp;
+            if (parentp) {
+                erased.insert(oldp->erased.cbegin(), oldp->erased.cend());
+            } else {
+                erased.clear();
+            }
+        }
         //! The entries of this layer's chain, in key order
         Map merge() const {
             std::vector<const Layer*> chain;
@@ -285,113 +295,8 @@ private:
             return merged;
         }
     };
-    static constexpr int MAX_LAYERS = 32;  // A deeper chain is collapsed at the next snapshot
     std::shared_ptr<const Layer> m_basep;  // Entries frozen by earlier snapshots
     Map m_overlay;  // Entries written since the last snapshot
-    std::set<Key> m_erased;  // Keys erased from the layers
-};
-
-//! The set counterpart of LayeredMap
-template <typename Set>
-class LayeredSet final {
-public:
-    using Key = typename Set::value_type;
-
-    LayeredSet() = default;
-
-    size_t count(const Key& key) const {
-        if (m_inserted.count(key)) return 1;
-        if (m_erased.count(key)) return 0;
-        for (const Layer* layerp = m_basep.get(); layerp; layerp = layerp->parentp.get()) {
-            if (layerp->entries.count(key)) return 1;
-            if (layerp->erased.count(key)) return 0;
-        }
-        return 0;
-    }
-    template <typename It>
-    void insert(It first, It last) {
-        for (; first != last; ++first) insert(*first);
-    }
-    void insert(const Key& key) {
-        m_erased.erase(key);
-        m_inserted.insert(key);
-    }
-    void erase(const Key& key) {
-        m_inserted.erase(key);
-        if (count(key)) m_erased.insert(key);
-    }
-    void clear() {
-        m_basep.reset();
-        m_inserted.clear();
-        m_erased.clear();
-    }
-    //! Whether a write since the last snapshot has not been frozen yet
-    bool pending() const { return !m_inserted.empty() || !m_erased.empty(); }
-    LayeredSet snapshot() {
-        LayeredSet snap;
-        if (m_inserted.empty() && m_erased.empty()) {
-            snap.m_basep = m_basep;
-            return snap;
-        }
-        auto layerp = std::make_shared<Layer>();
-        layerp->serial = nextLayerSerial();
-        layerp->parentp = std::move(m_basep);
-        layerp->entries = std::move(m_inserted);
-        layerp->erased = std::move(m_erased);
-        layerp->depth = (layerp->parentp ? layerp->parentp->depth : 0) + 1;
-        if (layerp->depth > MAX_LAYERS) {
-            auto flattenedp = std::make_shared<Layer>();
-            flattenedp->serial = nextLayerSerial();
-            flattenedp->entries = layerp->merge();
-            flattenedp->retiredp = std::move(layerp);
-            layerp = std::move(flattenedp);
-        }
-        m_basep = layerp;
-        snap.m_basep = std::move(layerp);
-        m_inserted.clear();
-        m_erased.clear();
-        return snap;
-    }
-    //! Identity of the frozen entries: equal only for tables that share them, and never
-    //! reused by a later layer, so a freed layer cannot impersonate one
-    size_t identity() const { return m_basep ? m_basep->serial : 0; }
-    //! The entries in force, in key order
-    Set materialize() const {
-        Set merged = m_basep ? m_basep->merge() : Set{};
-        for (const Key& key : m_erased) merged.erase(key);
-        merged.insert(m_inserted.begin(), m_inserted.end());
-        return merged;
-    }
-
-private:
-    struct Layer final {
-        std::shared_ptr<const Layer> parentp;  // Entries this layer was written over
-        //! The chain this layer collapsed, kept alive so pointers into it stay valid
-        std::shared_ptr<const Layer> retiredp;
-        size_t serial = 0;  // Identity of this layer, unique for the whole run
-        Set entries;  // Entries written since the parent
-        std::set<Key> erased;  // Keys this layer hides from the parent
-        int depth = 1;  // Layers to the root of the chain
-        Set merge() const {
-            std::vector<const Layer*> chain;
-            for (const Layer* layerp = this; layerp; layerp = layerp->parentp.get()) {
-                chain.push_back(layerp);
-            }
-            Set merged;
-            std::set<Key> shadowed;
-            for (const Layer* layerp : chain) {
-                for (const Key& key : layerp->entries) {
-                    if (!shadowed.count(key)) merged.insert(key);
-                }
-                shadowed.insert(layerp->entries.begin(), layerp->entries.end());
-                shadowed.insert(layerp->erased.begin(), layerp->erased.end());
-            }
-            return merged;
-        }
-    };
-    static constexpr int MAX_LAYERS = 32;  // A deeper chain is collapsed at the next snapshot
-    std::shared_ptr<const Layer> m_basep;  // Entries frozen by earlier snapshots
-    Set m_inserted;  // Entries written since the last snapshot
     std::set<Key> m_erased;  // Keys erased from the layers
 };
 

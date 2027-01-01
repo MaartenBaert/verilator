@@ -736,12 +736,11 @@ public:
             }
         }
         for (AstNodeProcedure* const procedurep : procedureps) addTo(procedurep);
-        AstNodeStmt* reportsp = nullptr;
+        // A process for each place, as the time that later passes take grows faster than a process
         for (const std::string& key : m_order) {
-            reportsp = AstNode::addNextNull(reportsp, report(m_places[key]));
+            AstNodeStmt* const reportp = report(m_places[key]);
+            modp->addStmtsp(new AstAlwaysPostponed{reportp->fileline(), reportp});
         }
-        if (!reportsp) return;
-        modp->addStmtsp(new AstAlwaysPostponed{reportsp->fileline(), reportsp});
         for (const std::string& key : m_order) {
             for (RunCheckSite* const sitep : m_places[key].siteps) {
                 // The flag starts as 0, whatever --x-initial gives to variables, before the
