@@ -2359,8 +2359,8 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
     if (fn == "to_stdlogicvector" || fn == "to_stdulogicvector" || fn == "to_bitvector"
         || fn == "to_slv" || fn == "to_sulv") {
         const bool toLogic = fn != "to_bitvector";
-        // The other forms with a second argument give what a metavalue becomes
-        if (argsp.size() == 2 && expr.declp->targetp()->formals[1].typep->isInteger()) {
+        // With an array the second argument is what a metavalue becomes
+        if (argsp.size() == 2 && expr.declp->targetp()->formals[0].typep->isInteger()) {
             // `to_stdlogicvector(arg, size)`: an integer to a vector of that length
             AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
             if (!valuep) return nullptr;
