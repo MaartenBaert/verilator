@@ -31,6 +31,28 @@ test.run(logfile=off_dir + '/verilator.log',
 for filename in test.glob_some(off_dir + '/*.cpp'):
     test.file_grep_not(filename, r'Vcheck|out of range')
 
+# Coverage has the same points with the checks. An 'elsif' with a check before its condition is an
+# 'if' in an 'else', at the same place.
+points = []
+for flags in ([], ['--runtime-checks']):
+    cov_dir = test.obj_dir + '/cov' + str(len(flags))
+    test.mkdir_ok(cov_dir)
+    test.run(logfile=cov_dir + '/verilator.log',
+             cmd=[
+                 os.environ['VERILATOR_ROOT'] + '/bin/verilator', '--language', 'vhdl', '--cc',
+                 '--timing', '--coverage', '--top-module', 't', '-Mdir', cov_dir, '-Wno-SELRANGE',
+                 *flags, test.top_filename
+             ],
+             verilator_run=True)
+    places = set()
+    for filename in test.glob_some(cov_dir + '/*.cpp'):
+        places.update(
+            re.findall(r'(__vlCover\w+)\(.*\.vhdl", (\d+), (\d+), ("[^"]*", "v_\w+)',
+                       test.file_contents(filename)))
+    points.append(places)
+if not points[0] or points[0] != points[1]:
+    test.error(f'Coverage only without or with checks: {points[0] ^ points[1]}')
+
 # They are on and off like assertions
 test.execute(all_run_flags=['+verilator+noassert'], logfile=test.obj_dir + '/noassert.log')
 test.file_grep_not(test.obj_dir + '/noassert.log', r'Warning')

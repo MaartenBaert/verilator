@@ -10,7 +10,6 @@
 import vltest_bootstrap
 
 # With threads, modules that report at the same time do so in another order
-# With threads, modules that report at the same time do so in another order
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_runtime_check_when.vhdl'
 

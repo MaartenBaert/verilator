@@ -3064,8 +3064,10 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep, con
         const int levelWidth = levelType.elemWidth;
         const VType* const typep = levelType.indexp.get();
         VBound relative{0};
+        // One out of range goes on to the check
         if (!withinp && !levelType.hasStaticBounds()
-            && indexIn(levelType, *expr.args[ai], relative)) {
+            && indexIn(levelType, *expr.args[ai], relative)
+            && (!checksIndex() || levelType.holds(relative))) {
             const int offset = levelType.indexOffset(relative);
             AstSel* const selp = new AstSel{flp, curp, offset * levelWidth, levelWidth};
             curp = packedElementValue(flp, selp, levelElem);

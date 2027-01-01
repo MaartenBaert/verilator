@@ -147,13 +147,14 @@ void Lowering::addCheck(FileLine* flp, const std::string& text, const std::strin
     if (pair.second) {
         const std::string name = "__Vcheck_" + std::to_string(sites.size());
         RunCheckSite site;
-        site.flp = flp;
+        // Coverage is about the design. No register reads the variables, so '=' is right for them.
+        FileLine* const quietFlp = new FileLine{flp};
+        quietFlp->coverageOn(false);
+        quietFlp->modifyWarnOff(V3ErrorCode::BLKSEQ, true);
+        site.flp = quietFlp;
         site.key = key;
         site.text = place + text;
         site.what = place + what;
-        // They are only for the report, which no register reads
-        FileLine* const quietFlp = new FileLine{flp};
-        quietFlp->modifyWarnOff(V3ErrorCode::BLKSEQ, true);
         site.flagp.reset(
             new AstVar{quietFlp, VVarType::VAR, name, findBasic(flp, VBasicDTypeKwd::LOGIC)});
         for (const AstNodeExpr* const valuep : valueps) {
@@ -399,8 +400,26 @@ class RunChecks final {
         return new AstAssign{site.flp, new AstVarRef{site.flp, site.flagp.get(), VAccess::WRITE},
                              new AstConst{site.flp, AstConst::BitFalse{}}};
     }
+    //! Let a check in the tree store its values with conditional expressions, not in a branch.
+    //! V3Life forgets the constant value of a variable that a branch reads, such as an index in an
+    //! unrolled loop, and V3Dfg needs that.
+    static void keepValues(AstIf* ifp) {
+        while (AstNode* const nextp = ifp->thensp()->nextp()) {
+            AstAssign* const assignp = VN_AS(nextp->unlinkFrBack(), Assign);
+            AstVar* const varp = VN_AS(assignp->lhsp(), VarRef)->varp();
+            FileLine* const flp = assignp->fileline();
+            AstNodeExpr* const valuep = assignp->rhsp()->unlinkFrBack();
+            assignp->rhsp(new AstCond{flp, ifp->condp()->cloneTree(false), valuep,
+                                      new AstVarRef{flp, varp, VAccess::READ}});
+            ifp->addHereThisAsNext(assignp);
+        }
+    }
     //! Put the checks of a process in the place of the marks
     void addTo(AstNodeProcedure* procedurep) {
+        // Combinational logic runs before the first report, and clears its own flags. A flag that
+        // is written elsewhere too would keep V3Dfg from taking the process apart.
+        const AstAlways* const alwaysp = VN_CAST(procedurep, Always);
+        const bool runsFirst = alwaysp && !alwaysp->sentreep();
         std::vector<const RunCheckSite*> holdps;  // Once each
         foreachCheck(m_design, procedurep->stmtsp(), [&](RunCheck& check, AstComment* markp) {
             RunCheckSite& site = m_design.runCheckSites[check.site];
@@ -410,17 +429,28 @@ class RunChecks final {
                     holdps.push_back(&site);
                 }
             }
+            if (!check.holds || !runsFirst) site.starts = true;
             if (!site.placed) {
                 site.placed = true;
                 Place& place = m_places[site.key];
                 if (place.siteps.empty()) m_order.push_back(site.key);
                 place.siteps.push_back(&site);
             }
-            markp->replaceWith(check.stmtp->cloneTree(false));
+            AstIf* const ifp = check.stmtp->cloneTree(false);
+            ifp->foreach([&](AstNode* nodep) { nodep->fileline(site.flp); });
+            markp->replaceWith(ifp);
+            keepValues(ifp);
             VL_DO_DANGLING(markp->deleteTree(), markp);
         });
         for (const RunCheckSite* const sitep : holdps) {
-            procedurep->stmtsp()->addHereThisAsNext(clear(*sitep));
+            // The values too, as a latch would keep V3Dfg from taking the process apart
+            AstNodeStmt* const clearsp = clear(*sitep);
+            for (const auto& valuep : sitep->valueps) {
+                clearsp->addNext(new AstAssign{
+                    sitep->flp, new AstVarRef{sitep->flp, valuep.get(), VAccess::WRITE},
+                    new AstConst{sitep->flp, AstConst::DTyped{}, valuep->dtypep()}});
+            }
+            procedurep->stmtsp()->addHereThisAsNext(clearsp);
         }
     }
     //! What runs at the end of each time step
@@ -492,7 +522,10 @@ public:
             for (RunCheckSite* const sitep : m_places[key].siteps) {
                 // The flag starts as 0, whatever --x-initial gives to variables, before the
                 // initial values that may have a check
-                modp->stmtsp()->addHereThisAsNext(new AstInitialStatic{sitep->flp, clear(*sitep)});
+                if (sitep->starts) {
+                    modp->stmtsp()->addHereThisAsNext(
+                        new AstInitialStatic{sitep->flp, clear(*sitep)});
+                }
                 modp->addStmtsp(sitep->flagp.release());
                 for (auto& valuep : sitep->valueps) modp->addStmtsp(valuep.release());
             }

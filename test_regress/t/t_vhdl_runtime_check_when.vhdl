@@ -379,12 +379,108 @@ end process;
 end;
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+-- Arrays whose bounds are known at run time
+entity bounds is
+end;
+architecture a of bounds is
+  signal en : std_logic := '1';
+  signal k : integer := 0;
+  signal q1 : std_logic_vector(5 downto 1);
+  signal c : std_logic_vector(7 downto 0) := x"5a";
+  signal d1, d2 : std_logic;
+  function f(a : std_logic; n : integer) return std_logic_vector is
+    variable b : integer := n;
+    subtype t is integer range b + 4 downto b;
+    variable v : unsigned(t) := (others => '1');
+  begin
+    for i in 2 downto 0 loop
+      v((i - 1) + v'low) := a;  -- Always, for i = 0
+    end loop;
+    v(n + 3) := a;  -- Never
+    v(5) := '0';  -- 5, 6
+    return std_logic_vector(v);
+  end;
+  function g(x : std_logic_vector; i : integer) return std_logic is
+  begin
+    return x(i);
+  end;
+begin
+  q1 <= f(en, k + 1);
+  process (all)
+    variable j : integer range 0 to 4;
+  begin
+    j := k mod 4;
+    d1 <= g(c(j + 3 downto j), k);  -- From 4
+  end process;
+  d2 <= g(c(6 downto 3), k);  -- 0 to 2
+  process begin
+    for i in 0 to 6 loop
+      k <= i;
+      wait for 1 ns;
+    end loop;
+    wait;
+  end process;
+end;
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+-- A process that reads what it drives is no loop (UNOPTFLAT) once V3Dfg took it apart
+entity apart is
+end;
+architecture a of apart is
+  signal op : integer range 0 to 3 := 0;
+  signal a, b, y : std_logic_vector(31 downto 0) := x"01234567";
+  signal p, q : std_logic;
+  function same(a, b : std_logic_vector(31 downto 0); first : integer) return std_logic_vector is
+    variable r : std_logic_vector(31 downto 0) := (others => '0');
+    variable hi, lo : integer;
+  begin
+    for i in first to 4 loop
+      hi := 8 * i - 1;
+      lo := 8 * (i - 1);
+      r(hi downto lo) := a(hi downto lo) xnor b(hi downto lo);
+    end loop;
+    return r;
+  end;
+begin
+  process (all)
+    variable v : std_logic_vector(31 downto 0);
+  begin
+    p <= a(0) xor a(8);
+    q <= p xor a(16);
+    case op is
+      when 0 => v := a and b;
+      when 1 => v := same(a, b, 1);
+      when 2 => v := (others => q);
+      when others => v := (others => a(op + to_integer(unsigned(b(6 downto 2)))));  -- 28, 34
+    end case;
+    y <= v;
+  end process;
+  process begin
+    for i in 0 to 3 loop
+      op <= i;
+      wait for 1 ns;
+    end loop;
+    assert y = x"00000000" report "y3";
+    b <= (others => '1');
+    op <= 1;
+    wait for 1 ns;
+    assert y = x"01234567" report "y1";
+    op <= 3;
+    wait;
+  end process;
+end;
+library ieee;
+use ieee.std_logic_1164.all;
 entity t is
 end;
 architecture a of t is
 begin
-guards_i : entity work.guards;
-clocks_i : entity work.clocks;
-forms_i : entity work.forms;
-edges_i : entity work.edges;
+  guards_i : entity work.guards;
+  clocks_i : entity work.clocks;
+  forms_i : entity work.forms;
+  edges_i : entity work.edges;
+  bounds_i : entity work.bounds;
+  apart_i : entity work.apart;
 end;

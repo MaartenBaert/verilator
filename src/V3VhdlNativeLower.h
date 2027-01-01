@@ -117,6 +117,7 @@ struct RunCheckSite final {
     std::unique_ptr<AstVar, NodeDeleter> flagp;  // Whether it is wrong, until it is placed
     std::vector<std::unique_ptr<AstVar, NodeDeleter>> valueps;  // The values to report
     bool holds = false;  // See RunCheck
+    bool starts = false;  // The flag has to be cleared before anything runs
     bool placed = false;  // A process has it
 };
 //! A check, for which a process has a mark until its end
