@@ -2685,6 +2685,16 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
     emitConcurrentAssign(stmt);
 }
 
+//! The name of the value at a position, or the position if the type has no names here
+static std::string valueName(const VType& type, int64_t position) {
+    if (type.isBoolean()) return position ? "true" : "false";
+    if (type.isCharacter()) return characterImage(static_cast<int>(position));
+    return type.kind == VType::ENUM && position >= 0
+                   && position < static_cast<int64_t>(type.literals.size())
+               ? type.literals[static_cast<std::size_t>(position)]
+               : std::to_string(position);
+}
+
 void Lowering::emitGenerateFor(const Concurrent& stmt) {
     // A generate loop is unrolled with its parameter bound as a constant
     VType range;
@@ -2715,9 +2725,7 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
         m_genSuffix = savedSuffix + "__gen" + std::to_string(++m_genSeq);
         VL_RESTORER_COPY(m_checkPlace);
         enterCheckPlace(stmt.labelSpelling + "("
-                        + (enumLoop ? paramType.literals[static_cast<std::size_t>(value)]
-                                    : std::to_string(value))
-                        + ")");
+                        + (enumLoop ? valueName(paramType, value) : std::to_string(value)) + ")");
         declareInteger(stmt.loopDeclp, value, enumLoop ? &paramType : nullptr);
         emitLocalDecls(part, stmt, "__Vgen_");
         for (const auto& bodyConcp : stmt.body) {

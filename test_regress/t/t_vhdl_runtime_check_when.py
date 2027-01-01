@@ -14,8 +14,8 @@ test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_runtime_check_when.vhdl'
 
 test.compile(verilator_flags2=[
-    '--language', 'vhdl', '--binary', '--runtime-checks', '--debug-check', '-Wno-SELRANGE',
-    '-Wno-VHDLSENS', '-Wno-VHDLAUDIT'
+    '--language', 'vhdl', '--binary', '--runtime-check-index', '--runtime-check-resize',
+    '--debug-check', '-Wno-SELRANGE', '-Wno-VHDLSENS', '-Wno-VHDLAUDIT'
 ])
 
 test.execute(all_run_flags=['+verilator+quiet'], expect_filename=test.golden_filename)

@@ -473,6 +473,35 @@ begin
 end;
 library ieee;
 use ieee.std_logic_1164.all;
+-- The copies of a generate statement, by the name of the parameter
+entity copies is
+end;
+architecture a of copies is
+  type color is (red, green);
+  type by_bool is array (boolean) of std_logic;
+  type by_char is array (character range 'a' to 'b') of std_logic;
+  type by_color is array (color) of std_logic;
+  signal k : integer := 0;
+  signal v : std_logic_vector(3 downto 0) := "0101";
+  signal b : by_bool;
+  signal c : by_char;
+  signal e : by_color;
+  signal z : std_logic_vector(6 downto 5);
+begin
+  g1 : for i in boolean generate b(i) <= v(k); end generate;
+  g2 : for i in 'a' to 'b' generate c(i) <= v(k); end generate;
+  g3 : for i in color generate e(i) <= v(k); end generate;
+  g4 : for i in z'range generate z(i) <= v(k); end generate;
+  process begin
+    wait for 1 ns;
+    k <= 4;
+    wait for 1 ns;
+    k <= 1;
+    wait;
+  end process;
+end;
+library ieee;
+use ieee.std_logic_1164.all;
 entity t is
 end;
 architecture a of t is
@@ -483,4 +512,5 @@ begin
   edges_i : entity work.edges;
   bounds_i : entity work.bounds;
   apart_i : entity work.apart;
+  copies_i : entity work.copies;
 end;

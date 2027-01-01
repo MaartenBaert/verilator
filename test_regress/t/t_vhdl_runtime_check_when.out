@@ -7,6 +7,14 @@
 [0] %Warning: t_vhdl_runtime_check_when.vhdl:358: t.edges_i: in h called at t_vhdl_runtime_check_when.vhdl:367: Index 4 is out of range 3 downto 0
 [0] %Warning: t_vhdl_runtime_check_when.vhdl:280: t.forms_i: Index 9 is out of range 7 downto 0
 [1000] %Warning: t_vhdl_runtime_check_when.vhdl:18: t.guards_i.u1: Index 0 is out of range 1 to 5
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:491: t.copies_i: g1(false): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:491: t.copies_i: g1(true): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:492: t.copies_i: g2('a'): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:492: t.copies_i: g2('b'): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:493: t.copies_i: g3(red): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:493: t.copies_i: g3(green): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:494: t.copies_i: g4(6): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:494: t.copies_i: g4(5): Index 4 is out of range 3 downto 0
 [4000] %Warning: t_vhdl_runtime_check_when.vhdl:406: t.bounds_i: in g called at t_vhdl_runtime_check_when.vhdl:414: Index 4 is out of range 3 downto 0
 [5000] %Warning: t_vhdl_runtime_check_when.vhdl:456: t.apart_i: Index 34 is out of range 31 downto 0
 [5000] %Warning: t_vhdl_runtime_check_when.vhdl:401: t.bounds_i: in f called at t_vhdl_runtime_check_when.vhdl:409: Index 5 is out of range 10 downto 6
