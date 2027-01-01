@@ -384,6 +384,7 @@ RAW_OBJS_PCH_ASTNOMT = \
   V3VhdlNativeBind.o \
   V3VhdlNativeLexer.o \
   V3VhdlNativeLower.o \
+  V3VhdlNativeLowerCheck.o \
   V3VhdlNativeLowerElab.o \
   V3VhdlNativeLowerExpr.o \
   V3VhdlNativeLowerFixed.o \

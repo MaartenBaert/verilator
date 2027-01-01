@@ -1,0 +1,60 @@
+[0] %Warning: t_vhdl_runtime_check.vhdl:69: t: Index 1 is out of range 3 to 6
+[0] %Warning: t_vhdl_runtime_check.vhdl:70: t: Index 0 is out of range 1 to 8
+[0] %Warning: t_vhdl_runtime_check.vhdl:71: t: Index 0 is out of range 4 downto 1
+[0] %Warning: t_vhdl_runtime_check.vhdl:71: t: Index 0 is out of range 5 downto 2
+[0] %Warning: t_vhdl_runtime_check.vhdl:72: t: Index 0 is out of range 4 downto 1
+[0] %Warning: t_vhdl_runtime_check.vhdl:72: t: Index 0 is out of range 1 to 3
+[0] %Warning: t_vhdl_runtime_check.vhdl:73: t: Index 1 is out of range 5 downto 3
+[0] %Warning: t_vhdl_runtime_check.vhdl:75: t: Index 0 is out of range 1 to 2
+[1000] %Warning: t_vhdl_runtime_check.vhdl:100: t: Index 0 is out of range 4 downto 1
+[1000] %Warning: t_vhdl_runtime_check.vhdl:100: t: Index 0 is out of range 1 to 3
+[1000] %Warning: t_vhdl_runtime_check.vhdl:101: t: Index 0 is out of range 4 downto 1
+[1000] %Warning: t_vhdl_runtime_check.vhdl:101: t: Slice 1 downto 0 is out of range 5 downto 2
+[1000] %Warning: t_vhdl_runtime_check.vhdl:141: t: Index -1 is out of range 7 downto 0
+[4000] %Warning: t_vhdl_runtime_check.vhdl:74: t: Index 2 is out of range 0 to 1
+[6000] %Warning: t_vhdl_runtime_check.vhdl:73: t: Index 3 is out of range 0 to 2
+[7000] %Warning: t_vhdl_runtime_check.vhdl:136: t: Index 10 is out of range 7 downto 0
+[8000] %Warning: t_vhdl_runtime_check.vhdl:72: t: Index 4 is out of range 3 downto 0
+[8000] %Warning: t_vhdl_runtime_check.vhdl:28: t: in pk called at t_vhdl_runtime_check.vhdl:76: Index 4 is out of range 3 downto 0
+[10000] %Warning: t_vhdl_runtime_check.vhdl:78: t: Slice 8 downto 5 is out of range 7 downto 0
+[10000] %Warning: t_vhdl_runtime_check.vhdl:84: t: Slice 4 downto 0 is out of range 3 downto 0
+[14000] %Warning: t_vhdl_runtime_check.vhdl:112: t: Index 8 is out of range 7 downto 0
+[14000] %Warning: t_vhdl_runtime_check.vhdl:128: t: gen(1).b: Index 8 is out of range 7 downto 0
+[15000] %Warning: t_vhdl_runtime_check.vhdl:99: t: Slice 8 downto 7 is out of range 7 downto 0
+[15000] %Warning: t_vhdl_runtime_check.vhdl:104: t: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check.vhdl:68: t: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check.vhdl:89: t: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check.vhdl:110: t: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check.vhdl:118: t: Slice 8 downto 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check.vhdl:128: t: gen(0).b: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check.vhdl:142: t: Index 8 is out of range 7 downto 0
+[18000] %Warning: t_vhdl_runtime_check.vhdl:123: t: Index 9 is out of range 7 downto 0
+[20000] %Warning: t_vhdl_runtime_check.vhdl:68: t: Index out of range 7 downto 0 in 4 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:69: t: Index out of range 3 to 6 in 12 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:70: t: Index out of range 1 to 8 in 4 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:71: t: Index out of range 4 downto 1 in 12 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:71: t: Index out of range 5 downto 2 in 12 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:72: t: Index out of range 4 downto 1 in 12 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:72: t: Index out of range 1 to 3 in 14 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:72: t: Index out of range 3 downto 0 in 12 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:73: t: Index out of range 0 to 2 in 15 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:73: t: Index out of range 5 downto 3 in 14 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:74: t: Index out of range 0 to 1 in 6 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:75: t: Index out of range 1 to 2 in 9 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:28: t: in pk called at t_vhdl_runtime_check.vhdl:76: Index out of range 3 downto 0 in 12 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:78: t: Slice out of range 7 downto 0 in 10 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:84: t: Slice out of range 3 downto 0 in 2 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:89: t: Index out of range 7 downto 0 in 4 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:100: t: Index out of range 4 downto 1: 4 times
+[20000] %Warning: t_vhdl_runtime_check.vhdl:100: t: Index out of range 1 to 3: 5 times
+[20000] %Warning: t_vhdl_runtime_check.vhdl:101: t: Index out of range 4 downto 1: 4 times
+[20000] %Warning: t_vhdl_runtime_check.vhdl:101: t: Slice out of range 5 downto 2: 5 times
+[20000] %Warning: t_vhdl_runtime_check.vhdl:110: t: Index out of range 7 downto 0 in 4 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:112: t: Index out of range 7 downto 0 in 4 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:118: t: Slice out of range 7 downto 0 in 4 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:123: t: Index out of range 7 downto 0 in 2 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:128: t: gen(0).b: Index out of range 7 downto 0 in 4 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:128: t: gen(1).b: Index out of range 7 downto 0 in 6 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:136: t: Index out of range 7 downto 0 in 2 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:141: t: Index out of range 7 downto 0: 3 times
+[20000] %Warning: t_vhdl_runtime_check.vhdl:142: t: Index out of range 7 downto 0 in 4 evaluations

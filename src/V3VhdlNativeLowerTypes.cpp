@@ -1679,6 +1679,7 @@ AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const 
 //! own, and only what the design declares, `ownp`, is worth a message that nothing else drives it.
 void Lowering::addInitial(AstNodeModule* modp, FileLine* flp, AstNodeStmt* stmtsp,
                           const AstVar* ownp) {
+    markChecks(stmtsp);
     if (!VN_IS(stmtsp, Assign) || stmtsp->nextp()) {
         stmtsp->foreachAndNext([&](const AstVarRef* refp) {
             AstVar* const varp = refp->varp();

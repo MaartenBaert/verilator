@@ -104,6 +104,30 @@ std::string encodedName(const std::string& name) VL_MT_DISABLED;
 void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp, ModuleMap& modules,
                    const std::function<std::string(const std::string&)>& nameOf) VL_MT_DISABLED;
 
+struct NodeDeleter final {
+    void operator()(AstNode* nodep) const { nodep->deleteTree(); }
+};
+
+//! Something to check at run time, as often as one process does
+struct RunCheckSite final {
+    FileLine* flp;  // Source location
+    std::string key;  // The same for one place in the source in every process of a module
+    std::string text;  // What to report, with a place for each value
+    std::string what;  // What to report along with the number of times
+    std::unique_ptr<AstVar, NodeDeleter> flagp;  // Whether it is wrong, until it is placed
+    std::vector<std::unique_ptr<AstVar, NodeDeleter>> valueps;  // The values to report
+    bool holds = false;  // See RunCheck
+    bool starts = false;  // The flag has to be cleared before anything runs
+    bool placed = false;  // A process has it
+};
+//! A check, for which a process has a mark until its end
+struct RunCheck final {
+    std::size_t site;  // Index of its RunCheckSite
+    std::unique_ptr<AstIf, NodeDeleter> stmtp;  // Sets the flag
+    bool holds;  // The flag tells what the last run found. Else a run only sets it, as an edge
+                 // does.
+};
+
 //! Design context shared by every lowering of one run. Entities whose generics lack
 //! a default get a module per generic binding; the specializations are cached by key.
 struct Design final {
@@ -117,6 +141,8 @@ struct Design final {
     std::unordered_map<const AstVar*, std::shared_ptr<V3Number>> inputDefaults;
     // For a copy of a pattern, the variable that tells where the '-' are
     std::unordered_map<const AstVar*, AstVar*> dontCareps;
+    // Variables that no statement uses. Others could get their addresses while tables have them.
+    std::vector<std::unique_ptr<AstVar, NodeDeleter>> unusedps;
     std::shared_ptr<const StandardTypes> standard;  // Those that the lowering makes itself
     const std::vector<PackageUnit>* packageUnitsp = nullptr;  // All specifications and bodies
     std::unordered_map<const AstVar*, AstPackage*> packageSignals;  // Where each one is
@@ -208,6 +234,10 @@ struct Design final {
     std::unordered_map<const AstNode*, ProcessInfo> processes;
     std::unordered_set<const AstVar*> sharedVariables;  // Variables declared outside processes
     AstVar* startVarp = nullptr;  // See newStartRef
+    std::vector<RunCheckSite> runCheckSites;
+    std::unordered_map<const AstVar*, std::size_t> runCheckFlags;  // The site of each flag
+    std::unordered_set<const AstVar*> runCheckOperandps;  // Indexes that checks read
+    std::vector<RunCheck> runChecks;
     //! A place whose simulation may differ from the synthesized logic. Reported once all
     //! instances are known, as lengthErrors.
     struct AuditNote final {
@@ -343,6 +373,9 @@ void quietForeignRules(const std::vector<AstNodeModule*>& modules) VL_MT_DISABLE
 //! one without a clock that a clock depends on.
 void makeCombProcesses(AstNetlist* rootp, Design& design,
                        const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
+
+//! Put the checks of --runtime-check-index and --runtime-check-resize in the place of their marks
+void addRunChecks(Design& design) VL_MT_DISABLED;
 
 //! Lower one entity/architecture pair into the module created for its entity. False
 //! if the entity's generics have no defaults to elaborate, and no binding supplied

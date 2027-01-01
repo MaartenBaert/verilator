@@ -428,6 +428,11 @@ public:
         const int64_t distance = m_right - index.offset();
         return static_cast<int>(ascending ? distance : -distance);
     }
+    //! Whether an index that counts from the same origin is in the range
+    bool holds(const VBound& index) const {
+        const int offset = indexOffset(index);
+        return offset >= 0 && offset < rangeLength();
+    }
 
 private:
     VBound boundAt(int64_t offset) const {

@@ -1853,6 +1853,10 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     });
     DECL_OPTION("-rr", CbCall, []() {});  // Processed only in bin/verilator shell
     DECL_OPTION("-rtmd", OnOff, &m_rtmd);
+    DECL_OPTION("-runtime-check-index", OnOff, &m_runtimeCheckIndex);
+    DECL_OPTION("-runtime-check-resize", OnOff, &m_runtimeCheckResize);
+    DECL_OPTION("-runtime-checks", CbOnOff,
+                [this](bool flag) { m_runtimeCheckIndex = m_runtimeCheckResize = flag; });
     DECL_OPTION("-runtime-debug", CbCall, [this, fl]() {
         decorations(fl, "node");
         addCFlags("-ggdb");

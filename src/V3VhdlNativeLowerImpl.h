@@ -398,6 +398,17 @@ struct EventTest final {
 };
 using EventTests = std::vector<EventTest>;
 
+//! The bounds of an array or a slice, to check an index or a slice against
+struct CheckBounds final {
+    std::unique_ptr<AstNodeExpr, NodeDeleter> leftp;
+    std::unique_ptr<AstNodeExpr, NodeDeleter> rightp;
+    bool ascending;
+    CheckBounds(AstNodeExpr* leftp_, AstNodeExpr* rightp_, bool ascending_)
+        : leftp{leftp_}
+        , rightp{rightp_}
+        , ascending{ascending_} {}
+};
+
 //! What is known about an integer: a constant plus a sum of unknowns with integer factors. An
 //! unknown is a number that stands for one version of an object, or for an operation that is
 //! not looked into, on known operands. It holds no name and no expression, so it means the same
@@ -508,6 +519,7 @@ class Lowering final {
     //! An active inlining: the body, the scope its callee captures, and its bindings
     struct InlineFrame final {
         const SubprogramDecl* declp = nullptr;  // The subprogram body being inlined
+        FileLine* callp = nullptr;  // Where it is called
         const Region* unitp = nullptr;  // As in SubprogramRef
         ScopeSave liveScope;  // Grows with procedure locals
         InlineEnv* envp = nullptr;  // Bindings of this inlining
@@ -522,10 +534,11 @@ class Lowering final {
     const InlineEnv& activeEnv() const { return *m_inlinep; }
     std::deque<InlineFrame> m_inlineFrames;  // Active inlinings, innermost last
     int m_inlineSeq = 0;  // Number of inlinings so far
-    void pushInlineFrame(const SubprogramRef& ref, InlineEnv& env) {
+    void pushInlineFrame(const SubprogramRef& ref, FileLine* callp, InlineEnv& env) {
         m_inlineFrames.emplace_back();
         InlineFrame& frame = m_inlineFrames.back();
         frame.declp = ref.declp;
+        frame.callp = callp;
         frame.unitp = ref.unitp;
         frame.envp = &env;
         frame.serial = ++m_inlineSeq;
@@ -546,6 +559,7 @@ class Lowering final {
     void forgetResults();
     void rememberResult(const std::string& key, AstConst* valuep, const VType& type);
     bool m_evaluating = false;  // Within `evaluate`
+    bool* m_outsidep = nullptr;  // Set in there for an index out of range, if that is checked
     //! With --debug-check: each call that may have an effect, in the expressions of one statement,
     //! has to be lowered once in the longest path
     class CallCheck final {
@@ -842,11 +856,11 @@ class Lowering final {
     bool emitEventFlags(FileLine* flp, EventTests& tests, const Waits& waits, AstNode* rootp);
     bool setEventFlag(AstNodeExpr* signalp, AstVar* flagp, const std::pair<AstNode*, bool>& wait);
     bool findEventTest(AstNodeExpr* signalp, EventTest& test);
-    static void resolveTest(const EventTest& test, AstNode* nodesp, AstNodeExpr* eventp,
-                            AstNodeExpr* levelp);
+    void resolveTest(const EventTest& test, AstNode* nodesp, AstNodeExpr* eventp,
+                     AstNodeExpr* levelp);
     static bool holdsWithoutEvent(const AstNodeExpr* condp, const EventTests& tests);
     AstNodeExpr* addResumption(AstNodeExpr* condp, const Activation& activation);
-    AstSenItem* takeEdge(EventTests& tests, AstNodeExpr*& condp);
+    AstSenItem* takeEdge(EventTests& tests, AstNodeExpr*& condp, AstNodeStmt* checksp);
     std::vector<AstNodeExpr*> bodySignals(AstNodeStmt* bodyp, const EventTests& tests);
     //! Nesting of branches that elaboration constants may keep from running, so a length
     //! mismatch in one is a run-time matter
@@ -2034,11 +2048,14 @@ class Lowering final {
     static bool findPart(const AstNodeExpr* nodep, const WholeValue& whole, PartPlace& place);
     AstNodeExpr* readPart(const Expr& name, AstNodeExpr* nodep, const WholeValue& whole);
     AstNodeExpr* lowerDesignator(const Expr& expr, bool write, WholeValue* wholep = nullptr);
-    AstNodeExpr* lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
+    AstNodeExpr* lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
+                          const CheckBounds* withinp = nullptr);
     AstNodeExpr* lowerSliceOf(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
                               const VType& range);
-    AstNodeExpr* lowerIndexChain(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
-    AstNodeExpr* lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
+    AstNodeExpr* lowerIndexChain(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
+                                 const CheckBounds* withinp);
+    AstNodeExpr* lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
+                                   const CheckBounds* withinp);
     bool sliceRange(const Expr& expr, const VType& baseType, VType& range);
     bool hasOwnDirection(const Expr& object) const;
     AstNodeExpr* sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& baseType,
@@ -2580,6 +2597,52 @@ class Lowering final {
     }
     AstNodeExpr* holdInTemp(FileLine* flp, const std::string& name, AstNodeExpr* valuep);
     AstNodeExpr* forManyReads(AstNodeExpr* valuep);
+
+    //! While one exists, what is lowered only runs where a condition holds, or where it does not
+    class CheckGuard final {
+        friend class Lowering;
+        Lowering& m_lowering;  // Lowering whose state is restored
+        const AstNodeExpr* const m_condp;  // The condition
+        const bool m_holds;  // Whether it has to hold
+        const CheckGuard* const m_outerp;  // The one around this one
+
+    public:
+        CheckGuard(Lowering& lowering, const AstNodeExpr* condp, bool holds)
+            : m_lowering{lowering}
+            , m_condp{condp}
+            , m_holds{holds}
+            , m_outerp{lowering.m_checkGuardp} {
+            m_lowering.m_checkGuardp = this;
+        }
+        ~CheckGuard() { m_lowering.m_checkGuardp = m_outerp; }
+        VL_UNCOPYABLE(CheckGuard);
+    };
+    const CheckGuard* m_checkGuardp = nullptr;  // The innermost one
+    std::map<std::string, std::size_t> m_checkSites;  // Of the process being lowered, by key
+    std::string m_checkPlace;  // The generate statements around what is lowered, for a message
+    void enterCheckPlace(const std::string& label);
+    bool canCheck() const;
+    bool checksIndex() const;
+    bool onlyChecks(const AstNode* nodesp) const;
+    bool guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds) const;
+    void markChecks(AstNodeStmt*& stmtsp);
+    void addCheck(FileLine* flp, const std::string& text, const std::string& what,
+                  AstNodeExpr* badp, const std::vector<AstNodeExpr*>& valueps);
+    CheckBounds boundsOf(FileLine* flp, const VType& type) const;
+    void addGuarded(AstIf* ifp);
+    AstNodeExpr* holdIndex(AstNodeExpr* indexp);
+    void checkIndex(FileLine* flp, AstNodeExpr*& indexp, const VType& type,
+                    const CheckBounds* withinp = nullptr);
+    void checkSlice(FileLine* flp, const CheckBounds& slice, const VType& type,
+                    const CheckBounds* withinp = nullptr);
+    void checkSliceAt(FileLine* flp, AstNodeExpr*& rightp, int64_t length, bool ascending,
+                      const VType& type, const CheckBounds* withinp = nullptr);
+    bool checkSkipped(const Expr& outer, const Expr& prefix, const VType& type,
+                      CheckBounds& bounds);
+    void checkResize(FileLine* flp, const AstNodeExpr* valuep, const AstNodeExpr* resultp);
+    void resolveChecks(const EventTest& test, AstNode* nodesp, const AstNodeExpr* eventp,
+                       const AstNodeExpr* levelp);
+    void settleChecks(AstNode* nodesp, const std::function<bool(const AstNode*)>& mayRerun = {});
     AstNodeExpr* lowerExternalName(const Expr& expr);
     const Object* localAlias(const Expr& name) const;
     AstNodeExpr* evaluate(const Expr& call, const SubprogramRef& ref, InlineEnv& env,

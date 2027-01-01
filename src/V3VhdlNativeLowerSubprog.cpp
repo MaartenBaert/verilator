@@ -1368,13 +1368,30 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call) {
             }
         }
         AstNodeExpr* valuep = nullptr;
+        bool outside = false;
         {
             const Trying trying{*this};
+            VL_RESTORER(m_outsidep);
+            m_outsidep = &outside;
             valuep = evaluate(call, ref, evalEnv, base);
             if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
         }
         const bool endless = !valuep && m_evalIterations > MAX_EVAL_ITERATIONS;
         if (endless) unsupportedError(call.flp, tooManyIterations());
+        if (valuep && outside) {
+            // The body runs for its report only, and the value stays as it is without the checks
+            const auto it = m_exprTypes.find(call.serial);
+            const bool typed = it != m_exprTypes.end();
+            const LoweredType type = typed ? it->second : LoweredType{};
+            FnExpansion fn;
+            AstNodeStmt* const stmtsp = runBody(call, ref, env, base, prologsp, copies, &fn);
+            if (stmtsp) addPendingStmt(stmtsp);
+            noteCall(call, ref);
+            if (fn.valuep) VL_DO_DANGLING(fn.valuep->deleteTree(), fn.valuep);
+            m_exprTypes.erase(call.serial);
+            if (typed) m_exprTypes[call.serial] = type;
+            return valuep;
+        }
         if (valuep || endless) {
             deleteInlineEnv(env);
             dropCopies(copies);
@@ -2275,7 +2292,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
 //! Let the value of a call be the one that its last statement assigns to the result, if that is
 //! the only one and gives the same: nothing later in the expression changes what it reads
 void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stmtsp) {
-    const AstVar* const varp = VN_AS(fn.valuep, VarRef)->varp();
+    AstVar* const varp = VN_AS(fn.valuep, VarRef)->varp();
     AstNode* lastp = stmtsp;
     while (lastp->nextp()) lastp = lastp->nextp();
     AstAssign* const assignp = VN_CAST(lastp, Assign);
@@ -2298,6 +2315,7 @@ void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stm
     dropStmt(stmtsp, assignp);
     fn.valuep->deleteTree();
     fn.valuep = valuep;
+    m_designp->unusedps.emplace_back(varp->unlinkFrBack());
     if (fn.type.dtp) noteCallType(call, valuep, fn.type);
 }
 
@@ -2324,7 +2342,7 @@ Lowering::BodyScope::BodyScope(Lowering& lowering, FileLine* flp, const Subprogr
     m_entered = true;
     m_outerTypes.swap(lowering.m_exprTypes);
     m_outerAhead.swap(lowering.m_ahead);
-    lowering.pushInlineFrame(ref, env);
+    lowering.pushInlineFrame(ref, flp, env);
     lowering.restoreScope(base);
     lowering.m_inlineFrames.back().liveScope = lowering.saveScope();
     lowering.m_inlinep = &env;

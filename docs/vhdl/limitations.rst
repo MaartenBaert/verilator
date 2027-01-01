@@ -580,7 +580,7 @@ Integers, ranges and packing
 
 ``integer`` is 32-bit signed, with ``natural`` and ``positive`` as subtypes.
 Subtype bounds are checked statically; runtime range violations are not
-detected. Enumeration encoding follows declaration order. Arrays and records
+detected, except for an index or a slice with :vlopt:`--runtime-check-index`. Enumeration encoding follows declaration order. Arrays and records
 are packed into one wide vector: indexing becomes a bit select and a dynamic
 index becomes a variable part-select, so model and compile cost grow with total
 packed width. There is no independent V3 variable or type per element.

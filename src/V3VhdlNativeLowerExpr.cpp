@@ -2023,7 +2023,10 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr) {
         }
     }
     AstNodeStmt* const outerPendingp = takePendingStmts();
-    rhsp = lowerExpr(*expr.b, nullptr);
+    {
+        const CheckGuard guard{*this, lhsp, conjunction};
+        rhsp = lowerExpr(*expr.b, nullptr);
+    }
     if (m_evaluating) rhsp = evalConst(flp, rhsp);
     AstNodeStmt* const pendingp = takePendingStmts();
     m_pendingStmtp = outerPendingp;
@@ -2476,6 +2479,14 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(const Expr& expr) {
         = vectorType(flp, type.isVector() ? type.kwd : VBasicDTypeKwd{VBasicDTypeKwd::LOGIC},
                      signing, static_cast<int>(width));
     if (expr.text == "resize" && signing == VSigning::SIGNED && width && width < type.width) {
+        if (v3Global.opt.runtimeCheckResize() && canCheck()) {
+            valuep = forManyReads(valuep);
+            AstNodeExpr* const numberp = valuep->cloneTree(false);
+            AstNodeExpr* const resultp = signedNarrow(flp, valuep, target);
+            checkResize(flp, numberp, resultp);
+            numberp->deleteTree();
+            return resultp;
+        }
         return signedNarrow(flp, valuep, target);
     }
     return resizeExpr(valuep, target, flp);
@@ -3018,6 +3029,12 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write, WholeValue*
             return nullptr;
         }
         const VType type = typeOfLowered(prefix, basep);
+        if (expr.a.get() != &prefix && checksIndex() && type.isVector() && type.hasBounds()) {
+            CheckBounds bounds = boundsOf(flp, type);
+            const CheckBounds* const withinp
+                = checkSkipped(*expr.a, prefix, type, bounds) ? &bounds : nullptr;
+            return lowerSel(expr, basep, type, withinp);
+        }
         if (prefix.kind == Expr::CALL) noteRange("this value", expr.flp, type);
         return lowerSel(expr, basep, type);
     }
@@ -3058,8 +3075,8 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write, WholeValue*
 
 //! Index one array level per argument of `m(i, j)`; a nested `m(i)(j)` arrives here as
 //! separate single-argument indexes
-AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
-                                       const VType& baseType) {
+AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
+                                       const CheckBounds* withinp) {
     FileLine* const flp = expr.flp;
     // A multi-dimensional index `m(i, j)` descends one array level per argument; a
     // nested `m(i)(j)` yields one single-argument INDEX per level and shares this path
@@ -3086,7 +3103,10 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
         const int levelWidth = levelType.elemWidth;
         const VType* const typep = levelType.indexp.get();
         VBound relative{0};
-        if (!levelType.hasStaticBounds() && indexIn(levelType, *expr.args[ai], relative)) {
+        // One out of range goes on to the check
+        if (!withinp && !levelType.hasStaticBounds()
+            && indexIn(levelType, *expr.args[ai], relative)
+            && (!checksIndex() || levelType.holds(relative))) {
             const int offset = levelType.indexOffset(relative);
             AstSel* const selp = new AstSel{flp, curp, offset * levelWidth, levelWidth};
             curp = packedElementValue(flp, selp, levelElem);
@@ -3133,6 +3153,10 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
                 indexp = makeIntConst(flp, position);
             }
         }
+        if (checksIndex() && levelType.hasBounds()) {
+            checkIndex(flp, indexp, levelType, withinp);
+        }
+        withinp = nullptr;
         AstSel* const selp
             = new AstSel{flp, curp, elementOffset(flp, indexp, levelType), levelWidth};
         curp = packedElementValue(flp, selp, levelElem);
@@ -3146,7 +3170,7 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
 
 //! A slice with a run-time position and a static width, in the base's direction
 AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
-                                         const VType& baseType) {
+                                         const VType& baseType, const CheckBounds* withinp) {
     FileLine* const flp = expr.flp;
     // A dynamic slice position keeps the width static and runs in the base's
     // direction, so the selected elements need no reordering
@@ -3163,8 +3187,7 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
         return nullptr;
     }
     const VType index = intType(flp);
-    AstNodeExpr* const rightp
-        = lowerUnseen(*expr.b, &index) ? lowerExpr(*expr.c, nullptr) : nullptr;
+    AstNodeExpr* rightp = lowerUnseen(*expr.b, &index) ? lowerExpr(*expr.c, nullptr) : nullptr;
     if (!rightp) {
         basep->deleteTree();
         return nullptr;
@@ -3191,6 +3214,9 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
         AstNodeExpr* const nullp = makeNullArray(flp, sliceType.dtp);
         m_exprTypes[expr.serial] = LoweredType{nullp, sliceType};
         return nullp;
+    }
+    if (checksIndex() && baseType.hasBounds()) {
+        checkSliceAt(flp, rightp, sliceType.length(), ascendingSlice, baseType, withinp);
     }
     // The right operand is the selection's least significant element
     AstSel* const selp
@@ -3270,7 +3296,10 @@ bool Lowering::hasOwnDirection(const Expr& object) const {
     return objectp && objectp->isVariable() && !objectp->constant;
 }
 
-AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType) {
+//! An index or a slice of `basep`. If that is a part of the prefix in the source, which has other
+//! bounds, `withinp` are those.
+AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
+                                const CheckBounds* withinp) {
     FileLine* const flp = expr.flp;
     if (baseType.kind == VType::LINE && expr.kind == Expr::INDEX) return lineElement(expr, basep);
     if (!baseType.isVector()) {
@@ -3291,7 +3320,7 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
         return nullptr;
     }
     if (expr.kind == Expr::INDEX && !isNamedSlice(expr)) {
-        return lowerIndexChain(expr, basep, baseType);
+        return lowerIndexChain(expr, basep, baseType, withinp);
     }
     VType named;  // The range of `v(some_range_t)` or `v(x'range)`
     if (expr.kind == Expr::INDEX && !knownRange(*expr.args[0], named)) {
@@ -3308,9 +3337,23 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
         basep->deleteTree();
         return nullptr;
     }
-    if (expr.kind == Expr::INDEX) return lowerSliceOf(expr, basep, baseType, named);
+    //! Where the slice is in the array may only be known at run time
+    const auto check = [&](const VType& range) {
+        VType place = range;
+        if (!checksIndex() || !range.hasBounds() || (!withinp && rebaseRange(baseType, place))) {
+            return;
+        }
+        checkSlice(flp, boundsOf(flp, range), baseType, withinp);
+    };
+    if (expr.kind == Expr::INDEX) {
+        check(named);
+        return lowerSliceOf(expr, basep, baseType, named);
+    }
     VType type = baseType;
-    if (!sliceRange(expr, baseType, type)) return lowerDynamicSlice(expr, basep, baseType);
+    if (!sliceRange(expr, baseType, type)) {
+        return lowerDynamicSlice(expr, basep, baseType, withinp);
+    }
+    check(type);
     if (!lowerUnseenBounds(*expr.b, *expr.c, baseType.indexp.get())) {
         basep->deleteTree();
         return nullptr;
@@ -3384,10 +3427,10 @@ AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
     if (!isRunWidthSlice(value)) return lowerExpr(value, &type);
     if (value.kind == Expr::PAREN) return lowerWideValue(*value.a, type);
     FileLine* const flp = value.flp;
-    if (hasToRun(*value.b)) {  // Only what it executes matters
-        AstNodeExpr* const leftp = lowerExpr(*value.b, nullptr);
+    std::unique_ptr<AstNodeExpr, NodeDeleter> leftp;
+    if (hasToRun(*value.b) || checksIndex()) {  // Else only what it executes matters
+        leftp.reset(lowerExpr(*value.b, nullptr));
         if (!leftp) return nullptr;
-        leftp->deleteTree();
     }
     AstNodeExpr* const basep = lowerExpr(*value.a, nullptr);
     if (!basep) return nullptr;
@@ -3401,6 +3444,12 @@ AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
         unsupportedError(flp, "slice of this value with a run-time width");
         basep->deleteTree();
         return nullptr;
+    }
+    if (checksIndex()) {
+        checkSlice(
+            flp,
+            CheckBounds{leftp->cloneTree(false), rightp->cloneTree(false), baseType.ascending},
+            baseType);
     }
     AstNodeExpr* const shiftedp
         = new AstShiftR{flp, basep, elementOffset(flp, rightp, baseType), baseType.width};
@@ -3445,6 +3494,11 @@ AstNodeStmt* Lowering::lowerDynamicSliceAssign(const Stmt& stmt, bool variable) 
         if (rightp) rightp->deleteTree();
         if (leftp) leftp->deleteTree();
         return nullptr;
+    }
+    if (checksIndex()) {
+        checkSlice(flp,
+                   CheckBounds{leftp->cloneTree(false), rightp->cloneTree(false), ascendingSlice},
+                   baseType);
     }
     // The value is evaluated once and zero-extended, so every guarded write can take its
     // own part of it (VHDL requires it to be exactly as wide as the slice)

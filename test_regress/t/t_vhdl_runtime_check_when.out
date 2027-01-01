@@ -1,0 +1,78 @@
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:112: t.clocks_i.a2: in look called at t_vhdl_runtime_check_when.vhdl:140: Index -2 is out of range 0 to 3
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:112: t.clocks_i.a1: in look called at t_vhdl_runtime_check_when.vhdl:140: Index -1 is out of range 0 to 3
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:495: t.copies_i: in get called at t_vhdl_runtime_check_when.vhdl:500: Index -1 is out of range 0 to 4
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:398: t.bounds_i: in f called at t_vhdl_runtime_check_when.vhdl:409: Index 0 is out of range 5 downto 1
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:406: t.bounds_i: in g called at t_vhdl_runtime_check_when.vhdl:416: Index 0 is out of range 6 downto 3
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:344: t.edges_i: in f called at t_vhdl_runtime_check_when.vhdl:365: Index 4 is out of range 3 downto 0
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:350: t.edges_i: in g called at t_vhdl_runtime_check_when.vhdl:366: Index 4 is out of range 3 downto 0
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:358: t.edges_i: in h called at t_vhdl_runtime_check_when.vhdl:367: Index 4 is out of range 3 downto 0
+[0] %Warning: t_vhdl_runtime_check_when.vhdl:280: t.forms_i: Index 9 is out of range 7 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:18: t.guards_i.u1: Index 0 is out of range 1 to 5
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:501: t.copies_i: g1(false): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:501: t.copies_i: g1(true): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:502: t.copies_i: g2('a'): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:502: t.copies_i: g2('b'): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:503: t.copies_i: g3(red): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:503: t.copies_i: g3(green): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:504: t.copies_i: g4(6): Index 4 is out of range 3 downto 0
+[1000] %Warning: t_vhdl_runtime_check_when.vhdl:504: t.copies_i: g4(5): Index 4 is out of range 3 downto 0
+[4000] %Warning: t_vhdl_runtime_check_when.vhdl:406: t.bounds_i: in g called at t_vhdl_runtime_check_when.vhdl:414: Index 4 is out of range 3 downto 0
+[5000] %Warning: t_vhdl_runtime_check_when.vhdl:456: t.apart_i: Index 34 is out of range 31 downto 0
+[5000] %Warning: t_vhdl_runtime_check_when.vhdl:401: t.bounds_i: in f called at t_vhdl_runtime_check_when.vhdl:409: Index 5 is out of range 10 downto 6
+[6000] %Warning: t_vhdl_runtime_check_when.vhdl:112: t.clocks_i.a2: in look called at t_vhdl_runtime_check_when.vhdl:137: Index 4 is out of range 0 to 3
+[7000] %Warning: t_vhdl_runtime_check_when.vhdl:362: t.edges_i: Resize of 9 to 4 bits gives 1
+[8000] %Warning: t_vhdl_runtime_check_when.vhdl:185: t.clocks_i: Index 9 is out of range 7 downto 0
+[8000] %Warning: t_vhdl_runtime_check_when.vhdl:112: t.clocks_i.a1: in look called at t_vhdl_runtime_check_when.vhdl:137: Index 4 is out of range 0 to 3
+[8000] %Warning: t_vhdl_runtime_check_when.vhdl:363: t.edges_i: Index 4 is out of range 3 downto 0
+[9000] %Warning: t_vhdl_runtime_check_when.vhdl:361: t.edges_i: Index 4 is out of range 3 downto 0
+[10000] %Warning: t_vhdl_runtime_check_when.vhdl:79: t.guards_i: Slice 8 downto 5 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check_when.vhdl:173: t.clocks_i: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check_when.vhdl:276: t.forms_i: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check_when.vhdl:278: t.forms_i: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check_when.vhdl:283: t.forms_i: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check_when.vhdl:308: t.forms_i: Index 8 is out of range 7 downto 0
+[17000] %Warning: t_vhdl_runtime_check_when.vhdl:300: t.forms_i: Resize of 8 to 4 bits gives 0
+[17000] %Warning: t_vhdl_runtime_check_when.vhdl:302: t.forms_i: Index 8 is out of range 7 downto 0
+[17000] %Warning: t_vhdl_runtime_check_when.vhdl:311: t.forms_i: Index 8 is out of range 7 downto 0
+[18000] %Warning: t_vhdl_runtime_check_when.vhdl:68: t.guards_i: Index 10 is out of range 0 to 9
+[18000] %Warning: t_vhdl_runtime_check_when.vhdl:82: t.guards_i: Resize of 130 to 8 bits gives 2
+[18000] %Warning: t_vhdl_runtime_check_when.vhdl:48: t.guards_i: in sat called at t_vhdl_runtime_check_when.vhdl:83: Resize of 130 to 8 bits gives 2
+[18000] %Warning: t_vhdl_runtime_check_when.vhdl:171: t.clocks_i: Index 8 is out of range 7 downto 0
+[18000] %Warning: t_vhdl_runtime_check_when.vhdl:162: t.clocks_i: in put called at t_vhdl_runtime_check_when.vhdl:201: Index 8 is out of range 7 downto 0
+[20000] %Warning: t_vhdl_runtime_check_when.vhdl:62: t.guards_i: Index 10 is out of range 0 to 9
+[22000] -Info: t_vhdl_runtime_check_when.vhdl:237: t.clocks_i: end
+[22000] %Warning: t_vhdl_runtime_check_when.vhdl:234: t.clocks_i: Index 9 is out of range 7 downto 0
+[23000] %Warning: t_vhdl_runtime_check_when.vhdl:75: t.guards_i: Index 11 is out of range 0 to 9
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:62: t.guards_i: Index out of range 0 to 9 in 5 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:68: t.guards_i: Index out of range 0 to 9 in 5 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:79: t.guards_i: Slice out of range 7 downto 0 in 15 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:82: t.guards_i: Resize to 8 bits changed the value in 7 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:48: t.guards_i: in sat called at t_vhdl_runtime_check_when.vhdl:83: Resize to 8 bits changed the value in 7 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:18: t.guards_i.u1: Index out of range 1 to 5: 7 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:171: t.clocks_i: Index out of range 7 downto 0 in 7 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:173: t.clocks_i: Index out of range 7 downto 0: 4 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:185: t.clocks_i: Index out of range 7 downto 0: 3 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:162: t.clocks_i: in put called at t_vhdl_runtime_check_when.vhdl:201: Index out of range 7 downto 0 in 7 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:112: t.clocks_i.a2: in look called at t_vhdl_runtime_check_when.vhdl:137: Index out of range 0 to 3: 9 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:112: t.clocks_i.a2: in look called at t_vhdl_runtime_check_when.vhdl:140: Index out of range 0 to 3 in 17 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:112: t.clocks_i.a1: in look called at t_vhdl_runtime_check_when.vhdl:137: Index out of range 0 to 3: 8 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:112: t.clocks_i.a1: in look called at t_vhdl_runtime_check_when.vhdl:140: Index out of range 0 to 3 in 17 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:495: t.copies_i: in get called at t_vhdl_runtime_check_when.vhdl:500: Index out of range 0 to 4 in 25 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:456: t.apart_i: Index out of range 31 downto 0 in 20 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:398: t.bounds_i: in f called at t_vhdl_runtime_check_when.vhdl:409: Index out of range in 25 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:401: t.bounds_i: in f called at t_vhdl_runtime_check_when.vhdl:409: Index out of range in 20 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:406: t.bounds_i: in g called at t_vhdl_runtime_check_when.vhdl:414: Index out of range in 21 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:406: t.bounds_i: in g called at t_vhdl_runtime_check_when.vhdl:416: Index out of range 6 downto 3 in 3 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:361: t.edges_i: Index out of range 3 downto 0: 2 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:362: t.edges_i: Resize to 4 bits changed the value: 3 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:363: t.edges_i: Index out of range 3 downto 0 in 15 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:344: t.edges_i: in f called at t_vhdl_runtime_check_when.vhdl:365: Index out of range 3 downto 0 in 25 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:350: t.edges_i: in g called at t_vhdl_runtime_check_when.vhdl:366: Index out of range 3 downto 0 in 25 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:358: t.edges_i: in h called at t_vhdl_runtime_check_when.vhdl:367: Index out of range 3 downto 0 in 25 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:276: t.forms_i: Index out of range 7 downto 0 in 2 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:278: t.forms_i: Index out of range 7 downto 0 in 9 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:280: t.forms_i: Index out of range 7 downto 0 in 4 evaluations
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:283: t.forms_i: Index out of range 7 downto 0: 3 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:300: t.forms_i: Resize to 4 bits changed the value: 2 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:302: t.forms_i: Index out of range 7 downto 0: 2 times
+[24000] %Warning: t_vhdl_runtime_check_when.vhdl:308: t.forms_i: Index out of range 7 downto 0 in 2 evaluations

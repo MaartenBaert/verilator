@@ -2042,6 +2042,79 @@ Summary:
    at run time. Implied by :vlopt:`--trace-fst`, :vlopt:`--trace-saif`
    and :vlopt:`--trace-vcd`.
 
+.. option:: --runtime-check-index
+
+   Reports each index and each slice that is out of range while the model runs, both in
+   values and in the targets of assignments. This covers VHDL only, for now. Off by
+   default, as the model is slower with checks. Without the option the model is the same as
+   in a version without checks.
+
+   .. code-block:: none
+
+      [1200] %Warning: fifo.vhd:87: TOP.top.u_fifo: Index 16 is out of range 0 to 15
+      [9000] %Warning: fifo.vhd:87: TOP.top.u_fifo: Index out of range 0 to 15: 3 times
+
+   Each place in each instance is reported when it happens first, and if it happens
+   again, with a number at the end of the run. That number counts clock edges for a
+   register. Other logic is checked at the end of each evaluation of the model, so that
+   values which only exist while the logic settles do not count, and the number is that of
+   the evaluations. A test bench in C++ that evaluates the model more than once in a time step
+   can therefore see a value that is about to change. So can a hierarchical block (see
+   :vlopt:`--hierarchical`) and a library (see :vlopt:`--lib-create`), as the model around
+   it evaluates them several times.
+
+   The checks change nothing about the simulation. As without them, an access out of range
+   does what the logic happens to do: it can read or write another part of the same
+   object.
+
+   - Only what is evaluated is checked. So there is no message about ``i < 8 and v(i) = '1'``,
+     or about the branch of an ``if`` or a conditional assignment that is not taken.
+   - A slice without elements is never out of range.
+   - Each level of an array of arrays has its own range. For an index of an enumeration type,
+     the message has the positions of the values.
+   - Expressions that are evaluated when the design is elaborated, because their value is needed
+     there, are not checked. That includes the values of constants, ranges and generics.
+   - For a check in a subprogram, the message also has the place of the call.
+
+   Registers without a reset may have any value at the start, which can give messages
+   that do not matter. A test bench can turn the checks off and on with
+   ``Verilated::assertOn()``, and the runtime option :vlopt:`+verilator+noassert` turns them off
+   as it does for assertions.
+
+.. option:: --runtime-check-resize
+
+   Reports each ``resize`` of a ``signed`` number to fewer bits that changes the number. This covers
+   VHDL only, for now. Off by default. See :vlopt:`--runtime-check-index` for when and how often there is a
+   message.
+
+   The check is about the result of the ``resize`` itself, whether the design uses that or not.
+   So the common way to saturate gives a message if it shortens the number first:
+
+   .. code-block:: vhdl
+
+      r := resize(x, 8);                        -- Reported, though replaced below
+      if x > 127 then r := to_signed(127, 8); end if;
+
+   This form does not:
+
+   .. code-block:: vhdl
+
+      if x > 127 then
+        r := to_signed(127, 8);
+      elsif x < -128 then
+        r := to_signed(-128, 8);
+      else
+        r := resize(x, 8);
+      end if;
+
+   There are no messages about constants, about ``unsigned``, where leaving out the high bits is the usual way
+   to count modulo a power of two, nor about ``to_signed`` and ``to_unsigned``. A slice
+   such as ``x(7 downto 0)`` is the way to drop bits of a ``signed`` on purpose.
+
+.. option:: --runtime-checks
+
+   Enables :vlopt:`--runtime-check-index` and :vlopt:`--runtime-check-resize`.
+
 .. option:: --runtime-debug
 
    Enable including debug assertions in the generated model. This may
