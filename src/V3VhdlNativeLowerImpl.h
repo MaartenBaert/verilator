@@ -482,6 +482,17 @@ struct AstVarLess final {
     }
 };
 
+//! The same for declarations
+struct DeclarationLess final {
+    bool operator()(const Declaration* const ap, const Declaration* const bp) const {
+        if (ap == bp) return false;
+        const int cmp = ap->flp && bp->flp ? ap->flp->operatorCompare(*bp->flp) : 0;
+        if (cmp != 0) return cmp < 0;
+        if (ap->name != bp->name) return ap->name < bp->name;
+        return std::less<const Declaration*>{}(ap, bp);
+    }
+};
+
 class Lowering final {
     AstNetlist* const m_rootp;  // Netlist to emit into
     const StandardTypes& m_std;  // Types of standard packages
@@ -2510,8 +2521,9 @@ class Lowering final {
     //! The objects that a part of an expression or a call reads and changes, apart from constants
     //! and what is declared within the call
     struct Effects final {
-        std::set<const Declaration*> readps;
-        std::set<const Declaration*> writeps;
+        using Objects = std::set<const Declaration*, DeclarationLess>;  // For a message
+        Objects readps;
+        Objects writeps;
         const Declaration* unknownp = nullptr;  // A call whose body is not known, if any
         bool partial = false;  // Those of a caller are missing
         void add(const Effects& that) {

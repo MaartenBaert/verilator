@@ -648,7 +648,8 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
         int width = 0;  // Bit width of the driven range
         int driver = 0;  // Driver that writes the range
     };
-    std::map<AstVar*, std::vector<Range>> ranges;
+    std::unordered_map<AstVar*, std::vector<Range>> ranges;
+    std::vector<AstVar*> varps;  // Its keys, in the order of the first driver
     int driver = 0;
     for (AstNodeModule* const modp : rootp->modulespList()) {
         for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
@@ -670,20 +671,22 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
                 range.driver = driver;
                 // A record element or array element covers only its own bits
                 selectedBits(refp, range.lsb, range.width);
-                ranges[varp].push_back(range);
+                std::vector<Range>& others = ranges[varp];
+                if (others.empty()) varps.push_back(varp);
+                others.push_back(range);
             });
         }
     }
-    for (const auto& entry : ranges) {
-        const std::vector<Range>& vec = entry.second;
+    for (AstVar* const varp : varps) {
+        const std::vector<Range>& vec = ranges.at(varp);
         bool reported = false;
         for (size_t i = 0; i < vec.size() && !reported; ++i) {
             for (size_t j = i + 1; j < vec.size(); ++j) {
                 if (vec[i].driver == vec[j].driver) continue;
                 if (vec[i].lsb >= vec[j].lsb + vec[j].width) continue;
                 if (vec[j].lsb >= vec[i].lsb + vec[i].width) continue;
-                entry.first->v3error("VHDL: unresolved signal " + entry.first->prettyNameQ()
-                                     + " has more than one driver (IEEE 1076-2008 6.4.2.3).");
+                varp->v3error("VHDL: unresolved signal " + varp->prettyNameQ()
+                              + " has more than one driver (IEEE 1076-2008 6.4.2.3).");
                 reported = true;
                 break;
             }

@@ -475,19 +475,33 @@ public:
         const auto it = assigned.find(varp);
         return it != assigned.end() && m_written.at(varp).minus(it->second).empty();
     }
+    //! The variable to name in a message about those that `f` holds for, null if there are none:
+    //! the first one that the source has, or else of all
+    static AstVar* firstOf(const std::unordered_set<AstVar*>& varps,
+                           const std::function<bool(AstVar*)>& f) {
+        const auto isInternal = [](const AstVar* varp) {  //
+            return sourceNameAt(varp->name()) == std::string::npos;
+        };
+        AstVar* resultp = nullptr;
+        for (AstVar* const varp : varps) {
+            if (!f(varp)) continue;
+            if (resultp) {
+                const bool internal = isInternal(varp);
+                if (internal != isInternal(resultp) ? internal : !AstVarLess{}(varp, resultp)) {
+                    continue;
+                }
+            }
+            resultp = varp;
+        }
+        return resultp;
+    }
     //! A signal that some path leaves as it is, null if none
     AstVar* latchp() const {
-        for (AstVar* const varp : m_signalps) {
-            if (!assigns(varp)) return varp;
-        }
-        return nullptr;
+        return firstOf(m_signalps, [this](AstVar* varp) { return !assigns(varp); });
     }
     //! A variable that is read before it is assigned, and so keeps its value, null if none
     AstVar* storagep() const {
-        for (AstVar* const varp : m_variableps) {
-            if (m_early.count(varp)) return varp;
-        }
-        return nullptr;
+        return firstOf(m_variableps, [this](AstVar* varp) { return m_early.count(varp) != 0; });
     }
     //! Whether what each run drives only depends on what other statements drive, and on the
     //! value it had if some path keeps that
@@ -741,10 +755,11 @@ public:
 private:
     // TYPES
     using Numbers = std::vector<int>;  // One of each run
+    using NumbersOf = std::map<const AstVar*, Numbers, AstVarLess>;
     //! What the runs have done at some point of the body
     struct State final {
         Numbers lives;  // Condition for getting there
-        std::map<const AstVar*, Numbers> values;  // Of the variables that the body assigns
+        NumbersOf values;  // Of the variables that the body assigns
     };
     struct Edge final {
         const EventTest* testp;
@@ -1069,7 +1084,8 @@ private:
     void loop(AstLoop* loopp) {
         const State before = m_state;
         const bool reporting = m_reporting;
-        std::map<const AstVar*, std::vector<bool>> changed;  // Edges that change each variable
+        // Edges that change each variable
+        std::map<const AstVar*, std::vector<bool>, AstVarLess> changed;
         std::vector<bool> ends(m_edges.size(), false);  // Edges that decide when it ends
         loopp->foreach([&](const AstVarRef* refp) {
             if (refp->access().isReadOnly()) return;
@@ -1174,7 +1190,7 @@ private:
                 m_reachedps.insert(assignp);
             }
         }
-        std::map<const AstVar*, Numbers> after;
+        NumbersOf after;
         assignp->lhsp()->foreach([&](const AstVarRef* refp) {
             const AstVar* const varp = refp->varp();
             if (refp->access().isReadOnly() || !m_state.values.count(varp)) return;
@@ -1231,7 +1247,7 @@ private:
             m_live = false;
         } else {
             // Nothing is known of what it assigns
-            std::map<const AstVar*, Numbers> after;
+            NumbersOf after;
             nodep->foreach([&](const AstVarRef* refp) {
                 const AstVar* const varp = refp->varp();
                 if (refp->access().isReadOnly() || !m_state.values.count(varp)) return;
@@ -3483,7 +3499,7 @@ class TimingAudit final {
     std::vector<std::pair<int, int>> m_inouts;  // Nets of inout ports in m_nodes, and of actuals
     int m_instances = 0;  // Number of instances so far
     // Bits of each package signal that an instance drives
-    std::map<AstVar*, std::vector<Driver>> m_packageDrives;
+    std::unordered_map<const AstVar*, std::vector<Driver>> m_packageDrives;
     std::unordered_map<const AstVar*, std::vector<Driver>> m_drives;  // Of each signal
     std::unordered_map<const AstVar*, VIntervalSet<uint64_t>> m_initiallyHeld;
     // Instances that strengths are asked for, each by that around it and its cell -> number. All
@@ -4744,7 +4760,14 @@ public:
             return;
         }
         for (AstVar* const varp : m_drivenps) auditDrivers(varp, m_drives[varp]);
-        for (const auto& entry : m_packageDrives) auditDrivers(entry.first, entry.second);
+        for (AstNode* modp = v3Global.rootp()->modulesp(); modp; modp = modp->nextp()) {
+            for (AstNode* nodep = VN_AS(modp, NodeModule)->stmtsp(); nodep;
+                 nodep = nodep->nextp()) {
+                AstVar* const varp = VN_CAST(nodep, Var);
+                const auto it = m_packageDrives.find(varp);
+                if (it != m_packageDrives.end()) auditDrivers(varp, it->second);
+            }
+        }
         m_origins.clear();
         audit();
     }

@@ -350,7 +350,7 @@ void Lowering::addCall(const Expr& call, const Caller* callerp, Effects& effects
     for (const FormalDecl& formal : subp.formals) {
         for (const DeclaredName& name : formal.names) ownps.insert(name.declp);
     }
-    for (std::set<const Declaration*>* const setp : {&inner.readps, &inner.writeps}) {
+    for (Effects::Objects* const setp : {&inner.readps, &inner.writeps}) {
         for (const Declaration* const declp : ownps) setp->erase(declp);
     }
     if (!callerp) inner.partial = false;
