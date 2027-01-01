@@ -19,14 +19,14 @@ begin
     file data : text open read_mode is "t/t_vhdl_textio_read.dat";
     variable l : line;
     variable r : real;
-    variable v : std_logic_vector(5 downto 0);
+    variable c : string(1 to 4);
+    variable n : natural;
     variable i : integer;
-    variable s : file_open_status;
   begin
     readline(data, l);
     read(l, r);
-    hread(l, v);
-    file_open(s, data, "other.dat", read_mode);
+    sread(l, c, n);
+    l(1) := 'x';
     write(l, i, right, i);
     wait;
   end process;

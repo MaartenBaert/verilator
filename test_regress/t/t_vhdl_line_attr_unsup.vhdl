@@ -15,21 +15,9 @@ architecture sim of t is
 begin
   process
     variable l : line;
-    variable n : integer;
     variable c : l'element;
   begin
     write(l, string'("abc"));
-    n := l'length;
-    n := l'left;
-    n := l'right;
-    n := l'low;
-    n := l'high;
-    for i in l'range loop
-      n := i;
-    end loop;
-    for i in l'reverse_range loop
-      n := i;
-    end loop;
     wait;
   end process;
 end architecture;

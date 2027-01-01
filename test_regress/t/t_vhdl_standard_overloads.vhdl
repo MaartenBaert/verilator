@@ -80,6 +80,7 @@ begin
     check(resize(a, five) = "1101", "resize to a constant array");
     check(resize(a, size) = "001101", "resize to a signal");
     check(to_slv(5, size) = "000101" and to_slv(5, five) = "0101", "to_slv to an array");
+    check(to_bitvector(a, '0') = bit_vector'("1101"), "the value of a metavalue");
     check(ieee.numeric_bit_unsigned."<"(c, b), "numeric_bit_unsigned compares numbers");
     check(c > b, "bit_vector compares elements");
     check(ieee.numeric_bit_unsigned."?<"(c, b) = '1', "matching operator of numeric_bit_unsigned");

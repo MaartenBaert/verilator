@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL package constant initialized from a package signal is unsupported
+# DESCRIPTION: Verilator: what elaboration needs cannot come from a file
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,7 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_pkg_const_signal_unsup.vhdl'
+test.top_filename = 't/t_vhdl_ram_file_unsup.vhdl'
 
 test.lint(verilator_flags2=['--language', 'vhdl'],
           fails=True,

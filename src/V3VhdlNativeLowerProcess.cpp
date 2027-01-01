@@ -38,7 +38,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -1693,7 +1692,7 @@ struct Lowering::ActivationEmitter final {
             // changes
             if (!m_act.all
                 && (VString::startsWith(varp->name(), "__Vhist_")
-                    || m_lower.m_startConstps.count(varp))) {
+                    || m_lower.m_designp->startConstps.count(varp))) {
                 return;
             }
             addMissing(missingps, listed, refp);
@@ -2180,7 +2179,7 @@ void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
                 if (decl.init) {
                     if (AstNodeStmt* const openp
                         = makeFileOpen(decl.flp, varp, *decl.init, decl.fileMode.get())) {
-                        m_modp->addStmtsp(new AstInitialStatic{decl.flp, openp});
+                        addInitial(m_modp, decl.flp, openp, varp);
                     }
                 }
                 continue;

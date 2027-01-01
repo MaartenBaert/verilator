@@ -32,7 +32,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -55,6 +54,13 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
         const auto typep = std::make_shared<VType>();
         if (!resolveType(type, *typep)) return;
         for (const DeclaredName& name : names) m_designp->deferredConstants[name.declp] = typep;
+        return;
+    }
+    if (runtimeOut && names.size() > 1 && hasToRun(*initp)) {
+        // Each has a declaration of its own (IEEE 1076-2008 6.4.2.1), and so a call of its own
+        for (const DeclaredName& name : names) {
+            emitConstant({name}, type, initp, flp, deferredOk, runtimeOut, what);
+        }
         return;
     }
     // An attribute specification may name nothing
@@ -315,7 +321,9 @@ bool Lowering::elaborateInner(InnerPackage& package, bool report) {
     inner.m_genericActuals = m_genericActuals;
     inner.m_packageModp = m_modp;
     PackageTable::Impl table;
+    inner.variableSeqs() = variableSeqs();  // It adds variables to the same module
     inner.emitInstance(*package.instp, parts, table);
+    variableSeqs() = inner.variableSeqs();
     package.info = std::move(table.packages.at(package.instp->regionp));
     for (auto& entry : package.info.subprograms) {
         SubprogramRef& ref = entry.second;

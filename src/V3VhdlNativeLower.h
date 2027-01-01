@@ -135,6 +135,7 @@ struct Design final {
     // Signals whose type has no resolution function, in any unit: at most one driver across
     // the design (IEEE 1076-2008 6.4.2.3). A package signal is driven from every unit.
     std::set<AstVar*> unresolvedSignals;
+    std::set<const AstVar*> startConstps;  // Constants whose value is computed at the start
     // Static initial values of package signals, which a declaration in any unit may read
     std::map<const AstVar*, AstConst*> packageSignalValues;
     // Declared initial values of outputs that the model leaves out, as logic drives the output

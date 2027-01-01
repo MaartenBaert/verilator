@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Verilator: a for loop with more iterations than the unroll limit is refusedRIPTION: DESC
+# DESCRIPTION: Verilator: a loop that runs at run time ends at the last integer
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,10 +10,10 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_for_range_wide_unsup.vhdl'
+test.top_filename = 't/t_vhdl_for_range_ends.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--top-module', 't'])
+
+test.execute()
 
 test.passes()

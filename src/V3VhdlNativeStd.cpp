@@ -164,6 +164,8 @@ StandardTypes::StandardTypes(Declarations& all)
     , bitp{all.predefinedp("bit")}
     , characterp{all.predefinedp("character")}
     , severityp{all.predefinedp("severity_level")}
+    , fileKindp{all.predefinedp("file_open_kind")}
+    , fileStatusp{all.predefinedp("file_open_status")}
     , integerp{all.predefinedp("integer")}
     , realp{all.predefinedp("real")}
     , timep{all.predefinedp("time")}

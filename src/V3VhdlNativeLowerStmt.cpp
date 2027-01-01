@@ -33,7 +33,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -2999,8 +2998,9 @@ bool Lowering::needsStatic(const Expr& expr, const DeclSet& names, bool inReport
         return call.args.size() != 2 || dependsOn(*call.args[1], names);
     }
     if (name == "to_string") return !inReport;
-    static const std::set<std::string> s_runTime{"to_hstring", "to_integer", "write", "writeline"};
-    return !s_runTime.count(name);
+    static const std::set<std::string> s_runTime{"endfile",    "readline", "to_hstring",
+                                                 "to_integer", "write",    "writeline"};
+    return !s_runTime.count(name) && !digitBits(name);
 }
 
 //! Whether a subprogram needs static values of its actuals
@@ -3020,7 +3020,7 @@ bool Lowering::needsStatic(const SubprogramDecl& decl,
     };
     bool needs = local || bounded(decl.returnType);
     for (const Decl& object : decl.decls) {
-        needs = needs || bounded(object.type) || object.kind == Decl::FILE
+        needs = needs || bounded(object.type)
                 || (object.init && needsStatic(*object.init, inner, false, seen));
         if (object.init && dependsOn(*object.init, inner)) {
             for (const DeclaredName& name : object.names) inner.insert(name.declp);
@@ -3083,12 +3083,13 @@ bool Lowering::needsStatic(const std::vector<StmtP>& stmts, DeclSet& names, bool
     return false;
 }
 
-//! Whether a `for` loop of a static range waits, and works with a run-time parameter
-bool Lowering::suspendsAtRunTime(const Stmt& stmt) const {
+//! Whether a `for` loop of a static range waits or reads a file, and works with a run-time
+//! parameter
+bool Lowering::loopsAtRunTime(const Stmt& stmt) const {
     TimedStmts timed;
     findTimedStmts(stmt.body, timed);
     VType enumType;
-    if (!timed.waits || loopEnumType(stmt, enumType)) return false;
+    if ((!timed.waits && !readsText(stmt.body)) || loopEnumType(stmt, enumType)) return false;
     DeclSet names{stmt.loopDeclp};
     std::set<const SubprogramDecl*> seen;
     return !needsStatic(stmt.body, names, false, seen);
@@ -3111,11 +3112,6 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
         return true;
     }
     if (stmt.b && namedRange(*stmt.b, range) && range.hasBounds()) return true;
-    VType prefix;
-    if (stmt.b && stmt.b->kind == Expr::ATTR && typeOfDesignator(*stmt.b->a, prefix)
-        && lineAttribute(stmt.b->flp, stmt.b->text, prefix)) {
-        return false;
-    }
     unsupportedError(flp, "loop range whose bounds are not static");
     return false;
 }
@@ -3123,6 +3119,13 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
 AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     VType range;
+    if (!stmt.c && stmt.b && isIndexRangeAttribute(stmt.b->text) && stmt.b->a
+        && typeOfDesignator(*stmt.b->a, range) && range.kind == VType::LINE) {
+        const bool up = stmt.b->text == "range";
+        AstNodeExpr* const firstp = makeIntConst(flp, 1);
+        AstNodeExpr* const lastp = lineAttribute(flp, "length", *stmt.b->a);
+        return lowerForRuntime(stmt, up, up ? firstp : lastp, up ? lastp : firstp);
+    }
     if (!loopRange(stmt, range)) return nullptr;
     if (!range.hasBounds()) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
@@ -3137,15 +3140,10 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     }
     if (!range.rangeLength()) return nullptr;  // The loop body never runs
     const bool wide = range.rangeLength() > MAX_FOLD_ITERATIONS + 1;
-    if ((wide && stmt.c) || suspendsAtRunTime(stmt)) {
-        // Unrolling a long range, or a body that waits, would bloat the netlist
+    if (wide || loopsAtRunTime(stmt)) {
+        // Unrolling a long range, or a body that waits or reads, would bloat the netlist
         return lowerForRuntime(stmt, range.ascending, makeIndex(flp, range.left()),
                                makeIndex(flp, range.right()));
-    }
-    if (wide) {
-        unsupportedError(flp, "loop range with more than " + std::to_string(MAX_FOLD_ITERATIONS)
-                                  + " iterations");
-        return nullptr;
     }
     return lowerForUnrolled(stmt, range);
 }
@@ -3201,9 +3199,10 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
     // The discrete range is evaluated once, at loop entry (IEEE 1076-2008 10.10), so a
     // bound the body writes must not re-read on every test: capture it first
     AstNodeStmt* capturep = nullptr;
-    // A static range is not empty here. Its test is after the body, which tells the analysis
-    // of 'event that the body runs.
-    const bool testLast = VN_IS(initp, Const) && VN_IS(boundp, Const);
+    // The test for the last value is after the body and before the step, as that may not fit in an
+    // integer. It also tells the analysis of 'event that the body runs: a static range is not
+    // empty here, and another one has a test of its own in front.
+    const bool isStatic = VN_IS(initp, Const) && VN_IS(boundp, Const);
     if (!VN_CAST(boundp, Const)) {
         AstVar* const boundVarp
             = new AstVar{flp, VVarType::VAR, "__Vbound_" + std::to_string(++m_loopSeq), intT.dtp};
@@ -3215,28 +3214,33 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt, bool up, AstNodeExpr* i
                     stmt.loopLabel};
     m_loops.push_back(frame);
     AstLoop* const loopp = new AstLoop{flp};
-    AstNodeExpr* const rangep
-        = up ? static_cast<AstNodeExpr*>(
-                   new AstLte{flp, new AstVarRef{flp, varp, VAccess::READ}, boundp})
-             : static_cast<AstNodeExpr*>(
-                   new AstGte{flp, new AstVarRef{flp, varp, VAccess::READ}, boundp});
-    rangep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-    AstLoopTest* const loopTestp = new AstLoopTest{flp, loopp, rangep};
-    if (!testLast) loopp->addStmtsp(loopTestp);
+    const auto indexRef = [&](VAccess access = VAccess::READ) -> AstNodeExpr* {
+        return new AstVarRef{flp, varp, access};
+    };
+    const auto typed = [](AstNodeExpr* nodep, AstNodeDType* dtp) {
+        nodep->dtypep(dtp);
+        return nodep;
+    };
+    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    AstNodeExpr* rangep = nullptr;
+    if (!isStatic) {
+        AstNodeExpr* const lastp = boundp->cloneTree(false);
+        rangep = up ? typed(new AstLteS{flp, indexRef(), lastp}, bitDtp)
+                    : typed(new AstGteS{flp, indexRef(), lastp}, bitDtp);
+    }
     loopp->addStmtsp(closeBlock(frame.nextp, lowerStmtList(stmt.body)));
     m_loops.pop_back();
-    AstNodeExpr* const stepp
-        = up ? static_cast<AstNodeExpr*>(
-                   new AstAdd{flp, new AstVarRef{flp, varp, VAccess::READ}, new AstConst{flp, 1}})
-             : static_cast<AstNodeExpr*>(
-                   new AstSub{flp, new AstVarRef{flp, varp, VAccess::READ}, new AstConst{flp, 1}});
-    stepp->dtypep(intT.dtp);
-    loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, stepp});
-    if (testLast) loopp->addStmtsp(loopTestp);
+    loopp->addStmtsp(
+        new AstLoopTest{flp, loopp, typed(new AstNeq{flp, indexRef(), boundp}, bitDtp)});
+    AstNodeExpr* const onep = new AstConst{flp, 1};
+    loopp->addStmtsp(new AstAssign{flp, indexRef(VAccess::WRITE),
+                                   up ? typed(new AstAdd{flp, indexRef(), onep}, intT.dtp)
+                                      : typed(new AstSub{flp, indexRef(), onep}, intT.dtp)});
     m_objects.erase(stmt.loopDeclp);
+    AstNodeStmt* runp = closeBlock(frame.exitp, loopp);
+    if (rangep) runp = new AstIf{flp, rangep, runp, nullptr};
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-        new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, initp},
-        closeBlock(frame.exitp, loopp));
+        new AstAssign{flp, indexRef(VAccess::WRITE), initp}, runp);
     if (capturep) resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(capturep, resultp);
     return resultp;
 }
@@ -3674,16 +3678,26 @@ VDisplayType Lowering::severityDisplayType(Stmt::Severity severity) {
     return VDisplayType::DT_INFO;
 }
 
-//! The predefined type `severity_level` (IEEE 1076-2008 16.3)
-VType Lowering::severityType(FileLine* flp) const {
+//! An enumeration type of package standard, with three or four literals (IEEE 1076-2008 16.3)
+VType Lowering::predefinedEnum(FileLine* flp, const TypeDef* typep) const {
     VType type;
     type.kind = VType::ENUM;
     type.width = 2;
-    type.setBounds(0, 3, true);
+    type.setBounds(0, static_cast<int64_t>(typep->literals.size()) - 1, true);
     type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 2);
-    type.basep = m_std.severityp;
-    type.literals.assign({"note", "warning", "error", "failure"});
+    type.basep = typep;
+    type.literals.assign(std::vector<std::string>{typep->literals});
     return type;
+}
+
+//! The one of this name, false if there is none
+bool Lowering::predefinedEnum(FileLine* flp, const std::string& mark, VType& out) const {
+    for (const TypeDef* const typep : {m_std.severityp, m_std.fileKindp, m_std.fileStatusp}) {
+        if (typep->name != mark) continue;
+        out = predefinedEnum(flp, typep);
+        return true;
+    }
+    return false;
 }
 
 //! The statements of a report, or of a failing assertion. `severity failure` fails the run
