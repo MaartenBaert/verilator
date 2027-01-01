@@ -2627,11 +2627,13 @@ class Lowering final {
     void addCheck(FileLine* flp, const std::string& text, const std::string& what,
                   AstNodeExpr* badp, const std::vector<AstNodeExpr*>& valueps);
     CheckBounds boundsOf(FileLine* flp, const VType& type) const;
-    void checkIndex(FileLine* flp, const AstNodeExpr* indexp, const VType& type,
+    void addGuarded(AstIf* ifp);
+    AstNodeExpr* holdIndex(AstNodeExpr* indexp);
+    void checkIndex(FileLine* flp, AstNodeExpr*& indexp, const VType& type,
                     const CheckBounds* withinp = nullptr);
     void checkSlice(FileLine* flp, const CheckBounds& slice, const VType& type,
                     const CheckBounds* withinp = nullptr);
-    void checkSliceAt(FileLine* flp, const AstNodeExpr* rightp, int64_t length, bool ascending,
+    void checkSliceAt(FileLine* flp, AstNodeExpr*& rightp, int64_t length, bool ascending,
                       const VType& type, const CheckBounds* withinp = nullptr);
     bool checkSkipped(const Expr& outer, const Expr& prefix, const VType& type,
                       CheckBounds& bounds);

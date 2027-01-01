@@ -3115,7 +3115,6 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep, con
             }
         }
         if (checksIndex() && levelType.hasBounds()) {
-            indexp = forManyReads(indexp);
             checkIndex(flp, indexp, levelType, withinp);
         }
         withinp = nullptr;
@@ -3178,7 +3177,6 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
         return nullp;
     }
     if (checksIndex() && baseType.hasBounds()) {
-        rightp = forManyReads(rightp);
         checkSliceAt(flp, rightp, sliceType.length(), ascendingSlice, baseType, withinp);
     }
     // The right operand is the selection's least significant element

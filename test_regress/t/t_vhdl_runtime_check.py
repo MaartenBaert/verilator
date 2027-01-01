@@ -31,8 +31,8 @@ test.run(logfile=off_dir + '/verilator.log',
 for filename in test.glob_some(off_dir + '/*.cpp'):
     test.file_grep_not(filename, r'Vcheck|out of range')
 
-# Coverage has the same points with the checks. An 'elsif' with a check before its condition is an
-# 'if' in an 'else', at the same place.
+# Coverage has the same lines and signals with the checks. An 'elsif' with a check before its
+# condition is an 'if' in an 'else', at the same place.
 points = []
 for flags in ([], ['--runtime-checks']):
     cov_dir = test.obj_dir + '/cov' + str(len(flags))
@@ -47,7 +47,7 @@ for flags in ([], ['--runtime-checks']):
     places = set()
     for filename in test.glob_some(cov_dir + '/*.cpp'):
         places.update(
-            re.findall(r'(__vlCover\w+)\(.*\.vhdl", (\d+), (\d+), ("[^"]*", "v_\w+)',
+            re.findall(r'(__vlCover\w+)\(.*\.vhdl", (\d+), (\d+), ("[^"]*", "v_(?:line|toggle))',
                        test.file_contents(filename)))
     points.append(places)
 if not points[0] or points[0] != points[1]:

@@ -10,8 +10,10 @@
 [1000] %Warning: t_vhdl_runtime_check.vhdl:100: t: Index 0 is out of range 1 to 3
 [1000] %Warning: t_vhdl_runtime_check.vhdl:101: t: Index 0 is out of range 4 downto 1
 [1000] %Warning: t_vhdl_runtime_check.vhdl:101: t: Slice 1 downto 0 is out of range 5 downto 2
+[1000] %Warning: t_vhdl_runtime_check.vhdl:141: t: Index -1 is out of range 7 downto 0
 [4000] %Warning: t_vhdl_runtime_check.vhdl:74: t: Index 2 is out of range 0 to 1
 [6000] %Warning: t_vhdl_runtime_check.vhdl:73: t: Index 3 is out of range 0 to 2
+[7000] %Warning: t_vhdl_runtime_check.vhdl:136: t: Index 10 is out of range 7 downto 0
 [8000] %Warning: t_vhdl_runtime_check.vhdl:72: t: Index 4 is out of range 3 downto 0
 [8000] %Warning: t_vhdl_runtime_check.vhdl:28: t: in pk called at t_vhdl_runtime_check.vhdl:76: Index 4 is out of range 3 downto 0
 [10000] %Warning: t_vhdl_runtime_check.vhdl:78: t: Slice 8 downto 5 is out of range 7 downto 0
@@ -25,7 +27,7 @@
 [16000] %Warning: t_vhdl_runtime_check.vhdl:110: t: Index 8 is out of range 7 downto 0
 [16000] %Warning: t_vhdl_runtime_check.vhdl:118: t: Slice 8 downto 8 is out of range 7 downto 0
 [16000] %Warning: t_vhdl_runtime_check.vhdl:128: t: gen(0).b: Index 8 is out of range 7 downto 0
-[16000] %Warning: t_vhdl_runtime_check.vhdl:132: t: Index 8 is out of range 7 downto 0
+[16000] %Warning: t_vhdl_runtime_check.vhdl:142: t: Index 8 is out of range 7 downto 0
 [18000] %Warning: t_vhdl_runtime_check.vhdl:123: t: Index 9 is out of range 7 downto 0
 [20000] %Warning: t_vhdl_runtime_check.vhdl:68: t: Index out of range 7 downto 0 in 4 evaluations
 [20000] %Warning: t_vhdl_runtime_check.vhdl:69: t: Index out of range 3 to 6 in 12 evaluations
@@ -53,4 +55,6 @@
 [20000] %Warning: t_vhdl_runtime_check.vhdl:123: t: Index out of range 7 downto 0 in 2 evaluations
 [20000] %Warning: t_vhdl_runtime_check.vhdl:128: t: gen(0).b: Index out of range 7 downto 0 in 4 evaluations
 [20000] %Warning: t_vhdl_runtime_check.vhdl:128: t: gen(1).b: Index out of range 7 downto 0 in 6 evaluations
-[20000] %Warning: t_vhdl_runtime_check.vhdl:132: t: Index out of range 7 downto 0 in 4 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:136: t: Index out of range 7 downto 0 in 2 evaluations
+[20000] %Warning: t_vhdl_runtime_check.vhdl:141: t: Index out of range 7 downto 0: 3 times
+[20000] %Warning: t_vhdl_runtime_check.vhdl:142: t: Index out of range 7 downto 0 in 4 evaluations

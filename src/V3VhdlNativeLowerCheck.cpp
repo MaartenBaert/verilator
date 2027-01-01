@@ -73,19 +73,27 @@ bool Lowering::checksIndex() const {
     return v3Global.opt.runtimeCheckIndex() && (canCheck() || (m_evaluating && m_evalChecks));
 }
 
-//! Whether a statement is a check
-static bool isCheck(const Design& design, const AstNode* nodep) {
+//! The variable that a statement only assigns under a condition, null if it does something else
+static const AstVar* conditionalVarp(const AstNode* nodep) {
     const AstIf* const ifp = VN_CAST(nodep, If);
     const AstAssign* const assignp = ifp ? VN_CAST(ifp->thensp(), Assign) : nullptr;
     const AstVarRef* const refp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
-    return refp && design.runCheckFlags.count(refp->varp());
+    return refp ? refp->varp() : nullptr;
 }
-//! The checks in these statements
-static std::vector<AstIf*> checksIn(const Design& design, AstNode* nodesp) {
+//! Whether a statement is a check
+static bool isCheck(const Design& design, const AstNode* nodep) {
+    return design.runCheckFlags.count(conditionalVarp(nodep));
+}
+//! The checks in these statements, and if `operands`, what computes the operands of them
+static std::vector<AstIf*> checksIn(const Design& design, AstNode* nodesp, bool operands) {
     std::vector<AstIf*> checkps;
     if (design.runCheckFlags.empty() || !nodesp) return checkps;
     nodesp->foreachAndNext([&](AstIf* ifp) {
-        if (isCheck(design, ifp)) checkps.push_back(ifp);
+        const AstVar* const varp = conditionalVarp(ifp);
+        if (design.runCheckFlags.count(varp)
+            || (operands && design.runCheckOperandps.count(varp))) {
+            checkps.push_back(ifp);
+        }
     });
     return checkps;
 }
@@ -112,7 +120,7 @@ static void guardCheck(AstIf* ifp, const AstNodeExpr* condp, bool holds) {
 //! Let the checks in these statements only count where a condition holds, or where it does not.
 //! True if there are any.
 bool Lowering::guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds) const {
-    const std::vector<AstIf*> checkps = checksIn(*m_designp, nodesp);
+    const std::vector<AstIf*> checkps = checksIn(*m_designp, nodesp, true);
     for (AstIf* const ifp : checkps) guardCheck(ifp, condp, holds);
     return !checkps.empty();
 }
@@ -172,17 +180,38 @@ void Lowering::addCheck(FileLine* flp, const std::string& text, const std::strin
         stmtsp->addNext(new AstAssign{
             flp, new AstVarRef{flp, site.valueps[i].get(), VAccess::WRITE}, valueps[i]});
     }
-    AstIf* const ifp = new AstIf{flp, badp, stmtsp};
+    addGuarded(new AstIf{flp, badp, stmtsp});
+}
+
+//! Add a statement before the one being lowered, which only runs where the latter gets to it
+void Lowering::addGuarded(AstIf* ifp) {
     for (const CheckGuard* guardp = m_checkGuardp; guardp; guardp = guardp->m_outerp) {
         guardCheck(ifp, guardp->m_condp, guardp->m_holds);
     }
     addPendingStmt(ifp);
 }
 
+//! An index that is checked, and so is read several times. Where the check does not run, such as
+//! next to a clock without an edge, the process does not read it, as without the check.
+AstNodeExpr* Lowering::holdIndex(AstNodeExpr* indexp) {
+    if (!m_materializeLocals || indexp->nodeCount() <= MAX_LOCAL_VALUE_NODES) return indexp;
+    FileLine* const flp = new FileLine{indexp->fileline()};
+    flp->coverageOn(false);
+    AstConst* const zerop = new AstConst{flp, AstConst::DTyped{}, indexp->dtypep()};
+    zerop->dtypep(indexp->dtypep());  // With its sign
+    AstNodeExpr* const refp = holdInTemp(flp, "index", zerop);
+    AstVar* const varp = VN_AS(refp, VarRef)->varp();
+    m_designp->runCheckOperandps.insert(varp);
+    addGuarded(
+        new AstIf{flp, new AstConst{flp, AstConst::BitTrue{}},
+                  newVariableAssign(flp, new AstVarRef{flp, varp, VAccess::WRITE}, indexp)});
+    return refp;
+}
+
 //! Put marks in the place of the checks in a process, whose statements are complete. `stmtsp` is
 //! the first one.
 void Lowering::markChecks(AstNodeStmt*& stmtsp) {
-    for (AstIf* const ifp : checksIn(*m_designp, stmtsp)) {
+    for (AstIf* const ifp : checksIn(*m_designp, stmtsp, false)) {
         const AstVar* const flagp = VN_AS(VN_AS(ifp->thensp(), Assign)->lhsp(), VarRef)->varp();
         AstComment* const markp = new AstComment{
             ifp->fileline(), CHECK_MARK + std::to_string(m_designp->runChecks.size())};
@@ -249,7 +278,7 @@ static std::string fixedText(const CheckBounds& range) {
 
 //! Check an index of a value of `type`, or of a slice of that with the bounds `withinp`. The index
 //! stays that of the caller.
-void Lowering::checkIndex(FileLine* flp, const AstNodeExpr* indexp, const VType& type,
+void Lowering::checkIndex(FileLine* flp, AstNodeExpr*& indexp, const VType& type,
                           const CheckBounds* withinp) {
     const CheckBounds own = boundsOf(flp, type);
     const CheckBounds& bounds = withinp ? *withinp : own;
@@ -258,7 +287,8 @@ void Lowering::checkIndex(FileLine* flp, const AstNodeExpr* indexp, const VType&
     if (const AstConst* const constp = VN_CAST(indexp, Const)) {
         if (alwaysIn(bounds, constp->toSInt(), constp->toSInt())) return;
     }
-    std::vector<AstNodeExpr*> valueps{const_cast<AstNodeExpr*>(indexp)->cloneTree(false)};
+    indexp = holdIndex(indexp);
+    std::vector<AstNodeExpr*> valueps{indexp->cloneTree(false)};
     const std::string range = rangeText(bounds, valueps);
     addCheck(flp, "Index %0d is out of range " + range, "Index out of range" + fixedText(bounds),
              newOutside(indexp, bounds), valueps);
@@ -291,8 +321,8 @@ void Lowering::checkSlice(FileLine* flp, const CheckBounds& slice, const VType& 
              valueps);
 }
 //! Check a slice of `length` elements at a right bound, which stays that of the caller
-void Lowering::checkSliceAt(FileLine* flp, const AstNodeExpr* rightp, int64_t length,
-                            bool ascending, const VType& type, const CheckBounds* withinp) {
+void Lowering::checkSliceAt(FileLine* flp, AstNodeExpr*& rightp, int64_t length, bool ascending,
+                            const VType& type, const CheckBounds* withinp) {
     const CheckBounds own = boundsOf(flp, type);
     const CheckBounds& bounds = withinp ? *withinp : own;
     const int64_t largest = largestIndex(rightp);
@@ -303,7 +333,8 @@ void Lowering::checkSliceAt(FileLine* flp, const AstNodeExpr* rightp, int64_t le
                         ascending ? largest : largest + distance))) {
         return;
     }
-    const auto right = [&]() { return const_cast<AstNodeExpr*>(rightp)->cloneTree(false); };
+    rightp = holdIndex(rightp);
+    const auto right = [&]() { return rightp->cloneTree(false); };
     AstNodeExpr* leftp = right();
     if (distance) {
         AstNodeExpr* const distancep = makeIntConst(flp, distance);
@@ -539,6 +570,7 @@ void addRunChecks(Design& design) {
     for (AstNodeModule* const modp : design.moduleps) RunChecks{design, modp};
     design.runChecks.clear();
     design.runCheckFlags.clear();
+    design.runCheckOperandps.clear();
     design.runCheckSites.clear();
 }
 

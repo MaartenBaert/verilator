@@ -129,6 +129,16 @@ x <= v(k + i);  -- 8, 9 in the first copy, 7 to 9 in the second
 o(15 + i) <= x;
 end block;
 end generate;
+-- What is checked only reads k at the edge, so there is no VHDLSENS
+process (clk)
+variable x : std_logic := '0';
+begin
+if rising_edge(clk) and v((k * k + 1) mod 11) = '1' then  -- 3, 8
+x := not x;
+end if;
+o(20) <= x;
+end process;
+o(21) <= v((k * k + 1) mod 11 - 2) when rising_edge(clk);  -- 0, 3, 8
 inst : entity work.child port map (clk => clk, d => v(k), q => t1);  -- 8, 9
 process
 begin
