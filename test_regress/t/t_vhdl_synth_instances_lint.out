@@ -1,0 +1,7 @@
+%Warning-VHDLCLOCK: t/t_vhdl_synth_instances_lint.vhdl:48:5: Register samples 'clk', which is or depends on the level of a clock; in instance 'u4'
+                    ... For warning description see https://verilator.org/warn/VHDLCLOCK?v=latest
+                    ... Use "/* verilator lint_off VHDLCLOCK */" and lint_on around source to disable this message.
+%Warning-VHDLCLOCK: t/t_vhdl_synth_instances_lint.vhdl:24:5: Asynchronous control 'rst' is the output of logic, which may pulse between delta cycles; in instance 'u1' and 2 more
+%Warning-VHDLCLOCK: t/t_vhdl_synth_instances_lint.vhdl:22:3: Asynchronous control 'rst' may have an event at startup, as the initial value of 'rst' may differ from the one that drives it; in instance 'u1' and 2 more
+%Warning-VHDLCLOCK: t/t_vhdl_synth_instances_lint.vhdl:48:5: Clock 'ck' never changes after startup; in instance 'u4'
+%Error: Exiting due to

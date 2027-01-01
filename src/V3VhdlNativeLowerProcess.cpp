@@ -3524,8 +3524,8 @@ class TimingAudit final {
     std::unordered_map<const AstNodeModule*, std::vector<const AstCell*>> m_cellps;
     std::vector<AstVar*> m_drivenps;  // Keys of m_drives in the order of the source
     std::vector<std::string> m_names;  // Hierarchical name of each instance, empty for a top
-    // Statement and text of each report -> first instance, number of instances
-    std::map<std::pair<const AstNode*, std::string>, std::pair<std::string, int>> m_reports;
+    // Statement and text of each report -> the instance of each time
+    std::map<std::pair<const AstNode*, std::string>, std::vector<int>> m_reports;
     std::vector<std::pair<const AstNode*, std::string>> m_reportOrder;  // Keys of m_reports
     std::vector<std::vector<int>> m_drivers;  // Nodes driving each net
     std::vector<std::vector<int>> m_readers;  // Nodes reading each net
@@ -3533,6 +3533,8 @@ class TimingAudit final {
     std::vector<uint8_t> m_state;  // Of each net while finding m_arrivals
     std::unordered_map<const AstVar*, AstNodeExpr*> m_initialps;  // Declared initial values
     std::map<int, AstConst*> m_settledps;  // See settled(). Owned.
+    std::map<std::pair<int, int>, bool> m_startsSettled;  // See startsSettled(), by node and net
+    std::set<int> m_startups;  // Nets without anything to report about them in auditStartup()
     std::unordered_set<const AstNodeModule*> m_foreignps;  // Verilog modules it has reported
 
     // METHODS
@@ -4209,17 +4211,20 @@ class TimingAudit final {
     //! Report a statement once, however many instances it has
     void report(const Node& node, const std::string& message) {
         const auto key = std::make_pair(static_cast<const AstNode*>(node.blockp->nodep), message);
-        const auto pair = m_reports.emplace(key, std::make_pair(m_names[node.instance], 0));
-        if (pair.second) m_reportOrder.push_back(key);
-        ++pair.first->second.second;
+        std::vector<int>& instances = m_reports[key];
+        if (instances.empty()) m_reportOrder.push_back(key);
+        instances.push_back(node.instance);
     }
     void flushReports() {
         for (const auto& key : m_reportOrder) {
-            const auto& where = m_reports.at(key);
+            const std::vector<int>& instances = m_reports.at(key);
+            const std::string& first = m_names[instances[0]];
             std::string text = key.second;
-            if (!where.first.empty()) {
-                text += "; in instance '" + where.first + "'";
-                if (where.second > 1) text += " and " + std::to_string(where.second - 1) + " more";
+            if (!first.empty()) {
+                // Several registers of one instance may have the same
+                const std::size_t count = std::set<int>{instances.begin(), instances.end()}.size();
+                text += "; in instance '" + first + "'";
+                if (count > 1) text += " and " + std::to_string(count - 1) + " more";
             }
             key.first->v3warn(VHDLCLOCK, text);
         }
@@ -4314,7 +4319,12 @@ class TimingAudit final {
     }
     //! Whether the bits of a net that a node drives start with the values that it gives them, as
     //! far as they are no 'U'
-    bool startsSettled(const Node& node, int net) {
+    bool startsSettled(int index, int net) {
+        const auto pair = m_startsSettled.emplace(std::make_pair(index, net), false);
+        if (pair.second) pair.first->second = computeStartsSettled(m_nodes[index], net);
+        return pair.first->second;
+    }
+    bool computeStartsSettled(const Node& node, int net) {
         AstConst* const initialp = initial(written(node, net));
         if (!initialp) return false;
         AstConst* const valuep = m_outside[net] ? nullptr : computed(node);
@@ -4351,10 +4361,10 @@ class TimingAudit final {
                 const Node& node = m_nodes[index];
                 if (!isLogic(node)) continue;
                 for (const int read : node.reads) {
-                    if (seen.insert(read).second) todo.push_back(read);
+                    if (!m_startups.count(read) && seen.insert(read).second) todo.push_back(read);
                 }
                 if (node.blockp->kind == Kind::PIN) continue;
-                if (startsSettled(node, at)) continue;
+                if (startsSettled(index, at)) continue;
                 report(node, what + " " + name(from)
                                  + " may have an event at startup, as the initial value of "
                                  + sourceName(written(node, at))
@@ -4362,6 +4372,7 @@ class TimingAudit final {
                 return;
             }
         }
+        m_startups.insert(seen.begin(), seen.end());
     }
     //! Report the registers of a clock that nothing changes after startup
     void auditFixedClock(int clock) {
@@ -4507,9 +4518,12 @@ class TimingAudit final {
             }
         }
         for (const Node& node : m_nodes) auditControls(node);
+        std::set<int> controls;
         for (const Node& node : m_nodes) {
             if (node.blockp->kind != Kind::ASYNC) continue;
-            for (const int read : node.reads) auditStartup(read, "Asynchronous control");
+            for (const int read : node.reads) {
+                if (controls.insert(read).second) auditStartup(read, "Asynchronous control");
+            }
         }
         for (const int clock : clocks) {
             auditFixedClock(clock);
