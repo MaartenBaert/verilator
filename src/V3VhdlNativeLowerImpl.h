@@ -111,6 +111,7 @@ struct SubprogramRef final {
 
 struct PackageInfo final {
     bool instance = false;  // Of a generic package
+    AstNodeModule* modp = nullptr;  // Where its variables are, if it has any
     ObjectMap objects;  // Also those of its body
     TypeMap types;  // Also those of its body
     std::map<const Declaration*, SubprogramRef> subprograms;  // Also those of its body
@@ -522,8 +523,12 @@ class Lowering final {
     std::deque<InlineFrame> m_inlineFrames;  // Active inlinings, innermost last
     int m_inlineSeq = 0;  // Number of inlinings so far
     void pushInlineFrame(const SubprogramRef& ref, InlineEnv& env) {
-        m_inlineFrames.push_back(InlineFrame{ref.declp, ref.unitp, ScopeSave{}, &env});
-        m_inlineFrames.back().serial = ++m_inlineSeq;
+        m_inlineFrames.emplace_back();
+        InlineFrame& frame = m_inlineFrames.back();
+        frame.declp = ref.declp;
+        frame.unitp = ref.unitp;
+        frame.envp = &env;
+        frame.serial = ++m_inlineSeq;
     }
     std::map<const SubprogramDecl*, int> m_functionDepth;  // Active inlinings of a subprogram
     std::set<const Declaration*> m_foldedLines;  // Line variables of evaluated bodies

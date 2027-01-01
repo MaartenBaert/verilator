@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Verilator: a for loop with more iterations than the unroll limit is refusedRIPTION: DESC
+# DESCRIPTION: Verilator: a generic cannot depend on a signal
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,7 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_for_range_wide_unsup.vhdl'
+test.top_filename = 't/t_vhdl_generic_signal_unsup.vhdl'
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

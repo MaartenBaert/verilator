@@ -162,6 +162,7 @@ const PackageInfo* Lowering::packageOf(const Declaration& decl) const {
 
 //! Add what one more emission of a package publishes to its existing entry
 static void mergePackageInfo(PackageInfo& dest, PackageInfo& info) {
+    dest.modp = info.modp;
     for (const auto& object : info.objects) dest.objects[object.first] = object.second;
     for (const auto& type : info.types) dest.types[type.first] = type.second;
     for (const auto& subp : info.subprograms) dest.subprograms[subp.first] = subp.second;
@@ -330,6 +331,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
     const auto specIt = table.packages.find(&region);
     if (pkg.isBody && specIt != table.packages.end()) {
         const PackageInfo& spec = specIt->second;
+        m_pkgp = spec.modp;
         for (const auto& object : spec.objects) m_objects[object.first] = object.second;
         for (const auto& type : spec.types) m_types[type.first] = type.second;
         for (const auto& subp : spec.subprograms) m_subprograms[subp.first] = subp.second;
@@ -359,6 +361,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
 
     PackageInfo info = publishedInfo();
     info.instance = !instanceName.empty();
+    info.modp = m_pkgp;
     ++m_packageSerial;  // The package exports in the table change from here
 
     const auto existing = table.packages.find(&region);

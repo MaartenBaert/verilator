@@ -3119,10 +3119,12 @@ bool Lowering::loopRange(const Stmt& stmt, VType& range) {
 AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     VType range;
-    if (!stmt.c && stmt.b && stmt.b->kind == Expr::ATTR && stmt.b->text == "range"
+    if (!stmt.c && stmt.b && isIndexRangeAttribute(stmt.b->text) && stmt.b->a
         && typeOfDesignator(*stmt.b->a, range) && range.kind == VType::LINE) {
-        return lowerForRuntime(stmt, true, makeIntConst(flp, 1),
-                               lineAttribute(flp, "length", *stmt.b->a));
+        const bool up = stmt.b->text == "range";
+        AstNodeExpr* const firstp = makeIntConst(flp, 1);
+        AstNodeExpr* const lastp = lineAttribute(flp, "length", *stmt.b->a);
+        return lowerForRuntime(stmt, up, up ? firstp : lastp, up ? lastp : firstp);
     }
     if (!loopRange(stmt, range)) return nullptr;
     if (!range.hasBounds()) {

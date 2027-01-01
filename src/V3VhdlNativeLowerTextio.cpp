@@ -617,8 +617,8 @@ static const char* const UNKNOWN_CHARS = "UXZWL-";
 class Lowering::LineReader final {
     Lowering& m_lowering;  // Makes the variables and the types
     FileLine* const m_flp;  // The call
-    AstNodeDType* const m_intDtp;
-    AstNodeDType* const m_bitDtp;
+    AstNodeDType* const m_intDtp;  // Of positions and digits
+    AstNodeDType* const m_bitDtp;  // Of flags
     AstVar* const m_linep;  // The line
     AstVar* const m_posp;  // The next character
     AstVar* const m_okp;  // Whether all is well so far

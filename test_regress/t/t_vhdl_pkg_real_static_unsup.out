@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_pkg_real_static_unsup.vhdl:15:56: Unsupported: VHDL value that is not static, where elaboration needs it.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL real package constant with a non-static value is unsupported
+# DESCRIPTION: Verilator: the bounds and the characters of a line
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,10 +10,10 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_pkg_real_static_unsup.vhdl'
+test.top_filename = 't/t_vhdl_line_range.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary', '--top-module', 't'])
+
+test.execute()
 
 test.passes()
