@@ -22,9 +22,14 @@ architecture rtl of t is
       io : out std_logic;
       i : out std_logic;
       r : out std_logic_vector(63 downto 0);
-      u : out std_logic_vector(1 downto 0)
+      u : out std_logic_vector(1 downto 0);
+      byte_in : in integer range 0 to 255;
+      level : in integer;
+      amount : out real;
+      flag : in boolean
     );
   end component;
 begin
-  u : leaf port map (d => (others => '0'), half => "0000", q => '0', io => io);
+  u : leaf port map (d => (others => '0'), half => "0000", q => '0', io => io,
+                      byte_in => 1, level => 2, flag => true);
 end;

@@ -74,8 +74,9 @@ Known errors, which give **no message**:
 
 Other limits:
 
-- VHDL instantiates a Verilog module through a component declaration, whose ports are ``std_logic``, ``bit`` or
-  vectors of these, and whose generics are numbers, booleans, strings, or logic values and vectors.
+- VHDL instantiates a Verilog module through a component declaration, whose ports are ``std_logic``, ``bit``,
+  vectors of these, integers, ``boolean`` or ``real``, and whose generics are numbers, booleans, strings, or logic
+  values and vectors.
 - Verilog instantiates a VHDL entity, also with generics, but only simple types cross the boundary.
 - There are no range checks at run time.
 - An object has at most 2**28 bits. Large constants with many different words, such as a ROM of 1M words, and

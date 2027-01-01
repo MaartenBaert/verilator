@@ -1736,16 +1736,19 @@ AstModule* Lowering::newForeignModule(const Concurrent& conc) {
         const auto refuse = [&](const std::string& what) {
             unsupportedError(port.flp, what + " of component '" + component.spelling
                                            + "', which has no entity; the ports of a Verilog"
-                                             " module are std_logic, bit, or vectors of these");
+                                             " module are integers, real, boolean, std_logic, bit,"
+                                             " or vectors of these");
             return nullptr;
         };
         if (port.isView) return refuse("view port");
         const std::string typeName = "port of type '" + port.type.mark + "'";
         if (leavesRangeOpen(port.type)) return refuse(typeName + " without a range");
         if (!resolveType(port.type, type)) return nullptr;
-        if (type.isNull()) return refuse(typeName + " without elements");
-        if (!type.isInVerilog() || type.isBoolean() || type.isInt() || type.kind == VType::REAL) {
-            return refuse(typeName);
+        if (!type.isInVerilog()) {
+            return refuse(typeName + (type.isNull() ? " without elements" : ""));
+        }
+        if (port.dir == PortMode::INOUT && type.kind == VType::REAL) {
+            return refuse("inout " + typeName);  // As for an entity
         }
         const VDirection direction = port.dir == PortMode::INPUT    ? VDirection::INPUT
                                      : port.dir == PortMode::OUTPUT ? VDirection::OUTPUT

@@ -50,8 +50,14 @@ architecture rtl of t is
     generic (n : natural);
     port (a : in std_logic);
   end component;
-  component with_integer is
-    port (i : in natural);
+  component with_enumeration_port is
+    port (c : in color_t);
+  end component;
+  component with_time_port is
+    port (d : in time);
+  end component;
+  component with_inout_real is
+    port (x : inout real);
   end component;
   component with_record is
     port (r : in rec_t);
@@ -66,6 +72,9 @@ architecture rtl of t is
     port (v : in std_logic_vector(0 downto 1) := "");
   end component;
   signal i : natural;
+  signal c : color_t;
+  signal d : time;
+  signal x : real;
   signal r : rec_t;
   signal m : arr_t;
 begin
@@ -79,7 +88,9 @@ begin
   u_dont_care : with_metavalue generic map ("1-") port map (a);
   u_weak : with_metavalue generic map ("W1") port map (a);
   u_initial : with_metavalue generic map ((others => 'U')) port map (a);
-  u_integer : with_integer port map (i);
+  u_enumeration_port : with_enumeration_port port map (c);
+  u_time_port : with_time_port port map (d);
+  u_inout_real : with_inout_real port map (x);
   u_record : with_record port map (r);
   u_array : with_array port map (m);
   u_range : without_range port map (m(0));
