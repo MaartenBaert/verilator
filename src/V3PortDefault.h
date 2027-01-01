@@ -26,7 +26,9 @@ class AstVar;
 
 //! The default of an input is the value of the pin of each instance that leaves the input open,
 //! and has no effect on the others (IEEE 1800-2023 23.2.2.4). V3LinkParse makes an assignment at
-//! the start of it, as the expression is one of the module. This pass is after V3Width.
+//! the start of it, as the expression is one of the module. That is right unless an instance
+//! connects the input. Then this pass, after V3Width, moves the value to the pins that are open,
+//! where static initializers may not see it yet, like any constant that is written in a pin.
 class V3PortDefault final {
 public:
     static void connectAll(AstNetlist* rootp) VL_MT_DISABLED;
