@@ -70,7 +70,7 @@ bool Lowering::canCheck() const {
     return m_modp && !VN_IS(m_modp, Package) && m_materializeLocals && !m_evaluating;
 }
 bool Lowering::checksIndex() const {
-    return v3Global.opt.runtimeCheckIndex() && (canCheck() || (m_evaluating && m_evalChecks));
+    return v3Global.opt.runtimeCheckIndex() && (canCheck() || (m_evaluating && m_outsidep));
 }
 
 //! The variable that a statement only assigns under a condition, null if it does something else
@@ -130,9 +130,9 @@ bool Lowering::guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds
 void Lowering::addCheck(FileLine* flp, const std::string& text, const std::string& what,
                         AstNodeExpr* badp, const std::vector<AstNodeExpr*>& valueps) {
     if (m_evaluating) {
-        // The call then runs, and reports it there
+        // The call then runs too, which reports it
         AstConst* const constp = foldStatic(badp);
-        if (constp && constp->num().isTrue()) unsupportedError(flp, "index out of range");
+        if (constp && constp->num().isTrue()) *m_outsidep = true;
         if (constp) constp->deleteTree();
         badp->deleteTree();
         for (AstNodeExpr* const valuep : valueps) valuep->deleteTree();

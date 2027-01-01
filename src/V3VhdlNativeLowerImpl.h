@@ -559,7 +559,7 @@ class Lowering final {
     void forgetResults();
     void rememberResult(const std::string& key, AstConst* valuep, const VType& type);
     bool m_evaluating = false;  // Within `evaluate`
-    bool m_evalChecks = false;  // And a call that fails a check can run instead
+    bool* m_outsidep = nullptr;  // Set in there for an index out of range, if that is checked
     //! With --debug-check: each call that may have an effect, in the expressions of one statement,
     //! has to be lowered once in the longest path
     class CallCheck final {

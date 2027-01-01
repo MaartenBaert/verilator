@@ -1368,15 +1368,30 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call) {
             }
         }
         AstNodeExpr* valuep = nullptr;
+        bool outside = false;
         {
             const Trying trying{*this};
-            VL_RESTORER(m_evalChecks);
-            m_evalChecks = true;  // An index out of range has to be reported when it runs
+            VL_RESTORER(m_outsidep);
+            m_outsidep = &outside;
             valuep = evaluate(call, ref, evalEnv, base);
             if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
         }
         const bool endless = !valuep && m_evalIterations > MAX_EVAL_ITERATIONS;
         if (endless) unsupportedError(call.flp, tooManyIterations());
+        if (valuep && outside) {
+            // The body runs for its report only, and the value stays as it is without the checks
+            const auto it = m_exprTypes.find(call.serial);
+            const bool typed = it != m_exprTypes.end();
+            const LoweredType type = typed ? it->second : LoweredType{};
+            FnExpansion fn;
+            AstNodeStmt* const stmtsp = runBody(call, ref, env, base, prologsp, copies, &fn);
+            if (stmtsp) addPendingStmt(stmtsp);
+            noteCall(call, ref);
+            if (fn.valuep) VL_DO_DANGLING(fn.valuep->deleteTree(), fn.valuep);
+            m_exprTypes.erase(call.serial);
+            if (typed) m_exprTypes[call.serial] = type;
+            return valuep;
+        }
         if (valuep || endless) {
             deleteInlineEnv(env);
             dropCopies(copies);

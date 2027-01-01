@@ -484,18 +484,29 @@ architecture a of copies is
   signal k : integer := 0;
   signal v : std_logic_vector(3 downto 0) := "0101";
   signal b : by_bool;
-  signal c : by_char;
+  signal h : by_char;
   signal e : by_color;
   signal z : std_logic_vector(6 downto 5);
+  -- Elaboration computes the value of a call of constants, and the body runs for the report
+  constant TABLE : std_logic_vector(0 to 4) := "11011";
+  function get(i : integer) return std_logic_vector is
+    variable r : std_logic_vector(1 to 3) := "010";
+  begin
+    r(2) := TABLE(i - 1);
+    return r;
+  end;
+  signal f : std_logic_vector(1 to 3);
 begin
+  f <= get(0);
   g1 : for i in boolean generate b(i) <= v(k); end generate;
-  g2 : for i in 'a' to 'b' generate c(i) <= v(k); end generate;
+  g2 : for i in 'a' to 'b' generate h(i) <= v(k); end generate;
   g3 : for i in color generate e(i) <= v(k); end generate;
   g4 : for i in z'range generate z(i) <= v(k); end generate;
   process begin
     wait for 1 ns;
     k <= 4;
     wait for 1 ns;
+    assert f(1) = '0' and f(3) = '0' report "value of a call";
     k <= 1;
     wait;
   end process;
