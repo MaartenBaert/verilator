@@ -599,7 +599,8 @@ void V3VhdlLink::checkAbsent(const AstCell* cellp) {
     const auto it = s_absent.find(cellp->modp()->origName());
     if (it == s_absent.end()) return;
     FileLine* const flp = cellp->modNameFileline();
-    flp->v3warn(MODMISSING, it->second);
+    // No MODMISSING, which one may turn off for modules without a source. This one has a source.
+    flp->v3error(it->second);
     flp->modifyWarnOff(V3ErrorCode::MODMISSING, true);  // The message of V3Width
 }
 

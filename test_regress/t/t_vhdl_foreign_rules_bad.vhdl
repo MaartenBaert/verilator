@@ -47,6 +47,11 @@ begin
   q <= std_logic_vector(count) when mark = '0' else (others => '0');
 end;
 
+package state is
+  generic (N : positive);
+  signal level : bit_vector(N - 1 downto 0);
+end;
+
 library ieee;
 use ieee.std_logic_1164.all;
 
@@ -58,6 +63,24 @@ entity leaf is
 end;
 
 architecture rtl of leaf is
+  package local is new work.state generic map (N => 2);  -- Its signal is reported
 begin
+  local.level(0) <= '1';
   u: entity work.counter generic map (WIDTH => 6) port map (clk => clk, q => q);
+end;
+
+-- Verilog instantiates it only in a generate branch that does not remain
+entity absent is
+  generic (
+    INVERT : boolean := false
+  );
+  port (
+    a : in  bit;
+    b : out bit
+  );
+end;
+
+architecture rtl of absent is
+begin
+  b <= not a when INVERT else a;
 end;

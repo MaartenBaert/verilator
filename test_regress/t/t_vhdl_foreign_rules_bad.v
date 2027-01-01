@@ -14,6 +14,12 @@ module t (
       .clk(clk),
       .q(q)
   );
+  if (0) begin : gen_absent
+    absent #(.INVERT(1)) u_absent (
+        .a(clk),
+        .b()
+    );
+  end
   always @(posedge clk) begin
     blocking = q[0];
     u_leaf.u.mark = 1'b0;

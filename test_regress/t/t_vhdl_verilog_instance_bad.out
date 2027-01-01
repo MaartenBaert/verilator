@@ -1,8 +1,8 @@
-%Error-MODMISSING: t/t_vhdl_verilog_instance_bad.v:13:3: Unsupported: VHDL entity 'leaf' with generics that Verilog sets, as it has a port with a mode view.
+%Error: t/t_vhdl_verilog_instance_bad.v:13:3: Unsupported: VHDL entity 'leaf' with generics that Verilog sets, as it has a port with a mode view.
    13 |   leaf #(.N(3)) u_leaf (
       |   ^~~~
-                   ... For error description see https://verilator.org/warn/MODMISSING?v=latest
-%Error-MODMISSING: t/t_vhdl_verilog_instance_bad.v:17:3: Unsupported: VHDL entity 'open_port' in a Verilog module, as it has port 'a' of an unconstrained type.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_verilog_instance_bad.v:17:3: Unsupported: VHDL entity 'open_port' in a Verilog module, as it has port 'a' of an unconstrained type.
    17 |   open_port u_open (
       |   ^~~~~~~~~
 %Error: Exiting due to

@@ -12,7 +12,10 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_verilog_needs_generic_bad.vhdl'
 
-test.lint(verilator_flags2=['--top-module', 't', 't/t_vhdl_verilog_needs_generic_bad.v'],
+# Without MODMISSING, as that is for a module without a source
+test.lint(verilator_flags2=[
+    '--top-module', 't', '-Wno-MODMISSING', 't/t_vhdl_verilog_needs_generic_bad.v'
+],
           fails=True,
           expect_filename=test.golden_filename)
 

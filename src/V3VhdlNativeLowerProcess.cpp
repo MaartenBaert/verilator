@@ -115,8 +115,10 @@ bool isExternalName(const AstNode* nodep) {
 //! Where the name in the source starts in that of a variable, npos if it has none there
 std::size_t sourceNameAt(const std::string& name) {
     if (!VString::startsWith(name, "__V")) return 0;
-    // As the declarations of a process, a block, a generate statement and an entity are mangled
-    for (const std::string prefix : {"__Vvar_", "__Vblk_", "__Vgen_", "__Vprc_", "__Vext_"}) {
+    // As the declarations of a process, a block, a generate statement, an entity and a package in
+    // one of these are mangled
+    for (const std::string prefix :
+         {"__Vvar_", "__Vblk_", "__Vgen_", "__Vprc_", "__Vext_", "__Vpkg_"}) {
         if (!VString::startsWith(name, prefix)) continue;
         const std::size_t pos = name.find("__", prefix.size());
         if (pos != std::string::npos) return pos + 2;

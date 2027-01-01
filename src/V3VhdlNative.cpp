@@ -2412,7 +2412,9 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
     linkForeignModules(ctx);
     makeStandIns(ctx);
     encodeNames(rootp);
-    vhdlnative::quietForeignRules(vhdlModules);
+    std::vector<AstNodeModule*> quietps = vhdlModules;
+    for (const auto& entry : ctx.standIns) quietps.push_back(entry.second.modp);
+    vhdlnative::quietForeignRules(quietps);
     for (AstModule* const modp : ctx.removedps) modp->deleteTree();
     for (const auto& entry : ctx.absentps) rootp->addModulesp(entry.second);
     // The top module is found by the name --top-module gives, here the configuration's

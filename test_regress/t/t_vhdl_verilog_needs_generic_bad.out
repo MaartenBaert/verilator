@@ -1,5 +1,5 @@
-%Error-MODMISSING: t/t_vhdl_verilog_needs_generic_bad.v:15:3: Unsupported: VHDL entity 'sub' in a Verilog module, as it has generic 'Width' without a default value.
+%Error: t/t_vhdl_verilog_needs_generic_bad.v:15:3: Unsupported: VHDL entity 'sub' in a Verilog module, as it has generic 'Width' without a default value.
    15 |   sub u_default (.a(a), .q(r));
       |   ^~~
-                   ... For error description see https://verilator.org/warn/MODMISSING?v=latest
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

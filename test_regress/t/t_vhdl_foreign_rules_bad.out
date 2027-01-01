@@ -8,10 +8,15 @@
       |        ^
                        ... For warning description see https://verilator.org/warn/DECLFILENAME?v=latest
                        ... Use "/* verilator lint_off DECLFILENAME */" and lint_on around source to disable this message.
-%Warning-BLKSEQ: t/t_vhdl_foreign_rules_bad.v:18:14: Blocking assignment '=' in sequential logic process
+%Warning-PINCONNECTEMPTY: t/t_vhdl_foreign_rules_bad.v:20:10: Instance pin connected by name with empty reference: 'b'
+   20 |         .b()
+      |          ^
+                          ... For warning description see https://verilator.org/warn/PINCONNECTEMPTY?v=latest
+                          ... Use "/* verilator lint_off PINCONNECTEMPTY */" and lint_on around source to disable this message.
+%Warning-BLKSEQ: t/t_vhdl_foreign_rules_bad.v:24:14: Blocking assignment '=' in sequential logic process
                                                    : ... note: In instance 't'
                                                    : ... Suggest using delayed assignment '<='
-   18 |     blocking = q[0];
+   24 |     blocking = q[0];
       |              ^
                  ... For warning description see https://verilator.org/warn/BLKSEQ?v=latest
                  ... Use "/* verilator lint_off BLKSEQ */" and lint_on around source to disable this message.
@@ -21,6 +26,10 @@
       |       ^~~~~~~~
                        ... For warning description see https://verilator.org/warn/UNUSEDSIGNAL?v=latest
                        ... Use "/* verilator lint_off UNUSEDSIGNAL */" and lint_on around source to disable this message.
+%Warning-UNUSEDSIGNAL: t/t_vhdl_foreign_rules_bad.vhdl:52:10: Bits of signal are not driven, nor used: '_local__level'[1]
+                                                            : ... note: In instance 't.u_leaf'
+%Warning-UNUSEDSIGNAL: t/t_vhdl_foreign_rules_bad.vhdl:52:10: Bits of signal are not used: '_local__level'[0]
+                                                            : ... note: In instance 't.u_leaf'
 %Warning-UNUSEDSIGNAL: t/t_vhdl_foreign_rules_bad.vhdl:20:10: Signal is not used: '__Vext_1__idle'
                                                             : ... note: In instance 't.u_leaf.u'
 %Warning-UNUSEDSIGNAL: t/t_vhdl_foreign_rules_bad.vhdl:39:14: Signal is not driven, nor used: '__Vvar_2__spare'
