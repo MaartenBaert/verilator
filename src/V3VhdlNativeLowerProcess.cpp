@@ -4842,7 +4842,6 @@ class CombProcesses final {
             : nodep{nodep_} {}
         bool isComb() const { return comb || bodyp; }
     };
-    //! One reference that writes a variable
 
     // STATE
     Design& m_design;  // What the lowering found
