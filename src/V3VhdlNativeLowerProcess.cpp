@@ -25,6 +25,7 @@
 #include "V3FileLine.h"
 #include "V3FirstChange.h"
 #include "V3Graph.h"
+#include "V3Hasher.h"
 #include "V3Stats.h"
 #include "V3VhdlNativeLower.h"
 #include "V3VhdlNativeLowerImpl.h"
@@ -799,8 +800,7 @@ private:
     std::map<std::array<int, 3>, int> m_chosen;  // Arguments of choose() -> its result
     std::map<std::pair<int, Numbers>, int> m_numbers;  // Kind of value and its parts -> number
     std::map<int, int> m_bits;  // Number of a one-bit value -> the unknown bit for it
-    std::map<std::pair<std::string, std::vector<const AstVar*>>, std::vector<const AstNode*>>
-        m_nodeps;  // Expressions with this type and these variables
+    std::unordered_map<uint32_t, std::vector<const AstNode*>> m_nodeps;  // Expressions by hash
     std::unordered_map<const AstNode*, int> m_kinds;  // Equal expressions have the same
     std::map<std::pair<const AstNode*, const AstVar*>, int> m_places;  // Kinds of new values
     int m_lastKind = 0;
@@ -874,10 +874,7 @@ private:
         int& result = m_kinds[nodep];
         if (result) return result;
         if (nodep->isPure()) {  // Else it may have another value each time
-            std::vector<const AstVar*> varps;
-            nodep->foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
-            const std::string text = VN_IS(nodep, Const) ? nodep->name() : nodep->typeName();
-            std::vector<const AstNode*>& nodeps = m_nodeps[{text, varps}];
+            std::vector<const AstNode*>& nodeps = m_nodeps[V3Hasher::uncachedHash(nodep).value()];
             for (const AstNode* const otherp : nodeps) {
                 if (otherp->sameTree(nodep)) return result = m_kinds.at(otherp);
             }
@@ -1575,14 +1572,24 @@ static VarBits selectedBits(const std::vector<AstNodeExpr*>& signalps) {
 }
 
 //! Add the variable of a reference if it reads other bits than the listed ones
-static void addMissing(std::vector<AstVar*>& missingps, VarBits& listed, AstVarRef* refp) {
-    AstVar* const varp = refp->varp();
-    bool exact = false;
-    if (refBits(refp, exact).minus(listed[varp]).empty()) return;
-    if (std::find(missingps.begin(), missingps.end(), varp) == missingps.end()) {
-        missingps.push_back(varp);
+class MissingSignals final {
+    VarBits m_listed;  // What the list names
+    std::vector<AstVar*> m_varps;  // Once each, in the order of the reads
+    std::unordered_set<const AstVar*> m_seenps;  // The same
+
+public:
+    explicit MissingSignals(const VarBits& listed)
+        : m_listed{listed} {}
+    void add(AstVarRef* refp) {
+        AstVar* const varp = refp->varp();
+        if (m_seenps.count(varp)) return;
+        bool exact = false;
+        if (refBits(refp, exact).minus(m_listed[varp]).empty()) return;
+        m_seenps.insert(varp);
+        m_varps.push_back(varp);
     }
-}
+    const std::vector<AstVar*>& varps() const { return m_varps; }
+};
 
 struct Lowering::ActivationEmitter final {
     // STATE
@@ -1594,6 +1601,7 @@ struct Lowering::ActivationEmitter final {
     std::unordered_set<const AstVar*> m_storedps;  // Variables whose value outlives a run
     std::unordered_set<const AstVar*> m_ownps;  // Stand-ins, and what the process assigns at once
     AstSenItem* m_itemsp = nullptr;  // Sensitivity of the block to emit
+    std::unordered_map<uint32_t, std::vector<AstSenItem*>> m_itemps;  // The same by expression
     // What the audit is told about the process
     Design::ProcessInfo m_info{Design::ProcessInfo::LOGIC, {}, {}, {}, {}, {}, false};
 
@@ -1607,13 +1615,15 @@ struct Lowering::ActivationEmitter final {
         return m_lower.m_variables.count(varp) || m_ownps.count(varp);
     }
     void addItem(VEdgeType type, AstNodeExpr* exprp) {
-        for (AstSenItem* itemp = m_itemsp; itemp; itemp = VN_AS(itemp->nextp(), SenItem)) {
+        std::vector<AstSenItem*>& itemps = m_itemps[V3Hasher::uncachedHash(exprp).value()];
+        for (AstSenItem* const itemp : itemps) {
             if (itemp->edgeType() == type && itemp->sensp()->sameTree(exprp)) {
                 exprp->deleteTree();
                 return;
             }
         }
-        m_itemsp = AstNode::addNextNull(m_itemsp, new AstSenItem{m_flp, type, exprp});
+        itemps.push_back(new AstSenItem{m_flp, type, exprp});
+        m_itemsp = AstNode::addNextNull(m_itemsp, itemps.back());
     }
     void addChanged(const std::vector<AstNodeExpr*>& signalps) {
         for (AstNodeExpr* const signalp : signalps) {
@@ -1713,7 +1723,7 @@ struct Lowering::ActivationEmitter final {
         }
         // A process resumes on what its wait names, and on nothing else
         if (m_act.waits) return true;
-        std::vector<AstVar*> missingps;
+        MissingSignals missing{listed};
         std::vector<AstNodeExpr*> externalps;  // Names in another design unit
         m_offp->foreachLive(m_act.bodyp, [&](AstNode* nodep) {
             AstVarRef* const refp = VN_CAST(nodep, VarRef);
@@ -1730,9 +1740,10 @@ struct Lowering::ActivationEmitter final {
                     || m_lower.m_designp->startConstps.count(varp))) {
                 return;
             }
-            addMissing(missingps, listed, refp);
+            missing.add(refp);
         });
         if (!m_act.all && !drives()) return true;
+        const std::vector<AstVar*>& missingps = missing.varps();
         for (AstVar* const varp : missingps) m_act.signalps.push_back(read(varp));
         for (AstNodeExpr* const externalp : externalps) {
             m_act.signalps.push_back(externalp->cloneTree(false));
@@ -2154,7 +2165,7 @@ void Lowering::emitWire(FileLine* flp, AstNodeStmt* stmtsp,
                         const std::vector<AstNodeExpr*>& signalps, bool association) {
     markChecks(stmtsp);
     settleChecks(stmtsp);
-    VarBits listed = selectedBits(signalps);
+    const VarBits listed = selectedBits(signalps);
     for (AstNodeExpr* const signalp : signalps) signalp->deleteTree();
     std::unordered_set<const AstVar*> ownps;
     stmtsp->foreachAndNext([&](const AstAssign* assignp) {
@@ -2162,16 +2173,16 @@ void Lowering::emitWire(FileLine* flp, AstNodeStmt* stmtsp,
             if (refp->access().isWriteOrRW()) ownps.insert(refp->varp());
         });
     });
-    std::vector<AstVar*> missingps;
+    MissingSignals missing{listed};
     stmtsp->foreachAndNext([&](AstVarRef* refp) {
         AstVar* const varp = refp->varp();
         if (!refp->access().isReadOrRW() || varp->isParam() || ownps.count(varp)
             || m_variables.count(varp)) {
             return;
         }
-        addMissing(missingps, listed, refp);
+        missing.add(refp);
     });
-    if (!missingps.empty()) noteMissing(flp, missingps, true);
+    if (!missing.varps().empty()) noteMissing(flp, missing.varps(), true);
     if (association) {
         emitAssociation(flp, stmtsp);
     } else {

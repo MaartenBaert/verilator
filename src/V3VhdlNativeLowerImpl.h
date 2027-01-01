@@ -479,12 +479,16 @@ bool isFixedMark(const std::string& mark);
 
 class BoundsRule;
 
-//! Order variables by source position, then name, for stable emission
+//! Order variables of one module by source position, then name, for stable emission
 struct AstVarLess final {
     bool operator()(const AstVar* const ap, const AstVar* const bp) const {
-        const int cmp = ap->fileline()->operatorCompare(*bp->fileline());
-        if (cmp != 0) return cmp < 0;
+        // The variables of each call of a subprogram have the same position, and the name is a
+        // quicker way to tell these apart than the rest of a FileLine, which has all warnings
+        const FileLine* const aflp = ap->fileline();
+        const FileLine* const bflp = bp->fileline();
+        if (!aflp->equalFirstLineCol(*bflp)) return aflp->operatorCompare(*bflp) < 0;
         if (ap->name() != bp->name()) return ap->name() < bp->name();
+        // Not reached for two variables of one module, whose names differ
         return std::less<const AstVar*>{}(ap, bp);
     }
 };
