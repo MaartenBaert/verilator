@@ -4829,16 +4829,13 @@ class CombProcesses final {
         bool isComb() const { return comb || bodyp; }
     };
     //! One reference that writes a variable
-    struct Write final {
-        std::size_t block;  // Index of the writing block
-        VIntervalSet<uint64_t> bits;  // Bits it may write
-    };
 
     // STATE
     Design& m_design;  // What the lowering found
     std::vector<Block> m_blocks;  // Statements of the design
     std::vector<Block> m_foreign;  // What Verilog may connect by logic
-    std::unordered_map<AstVar*, std::vector<Write>> m_writes;  // Writes of each variable
+    std::unordered_map<AstVar*, std::vector<DrivenBits>> m_writes;  // By the index of a block
+    VarBits m_sharedps;  // Bits of each variable that several blocks write
     std::size_t m_converted = 0;  // Statistic
     int m_nexts = 0;  // Number of variables added
 
@@ -4849,7 +4846,10 @@ class CombProcesses final {
         if (!write) return;
         m_blocks.back().writeps.push_back(varp);
         bool exact = false;
-        m_writes[varp].push_back({m_blocks.size() - 1, refBits(refp, exact)});
+        std::vector<DrivenBits>& writes = m_writes[varp];
+        refBits(refp, exact).foreach([&](uint64_t lo, uint64_t hi) {
+            writes.push_back({lo, hi, m_blocks.size() - 1});
+        });
     }
     void addPin(AstPin* pinp) {
         AstVar* const portp = pinp->modVarp();
@@ -4862,7 +4862,7 @@ class CombProcesses final {
         if (in) {
             block.writeps.push_back(portp);
             const uint64_t width = std::max(portp->width(), 1);
-            m_writes[portp].push_back({m_blocks.size() - 1, {0, width}});
+            m_writes[portp].push_back({0, width, m_blocks.size() - 1});
         }
         if (out) block.readps.push_back(portp);
         pinp->exprp()->foreach([&](AstVarRef* refp) { addRef(refp, in, out); });
@@ -4956,16 +4956,12 @@ class CombProcesses final {
     //! Whether something else drives a bit the block does. V3Tristate gives each process a
     //! variable of its own for a signal that it resolves.
     bool hasOtherDriver(const Block& block) const {
-        const std::size_t index = &block - m_blocks.data();
-        for (AstVar* const varp : block.bodyp->signalps()) {
-            if (m_design.resolvedps.count(varp)) continue;
-            for (const Write& write : m_writes.at(varp)) {
-                if (write.block == index) continue;
-                if (!(write.bits.minus(block.bodyp->written().at(varp)) == write.bits))
-                    return true;
-            }
-        }
-        return false;
+        const auto& signalps = block.bodyp->signalps();
+        return std::any_of(signalps.begin(), signalps.end(), [&](AstVar* varp) {
+            if (m_design.resolvedps.count(varp)) return false;
+            const VIntervalSet<uint64_t>& bits = block.bodyp->written().at(varp);
+            return !(bits.minus(m_sharedps.at(varp)) == bits);
+        });
     }
     //! Drop the candidates whose value depends on the order of events. True if there is any.
     //! Verilog mostly has registers between its ports, and a latch that waits for events may be
@@ -4992,16 +4988,28 @@ class CombProcesses final {
     //! later assignment replaces, as it could where V3Coalesce makes one variable of a signal and
     //! its copy. A latch may first keep the initial value of the signal, so the variable gets
     //! that.
-    void separateTarget(AstAlways* alwaysp, AstVar* varp, const VIntervalSet<uint64_t>& bits,
-                        bool latch) {
-        FileLine* const flp = alwaysp->fileline();
-        AstVar* const nextp
-            = new AstVar{flp, VVarType::MODULETEMP, "__Vnext" + cvtToStr(m_nexts++), varp};
+    void separateTargets(AstAlways* alwaysp, const std::vector<AstVar*>& varps,
+                         const VarBits& written, bool latch) {
+        if (varps.empty()) return;
+        std::unordered_map<const AstVar*, AstVar*> nextps;
+        for (AstVar* const varp : varps) {
+            nextps.emplace(varp, new AstVar{alwaysp->fileline(), VVarType::MODULETEMP,
+                                            "__Vnext" + cvtToStr(m_nexts++), varp});
+        }
         alwaysp->foreach([&](AstVarRef* refp) {
-            if (refp->varp() != varp || !refp->access().isWriteOrRW()) return;
-            refp->replaceWith(new AstVarRef{refp->fileline(), nextp, VAccess::WRITE});
+            if (!refp->access().isWriteOrRW()) return;
+            const auto it = nextps.find(refp->varp());
+            if (it == nextps.end()) return;
+            refp->replaceWith(new AstVarRef{refp->fileline(), it->second, VAccess::WRITE});
             VL_DO_DANGLING(refp->deleteTree(), refp);
         });
+        for (AstVar* const varp : varps) {
+            addSeparated(alwaysp, varp, nextps.at(varp), written.at(varp), latch);
+        }
+    }
+    static void addSeparated(AstAlways* alwaysp, AstVar* varp, AstVar* nextp,
+                             const VIntervalSet<uint64_t>& bits, bool latch) {
+        FileLine* const flp = alwaysp->fileline();
         bits.foreach([&](uint64_t lo, uint64_t hi) {
             const auto select = [&](AstVar* fromp, VAccess access) -> AstNodeExpr* {
                 AstVarRef* const refp = new AstVarRef{flp, fromp, access};
@@ -5025,11 +5033,12 @@ class CombProcesses final {
         const bool latch = block.bodyp->latchp();
         const auto& signalps = block.bodyp->signalps();
         // In the same order each time, as this numbers the new variables
+        std::vector<AstVar*> varps;
         for (AstVar* const varp :
              std::set<AstVar*, AstVarLess>{signalps.begin(), signalps.end()}) {
-            if (!loopps.count(varp) || m_design.resolvedps.count(varp)) continue;
-            separateTarget(alwaysp, varp, block.bodyp->written().at(varp), latch);
+            if (loopps.count(varp) && !m_design.resolvedps.count(varp)) varps.push_back(varp);
         }
+        separateTargets(alwaysp, varps, block.bodyp->written(), latch);
         std::vector<AstAssignDly*> assignps;
         alwaysp->foreach([&](AstAssignDly* assignp) { assignps.push_back(assignp); });
         for (AstAssignDly* const assignp : assignps) {
@@ -5064,6 +5073,7 @@ public:
     CombProcesses(AstNetlist* rootp, Design& design, const std::vector<AstNodeModule*>& topps)
         : m_design{design} {
         collect(rootp);
+        for (const auto& entry : m_writes) m_sharedps[entry.first] = sharedBits(entry.second);
         while (dropCandidates()) {}
         checkClocks(topps);
         collectForeign(rootp);

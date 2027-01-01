@@ -19,6 +19,7 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include "V3Container.h"
 #include "V3Global.h"
 #include "V3VhdlNativeBind.h"
 #include "V3VhdlNativeLower.h"
@@ -2838,6 +2839,13 @@ AstConst* makeStartValue(FileLine* flp, const VType& type);
 void errorCaseCoverage(FileLine* flp, const char* what);
 bool canReport(const AstNode* nodesp);
 bool selectedBits(const AstVarRef* refp, int& lsb, int& width);
+//! Some bits of a variable, and what writes them
+struct DrivenBits final {
+    uint64_t lo;  // First bit
+    uint64_t hi;  // One past the last bit
+    std::size_t driver;  // Number of what writes them
+};
+VIntervalSet<uint64_t> sharedBits(std::vector<DrivenBits> parts);
 //! The signals that some path through a process without a clock leaves as they are
 std::unordered_set<const AstVar*> latchedSignals(const AstNodeProcedure* procedurep);
 bool isUnconstrainedMark(const std::string& mark);

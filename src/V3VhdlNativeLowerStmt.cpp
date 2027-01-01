@@ -651,20 +651,38 @@ bool selectedBits(const AstVarRef* refp, int& lsb, int& width) {
     return true;
 }
 
+//! The bits that two drivers or more write
+VIntervalSet<uint64_t> sharedBits(std::vector<DrivenBits> parts) {
+    std::stable_sort(parts.begin(), parts.end(),
+                     [](const DrivenBits& a, const DrivenBits& b) { return a.lo < b.lo; });
+    VIntervalSet<uint64_t> result;
+    // Of the parts so far, the one that ends last, and the same for the other drivers
+    DrivenBits last{0, 0, 0};
+    DrivenBits other{0, 0, 0};
+    for (const DrivenBits& part : parts) {
+        const uint64_t hi = std::min(part.hi, part.driver == last.driver ? other.hi : last.hi);
+        if (hi > part.lo) result.add({part.lo, hi});
+        if (part.driver == last.driver) {
+            last.hi = std::max(last.hi, part.hi);
+        } else if (part.hi > last.hi) {
+            other = last;
+            last = part;
+        } else if (part.hi > other.hi) {
+            other = part;
+        }
+    }
+    return result;
+}
+
 void checkDrivers(AstNetlist* rootp, const Design& design) {
     // A composite signal's scalar subelements are separate signals (IEEE 1076-2008
     // 6.4.2.3), so drivers are compared per bit position. Each emitted always/initial
     // statement and each bare continuous assignment is one driver; a write whose index
     // is not static is taken to cover the whole signal. A declared initial value is not
     // a driver. Every unit is counted, because a package signal is driven from several.
-    struct Range final {
-        int lsb = 0;  // Least significant bit of the driven range
-        int width = 0;  // Bit width of the driven range
-        int driver = 0;  // Driver that writes the range
-    };
-    std::unordered_map<AstVar*, std::vector<Range>> ranges;
+    std::unordered_map<AstVar*, std::vector<DrivenBits>> parts;
     std::vector<AstVar*> varps;  // Its keys, in the order of the first driver
-    int driver = 0;
+    std::size_t driver = 0;
     for (AstNodeModule* const modp : rootp->modulespList()) {
         for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             if (VN_IS(stmtp, InitialStatic) || VN_IS(stmtp, Var) || VN_IS(stmtp, Cell)) continue;
@@ -681,30 +699,21 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
                 }
                 AstVar* const varp = refp->varp();
                 if (!design.unresolvedSignals.count(varp)) return;
-                Range range;
-                range.driver = driver;
                 // A record element or array element covers only its own bits
-                selectedBits(refp, range.lsb, range.width);
-                std::vector<Range>& others = ranges[varp];
+                int lsb = 0;
+                int width = 0;
+                selectedBits(refp, lsb, width);
+                std::vector<DrivenBits>& others = parts[varp];
                 if (others.empty()) varps.push_back(varp);
-                others.push_back(range);
+                const uint64_t lo = static_cast<uint64_t>(lsb);
+                others.push_back({lo, lo + static_cast<uint64_t>(width), driver});
             });
         }
     }
     for (AstVar* const varp : varps) {
-        const std::vector<Range>& vec = ranges.at(varp);
-        bool reported = false;
-        for (size_t i = 0; i < vec.size() && !reported; ++i) {
-            for (size_t j = i + 1; j < vec.size(); ++j) {
-                if (vec[i].driver == vec[j].driver) continue;
-                if (vec[i].lsb >= vec[j].lsb + vec[j].width) continue;
-                if (vec[j].lsb >= vec[i].lsb + vec[i].width) continue;
-                varp->v3error("VHDL: unresolved signal " + varp->prettyNameQ()
-                              + " has more than one driver (IEEE 1076-2008 6.4.2.3).");
-                reported = true;
-                break;
-            }
-        }
+        if (sharedBits(std::move(parts.at(varp))).empty()) continue;
+        varp->v3error("VHDL: unresolved signal " + varp->prettyNameQ()
+                      + " has more than one driver (IEEE 1076-2008 6.4.2.3).");
     }
 }
 
