@@ -129,9 +129,9 @@ public:
     VBound plus(int64_t distance) const { return VBound{m_offset + distance, m_originp}; }
 };
 
-//! Maximum width of an object or a value. V3Undriven counts two flags for each bit in an int, so
-//! nothing in the model can be larger.
-static constexpr int MAX_TYPE_WIDTH = (1 << 30) - 1;
+//! Maximum width of an object or a value: that of a vector in Verilog, see V3Width. Nobody has
+//! shown that every pass is right for anything larger.
+static constexpr int MAX_TYPE_WIDTH = 1 << 28;
 
 //! VHDL type as it survives into the committed AST
 class VType final {

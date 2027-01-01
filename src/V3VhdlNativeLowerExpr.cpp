@@ -622,12 +622,6 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
                     [&](const AstVarRef* refp) { return m_variables.count(refp->varp()); })) {
                 resultp = holdInTemp(expr.flp, "read", resultp);
             }
-        } else if (m_evaluating && callsImpure(expr)) {
-            EvalPlace place;
-            const Expr* const basep = evalBase(expr, place);
-            if (basep && !findPlace(expr, resultp, place)) {
-                VL_DO_CLEAR(resultp->deleteTree(), resultp = nullptr);
-            }
         }
     }
     // Whatever gave a null array, such as a node over its placeholder bit, its value is one
@@ -2855,18 +2849,102 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
     return resizeExpr(valuep, target, flp);
 }
 
-AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
+Lowering::WholeValue::~WholeValue() {
+    if (standInp) standInp->deleteTree();
+}
+
+//! A reference that stands for the value until it is known which part of it is read
+AstNodeExpr* Lowering::WholeValue::standIn(FileLine* flp) {
+    standInp = new AstVar{flp, VVarType::MODULETEMP, "__Vwhole", valuep()->dtypep()};
+    return new AstVarRef{flp, standInp, VAccess::READ};
+}
+
+//! Find where in `whole` a name is that was lowered with a stand-in for that. False if the place
+//! is only known at run time, or if this is not a part of it.
+bool Lowering::findPart(const AstNodeExpr* nodep, const WholeValue& whole, PartPlace& place) {
+    place = PartPlace{};
+    place.width = nodep->width();
+    if (const AstBitsToRealD* const realp = VN_CAST(nodep, BitsToRealD)) {
+        place.real = true;
+        nodep = realp->lhsp();
+    }
+    int64_t lsb = 0;
+    while (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+        AstConst* const lsbp = foldStatic(selp->lsbp());
+        if (!lsbp) return false;
+        lsb += lsbp->toSInt();
+        lsbp->deleteTree();
+        nodep = selp->fromp();
+    }
+    const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+    if (!refp || refp->varp() != whole.standInp) return false;
+    if (lsb < 0 || lsb + place.width > whole.valuep()->width()) return false;
+    place.lsb = static_cast<int>(lsb);
+    return true;
+}
+
+//! The value of a name that was lowered with a stand-in for `whole`, now that the calls in its
+//! indices have run. Takes the lowered name.
+AstNodeExpr* Lowering::readPart(const Expr& name, AstNodeExpr* nodep, const WholeValue& whole) {
+    if (!nodep || !whole.standInp) return nodep;
+    PartPlace place;
+    AstNodeExpr* valuep = nodep;
+    if (findPart(nodep, whole, place)) {
+        AstConst* const constp
+            = new AstConst{name.flp, partOf(*whole.valuep(), place.lsb, place.width)};
+        const AstBitsToRealD* const realp = VN_CAST(nodep, BitsToRealD);
+        AstNodeDType* const dtp = realp ? realp->lhsp()->dtypep() : nodep->dtypep();
+        constp->dtypep(dtp);
+        if (!constp->num().isDouble()) constp->num().isSigned(dtp->isSigned());
+        valuep = realp ? static_cast<AstNodeExpr*>(new AstBitsToRealD{name.flp, constp}) : constp;
+        nodep->deleteTree();
+    } else {
+        // A node to hold it, as it may be the reference itself
+        AstNodeExpr* const holderp = new AstSigned{name.flp, nodep};
+        holderp->foreach([&](AstVarRef* refp) {
+            if (refp->varp() != whole.standInp) return;
+            AstConst* const constp = new AstConst{refp->fileline(), whole.valuep()->num()};
+            constp->dtypep(refp->dtypep());
+            refp->replaceWith(constp);
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        });
+        valuep = VN_AS(holderp->op1p()->unlinkFrBack(), NodeExpr);
+        holderp->deleteTree();
+    }
+    const auto it = m_exprTypes.find(name.serial);
+    if (it != m_exprTypes.end() && it->second.nodep == nodep) it->second.nodep = valuep;
+    return valuep;
+}
+
+//! Lower a name that is read or written. A caller that gives `wholep` gets a constant that the
+//! name begins with there, and has to find the part itself.
+AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write, WholeValue* wholep) {
     FileLine* const flp = expr.flp;
+    if (!write && !wholep
+        && (expr.kind == Expr::INDEX || expr.kind == Expr::SLICE || expr.kind == Expr::SELECTED)) {
+        WholeValue whole;
+        return readPart(expr, lowerDesignator(expr, false, &whole), whole);
+    }
     VL_RESTORER(m_order);
     decideOrder(expr);
     if (expr.kind == Expr::EXTERNAL) return lowerExternalName(expr);
     if (expr.kind == Expr::NAME) {
         if (const InlineBinding* const bindingp = findBinding(expr)) {
+            const AstConst* const constp = VN_CAST(bindingp->nodep(), Const);
+            if (wholep && constp) {
+                wholep->evalp = bindingp->evalp;
+                wholep->boundp = constp;
+                return wholep->standIn(flp);
+            }
             return inlineBinding(expr, *bindingp, write);
         }
         const Object* const objectp = findObject(expr);
         if (!objectp) return unknownName(expr);
-        if (objectp->isAlias()) return lowerAlias(*objectp, write);
+        if (objectp->isAlias()) return lowerAlias(*objectp, write, wholep);
+        if (wholep && objectp->valuep) {
+            wholep->objectp = objectp->valuep;
+            return wholep->standIn(flp);
+        }
         if (write && (!objectp->isVariable() || objectp->constant)) {
             flp->v3error("VHDL: cannot assign to constant '" + expr.spelling + "'.");
             return nullptr;
@@ -2889,8 +2967,8 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             unsupportedError(flp, "selection of a non-name expression");
             return nullptr;
         }
-        AstNodeExpr* const basep
-            = expressionPrefix ? lowerExpr(prefix, nullptr) : lowerDesignator(prefix, write);
+        AstNodeExpr* const basep = expressionPrefix ? lowerExpr(prefix, nullptr)
+                                                    : lowerDesignator(prefix, write, wholep);
         if (!basep) return nullptr;
         if (!lowerSkippedBounds(*expr.a, prefix)) {
             basep->deleteTree();
@@ -2901,8 +2979,9 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
         return lowerSel(expr, basep, type);
     }
     if (expr.kind == Expr::SELECTED) {
-        AstNodeExpr* const basep = expr.a->kind == Expr::CALL ? lowerExpr(*expr.a, nullptr)
-                                                              : lowerDesignator(*expr.a, write);
+        AstNodeExpr* const basep = expr.a->kind == Expr::CALL
+                                       ? lowerExpr(*expr.a, nullptr)
+                                       : lowerDesignator(*expr.a, write, wholep);
         if (!basep) return nullptr;
         const VType prefixType = typeOfLowered(*expr.a, basep);
         const int position = prefixType.kind == VType::RECORD ? prefixType.indexOf(expr.text) : -1;
@@ -4277,10 +4356,10 @@ void Lowering::checkAlias(const AliasDecl& alias, const VType& type, const VType
 //! all if that is null. Whether there are any. An alias may take its type from an object declared
 //! before it, and a later declaration may use the alias.
 //! Lower a use of an alias by lowering the designator it renames
-AstNodeExpr* Lowering::lowerAlias(const Object& alias, bool write) {
+AstNodeExpr* Lowering::lowerAlias(const Object& alias, bool write, WholeValue* wholep) {
     const Object info = alias;  // The table may change
     const AliasScope scope{*this, info};
-    AstNodeExpr* const resultp = lowerDesignator(*info.designatorp, write);
+    AstNodeExpr* const resultp = lowerDesignator(*info.designatorp, write, wholep);
     if (!resultp || !info.typed || !info.type.dtp) return resultp;
     VType object;
     if (valueWidth(resultp) != info.type.width
@@ -4307,7 +4386,12 @@ AstNodeExpr* Lowering::lowerSelectedExpr(const Expr& expr) {
     const int position = prefixType.indexOf(expr.text);
     UASSERT_OBJ(position >= 0, flp, "Name of an element that the record does not have");
     const VField& field = prefixType.fields[static_cast<std::size_t>(position)];
-    AstNodeExpr* const basep = lowerExpr(*expr.a, nullptr);
+    // The name of a variable or a constant, or a part of one
+    const bool named = expr.a->kind == Expr::NAME || expr.a->kind == Expr::INDEX
+                       || expr.a->kind == Expr::SELECTED;
+    WholeValue whole;
+    AstNodeExpr* const basep
+        = named ? lowerDesignator(*expr.a, false, &whole) : lowerExpr(*expr.a, nullptr);
     if (!basep) return nullptr;
     if (!field.type->dtp) {
         unsupportedError(flp, "record element of an unconstrained array type");
@@ -4315,7 +4399,7 @@ AstNodeExpr* Lowering::lowerSelectedExpr(const Expr& expr) {
         return nullptr;
     }
     AstSel* const selp = new AstSel{flp, basep, field.offset, field.width};
-    return packedElementValue(flp, selp, *field.type);
+    return readPart(expr, packedElementValue(flp, selp, *field.type), whole);
 }
 
 //! Value of a lowered expression that has no run-time input, or null when one operand is
@@ -4547,6 +4631,12 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
     return true;
 }
 
+void Lowering::sortSegments(std::vector<AggregateSegment>& segments) {
+    std::sort(
+        segments.begin(), segments.end(),
+        [](const AggregateSegment& l, const AggregateSegment& r) { return l.offset < r.offset; });
+}
+
 void Lowering::fillAggregateOthers(const VType& type, std::vector<AggregateSegment>& segments,
                                    const Expr* othersValuep) {
     // Fill the elements no association names: a record fills whole fields, an array
@@ -4565,33 +4655,35 @@ void Lowering::fillAggregateOthers(const VType& type, std::vector<AggregateSegme
             segments.push_back(segment);
         }
     }
-    const int elemSpan = type.kind == VType::RECORD ? 1 : std::max(1, type.elemWidth);
-    const int elementCount = elemSpan > 0 ? type.width / elemSpan : 0;
-    if (type.kind != VType::RECORD && !othersValuep) {
-        // No `others`: every element must be covered by an association
-    } else if (othersValuep && type.kind != VType::RECORD) {
-        for (int element = 0; element < elementCount; ++element) {
-            const int offset = element * elemSpan;
-            const bool covered
-                = std::any_of(segments.begin(), segments.end(), [&](const AggregateSegment& seg) {
-                      return offset >= seg.offset && offset < seg.offset + seg.width;
-                  });
-            if (covered) continue;
+    // Without `others`, every element must be covered by an association
+    if (type.kind == VType::RECORD || !othersValuep) return;
+    const int elemSpan = std::max(1, type.elemWidth);
+    sortSegments(segments);
+    std::vector<AggregateSegment> others;
+    const bool each = hasEffects(*othersValuep);  // It is evaluated for each element
+    const auto fill = [&](int offset, int end) {
+        const int step = each ? elemSpan : end - offset;
+        for (; offset < end; offset += step) {
             AggregateSegment segment;
             segment.offset = offset;
-            segment.width = elemSpan;
+            segment.width = step;
             segment.exprp = othersValuep;
-            segments.push_back(segment);
+            others.push_back(segment);
         }
+    };
+    int covered = 0;
+    for (const AggregateSegment& segment : segments) {
+        fill(covered, segment.offset);
+        covered = std::max(covered, segment.offset + segment.width);
     }
+    fill(covered, type.width);
+    segments.insert(segments.end(), others.begin(), others.end());
 }
 
 bool Lowering::verifyAggregateCoverage(FileLine* flp, const VType& type,
                                        std::vector<AggregateSegment>& segments) {
     // The association must cover the whole type exactly once
-    std::sort(
-        segments.begin(), segments.end(),
-        [](const AggregateSegment& l, const AggregateSegment& r) { return l.offset < r.offset; });
+    sortSegments(segments);
     int covered = 0;
     for (const AggregateSegment& segment : segments) {
         if (segment.offset != covered) {
@@ -4645,41 +4737,59 @@ AstNodeExpr* Lowering::lowerAggregateSegment(FileLine* flp, const VType& type,
 
 AstNodeExpr* Lowering::assembleAggregate(FileLine* flp, const VType& type,
                                          const std::vector<AggregateSegment>& segments) {
-    // `(others => value)` gives every uncovered element the same value: lower it once
-    // and replicate. Expanding it into one concatenation per element made a large
-    // memory image quadratic in the array size.
-    bool uniform = segments.size() > 1 && !hasEffects(*segments.front().exprp);
-    for (std::size_t i = 1; uniform && i < segments.size(); ++i) {
-        uniform = segments[i].exprp == segments.front().exprp
-                  && segments[i].width == segments.front().width
-                  && segments[i].offset == static_cast<int>(i) * segments.front().width;
-    }
-    if (uniform && type.isVector()) {
-        AstNodeExpr* const valuep = lowerAggregateSegment(flp, type, segments.front());
-        if (!valuep) return nullptr;
-        return repeatValue(flp, valuep, static_cast<int>(segments.size()), type.dtp);
-    }
-    // Assemble from the leftmost segment, which is the most significant one
+    // Assemble from the leftmost segment, which is the most significant one. Constants next to
+    // each other become one, which is written once: joining them two by two takes quadratic time.
     AstNodeExpr* resultp = nullptr;
-    bool allConst = true;
+    const auto append = [&](AstNodeExpr* valuep) {
+        resultp
+            = resultp ? static_cast<AstNodeExpr*>(new AstConcat{flp, resultp, valuep}) : valuep;
+    };
+    std::unique_ptr<V3Number> nump;  // Holds the constants, at their places
+    AstConst* firstp = nullptr;  // The only constant that waits, if there is one
+    int end = 0;  // Where the constants that wait end, or 0 without any
+    int begin = 0;  // Where they begin
+    const auto store = [&](AstConst* constp, int offset) {
+        nump->opSelInto(constp->num(), offset, constp->width());
+        constp->deleteTree();
+    };
+    const auto flush = [&]() {
+        if (!end) return;
+        if (firstp) {
+            append(firstp);
+        } else {
+            V3Number num{flp, end - begin, 0u};
+            num.opSel(*nump, end - 1, begin);
+            append(new AstConst{flp, num});
+        }
+        firstp = nullptr;
+        end = 0;
+    };
     for (std::size_t i = segments.size(); i-- > 0;) {
-        AstNodeExpr* const valuep = lowerAggregateSegment(flp, type, segments[i]);
+        const AggregateSegment& segment = segments[i];
+        AstNodeExpr* const valuep = lowerAggregateSegment(flp, type, segment);
         if (!valuep) {
+            flush();
             if (resultp) resultp->deleteTree();
             return nullptr;
         }
-        if (!VN_IS(valuep, Const)) allConst = false;
-        resultp
-            = resultp ? static_cast<AstNodeExpr*>(new AstConcat{flp, resultp, valuep}) : valuep;
-    }
-    if (allConst) {
-        // Fold an aggregate of constants down to a single constant
-        if (AstConst* const constp = foldStatic(resultp)) {
-            constp->dtypep(type.dtp);
-            resultp->deleteTree();
-            return constp;
+        AstConst* const constp = VN_CAST(valuep, Const);
+        if (!constp) {
+            flush();
+            append(valuep);
+            continue;
         }
+        if (!end) {
+            firstp = constp;
+            end = segment.offset + segment.width;
+        } else {
+            if (!nump) nump.reset(new V3Number{flp, type.width, 0u});
+            if (firstp) store(firstp, begin);
+            firstp = nullptr;
+            store(constp, segment.offset);
+        }
+        begin = segment.offset;
     }
+    flush();
     resultp->dtypep(type.dtp);
     return resultp;
 }

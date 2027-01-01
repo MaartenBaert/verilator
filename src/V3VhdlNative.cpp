@@ -34,6 +34,7 @@
 #include "V3FileLine.h"
 #include "V3Global.h"
 #include "V3Parse.h"
+#include "V3VhdlConst.h"
 #include "V3VhdlGenerics.h"
 #include "V3VhdlLink.h"
 #include "V3VhdlNativeAst.h"
@@ -2346,7 +2347,10 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
         otherModules.insert(modp);
     }
     EmitContext ctx{rootp};
-    for (const V3VhdlNativeFile& file : files) vhdlnative::parseFile(file, ctx.library);
+    for (const V3VhdlNativeFile& file : files) {
+        V3VhdlConst::addFile(file.filename);
+        vhdlnative::parseFile(file, ctx.library);
+    }
     const vhdlnative::ConfigurationUnit* const configp = findTopConfiguration(ctx.library);
     ctx.topName = configp ? configp->entityName : VString::downcase(v3Global.opt.topModule());
     VerilogModules verilog{ctx, filterp, otherModules};

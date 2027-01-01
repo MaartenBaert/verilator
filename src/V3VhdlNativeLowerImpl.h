@@ -45,6 +45,8 @@ namespace vhdlnative {
 static constexpr int64_t MAX_FOLD_ITERATIONS = 4096;
 //! Maximum loop iterations of a call that is evaluated (Lowering::evaluate)
 static constexpr int64_t MAX_EVAL_ITERATIONS = 1 << 20;
+//! Memory for the results of calls that are kept in case the same call comes again
+static constexpr std::size_t MAX_RESULT_BYTES = 1 << 26;
 static constexpr int MAX_RECURSION_DEPTH = 64;  // Nested inlinings of one function
 //! Largest value that is copied into each place that reads it; a larger one is held in a
 //! temporary where statements can run
@@ -52,8 +54,6 @@ static constexpr int MAX_LOCAL_VALUE_NODES = 32;
 //! Largest number of unknowns in the recorded value of a variable. Each iteration of an unrolled
 //! loop that sums elements would otherwise add one.
 static constexpr std::size_t MAX_KNOWN_TERMS = 16;
-//! Maximum width of a constant folded into a memory image
-static constexpr int MAX_FOLD_CONST_WIDTH = 1 << 20;
 //! Maximum number of values an integer choice range expands to; a wider one is a comparison,
 //! so a design with many wide ranges does not turn into that many case items. A range of another
 //! type has at most the literals that the source writes out.
@@ -469,6 +469,13 @@ class Lowering final {
         size_t serial = 0;  // Exports serial of the package table when it was built
         ScopeSave scope;  // The declarations a body of the package sees
     };
+    //! The bits of a constant from `lsb`
+    static V3Number partOf(const AstConst& whole, int lsb, int width) {
+        if (width == whole.width()) return whole.num();
+        V3Number num{whole.fileline(), width, 0u};
+        num.opSel(whole.num(), lsb + width - 1, lsb);
+        return num;
+    }
     //! A variable of a body that `evaluate` runs
     struct EvalVar final {
         AstConst* valuep;
@@ -476,6 +483,16 @@ class Lowering final {
         explicit EvalVar(AstConst* initp)
             : valuep{initp} {}
         ~EvalVar() { valuep->deleteTree(); }
+        //! The value of a part
+        V3Number read(int lsb, int width) const { return partOf(*valuep, lsb, width); }
+        //! Give a part a value, or all of it if that has its width
+        void store(int lsb, const V3Number& num) {
+            if (num.width() == valuep->width()) {
+                valuep->num() = num;
+            } else {
+                valuep->num().opSelInto(num, lsb, num.width());
+            }
+        }
         VL_UNCOPYABLE(EvalVar);
     };
     //! One name bound during subprogram inlining: an expression value, or an lvalue
@@ -519,6 +536,9 @@ class Lowering final {
     //! What the calls of pure functions under the outermost evaluated one gave, by the function
     //! and the values of its formals. A null value is a failure.
     std::map<std::string, std::pair<std::shared_ptr<EvalVar>, VType>> m_evalResults;
+    std::size_t m_evalResultBytes = 0;  // Of the keys and the values
+    void forgetResults();
+    void rememberResult(const std::string& key, AstConst* valuep, const VType& type);
     bool m_evaluating = false;  // Within `evaluate`
     //! With --debug-check: each call that may have an effect, in the expressions of one statement,
     //! has to be lowered once in the longest path
@@ -579,7 +599,12 @@ class Lowering final {
         TypeProbe* const m_outerp;  // The one around this one
         CallCheck* const m_callCheckp;  // The one before, which counts no call of the probe
         AstNodeStmt* const m_outerPendingp;  // Pending statements before
-        std::vector<std::pair<std::shared_ptr<EvalVar>, AstConst*>> m_values;  // Before a change
+        struct Change final {
+            std::shared_ptr<EvalVar> evalp;  // The variable
+            int lsb;  // The part that was changed
+            V3Number before;  // Its value
+        };
+        std::vector<Change> m_changes;
         const std::map<uint64_t, SharedValue> m_shared;  // Those before
         std::vector<AheadValue> m_outerAhead;  // Values lowered ahead before
 
@@ -601,13 +626,12 @@ class Lowering final {
             m_lowering.m_shared = m_shared;
             m_lowering.discardPendingStmts();
             m_lowering.m_pendingStmtp = m_outerPendingp;
-            for (auto it = m_values.rbegin(); it != m_values.rend(); ++it) {
-                std::swap(it->first->valuep, it->second);
-                it->second->deleteTree();
+            for (auto it = m_changes.rbegin(); it != m_changes.rend(); ++it) {
+                it->evalp->store(it->lsb, it->before);
             }
         }
-        void noteChange(const std::shared_ptr<EvalVar>& evalp) {
-            m_values.emplace_back(evalp, evalp->valuep->cloneTree(false));
+        void noteChange(const std::shared_ptr<EvalVar>& evalp, int lsb, int width) {
+            m_changes.push_back(Change{evalp, lsb, evalp->read(lsb, width)});
         }
         VL_UNCOPYABLE(TypeProbe);
     };
@@ -1997,7 +2021,30 @@ class Lowering final {
     AstNodeExpr* lowerMathCall(const Expr& expr);
     //! An operator with a real operand, on doubles
     AstNodeExpr* lowerRealBinary(FileLine* flp, const std::string& op, BinaryOperands& ops);
-    AstNodeExpr* lowerDesignator(const Expr& expr, bool write);
+    //! The constant, or the variable of an evaluated body, that the name of a part begins with.
+    //! Finding the part and reading it must not take a copy of it all.
+    struct WholeValue final {
+        AstVar* standInp = nullptr;  // What the lowered name refers to in its place, if any
+        std::shared_ptr<EvalVar> evalp;  // The variable
+        std::shared_ptr<AstConst> objectp;  // The value of the constant
+        const AstConst* boundp = nullptr;  // The value of a formal or a local constant
+        WholeValue() = default;
+        ~WholeValue();
+        const AstConst* valuep() const {
+            return evalp ? evalp->valuep : objectp ? objectp.get() : boundp;
+        }
+        AstNodeExpr* standIn(FileLine* flp);
+        VL_UNCOPYABLE(WholeValue);
+    };
+    //! Where a part is
+    struct PartPlace final {
+        int lsb = 0;
+        int width = 0;
+        bool real = false;  // It holds the bits of a real
+    };
+    static bool findPart(const AstNodeExpr* nodep, const WholeValue& whole, PartPlace& place);
+    AstNodeExpr* readPart(const Expr& name, AstNodeExpr* nodep, const WholeValue& whole);
+    AstNodeExpr* lowerDesignator(const Expr& expr, bool write, WholeValue* wholep = nullptr);
     AstNodeExpr* lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType);
     AstNodeExpr* lowerSliceOf(const Expr& expr, AstNodeExpr* basep, const VType& baseType,
                               const VType& range);
@@ -2244,6 +2291,7 @@ class Lowering final {
         const Expr* exprp = nullptr;  // Value covering the segment
         bool part = false;  // It is a part of the array, not the value of each element
     };
+    static void sortSegments(std::vector<AggregateSegment>& segments);
     bool collectRecordAggregateSegments(FileLine* flp, const Expr& expr, const VType& type,
                                         std::vector<AggregateSegment>& segments,
                                         const Expr*& othersValuep);
@@ -2272,7 +2320,7 @@ class Lowering final {
     bool typeOfDesignator(const Expr& expr, VType& out) const;
     bool prefixHasEffect(const Expr& prefix) const;
     bool typeOfPrefix(const Expr& prefix, VType& out) const;
-    AstNodeExpr* lowerAlias(const Object& alias, bool write);
+    AstNodeExpr* lowerAlias(const Object& alias, bool write, WholeValue* wholep = nullptr);
     void registerAlias(const AliasDecl& alias);
     void checkAlias(const AliasDecl& alias, const VType& type, const VType& object);
     AstNodeExpr* lowerAlternatives(const Concurrent& conc, const VType& type);
@@ -2511,10 +2559,11 @@ class Lowering final {
     //! Part of a variable of an evaluated body
     struct EvalPlace final {
         std::shared_ptr<EvalVar> evalp;  // The variable
-        int lsb = 0;
-        int width = 0;
+        PartPlace part;
         VType type;  // Type of the part
-        bool real = false;  // It holds the bits of a real
+        bool isWhole() const {
+            return evalp && !part.real && !part.lsb && part.width == evalp->valuep->width();
+        }
     };
     //! The variables that the formals of mode out and inout of an evaluated procedure stand for
     using EvalBacks = std::vector<std::pair<std::shared_ptr<EvalVar>, EvalPlace>>;
@@ -2533,10 +2582,9 @@ class Lowering final {
     AstConst* evalConst(FileLine* flp, AstNodeExpr* valuep);
     bool evalTest(const Expr& cond, bool& value);
     bool evalFormal(const Expr& actual, InlineBinding& binding, PortMode mode, EvalPlace&& place,
-                    EvalBacks& backs);
+                    const WholeValue& whole, EvalBacks& backs);
     const Expr* evalBase(const Expr& name, EvalPlace& place) const;
-    bool findPlace(const Expr& name, AstNodeExpr*& readp, EvalPlace& place);
-    AstNodeExpr* evalPlace(const Expr& target, EvalPlace& place);
+    AstNodeExpr* evalPlace(const Expr& target, EvalPlace& place, WholeValue& whole);
     void evalStore(const EvalPlace& place, AstConst* valuep);
     bool evalAssign(const Stmt& stmt);
     bool evalProcedure(const Stmt& stmt, int depth);

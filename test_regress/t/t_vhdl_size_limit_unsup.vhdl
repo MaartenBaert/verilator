@@ -35,8 +35,10 @@ architecture a of t is
   signal tab : table_t;
   signal rec : rec_t;
   signal parts : open_t(0 to 7);
-  signal fits : open_t(0 to 6);
-  signal field : any_t(x(0 to 2**30 - 1));
+  signal fits : open_t(0 to 1);  -- 2**28 bits, the most that an object may have
+  signal over : bit_vector(0 to 2**28);  -- One more
+  signal field : any_t(x(0 to 2**28));
+  signal field_fits : any_t(x(0 to 2**28 - 1));
   signal none : open_t(1 to 0);
   function f(n : integer) return table_t is
   begin
@@ -45,7 +47,8 @@ architecture a of t is
 begin
   i : entity work.sub port map (rec, parts);
   p : process (m)
-    variable big : string(1 to 2**27);
+    variable big_fits : string(1 to 2**25);
+    variable big : string(1 to 2**25 + 1);
   begin
     tab <= table_t'(others => (others => '1'));
     tab <= f(m);

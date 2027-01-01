@@ -63,12 +63,6 @@ void Lowering::emitConstant(const DeclaredNames& names, const TypeSpec& type, co
     if (!resolveConstantType(type, *initp, flp, info)) return;
     VType& constType = info.type;
     if (!lengthConforms(constType, *initp, what)) return;
-    // A packed constant of that many bits is copied once per write into it, so a memory
-    // image is reported rather than folded
-    if (constType.width > MAX_FOLD_CONST_WIDTH) {
-        unsupportedError(flp, what + " that is too wide to fold"s);
-        return;
-    }
     // The folders and real comparisons use the value of a real constant that is static
     double realVal = 0.0;
     const bool staticReal = info.realConstant && staticRealFold(*initp, realVal);

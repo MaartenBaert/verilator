@@ -122,6 +122,7 @@
 #include "V3Unknown.h"
 #include "V3Unroll.h"
 #include "V3VariableOrder.h"
+#include "V3VhdlConst.h"
 #include "V3VhdlCopy.h"
 #include "V3VhdlGenerics.h"
 #include "V3VhdlLink.h"
@@ -590,6 +591,9 @@ static void process() {
             // Make all expressions 32, 64, or 32*N bits
             // Variables and selects-of-variables remain verilog-width
             V3Clean::cleanAll(v3Global.rootp());
+
+            // Fill large variables of VHDL without a constant
+            V3VhdlConst::fillAll(v3Global.rootp());
 
             // Move wide constants to BLOCK temps / ConstPool.
             V3Premit::premitAll(v3Global.rootp());

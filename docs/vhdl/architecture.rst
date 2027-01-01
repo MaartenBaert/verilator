@@ -315,6 +315,17 @@ expression before it lowers it does not double its work at each level. What is o
 change anything: an ``EvalVar`` knows in which ``Speculation`` it was made, and ``evalPlace`` refuses to
 change one from before the innermost.
 
+The constant of an ``EvalVar`` can be a whole memory, so a statement that reads or sets one element must not copy it.
+``lowerDesignator`` therefore lowers a name that begins with a constant or an ``EvalVar`` with a stand-in variable, which ``WholeValue``
+holds. ``findPart`` finds the bits that the name selects from the stand-in, and ``readPart`` takes only these. ``EvalVar::store``
+writes in place, and ``TypeProbe`` keeps the old value of only the part that changed. A whole array or record that is the actual of an
+``out`` or ``inout`` formal is passed by reference.
+
+**Large values.** An array is one vector, and the initial value of a memory one constant, which the generated C++ would have
+to write out. ``V3VhdlConst``, just before ``V3Premit`` moves constants to the constant pool, replaces the assignment of a large one that comes from a VHDL file and
+mostly repeats one element: the variable is filled with the element, and then gets the part that is different. In code that runs more than once it only fills with zeros, as copying a constant is faster
+than filling with anything else.
+
 Every other call, and every procedure, is a copy of the body as statements, made by
 ``expandSubprogram``. They are pending until the statement around the call is complete, so there has
 to be a ``StatementSink``. ``bindSubprogramFormals`` binds each formal to a variable with the value of

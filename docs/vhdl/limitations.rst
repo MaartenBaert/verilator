@@ -57,8 +57,7 @@ approximations within 1e-7 on the values tested. For a magnitude of ``2**31 - 1`
 
 A function call whose arguments are constant is evaluated during elaboration, unless the function
 may give another value later, which an impure one may. The loops of its body run up to 1048576
-iterations under one call, so a constant function can fill a sine table of 16384 entries; a
-constant wider than 1048576 bits is refused. Any other call runs as statements, a copy of the body
+iterations under one call, so a constant function can fill a memory of 1048576 words. Any other call runs as statements, a copy of the body
 for each call, in a process, a concurrent statement, a port map or the value of a constant. Where
 elaboration needs the value, such as in a range or a generate condition, a call that cannot be
 evaluated is refused with the reason. A recursion has to end on a condition that elaboration can
@@ -833,7 +832,15 @@ Known limitations
   large memory, simulate slowly. ``--stats`` counts the processes made combinational.
 - The default value of an input port of the top entity is not applied: the port is 0 until the C++
   code around the model writes it.
-- Large memories and some whole-core elaborations can exhaust memory.
+- An object or a value has at most 268435456 (2**28) bits, as a vector in Verilog, for example 8M words of 32 bits. A
+  larger one is refused. A larger type is accepted as long as nothing has it.
+- The initial value of a large memory costs little if most elements have the same value, as in
+  ``(others => (others => '0'))``, also with a program at the start or the end. A memory whose words have different values, from a function or from an aggregate, is written
+  in the generated C++, 12 characters for each 32 bits: 1M words take about 10 s and 1 GB in Verilator, and 13 MB of C++ that the C++
+  compiler reads in about 5 s. Each place that reads a large constant with an index known only at run time takes
+  another copy of it in Verilator, about 16 MB for 1M words. Where elaboration evaluates a call, a procedure sets one
+  element of an array that it gets as ``inout`` without copying the array, but a function copies each array that it gets.
+- Some whole-core elaborations can exhaust memory.
 
 Outside the frontend
 --------------------
