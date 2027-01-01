@@ -155,19 +155,39 @@ bool isHold(const AstNodeAssign* assignp) {
 // and at the end of a jump block. What it finds about each statement can be asked afterwards, as
 // long as the statements do not change.
 
+//
+// A signal that is assigned to itself keeps its value, as if the path had not assigned it. This
+// only matters where it takes the place of an assignment before it.
+
 class BodyVisitor final : public VNVisitorConst {
+public:
     // TYPES
+    using IsVariable = std::function<bool(const AstVar*)>;
+
+private:
     //! What happened on a path since some statement
     struct Path final {
         VarBits assigned;  // Bits assigned
+        VarBits held;  // Bits of signals that may have been told to keep their value after that
         std::unordered_map<const AstVar*, int> values;  // New values of variables, -1 if unknown
+    };
+    //! What may have happened on some way to a statement
+    struct Past final {
+        std::unordered_set<AstVar*> heldps;  // Variables read before being assigned
+        std::unordered_set<AstVar*> drivenps;  // Signals in m_selfps that got a value
+        std::unordered_set<AstVar*> derivedps;  // Variables that got their value from signals
+        void add(const Past& that) {
+            heldps.insert(that.heldps.begin(), that.heldps.end());
+            drivenps.insert(that.drivenps.begin(), that.drivenps.end());
+            derivedps.insert(that.derivedps.begin(), that.derivedps.end());
+        }
     };
     //! The paths that meet after a statement
     struct Meeting final {
         std::size_t level;  // Number of entries of m_paths outside of the statement
         bool reached = false;  // There is one
         Path path;  // What happened on all of them since the start of the statement
-        std::unordered_set<AstVar*> heldps;  // Value of m_heldps, of any of them
+        Past past;  // That of any of them
     };
 
     // STATE
@@ -182,7 +202,11 @@ class BodyVisitor final : public VNVisitorConst {
     std::vector<Path> m_paths;  // The current path, by enclosing branch
     std::unordered_map<const AstNode*, Meeting> m_exits;  // Of the enclosing loops and jump blocks
     const AstLoop* m_loopp = nullptr;  // The innermost enclosing loop
-    std::unordered_set<AstVar*> m_heldps;  // Read before being assigned on the current path
+    Past m_past;  // Of the current path
+    std::unordered_set<AstVar*> m_selfps;  // Signals that the body assigns to themselves
+    const IsVariable m_isVariable;  // Not a signal, null to leave out what derives from those
+    std::unordered_set<const AstNode*> m_derivedps;  // Assignments of a value from signals
+    std::unordered_set<const AstNode*> m_cancelps;  // Holds that may come after an assignment
     std::unordered_set<AstVar*> m_signalps;  // Signals the body drives
     std::unordered_set<AstVar*> m_variableps;  // Variables and temporaries the body assigns
     std::unordered_set<AstVar*> m_readps;  // Everything the body reads
@@ -223,17 +247,37 @@ class BodyVisitor final : public VNVisitorConst {
             iterateConst(stmtsp);
         }
     }
+    //! These bits, apart from those of the variable in `others`
+    static VIntervalSet<uint64_t> without(const VIntervalSet<uint64_t>& bits,
+                                          const VarBits& others, AstVar* varp) {
+        const auto it = others.find(varp);
+        return it == others.end() ? bits : bits.minus(it->second);
+    }
+    static void release(VarBits& bits, const VarBits::value_type& entry) {
+        const auto it = bits.find(entry.first);
+        if (it != bits.end()) it->second = it->second.minus(entry.second);
+    }
     //! The current path is one of these. Only what all of them do is kept, so this takes no
     //! memory for each.
     void addPath(Meeting& meeting) {
         if (m_ended) return;
-        meeting.heldps.insert(m_heldps.begin(), m_heldps.end());
+        meeting.past.add(m_past);
         VarBits& assigned = meeting.path.assigned;
         std::unordered_map<const AstVar*, int>& values = meeting.path.values;
         const auto beginIt = m_paths.begin() + meeting.level;
+        for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
+            for (const auto& entry : pathIt->held) {
+                VIntervalSet<uint64_t> bits = entry.second;
+                for (auto laterIt = pathIt + 1; laterIt != m_paths.end(); ++laterIt) {
+                    bits = without(bits, laterIt->assigned, entry.first);
+                }
+                if (!bits.empty()) meeting.path.held[entry.first].add(bits);
+            }
+        }
         if (!meeting.reached) {
             meeting.reached = true;
             for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
+                for (const auto& entry : pathIt->held) release(assigned, entry);
                 for (const auto& entry : pathIt->assigned) assigned[entry.first].add(entry.second);
                 for (const auto& entry : pathIt->values) values[entry.first] = entry.second;
             }
@@ -242,8 +286,11 @@ class BodyVisitor final : public VNVisitorConst {
         for (auto it = assigned.begin(); it != assigned.end();) {
             VIntervalSet<uint64_t> missing = it->second;
             for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
-                const auto bitsIt = pathIt->assigned.find(it->first);
-                if (bitsIt != pathIt->assigned.end()) missing = missing.minus(bitsIt->second);
+                const auto heldIt = pathIt->held.find(it->first);
+                if (heldIt != pathIt->held.end()) {
+                    missing.add(it->second.minus(it->second.minus(heldIt->second)));
+                }
+                missing = without(missing, pathIt->assigned, it->first);
             }
             if (!missing.empty()) it->second = it->second.minus(missing);
             it = it->second.empty() ? assigned.erase(it) : std::next(it);
@@ -261,13 +308,17 @@ class BodyVisitor final : public VNVisitorConst {
     //! Continue where these paths meet, which nothing gets to if there are none
     void join(Meeting meeting) {
         m_live = meeting.reached;
-        m_heldps = std::move(meeting.heldps);
+        m_past = std::move(meeting.past);
+        Path& path = m_paths.back();
+        for (const auto& entry : meeting.path.held) {
+            release(path.assigned, entry);
+            path.held[entry.first].add(entry.second);
+        }
         for (const auto& entry : meeting.path.assigned) {
-            m_paths.back().assigned[entry.first].add(entry.second);
+            release(path.held, entry);
+            path.assigned[entry.first].add(entry.second);
         }
-        for (const auto& entry : meeting.path.values) {
-            m_paths.back().values[entry.first] = entry.second;
-        }
+        for (const auto& entry : meeting.path.values) { path.values[entry.first] = entry.second; }
     }
     static AstNode* selectorOf(const AstNode* nodep) {
         if (const AstIf* const ifp = VN_CAST(nodep, If)) return ifp->condp();
@@ -317,12 +368,12 @@ class BodyVisitor final : public VNVisitorConst {
         iterateConst(selectorOf(nodep));
         // The choices of a case cover every value of the selector (IEEE 1076-2008 10.9)
         if (stmtps.empty()) return;
-        const std::unordered_set<AstVar*> before = m_heldps;
+        const Past before = m_past;
         Meeting meeting{m_paths.size(), false, {}, {}};
         for (AstNode* const stmtp : stmtps) {
             VL_RESTORER(m_ended);
             m_live = true;
-            m_heldps = before;
+            m_past = before;
             m_paths.emplace_back();
             statements(stmtp);
             if (m_live) addPath(meeting);
@@ -364,7 +415,7 @@ class BodyVisitor final : public VNVisitorConst {
         }
         if (bits.empty()) return;
         m_early[nodep->varp()].add(bits);
-        m_heldps.insert(nodep->varp());
+        m_past.heldps.insert(nodep->varp());
     }
     void visit(AstNodeAssign* nodep) override {
         if (nodep->timingControlp() || !(VN_IS(nodep, Assign) || VN_IS(nodep, AssignDly))) {
@@ -378,14 +429,38 @@ class BodyVisitor final : public VNVisitorConst {
             m_inTarget = true;
             iterateConst(nodep->lhsp());
         }
+        const bool hold = VN_IS(nodep, AssignDly) && isHold(nodep);
+        const bool derived = m_isVariable && nodep->rhsp()->exists([this](const AstVarRef* refp) {
+            return m_past.derivedps.count(refp->varp())
+                   || (!refp->varp()->isParam() && !m_isVariable(refp->varp()));
+        });
+        if (derived) m_derivedps.insert(nodep);
         for (AstVarRef* const refp : m_targetps) {
             AstVar* const varp = refp->varp();
             (VN_IS(nodep, AssignDly) ? m_signalps : m_variableps).insert(varp);
-            if (VN_IS(nodep, Assign) && m_heldps.count(varp)) m_accumulates = true;
+            if (VN_IS(nodep, Assign)) {
+                if (m_past.heldps.count(varp)) m_accumulates = true;
+                if (derived) {
+                    m_past.derivedps.insert(varp);
+                } else if (nodep->lhsp() == refp) {
+                    m_past.derivedps.erase(varp);
+                }
+            } else if (hold) {
+                if (m_past.drivenps.count(varp)) m_cancelps.insert(nodep);
+            } else if (m_selfps.count(varp)) {
+                m_past.drivenps.insert(varp);
+            }
             bool exact = false;
             const VIntervalSet<uint64_t> bits = refBits(refp, exact);
             m_written[varp].add(bits);
-            if (exact) m_paths.back().assigned[varp].add(bits);
+            Path& path = m_paths.back();
+            if (hold) {
+                release(path.assigned, {varp, bits});
+                path.held[varp].add(bits);
+            } else if (exact) {
+                release(path.held, {varp, bits});
+                path.assigned[varp].add(bits);
+            }
             if (VN_IS(nodep, Assign) && refp->width() == 1) {
                 setValue(refp, nodep->lhsp() == refp ? condition(nodep->rhsp()) : -1);
             }
@@ -401,7 +476,7 @@ class BodyVisitor final : public VNVisitorConst {
         startExits(nodep);
         // One iteration may read what the one before left
         for (int i = 0; i < 2; ++i) statements(nodep->stmtsp());
-        m_exits.at(nodep).heldps.insert(m_heldps.begin(), m_heldps.end());
+        m_exits.at(nodep).past.add(m_past);
         joinExits(nodep);
     }
     void visit(AstLoopTest* nodep) override {
@@ -451,8 +526,16 @@ class BodyVisitor final : public VNVisitorConst {
 public:
     // CONSTRUCTORS
     //! Follow the runs that start with these values of variables
-    explicit BodyVisitor(AstNode* stmtsp, bool auditing = false, const KnownValues& known = {})
-        : m_auditing{auditing} {
+    explicit BodyVisitor(AstNode* stmtsp, bool auditing = false, const KnownValues& known = {},
+                         const IsVariable& isVariable = nullptr)
+        : m_auditing{auditing}
+        , m_isVariable{isVariable} {
+        if (stmtsp) {
+            stmtsp->foreachAndNext([this](const AstAssignDly* assignp) {
+                if (!isHold(assignp)) return;
+                m_selfps.insert(VN_AS(assignp->lhsp()->baseFromp(true), VarRef)->varp());
+            });
+        }
         m_paths.emplace_back();
         auto& values = m_paths.back().values;
         values.insert(known.begin(), known.end());
@@ -476,6 +559,8 @@ public:
         const auto it = assigned.find(varp);
         return it != assigned.end() && m_written.at(varp).minus(it->second).empty();
     }
+    //! Whether a statement assigns the signal to itself
+    bool holds(AstVar* varp) const { return m_selfps.count(varp) != 0; }
     //! The variable to name in a message about those that `f` holds for, null if there are none:
     //! the first one that the source has, or else of all
     static AstVar* firstOf(const std::unordered_set<AstVar*>& varps,
@@ -513,10 +598,17 @@ public:
     }
 
     // METHODS
+    //! Whether an assignment that runs takes a value from signals, for an `isVariable`
+    bool isDerived(const AstNodeAssign* assignp) const { return m_derivedps.count(assignp) != 0; }
+    //! Whether a statement only gives a signal the value that it has in any case
+    bool isIdle(const AstNode* nodep) const {
+        const AstAssignDly* const assignp = VN_CAST(nodep, AssignDly);
+        return assignp && !m_cancelps.count(nodep) && isHold(assignp);
+    }
     //! Whether some run gets to a statement
     bool runs(const AstNode* stmtp) const { return m_liveps.count(stmtp) != 0; }
     //! Visit the references and external names of these of the statements that run, which are in
-    //! the body
+    //! the body. A signal that is assigned to itself is not read.
     void foreachLive(AstNode* nodep, const std::unordered_set<const AstNode*>& stmtps,
                      const std::function<void(AstNode*)>& f) const {
         for (; nodep; nodep = nodep->nextp()) {
@@ -528,6 +620,11 @@ public:
             }
             if (VN_IS(nodep, VarRef) || isExternalName(nodep)) {
                 f(nodep);
+                continue;
+            }
+            AstAssignDly* const assignp = VN_CAST(nodep, AssignDly);
+            if (assignp && isHold(assignp)) {
+                foreachLive(assignp->lhsp(), stmtps, f);
                 continue;
             }
             for (AstNode* const childp :
@@ -558,7 +655,7 @@ public:
                || anyBranch(nodep, [&](AstNode* stmtsp) { return anyEffect(stmtsp, storedps); });
     }
     //! The same for one that runs, without the statements in it
-    static bool hasOwnEffect(AstNode* nodep, const std::unordered_set<const AstVar*>& storedps) {
+    bool hasOwnEffect(AstNode* nodep, const std::unordered_set<const AstVar*>& storedps) const {
         if (VN_IS(nodep, Comment) || VN_IS(nodep, JumpGo) || VN_IS(nodep, Loop)
             || VN_IS(nodep, JumpBlock)) {
             return false;
@@ -570,7 +667,7 @@ public:
         }
         const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign);
         if (!assignp || assignp->timingControlp()) return true;
-        if (VN_IS(assignp, AssignDly)) return !isHold(assignp);
+        if (VN_IS(assignp, AssignDly)) return !isIdle(assignp);
         return !VN_IS(assignp, Assign) || !onlyReports(assignp->rhsp())
                || assignp->lhsp()->exists([&](const AstVarRef* refp) {
                       return refp->access().isWriteOrRW() && storedps.count(refp->varp());
@@ -2073,30 +2170,12 @@ struct Lowering::ActivationEmitter final {
                 "Process changes a variable it keeps outside of a clock edge; change it"
                 " at the edge only");
         }
-        // Variables whose value comes from signals in these runs
-        std::unordered_set<const AstVar*> derivedps;
-        const auto isDerived = [&](const AstNodeAssign* assignp) {
-            return assignp->rhsp()->exists([&](const AstVarRef* readp) {
-                const AstVar* const varp = readp->varp();
-                return derivedps.count(varp) || (!varp->isParam() && !isVariable(varp));
-            });
-        };
-        for (std::size_t before = 1; before != derivedps.size();) {
-            before = derivedps.size();
-            off.anyLiveAssign(m_act.bodyp, [&](const AstNodeAssign* assignp) {
-                const AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
-                if (refp && VN_IS(assignp, Assign) && isDerived(assignp)) {
-                    derivedps.insert(refp->varp());
-                }
-                return false;
-            });
-        }
         off.anyLiveAssign(m_act.bodyp, [&](AstNodeAssign* assignp) {
             const AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(true), VarRef);
             const bool kept
                 = VN_IS(assignp, AssignDly) || (refp && m_storedps.count(refp->varp()));
             if (!refp || !kept || off.assigns(refp->varp()) || isHold(assignp)
-                || !isDerived(assignp)) {
+                || !off.isDerived(assignp)) {
                 return false;
             }
             m_lower.auditNote(
@@ -2159,7 +2238,9 @@ struct Lowering::ActivationEmitter final {
                      const bool kept
                          = VN_IS(assignp, AssignDly) || (refp && m_storedps.count(refp->varp()))
                            || (refp && !testp && m_lower.m_variables.count(refp->varp()));
-                     if (!refp || !kept || isHold(assignp)) return;
+                     // A hold on an edge may take the place of what the logic gives the signal
+                     const bool hold = VN_IS(assignp, AssignDly) && isHold(assignp);
+                     if (!refp || !kept) return;
                      AstVar* const varp = refp->varp();
                      if (testp && VN_IS(assignp, AssignDly) && m_offp->assigns(varp)
                          && !copiedps.count(varp) && !replacedps.count(varp)
@@ -2171,7 +2252,7 @@ struct Lowering::ActivationEmitter final {
                                    " one for the logic")) {
                          replacedps.insert(varp);
                      }
-                     if (!edges) return;
+                     if (!edges || hold) return;
                      std::string what = " only changes if several signals have an event in the"
                                         " same delta cycle, which no register does; use one clock"
                                         " and an enable";
@@ -2191,7 +2272,38 @@ struct Lowering::ActivationEmitter final {
                  }};
     }
 
+    //! Leave out the holds that take the place of nothing, if the process drives the same bits
+    //! otherwise. What they depend on then does not matter, as in `else q <= q`.
+    void removeIdleHolds() {
+        if (!m_act.bodyp) return;
+        VarBits drivens;
+        std::vector<AstAssignDly*> holdps;
+        m_act.bodyp->foreachAndNext([&](AstAssignDly* assignp) {
+            if (isHold(assignp)) {
+                holdps.push_back(assignp);
+                return;
+            }
+            assignp->lhsp()->foreach([&](AstVarRef* refp) {
+                bool exact = false;
+                if (refp->access().isWriteOrRW()) drivens[refp->varp()].add(refBits(refp, exact));
+            });
+        });
+        if (holdps.empty()) return;
+        const BodyVisitor body{m_act.bodyp};
+        AstInitial* const holderp = new AstInitial{m_flp, m_act.bodyp};
+        for (AstAssignDly* const assignp : holdps) {
+            bool exact = false;
+            AstVarRef* const refp = VN_AS(assignp->lhsp()->baseFromp(true), VarRef);
+            if (body.isIdle(assignp) && refBits(refp, exact).minus(drivens[refp->varp()]).empty())
+                assignp->unlinkFrBack()->deleteTree();
+        }
+        // What drives the same bits is still there
+        m_act.bodyp = holderp->stmtsp()->unlinkFrBackWithNext();
+        holderp->deleteTree();
+    }
+
     void emit() {
+        removeIdleHolds();
         m_lower.markChecks(m_act.firstp);
         m_lower.markChecks(m_act.bodyp);
         const EdgeTests edges{m_act.tests, m_act.bodyp};
@@ -2228,7 +2340,12 @@ struct Lowering::ActivationEmitter final {
                 if (body.variableps().count(entry.first)) m_storedps.insert(entry.first);
             }
         }
-        m_offp.reset(new BodyVisitor{m_act.bodyp, true, m_off});
+        // Only the messages about a process with an edge ask what derives from signals
+        BodyVisitor::IsVariable isOwn;
+        if (!m_act.tests.empty()) {
+            isOwn = [this](const AstVar* varp) { return isVariable(varp); };
+        }
+        m_offp.reset(new BodyVisitor{m_act.bodyp, true, m_off, isOwn});
         if (!completeSensitivity()) {
             m_act.deleteTree();
             return;
@@ -3262,7 +3379,10 @@ private:
                 vertexps.push_back(newVertex());
                 connect(m_controlp, vertexps.back());
             }
-            if (parallel) {
+            if (m_sink && VN_IS(assignp, AssignDly) && isHold(assignp)) {
+                // What it keeps is no input of it
+                readAll(assignp->lhsp(), vertexps[0]);
+            } else if (parallel) {
                 readBits(
                     assignp->rhsp(), 0, rhsWidth, [&](uint64_t bit) { return vertexps[bit]; }, 0);
             } else {
@@ -5021,8 +5141,14 @@ class CombProcesses final {
     }
     void addStmt(AstNode* nodep) {
         m_blocks.emplace_back(nodep);
+        std::unordered_set<const AstVarRef*> holdps;  // In the value of a hold, which is no input
+        nodep->foreach([&](AstAssignDly* assignp) {
+            if (!isHold(assignp)) return;
+            assignp->rhsp()->foreach([&](const AstVarRef* refp) { holdps.insert(refp); });
+        });
         nodep->foreach([&](AstVarRef* refp) {
-            addRef(refp, refp->access().isReadOrRW(), refp->access().isWriteOrRW());
+            addRef(refp, refp->access().isReadOrRW() && !holdps.count(refp),
+                   refp->access().isWriteOrRW());
         });
         AstAlways* const alwaysp = VN_CAST(nodep, Always);
         if (!alwaysp) return;
@@ -5188,7 +5314,10 @@ class CombProcesses final {
         std::vector<AstVar*> varps;
         for (AstVar* const varp :
              std::set<AstVar*, AstVarLess>{signalps.begin(), signalps.end()}) {
-            if (loopps.count(varp) && !m_design.resolvedps.count(varp)) varps.push_back(varp);
+            if ((loopps.count(varp) || block.bodyp->holds(varp))
+                && !m_design.resolvedps.count(varp)) {
+                varps.push_back(varp);
+            }
         }
         separateTargets(alwaysp, varps, block.bodyp->written(), latch);
         std::vector<AstAssignDly*> assignps;

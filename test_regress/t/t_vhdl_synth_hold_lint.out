@@ -1,0 +1,15 @@
+%Warning-VHDLSENS: t/t_vhdl_synth_hold_lint.vhdl:53:3: Process reads 'en', missing from its sensitivity list; simulated as if listed, as synthesis does
+                   ... For warning description see https://verilator.org/warn/VHDLSENS?v=latest
+                   ... Use "/* verilator lint_off VHDLSENS */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_synth_hold_lint.vhdl:54:5: Signal 'q4' takes the value of other signals outside of a clock edge, but not on every path, which infers a latch; assign it on every path, or at the edge only
+                    ... For warning description see https://verilator.org/warn/VHDLAUDIT?v=latest
+                    ... Use "/* verilator lint_off VHDLAUDIT */" and lint_on around source to disable this message.
+%Warning-VHDLAUDIT: t/t_vhdl_synth_hold_lint.vhdl:71:7: Signal 'q7' does not keep the value that a clock edge gives it, as a register does; use a signal for the register and another one for the logic
+%Warning-VHDLAUDIT: t/t_vhdl_synth_hold_lint.vhdl:62:3: Process without a clock does not assign 'q6' on every path, which infers a latch; give it a value at the start of the process
+%Warning-UNOPTFLAT: t/t_vhdl_synth_hold_lint.vhdl:15:9: Signal unoptimizable: Circular combinational logic: 'q6'
+                    ... For warning description see https://verilator.org/warn/UNOPTFLAT?v=latest
+                    ... Use "/* verilator lint_off UNOPTFLAT */" and lint_on around source to disable this message.
+                    t/t_vhdl_synth_hold_lint.vhdl:15:9:      Example path: q6
+                    t/t_vhdl_synth_hold_lint.vhdl:62:3:      Example path: ALWAYS
+                    t/t_vhdl_synth_hold_lint.vhdl:15:9:      Example path: q6
+%Error: Exiting due to
