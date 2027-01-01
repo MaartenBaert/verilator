@@ -1610,10 +1610,16 @@ AstNodeExpr* Lowering::evalPlace(const Expr& target, EvalPlace& place, WholeValu
     return namep;
 }
 
-//! Give a variable or a part of one a value, which this takes
+//! Give a variable or a part of one a value, which this takes. A real in an array or a record is
+//! kept as its bits.
 void Lowering::evalStore(const EvalPlace& place, AstConst* valuep) {
     if (m_typeProbep) { m_typeProbep->noteChange(place.evalp, place.part.lsb, place.part.width); }
-    if (place.part.width) place.evalp->store(place.part.lsb, valuep->num());
+    const V3Number& num = valuep->num();
+    if (place.part.real) {
+        place.evalp->store(place.part.lsb, realBits(num.fileline(), num.toDouble()));
+    } else if (place.part.width) {
+        place.evalp->store(place.part.lsb, num);
+    }
     valuep->deleteTree();
 }
 
@@ -1632,7 +1638,6 @@ bool Lowering::evalAssign(const Stmt& stmt) {
     AstNodeExpr* valuep = typep && place.type.width > 0
                               ? lowerValue(*stmt.value, place.type, "assignment value")
                               : lowerExpr(*stmt.value, typep);
-    if (valuep && place.part.real) valuep = new AstRealToBits{flp, valuep};
     AstConst* const constp = evalConst(flp, valuep);
     if (!constp) return false;
     if (place.part.width && constp->width() != place.part.width) {

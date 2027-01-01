@@ -48,14 +48,13 @@ uint32_t wordAt(const Words& words, int64_t lsb) {
 
 //! A large constant, as one element that fills all of it, and a part that is different
 class FilledConst final {
-    const V3Number& m_num;
+    const V3Number& m_num;  // Value of the constant
     const int m_width;  // Of the constant. V3Clean has rounded up that of its node.
     Words m_words;  // The constant
-    int m_elementWidth = 0;
+    int m_elementWidth = 0;  // Width of the element
     Words m_element;  // The lowest bits of the constant that the element would give
-    // The words that are different, if any
-    int m_first = 0;
-    int m_end = 0;
+    int m_first = 0;  // The first word that is different
+    int m_end = 0;  // The word after the last one that is different
 
     uint32_t filled(int word) const {
         return wordAt(m_element, static_cast<int64_t>(word) * VL_EDATASIZE % m_elementWidth);
@@ -195,6 +194,8 @@ void V3VhdlConst::fillAll(AstNetlist* rootp) {
             || constp->num().isFourState() || !s_filenames.count(constp->fileline()->filename())) {
             return;
         }
+        // The emitter writes an assignment of a SystemC variable in another form
+        if (AstVar::scVarRecurse(assignp->lhsp())) return;
         const AstNodeDType* const dtypep = refp->dtypep()->skipRefp();
         if (dtypep->isIntegralOrPacked() && dtypep->width() == constp->width()) {
             assignps.emplace_back(assignp, once);
