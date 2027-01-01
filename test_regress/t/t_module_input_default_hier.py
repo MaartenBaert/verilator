@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(verilator_flags2=['--binary', '--hierarchical', '-Wno-SENSINIT'])
+test.compile(verilator_flags2=['--binary', '--hierarchical'])
 
 test.execute(check_finished=True)
 
