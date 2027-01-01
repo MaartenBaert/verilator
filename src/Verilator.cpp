@@ -194,7 +194,7 @@ static void process() {
         V3VhdlGenerics::finish();
 
         V3LinkDot::linkDotParamed(v3Global.rootp());  // Cleanup as made new modules
-        V3VhdlLink::checkTypes(false);
+        V3VhdlLink::afterParam();
         V3Param::finalizeDeferredParams(v3Global.rootp());
         V3LinkLValue::linkLValue(v3Global.rootp());  // Resolve new VarRefs
 

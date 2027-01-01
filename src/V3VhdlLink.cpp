@@ -58,9 +58,13 @@ std::map<std::string, std::map<std::string, Found>> s_declared;
 //! By the location of the instance, which is one of its own and stays when a module is cloned
 std::map<const FileLine*, V3VhdlLink::Boundary> s_boundaries;
 
-//! For each module of VHDL, by origName, the variables whose type Verilog does not have, with a
-//! description of the type
+//! For each module of VHDL, by origName, the variables whose type Verilog does not have, with what
+//! to say about them
 std::map<std::string, std::map<std::string, std::string>> s_types;
+
+//! For each module of VHDL, by origName, the inputs with a default. Null if that is not known, as
+//! for all of a stand-in of V3VhdlGenerics.
+std::map<std::string, std::map<std::string, std::shared_ptr<V3Number>>> s_defaults;
 
 //! What to report for each entity without a module, by name
 std::map<std::string, std::string> s_absent;
@@ -247,6 +251,18 @@ class NameFinder final : public VNVisitor {
             it = m_wanted.erase(it);
         }
     }
+    //! The inputs with a default for which `.*` finds nothing are open (IEEE 1800-2023 23.3.2.4)
+    void leaveOpen() {
+        const auto it = s_defaults.find(m_cellp->modp()->origName());
+        if (it == s_defaults.end()) return;
+        for (const auto& entry : m_wanted) {
+            AstParseRef* const refp = entry.second.refp;
+            if (!m_starps.count(refp)) continue;
+            if (it->second.count(VN_AS(refp->backp(), Pin)->name())) {
+                pushDeletep(refp->unlinkFrBack());
+            }
+        }
+    }
     //! Use what a scope has for the names, and forget these
     void take(const VSymEnt* scopep, bool vhdl) {
         for (auto it = m_wanted.begin(); it != m_wanted.end();) {
@@ -391,6 +407,7 @@ public:
             take(scopep, false);
             vhdl = false;
         }
+        leaveOpen();
     }
     void warn() const {
         for (const V3VhdlLink::Boundary::Use* const usep :
@@ -494,14 +511,10 @@ void V3VhdlLink::checkTypes(bool beforeParam) {
     const auto check = [&](const AstNode* nodep, const AstVar* varp) {
         const auto it = varps.find(varp);
         if (it == varps.end() || (beforeParam && !isForType(nodep))) return;
-        nodep->v3error(
-            "VHDL: " << varp->prettyNameQ() << " is of " << it->second
-                     << ", which Verilog cannot use; connect a signal of type std_logic,"
-                        " std_ulogic or bit or a vector of these, or of type boolean or"
-                        " real or an integer type.\n"
-                     << nodep->warnContextPrimary() << '\n'
-                     << varp->warnOther() << "... Location of the declaration\n"
-                     << varp->warnContextSecondary());
+        nodep->v3error("VHDL: " << varp->prettyNameQ() << ' ' << it->second << ".\n"
+                                << nodep->warnContextPrimary() << '\n'
+                                << varp->warnOther() << "... Location of the declaration\n"
+                                << varp->warnContextSecondary());
     };
     for (AstNode* const nodep : verilogps) {
         nodep->foreach([&](const AstNodeVarRef* refp) { check(refp, refp->varp()); });
@@ -509,6 +522,49 @@ void V3VhdlLink::checkTypes(bool beforeParam) {
             if (pinp->exprp()) check(pinp, pinp->modVarp());
         });
     }
+}
+
+void V3VhdlLink::addDefault(const std::string& module, AstVar* varp,
+                            const std::shared_ptr<V3Number>& valuep) {
+    s_defaults[module][varp->name()] = valuep;
+    // V3LinkCells accepts an input without a connection if it has a value. link() removes that, as
+    // it would become an assignment in the module, also for the instances that connect the input.
+    varp->valuep(new AstConst{varp->fileline(), AstConst::BitFalse{}});
+}
+
+void V3VhdlLink::connectDefaults() {
+    for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        if (modp->dead() || modp->parameterizedTemplate()) continue;
+        modp->foreach([](const AstCell* cellp) {
+            if (!cellp->modp()) return;
+            const auto it = s_defaults.find(cellp->modp()->origName());
+            if (it == s_defaults.end()) return;
+            for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                if (pinp->exprp()) continue;
+                const auto valueIt = it->second.find(pinp->modVarp()->name());
+                if (valueIt == it->second.end()) continue;
+                if (!valueIt->second) {
+                    pinp->v3warn(E_UNSUPPORTED, "Unsupported: default of VHDL port "
+                                                    << pinp->modVarp()->prettyNameQ()
+                                                    << ", which is no known value of its type"
+                                                       " with these generics. Connect the port.");
+                    continue;
+                }
+                AstNodeDType* const dtypep = pinp->modVarp()->dtypep();
+                AstConst* const constp = new AstConst{pinp->fileline(), *valueIt->second};
+                constp->dtypep(dtypep);
+                constp->num().isSigned(dtypep->isSigned());
+                pinp->exprp(constp);
+            }
+        });
+    }
+}
+
+void V3VhdlLink::beforeParam() { checkTypes(true); }
+
+void V3VhdlLink::afterParam() {
+    checkTypes(false);
+    connectDefaults();
 }
 
 V3VhdlLink::Boundary& V3VhdlLink::boundaryOf(AstCell* cellp) {
@@ -581,6 +637,13 @@ bool V3VhdlLink::checkPin(const AstPin* pinp) {
 }
 
 void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
+    for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        const auto it = s_defaults.find(modp->origName());
+        if (it == s_defaults.end()) continue;
+        modp->foreach([&](const AstVar* varp) {
+            if (it->second.count(varp->name())) varp->valuep()->unlinkFrBack()->deleteTree();
+        });
+    }
     // V3LinkCells has read all modules by now. Which generate branches remain is not known yet, so
     // V3Width reports these, together with the missing module.
     v3Global.rootp()->foreach([](AstCell* cellp) {

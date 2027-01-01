@@ -21,6 +21,7 @@
 #include "verilatedos.h"
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -29,7 +30,9 @@ class AstCell;
 class AstNode;
 class AstNodeModule;
 class AstPin;
+class AstVar;
 class FileLine;
+class V3Number;
 class VDirection;
 class VSymEnt;
 
@@ -40,6 +43,9 @@ class VSymEnt;
 //! build without needing --debug-check, and only on the modules this frontend produced,
 //! since a mixed design also holds SystemVerilog modules still in parse shape.
 class V3VhdlLink final {
+    static void checkTypes(bool beforeParam) VL_MT_DISABLED;
+    static void connectDefaults() VL_MT_DISABLED;
+
 public:
     //! The names of an instance that are not written as the other language declares them
     class Spellings final {
@@ -79,12 +85,19 @@ public:
     //! A name that VHDL declares in a module, which may have no object there
     static void addDeclared(const std::string& module, const std::string& name,
                             const FileLine* flp, bool isLabel) VL_MT_DISABLED;
-    //! A module of VHDL, with its variables whose type Verilog does not have, and what these are
+    //! A module of VHDL, with its variables whose type Verilog does not have, and what to say then
     static void addTypes(const std::string& module,
                          const std::map<std::string, std::string>& types) VL_MT_DISABLED;
-    //! Report where Verilog uses one of these, by a hierarchical name or a pin. Before V3Param
-    //! only for the type itself, such as $bits, as that may become a parameter.
-    static void checkTypes(bool beforeParam) VL_MT_DISABLED;
+    //! An input of a module of VHDL with a default, which is null if it is not known. An instance
+    //! in Verilog that leaves the input open gets it.
+    static void addDefault(const std::string& module, AstVar* varp,
+                           const std::shared_ptr<V3Number>& valuep) VL_MT_DISABLED;
+    //! Report where Verilog uses a variable whose type it does not have, by a hierarchical name
+    //! or a pin. Before V3Param only for the type itself, such as $bits, as that may become a
+    //! parameter.
+    static void beforeParam() VL_MT_DISABLED;
+    //! The same for the rest, and connect the inputs that take their default
+    static void afterParam() VL_MT_DISABLED;
     //! Whether the type of a reference is all that is used
     static bool isForType(const AstNode* refp) VL_MT_DISABLED;
     //! That of an instance, to be filled in

@@ -358,6 +358,16 @@ public:
                : kind == ENUM ? "an enumeration type"
                               : "an array type";
     }
+    //! What to say about an object that Verilog wants to use, if it has no such type
+    std::string whyNotInVerilog() const {
+        if (isNull()) {
+            return "has no elements, so Verilog cannot use it; leave a port without elements open";
+        }
+        return "is of " + describe()
+               + ", which Verilog cannot use; connect a signal of type std_logic, std_ulogic or "
+                 "bit"
+                 " or a vector of these, or of type boolean or real or an integer type";
+    }
     //! An array without bits: its range is null (IEEE 1076-2008 5.3.2.2), or that of its element
     bool isNull() const { return isVector() && !width && isConstrained(); }
     //! Everything that code may take from a subtype, as text: two that differ in anything, at any

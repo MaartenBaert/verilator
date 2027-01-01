@@ -1329,7 +1329,7 @@ class Lowering final {
     }
     //! A new entry for a declaration, which replaces what an earlier elaboration of it gave
     void noteBoundaryType(const AstVar* varp, const VType& type) {
-        if (!type.isInVerilog()) m_designp->notInVerilog.emplace(varp, type.describe());
+        if (!type.isInVerilog()) m_designp->notInVerilog.emplace(varp, type.whyNotInVerilog());
     }
     Object& declareObject(const Declaration* declp, Object&& object) {
         if (object.typed) noteRange("'" + declp->name + "'", declp->rangeUsep, object.type);
@@ -1508,6 +1508,7 @@ class Lowering final {
     bool resolveTypeActual(const Expr& actual, VType& out);
     //! The assignment of an initial value to `varp`, or null with the reason reported
     AstNodeStmt* makeInitialAssign(AstVar* varp, const VType& type, const Expr& init);
+    std::shared_ptr<V3Number> inputDefault(const VType& type, const Expr& init);
     //! Give a declared object of the module its initial value, or note that it starts at the
     //! default of its type
     void emitInitialValue(AstNodeModule* modp, AstVar* varp, const VType& type, const Expr* initp);
@@ -1528,6 +1529,7 @@ class Lowering final {
     void forgetVar(const AstVar* varp) {
         m_designp->declarationps.erase(varp);
         m_designp->notInVerilog.erase(varp);
+        m_designp->inputDefaults.erase(varp);
         m_designp->dontCareps.erase(varp);
     }
     AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);

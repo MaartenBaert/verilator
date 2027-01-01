@@ -38,8 +38,8 @@ class VNDeleter;
 //! first one that misses nothing goes on as the real run, and the others leave nothing behind. The
 //! original only waits for them.
 //!
-//! Until V3Param, such an instance is one of a stand-in: a module with the ports and signals of the
-//! entity, without their types, and an untyped parameter for each generic.
+//! Until V3Param, such an instance is one of a stand-in: a module with the ports and signals of
+//! the entity, without their types, and an untyped parameter for each generic.
 class V3VhdlGenerics final {
 public:
     struct Value final {

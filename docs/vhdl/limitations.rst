@@ -255,9 +255,14 @@ SystemVerilog reaches ports, and signals and variables of the architecture, with
   compared with the range.
 - ``real``.
 
+An input that an instance in SystemVerilog leaves open, also with ``.name()`` or because ``.*`` finds no name for it, has its
+default of VHDL. An input without a default is the warning :option:`PINMISSING`, or an error with ``.*``. A default without a
+known value of the type, such as one of another length with these generics, is an error if an instance needs it.
+
 Any other type, such as a record, an array of vectors, an array type of the design with bits as elements, an enumeration,
 ``character``, ``string`` or ``time``, is an error where SystemVerilog uses the object, also in ``$bits``. Connect a
-signal of one of the types above to it. An object that SystemVerilog does not use may have any type.
+signal of one of the types above to it. An object that SystemVerilog does not use may have any type. A port without
+elements, such as ``std_logic_vector(-1 downto 0)``, has to be left open.
 
 An instance, or a ``bind`` to an entity, finds the names of the other language in any case, also with ``.*``:
 
@@ -323,6 +328,8 @@ These are not supported, and give an error:
 - Hierarchical names of generics, and of what is below a block, a generate statement or an instance in the entity.
   Only those of ports, and of signals and variables of the declarative part of its architecture work, such as
   ``u.count``.
+- Names in a module below such an entity that go up past it, such as that of an instance next to the entity. Those that
+  start at a top work.
 - A design in which an entity and a module instantiate each other with new generics on every level, without an end. This is found
   at 100 levels.
 

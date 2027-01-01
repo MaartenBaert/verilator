@@ -113,6 +113,8 @@ struct Design final {
     std::unordered_map<const AstVar*, const Declaration*> declarationps;
     // What the type of a variable is, if Verilog has none like it
     std::unordered_map<const AstVar*, std::string> notInVerilog;
+    // The value of each input with a default, null if it is not known. Verilog may leave it open.
+    std::unordered_map<const AstVar*, std::shared_ptr<V3Number>> inputDefaults;
     // For a copy of a pattern, the variable that tells where the '-' are
     std::unordered_map<const AstVar*, AstVar*> dontCareps;
     std::shared_ptr<const StandardTypes> standard;  // Those that the lowering makes itself

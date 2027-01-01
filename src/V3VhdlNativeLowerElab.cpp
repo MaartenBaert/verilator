@@ -395,6 +395,20 @@ void Lowering::emitEntityDecls(const EntityUnit& entity) {
     elaborateInOrder(entity, emitDecl, [this]() { m_moduleScope = saveScope(); });
 }
 
+//! The value of an input that an instance in Verilog leaves open, or null if it is not known.
+//! Nothing is reported, as no instance may need it.
+std::shared_ptr<V3Number> Lowering::inputDefault(const VType& type, const Expr& init) {
+    const Trying trying{*this};
+    AstNodeExpr* const valuep
+        = checkRange(init.flp, "port default", type, lowerValue(init, type, "port default"));
+    AstConst* const constp = foldStatic(valuep);
+    std::shared_ptr<V3Number> result;
+    if (constp && !trying.failed()) result = std::make_shared<V3Number>(constp->num());
+    if (constp) constp->deleteTree();
+    if (valuep) valuep->deleteTree();
+    return result;
+}
+
 void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoundsp) {
     int pinNum = 0;
     for (const PortDecl& port : entity.ports) {
@@ -443,6 +457,9 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             declareObject(name.declp, Object{varp, type});
             m_designp->signalTypes[varp] = std::make_shared<VType>(type);
             if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
+            if (port.dir == PortMode::INPUT && port.init) {
+                m_designp->inputDefaults[varp] = inputDefault(type, *port.init);
+            }
             if (port.dir == PortMode::OUTPUT || (port.dir == PortMode::INOUT && port.init)) {
                 AstNodeStmt* const initp
                     = port.init ? makeInitialAssign(varp, type, *port.init) : nullptr;

@@ -47,6 +47,7 @@ std::set<const AstNodeModule*> s_variantps;  // Their modules
 std::map<const AstNodeModule*, std::string> s_standInps;  // To the name of the entity
 std::map<std::string, Variant> s_missing;  // What V3Param needs and is not in s_variants
 bool s_failed = false;  // An instance has no module
+int s_errorsBefore = 0;  // Number of errors that cannot give a generic a wrong value
 
 //######################################################################
 // The list as text: a line for each entity, with its name and then `generic=value`
@@ -302,7 +303,8 @@ bool V3VhdlGenerics::findVariants(VInFilter* filterp) {
 }
 
 void V3VhdlGenerics::check() {
-    V3VhdlLink::checkTypes(true);
+    V3VhdlLink::beforeParam();
+    s_errorsBefore = V3Error::errorCount();  // Those that follow may give wrong values
     if (s_standInps.empty()) return;
     std::map<const AstVar*, std::string> varps;  // To the name of the entity
     for (const auto& entry : s_standInps) {
@@ -385,7 +387,11 @@ void V3VhdlGenerics::finish() {
     s_standInps.clear();
 #ifndef _WIN32
     if (s_copyp) {
-        if (!s_missing.empty()) s_copyp->giveUp(reportMissing());
+        // A later error, as of V3Param, may have given a generic a wrong value. Another copy would
+        // only tell what that leads to.
+        if (!s_missing.empty() && V3Error::errorCount() == s_errorsBefore) {
+            s_copyp->giveUp(reportMissing());
+        }
         s_copyp->goOn();
         s_copyp.reset();
     }

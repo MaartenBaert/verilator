@@ -1,0 +1,9 @@
+%Error: t/t_vhdl_verilog_generics_cause_bad.v:17:20: Expecting expression to be constant, but can't determine constant for FUNCREF 'width'
+                                                   : ... note: In instance 't'
+        t/t_vhdl_verilog_generics_cause_bad.v:13:7: ... Location of non-constant LOOP: Loop simulation took too long; probably this is an infinite loop, otherwise set '--unroll-limit' above 16384
+        t/t_vhdl_verilog_generics_cause_bad.v:17:20: ... Called from 'width()' with parameters:
+           x = ?32?h3
+   17 |   counter #(.WIDTH(width(3))) u (
+      |                    ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

@@ -1,0 +1,16 @@
+%Error: t/t_vhdl_verilog_open_bad.v:12:44: VHDL: 'user' has no elements, so Verilog cannot use it; leave a port without elements open.
+                                         : ... note: In instance 't'
+   12 |   opened #(.w(8)) no_elements (.ce(1'b1), .user(1'b0), .q(d));
+      |                                            ^~~~
+        t/t_vhdl_verilog_open_bad.vhdl:20:5: ... Location of the declaration
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error-UNSUPPORTED: t/t_vhdl_verilog_open_bad.v:9:19: Unsupported: default of VHDL port 'd', which is no known value of its type with these generics. Connect the port.
+                                                    : ... note: In instance 't'
+    9 |   opened #(.w(4)) length (.ce(1'b1), .user(), .q(a));
+      |                   ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_verilog_open_bad.v:10:21: Unsupported: default of VHDL port 'i', which is no known value of its type with these generics. Connect the port.
+                                                     : ... note: In instance 't'
+   10 |   opened #(.top(9)) range (.ce(1'b1), .user(), .q(b));
+      |                     ^~~~~
+%Error: Exiting due to

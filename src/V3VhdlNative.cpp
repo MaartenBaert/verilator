@@ -1284,10 +1284,8 @@ void makeStandIns(EmitContext& ctx) {
                 varp->declDirection(direction);
                 varp->declTyped(true);
                 varp->pinNum(++pinNum);
-                // V3LinkCells accepts an input without a connection if it has a default
-                if (port.init && varp->isInput()) {
-                    varp->valuep(new AstConst{port.flp, AstConst::BitFalse{}});
-                }
+                // Which value depends on the generics
+                if (port.init && varp->isInput()) ctx.design.inputDefaults[varp] = nullptr;
                 modp->addStmtsp(new AstPort{port.flp, pinNum, name.first});
                 modp->addStmtsp(varp);
             }
@@ -2319,14 +2317,19 @@ void linkForeignModules(EmitContext& ctx) {
     }
 }
 
-//! Tell which variables of each module have a type that Verilog does not have
-void addTypes(const EmitContext& ctx, const std::set<const AstNodeModule*>& otherModules) {
+//! Tell what instances in Verilog have to know about the variables of each module: those with a
+//! type that Verilog does not have, and the inputs with a default
+void addVariables(const EmitContext& ctx, const std::set<const AstNodeModule*>& otherModules) {
     for (AstNodeModule* const modp : ctx.m_rootp->modulespList()) {
         if (otherModules.count(modp)) continue;
         std::map<std::string, std::string> types;
-        modp->foreach([&](const AstVar* varp) {
+        modp->foreach([&](AstVar* varp) {
             const auto it = ctx.design.notInVerilog.find(varp);
             if (it != ctx.design.notInVerilog.end()) types.emplace(varp->name(), it->second);
+            const auto defaultIt = ctx.design.inputDefaults.find(varp);
+            if (defaultIt != ctx.design.inputDefaults.end()) {
+                V3VhdlLink::addDefault(modp->origName(), varp, defaultIt->second);
+            }
         });
         V3VhdlLink::addTypes(modp->origName(), types);
     }
@@ -2413,7 +2416,7 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
     if (ctx.topConfigp && ctx.modules[ctx.topName]) {
         ctx.modules[ctx.topName]->name(ctx.topConfigp->name);
     }
-    addTypes(ctx, otherModules);
+    addVariables(ctx, otherModules);
     std::set<AstNodeModule*> resultps{vhdlModules.begin(), vhdlModules.end()};
     for (const auto& entry : ctx.design.foreigns) resultps.erase(entry.second.standInp);
     return resultps;
