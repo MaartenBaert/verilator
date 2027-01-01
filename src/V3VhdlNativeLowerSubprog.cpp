@@ -1315,9 +1315,21 @@ AstNodeExpr* Lowering::holdInTemp(FileLine* flp, const std::string& name, AstNod
 //! before the statement, or nested operations would multiply their size. A check in it, such as
 //! for a division by zero, then runs there, as a call does: only where the operand is evaluated.
 AstNodeExpr* Lowering::forManyReads(AstNodeExpr* valuep) {
-    if (!m_materializeLocals || valuep->nodeCount() <= MAX_LOCAL_VALUE_NODES) return valuep;
-    if (m_forCheck) return holdForCheck(valuep);
-    return holdInTemp(valuep->fileline(), "operand", valuep);
+    if (!isLargeToCopy(valuep)) return valuep;
+    FileLine* const flp = valuep->fileline();
+    if (m_materializeLocals) {
+        return m_forCheck ? holdForCheck(valuep) : holdInTemp(flp, "operand", valuep);
+    }
+    AstNodeExpr* newp = foldStatic(valuep);
+    if (!newp) {
+        if (!m_onlyFolds) return valuep;
+        // All that matters is that this is not static
+        AstVar* const varp = new AstVar{flp, VVarType::VAR, "__Voperand", valuep->dtypep()};
+        m_designp->unusedps.emplace_back(varp);
+        newp = new AstVarRef{flp, varp, VAccess::READ};
+    }
+    valuep->deleteTree();
+    return newp;
 }
 
 static std::string tooManyIterations() {
@@ -2226,9 +2238,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
             if (use.refp->access().isReadOrRW()) ++reads;
         }
         // Keep one that costs less than what it stands for, or that the bounds of a type use
-        bool keep = !copy.back
-                    && (firstWrite != INT_MAX
-                        || (reads > 1 && copy.actualp->nodeCount() > MAX_LOCAL_VALUE_NODES));
+        bool keep = !copy.back && (firstWrite != INT_MAX || isLargeToCopy(copy.actualp, reads));
         keep |= m_originVars.count(copy.varp) != 0;
         const bool waiting = std::any_of(waits.begin(), waits.end(),
                                          [&](int wait) { return wait > start && wait <= last; });
@@ -2334,7 +2344,7 @@ void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stm
     if (!VN_IS(valuep, Const)
         && (m_order == Order::FIXED
             || (assignp != afterChecks(stmtsp) && !VN_IS(valuep, VarRef)
-                && valuep->nodeCount() > MAX_LOCAL_VALUE_NODES))) {
+                && isLargeToCopy(valuep)))) {
         return;
     }
     valuep->unlinkFrBack();

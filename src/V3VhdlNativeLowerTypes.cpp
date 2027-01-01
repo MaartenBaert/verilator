@@ -437,7 +437,9 @@ bool Lowering::staticRealFold(const Expr& expr, double& value) {
 void Lowering::explainNotStatic(const Expr* exprp) {
     if (Speculation::active() || !exprp) return;
     VL_RESTORER(m_materializeLocals);
+    VL_RESTORER(m_onlyFolds);
     m_materializeLocals = false;
+    m_onlyFolds = true;
     if (AstNodeExpr* const valuep = lowerExpr(*exprp, nullptr)) valuep->deleteTree();
     (void)anyPart(*exprp, [&](const Expr& part) {
         const Object* const objectp = findObject(part);
@@ -464,6 +466,8 @@ AstConst* Lowering::foldLowered(const Expr& expr) {
 
 AstConst* Lowering::foldEvaluated(const Expr& expr) {
     Trying trying{*this};
+    VL_RESTORER(m_onlyFolds);
+    m_onlyFolds = !m_materializeLocals;
     AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
     if (!valuep) return nullptr;
     AstConst* constp = foldStatic(valuep);

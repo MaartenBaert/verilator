@@ -573,7 +573,7 @@ class RunChecks final {
     //! V3Life forgets the constant value of a variable that a branch reads, such as an index in an
     //! unrolled loop, and V3Dfg needs that.
     void keepValues(AstIf* ifp, std::vector<AstVar*>& largeps) {
-        if (ifp->thensp()->nextp() && ifp->condp()->nodeCount() > MAX_LOCAL_VALUE_NODES) {
+        if (ifp->thensp()->nextp() && isLargeToCopy(ifp->condp())) {
             FileLine* const flp = ifp->fileline();
             AstNodeExpr* const condp = ifp->condp()->unlinkFrBack();
             AstVar* const varp = newCheckOperand(m_design, flp, condp->dtypep());
@@ -605,7 +605,7 @@ class RunChecks final {
         for (AstAssign* const assignp : assignps) {
             AstVar* const varp = VN_AS(assignp->lhsp(), VarRef)->varp();
             assignp->unlinkFrBack();
-            if (assignp->rhsp()->nodeCount() > MAX_LOCAL_VALUE_NODES) {
+            if (isLargeToCopy(assignp->rhsp())) {
                 ifp->addHereThisAsNext(assignp);
                 addVar(varp, flp);
                 largeps.push_back(varp);

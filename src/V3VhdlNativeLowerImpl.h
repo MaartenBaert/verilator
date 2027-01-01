@@ -48,9 +48,16 @@ static constexpr int64_t MAX_EVAL_ITERATIONS = 1 << 20;
 //! Memory for the results of calls that are kept in case the same call comes again
 static constexpr std::size_t MAX_RESULT_BYTES = 1 << 26;
 static constexpr int MAX_RECURSION_DEPTH = 64;  // Nested inlinings of one function
-//! Largest value that is copied into each place that reads it; a larger one is held in a
-//! temporary where statements can run
+//! Largest number of nodes that copies of one value may add, see isLargeToCopy
 static constexpr int MAX_LOCAL_VALUE_NODES = 32;
+//! Whether a value is held in a temporary, where statements can run, instead of copied into each
+//! place that reads it. What counts is all that the copies add. The value itself can have many
+//! copies of what an inner call or operation reads, so with a bound for each copy the code would
+//! still multiply at each level.
+inline bool isLargeToCopy(const AstNodeExpr* valuep, int reads = 2) {
+    // A read of the temporary is one node too
+    return static_cast<int64_t>(reads - 1) * (valuep->nodeCount() - 1) >= MAX_LOCAL_VALUE_NODES;
+}
 //! Largest number of unknowns in the recorded value of a variable. Each iteration of an unrolled
 //! loop that sums elements would otherwise add one.
 static constexpr std::size_t MAX_KNOWN_TERMS = 16;
@@ -2611,6 +2618,7 @@ class Lowering final {
     }
     AstNodeExpr* holdInTemp(FileLine* flp, const std::string& name, AstNodeExpr* valuep);
     AstNodeExpr* forManyReads(AstNodeExpr* valuep);
+    bool m_onlyFolds = false;  // The code is dropped once it is known whether it is static
 
     //! While one exists, what is lowered only runs where a condition holds, or where it does not
     class CheckGuard final {
