@@ -399,8 +399,10 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     const std::string& op = expr.text;
     int64_t lhs = 0;
     int64_t rhs = 0;
-    const bool lhsKnown = evalInt(*expr.a, lhs);
+    // The right one first, as a chain of operators is on the left
     const bool rhsKnown = evalInt(*expr.b, rhs);
+    if (!rhsKnown && op != "*" && op != "/") return false;
+    const bool lhsKnown = evalInt(*expr.a, lhs);
     if (lhsKnown != rhsKnown && (op == "*" || (op == "/" && lhsKnown))) {
         // A physical value times or divided by a real one is a physical value
         VType type;
@@ -1338,9 +1340,68 @@ bool Lowering::stringConstText(const Expr& name, std::string& out) const {
     return true;
 }
 
+//! This goes from the operands to the operators, so that it looks at each part only once. `maybes`
+//! asks for maybeTrue and maybeFalse.
+Lowering::Condition Lowering::conditionOf(const Expr& expr, bool maybes) const {
+    Condition result;
+    const std::string& op = expr.text;
+    const bool either = op == "or";
+    if (expr.kind == Expr::PAREN) {
+        result = conditionOf(*expr.a, maybes);
+    } else if (expr.kind == Expr::UNARY && op == "not") {
+        result = conditionOf(*expr.a, maybes);
+        result.value = !result.value;
+        std::swap(result.maybeTrue, result.maybeFalse);
+    } else if (expr.kind == Expr::BINARY
+               && (either || op == "and" || op == "xor" || op == "nand" || op == "nor")) {
+        // One operand may give the result, whether or not the value of the other one is known
+        const bool decisive = op != "xor";
+        const bool decides = either || op == "nor";
+        const Condition lhs = conditionOf(*expr.a, maybes);
+        if (lhs.known && decisive && lhs.value == decides) {
+            result.known = true;
+            result.value = (op[0] == 'n') != decides;
+        } else {
+            const bool counts = lhs.known || (decisive && !lhs.runs);
+            const bool asked = counts || (maybes && (either || op == "and"));
+            const Condition rhs = asked ? conditionOf(*expr.b, maybes) : Condition{};
+            if (counts && rhs.known && (lhs.known || rhs.value == decides)) {
+                result.known = true;
+                result.value = decisive ? (op[0] == 'n') != rhs.value : lhs.value != rhs.value;
+            } else {
+                result.runs = (lhs.known ? hasToRun(*expr.a) : lhs.runs)
+                              || (!asked || rhs.known ? hasToRun(*expr.b) : rhs.runs);
+                if (either) {
+                    result.maybeTrue = lhs.may(true) || rhs.may(true);
+                    result.maybeFalse = lhs.may(false) && rhs.may(false);
+                } else if (op == "and") {
+                    result.maybeTrue = lhs.may(true) && rhs.may(true);
+                    result.maybeFalse = lhs.may(false) || rhs.may(false);
+                } else if (maybes) {
+                    result.maybeTrue = result.maybeFalse = !namesObject(expr);
+                }
+            }
+        }
+    } else {
+        result.known = evalCondPart(expr, result.value);
+        if (!result.known) {
+            result.runs = hasToRun(expr);
+            if (maybes) result.maybeTrue = result.maybeFalse = !namesObject(expr);
+        }
+    }
+    if (result.runs && expr.shared && m_shared.count(expr.source)) result.runs = false;
+    return result;
+}
+
 bool Lowering::evalCond(const Expr& expr, bool& value) const {
+    const Condition condition = conditionOf(expr, false);
+    if (condition.known) value = condition.value;
+    return condition.known;
+}
+
+//! Value of a condition that no logical operator of type boolean makes
+bool Lowering::evalCondPart(const Expr& expr, bool& value) const {
     switch (expr.kind) {
-    case Expr::PAREN: return evalCond(*expr.a, value);
     case Expr::TRUE_LIT: value = true; return true;
     case Expr::FALSE_LIT: value = false; return true;
     case Expr::CALL: {
@@ -1352,33 +1413,8 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         constp->deleteTree();
         return true;
     }
-    case Expr::UNARY: {
-        bool operand = false;
-        if (expr.text != "not" || !evalCond(*expr.a, operand)) { return false; }
-        value = !operand;
-        return true;
-    }
     case Expr::BINARY: {
         const std::string& op = expr.text;
-        if (op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor") {
-            bool lhs = false;
-            bool rhs = false;
-            const bool conjunction = op == "and" || op == "nand";
-            // One operand may give the result, whether or not the value of the other one is known
-            const bool decisive = op != "xor";
-            const bool lhsKnown = evalCond(*expr.a, lhs);
-            if (lhsKnown && decisive && lhs != conjunction) {
-                value = lhs;
-            } else if (!lhsKnown && (!decisive || hasToRun(*expr.a))) {
-                return false;
-            } else {
-                const bool rhsKnown = evalCond(*expr.b, rhs);
-                if (!rhsKnown || (!lhsKnown && rhs == conjunction)) return false;
-                value = op == "xor" ? lhs != rhs : rhs;
-            }
-            if (op[0] == 'n') value = !value;
-            return true;
-        }
         if (op != "=" && op != "/=" && op != "<" && op != "<=" && op != ">" && op != ">=") {
             return false;
         }

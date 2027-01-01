@@ -1545,30 +1545,19 @@ Lowering::conditionsOf(const std::vector<std::pair<ExprP, ExprP>>& alternatives)
     return conditions;
 }
 
-//! Whether elaboration constants give a condition this value, or may do so where the frontend
-//! cannot fold them
-bool Lowering::maybeFixed(const Expr& cond, bool value) const {
-    bool folded = false;
-    if (evalCond(cond, folded)) return folded == value;
-    if (cond.kind == Expr::PAREN) return maybeFixed(*cond.a, value);
-    if (cond.kind == Expr::UNARY && cond.text == "not") { return maybeFixed(*cond.a, !value); }
-    if (cond.kind == Expr::BINARY && (cond.text == "and" || cond.text == "or")) {
-        const bool lhs = maybeFixed(*cond.a, value);
-        const bool rhs = maybeFixed(*cond.b, value);
-        return (cond.text == "and") == value ? lhs && rhs : lhs || rhs;
-    }
-    return !namesObject(cond);
-}
-
 //! For each branch of a list of conditions, null for a final else: whether elaboration
 //! constants may keep it from running
 std::vector<bool> Lowering::maybeDead(const std::vector<const Expr*>& conditions) const {
     std::vector<bool> dead(conditions.size(), false);
     bool decided = false;  // An earlier branch always runs, or may
     for (std::size_t i = 0; i < conditions.size(); ++i) {
-        const Expr* const condp = conditions[i];
-        dead[i] = decided || (condp && maybeFixed(*condp, false));
-        decided = decided || (condp && maybeFixed(*condp, true));
+        if (!conditions[i]) {
+            dead[i] = decided;
+            continue;
+        }
+        const Condition condition = conditionOf(*conditions[i], true);
+        dead[i] = decided || condition.may(false);
+        decided = decided || condition.may(true);
     }
     return dead;
 }

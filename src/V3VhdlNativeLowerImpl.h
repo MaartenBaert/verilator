@@ -1593,6 +1593,21 @@ class Lowering final {
     //! pure function of literals returning one. An elaboration-time check such as
     //! `assert is_power_of_two(n)` folds, so its callee's body is never lowered.
     bool evalCond(const Expr& expr, bool& value) const;
+    bool evalCondPart(const Expr& expr, bool& value) const;
+    //! What elaboration can tell about a condition
+    struct Condition final {
+        bool known = false;
+        bool value = false;  // If it is known
+        bool runs = false;  // If not: whether it has a call that has to run, see hasToRun
+        // If not: whether constants may give this value where the frontend cannot fold them
+        bool maybeTrue = false;
+        bool maybeFalse = false;
+        //! Whether elaboration constants give this value, or may do so
+        bool may(bool which) const {
+            return known ? value == which : which ? maybeTrue : maybeFalse;
+        }
+    };
+    Condition conditionOf(const Expr& expr, bool maybes) const;
     bool mentionsReal(const Expr& expr) const;
     //! Whether an expression names a signal, port or variable, so no value folds from it
     bool readsObject(const Expr& expr) const;
@@ -2182,7 +2197,6 @@ class Lowering final {
     bool namesObject(const Expr& expr) const;
     static std::vector<const Expr*>
     conditionsOf(const std::vector<std::pair<ExprP, ExprP>>& alternatives);
-    bool maybeFixed(const Expr& cond, bool value) const;
     std::vector<bool> maybeDead(const std::vector<const Expr*>& conditions) const;
     static bool usesBareWait(const std::vector<StmtP>& stmts);
     static bool usesSeverityFailure(const std::vector<StmtP>& stmts);

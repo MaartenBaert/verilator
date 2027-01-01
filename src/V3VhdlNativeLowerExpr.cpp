@@ -2015,9 +2015,11 @@ AstNodeExpr* Lowering::lowerShortCircuit(const Expr& expr) {
     if (!lhsp) return nullptr;
     if (AstConst* const constp = foldStatic(lhsp)) {
         const bool value = constp->num().isTrue();
-        VL_DO_DANGLING(constp->deleteTree(), constp);
+        // In a chain of operators the next one asks the same
+        VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+        lhsp = constp;
         if (value != conjunction) {
-            lhsp->deleteTree();
+            VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
             noteSkipped(*expr.b);
             return bitConst(flp, value != negated ? '1' : '0');
         }
@@ -4548,6 +4550,8 @@ AstConst* Lowering::foldStatic(AstNodeExpr* exprp) {
         return constp;
     };
     if (AstConst* const constp = VN_CAST(exprp, Const)) { return constp->cloneTree(false); }
+    // See makeNow
+    if (VN_IS(exprp, TimeImport)) return nullptr;
     V3Number lhs{exprp, 1};
     V3Number rhs{exprp, 1};
     const auto operand = [&](AstNodeExpr* operandp, V3Number& out) {
@@ -4564,7 +4568,12 @@ AstConst* Lowering::foldStatic(AstNodeExpr* exprp) {
         return result(num);
     }
     if (AstNodeBiop* const nodep = VN_CAST(exprp, NodeBiop)) {
-        if (!operand(nodep->lhsp(), lhs) || !operand(nodep->rhsp(), rhs)) return nullptr;
+        // First the one that is no chain: that is the right one of an operator, and the left one,
+        // a variable, of an index
+        const bool leftFirst = !nodep->lhsp()->op1p();
+        if (leftFirst && !operand(nodep->lhsp(), lhs)) return nullptr;
+        if (!operand(nodep->rhsp(), rhs)) return nullptr;
+        if (!leftFirst && !operand(nodep->lhsp(), lhs)) return nullptr;
         V3Number num{nodep, nodep->width()};
         nodep->numberOperate(num, lhs, rhs);
         return result(num);
