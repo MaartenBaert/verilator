@@ -199,6 +199,8 @@ void normalizeBitSelects(AstNetlist* rootp) {
     });
 }
 
+void NodeDeleter::operator()(AstNode* nodep) const { nodep->deleteTree(); }
+
 std::string encodedName(const std::string& name) {
     std::string out;
     bool extended = false;  // In an extended identifier: before it may be a prefix of ours

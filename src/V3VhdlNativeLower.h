@@ -36,6 +36,7 @@
 
 class AstCell;
 class AstConst;
+class AstIf;
 class AstInitialStatic;
 class AstModule;
 class AstNetlist;
@@ -105,7 +106,7 @@ void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp, M
                    const std::function<std::string(const std::string&)>& nameOf) VL_MT_DISABLED;
 
 struct NodeDeleter final {
-    void operator()(AstNode* nodep) const { nodep->deleteTree(); }
+    void operator()(AstNode* nodep) const VL_MT_DISABLED;
 };
 
 //! Something to check at run time, as often as one process does
