@@ -64,6 +64,18 @@ module aggregates (
   assign q = {a[0], a[1], a[2], u.b, 8'(u.a), 4'(int'(r * 2.0)), 4'(t.len())};
 endmodule
 
+// The type of the input itself is no use of its value
+module queries (
+    input bit [3:0] a = 4'($bits(a)),
+    input bit [3:0] b = 4'($left(b)),
+    input logic [5:2] c = 4'($size(c) + $high(c) + $low(c)),
+    input logic signed [7:0] d = type(d)'(9'h1f0),
+    input logic [3:0] e[5:1] = '{default: 4'($left(e) + $bits(e))},
+    output logic [31:0] q
+);
+  assign q = {a, b, c, d, e[1], e[5], 4'd0};
+endmodule
+
 module star (
     output logic [31:0] q
 );
@@ -147,6 +159,18 @@ module t;
       .q(g_own)
   );
 
+  logic [3:0] two = 4'd2;
+  wire [31:0] t_open, t_own;
+  queries u_queries (.q(t_open));
+  queries u_queries_own (
+      .a(two),
+      .b(two),
+      .c(two),
+      .d(s),
+      .e('{1, 2, 3, 4, 5}),
+      .q(t_own)
+  );
+
   logic [3:0] tag = 4'd2;
   bus b_open ();
   bus b_own (
@@ -163,6 +187,7 @@ module t;
     if (q_param !== 32'h0906fdb2) $stop;
     if (q_own !== 32'h09080700 || q_star !== 32'h01020301) $stop;
     if (g_open !== 32'h12352857 || g_own !== 32'h78920133) $stop;
+    if (t_open !== 32'h43bf0990 || t_own !== 32'h22207510) $stop;
     if (b_open.both !== 5'h17 || b_own.both !== 5'h02) $stop;
     if (never !== 0 || tag !== 2 || v !== 9 || a[0] !== 7 || u.a !== 1 || str != "own") $stop;
     $write("*-* All Finished *-*\n");

@@ -561,7 +561,7 @@ class ProtectVisitor final : public VNVisitor {
             portp->direction(VDirection::INOUT);
             portp->varType(VVarType::WIRE);
         }
-        m_modPortsp->add(V3PortDefault::withDefault(portp, varp->name()));
+        m_modPortsp->add(V3PortDefault::withDefault(portp));
     }
 
     void restoreInouts() {

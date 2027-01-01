@@ -527,7 +527,8 @@ void V3VhdlLink::checkTypes(bool beforeParam) {
 void V3VhdlLink::addDefault(const std::string& module, AstVar* varp,
                             const std::shared_ptr<V3Number>& valuep) {
     s_defaults[module][varp->name()] = valuep != nullptr;
-    // V3LinkCells accepts an input without a connection if it has a value, also a wrong one
+    // V3LinkCells accepts an input without a connection if it has a value. link() removes one that
+    // is not known.
     FileLine* const flp = varp->fileline();
     AstConst* const constp
         = valuep ? new AstConst{flp, *valuep} : new AstConst{flp, AstConst::BitFalse{}};
@@ -539,12 +540,10 @@ void V3VhdlLink::addDefault(const std::string& module, AstVar* varp,
 }
 
 void V3VhdlLink::checkDefaults() {
-    std::set<const AstNodeModule*> instancedps;
     for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
         if (modp->dead() || modp->parameterizedTemplate()) continue;
-        modp->foreach([&](const AstCell* cellp) {
+        modp->foreach([](const AstCell* cellp) {
             if (!cellp->modp()) return;
-            instancedps.insert(cellp->modp());
             const auto it = s_defaults.find(cellp->modp()->origName());
             if (it == s_defaults.end()) return;
             for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
@@ -556,14 +555,6 @@ void V3VhdlLink::checkDefaults() {
                                                 << ", which is no known value of its type"
                                                    " with these generics. Connect the port.");
             }
-        });
-    }
-    // The inputs of a top have no default in the model
-    for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
-        const auto it = s_defaults.find(modp->origName());
-        if (it == s_defaults.end() || instancedps.count(modp)) continue;
-        modp->foreach([&](const AstVar* varp) {
-            if (it->second.count(varp->name())) varp->valuep()->unlinkFrBack()->deleteTree();
         });
     }
 }
@@ -645,6 +636,16 @@ bool V3VhdlLink::checkPin(const AstPin* pinp) {
 }
 
 void V3VhdlLink::link(const std::set<AstNodeModule*>& vhdlModules) {
+    for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        const auto it = s_defaults.find(modp->origName());
+        if (it == s_defaults.end()) continue;
+        modp->foreach([&](const AstVar* varp) {
+            const auto knownIt = it->second.find(varp->name());
+            if (knownIt != it->second.end() && !knownIt->second) {
+                varp->valuep()->unlinkFrBack()->deleteTree();
+            }
+        });
+    }
     // V3LinkCells has read all modules by now. Which generate branches remain is not known yet, so
     // V3Width reports these, together with the missing module.
     v3Global.rootp()->foreach([](AstCell* cellp) {

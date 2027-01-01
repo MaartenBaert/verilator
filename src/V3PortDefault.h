@@ -20,21 +20,19 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
-#include <string>
-
 class AstNetlist;
 class AstNode;
 class AstVar;
 
 //! The default of an input is the value of the pin of each instance that leaves the input open,
-//! and has no effect on the others (IEEE 1800-2023 23.2.2.4). Until this pass it is the value of
-//! the port, which is an expression of the module.
+//! and has no effect on the others (IEEE 1800-2023 23.2.2.4). V3LinkParse makes an assignment at
+//! the start of it, as the expression is one of the module. This pass is after V3Width.
 class V3PortDefault final {
 public:
     static void connectAll(AstNetlist* rootp) VL_MT_DISABLED;
-    //! For V3ProtectLib: what declares an input of the module for the library, with the default
-    //! that the input of the library with this name had
-    static AstNode* withDefault(AstVar* portp, const std::string& name) VL_MT_DISABLED;
+    //! For V3ProtectLib: the declaration of an input of the wrapper, with its default if it has
+    //! one
+    static AstNode* withDefault(AstVar* portp) VL_MT_DISABLED;
 };
 
 #endif  // Guard
