@@ -472,6 +472,16 @@ bool isFixedMark(const std::string& mark);
 
 class BoundsRule;
 
+//! Order variables by source position, then name, for stable emission
+struct AstVarLess final {
+    bool operator()(const AstVar* const ap, const AstVar* const bp) const {
+        const int cmp = ap->fileline()->operatorCompare(*bp->fileline());
+        if (cmp != 0) return cmp < 0;
+        if (ap->name() != bp->name()) return ap->name() < bp->name();
+        return std::less<const AstVar*>{}(ap, bp);
+    }
+};
+
 class Lowering final {
     AstNetlist* const m_rootp;  // Netlist to emit into
     const StandardTypes& m_std;  // Types of standard packages
@@ -831,15 +841,6 @@ class Lowering final {
         bool waits = false;  // It suspends in a wait statement, so its first run is another one
         bool concurrent = false;  // It stands for a concurrent statement
         void deleteTree();
-    };
-    //! Order variables by source position, then name, for stable emission
-    struct AstVarLess final {
-        bool operator()(const AstVar* const ap, const AstVar* const bp) const {
-            const int cmp = ap->fileline()->operatorCompare(*bp->fileline());
-            if (cmp != 0) return cmp < 0;
-            if (ap->name() != bp->name()) return ap->name() < bp->name();
-            return std::less<const AstVar*>{}(ap, bp);
-        }
     };
     int m_edgeSeq = 0;  // Disambiguates the variables that hold events
     //! Set while a wait process lowers its body: a bare `wait;` reached at run time

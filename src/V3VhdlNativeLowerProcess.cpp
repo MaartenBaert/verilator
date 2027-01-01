@@ -4989,7 +4989,10 @@ class CombProcesses final {
         ++m_converted;
         AstAlways* const alwaysp = VN_AS(block.nodep, Always);
         const bool latch = block.bodyp->latchp();
-        for (AstVar* const varp : block.bodyp->signalps()) {
+        const auto& signalps = block.bodyp->signalps();
+        // In the same order each time, as this numbers the new variables
+        for (AstVar* const varp :
+             std::set<AstVar*, AstVarLess>{signalps.begin(), signalps.end()}) {
             if (!loopps.count(varp) || m_design.resolvedps.count(varp)) continue;
             separateTarget(alwaysp, varp, block.bodyp->written().at(varp), latch);
         }
