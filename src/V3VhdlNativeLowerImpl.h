@@ -27,13 +27,13 @@
 #include <array>
 #include <cstdio>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -463,7 +463,7 @@ class BoundsRule;
 class Lowering final {
     AstNetlist* const m_rootp;  // Netlist to emit into
     const StandardTypes& m_std;  // Types of standard packages
-    AstModule* m_modp = nullptr;  // Module being emitted
+    AstNodeModule* m_modp = nullptr;  // Module being emitted
     //! What the bodies of a package see, valid only for the exports it came from
     struct PackageScope final {
         size_t serial = 0;  // Exports serial of the package table when it was built
@@ -511,6 +511,7 @@ class Lowering final {
         ScopeSave liveScope;  // Grows with procedure locals
         InlineEnv* envp = nullptr;  // Bindings of this inlining
         int serial = 0;  // Tells the inlinings of a subprogram apart
+        std::vector<AstVar*> filevarps;  // Its files, which close at its end
     };
     //! Active bindings, referenced before the scope tables: a callee owns its map while
     //! its body lowers, so nested lowering sees it
@@ -798,26 +799,6 @@ class Lowering final {
     //! The generic bindings of the instance whose port map lowers, so a port default
     //! that names the entity's own generics sees the values this instance binds
     GenericBindings m_instanceBindings;
-    //! One value inside a subprogram that reads a file at elaboration
-    struct FileVal final {
-        int64_t i = 0;  // INTEGER value, or a line's read cursor
-        int width = 0;  // Width of a vector value
-        std::string bits;  // Vector value, most significant bit first
-        std::string text;  // STRING or LINE value
-        std::map<size_t, std::string> elems;  // Image elements by index
-    };
-    struct FileReader final {
-        std::ifstream in;  // Stream reading the file
-        bool eof = false;  // End of file reached
-    };
-    using FileVals = std::map<const Declaration*, FileVal>;
-    using FileReaders = std::map<const Declaration*, FileReader>;
-    AstNodeExpr* evalFileInit(const SubprogramDecl& subp, const Expr& call, const ScopeSave& base);
-    bool evalFileExpr(const Expr& expr, FileVal& out, FileVals& vals, FileReaders& files);
-    bool evalFileStmts(const std::vector<StmtP>& stmts, FileVal& result, bool& returned,
-                       bool& exited, FileVals& vals, FileReaders& files);
-    bool fileAssign(const Stmt& stmt, FileVal& value, FileVals& vals, FileReaders& files);
-    bool fileCall(const Stmt& stmt, FileVals& vals, FileReaders& files);
     //! The tests of the process being lowered, null where no process runs
     EventTests* m_eventTestsp = nullptr;
     //! A process whose body is lowered, but not what resumes it
@@ -894,6 +875,10 @@ class Lowering final {
     std::vector<ReturnFrame> m_retFrames;
     int m_loopSeq = 0;  // Disambiguates internal variables
     int m_genSeq = 0;  // Disambiguates sibling generate bodies
+    //! The counters in the names of variables that an expression or a subprogram needs
+    std::tuple<int&, int&, int&> variableSeqs() {
+        return std::tie(m_procVarSeq, m_localVarSeq, m_loopSeq);
+    }
     std::string m_genSuffix;  // Suffix for names created inside a generate
     std::set<std::string> m_memberNames;  // Names of the module's own objects and instances
     const ModuleMap* m_modulesp = nullptr;  // Modules of the instantiated entities
@@ -930,7 +915,6 @@ class Lowering final {
     //! noteSubtype. An earlier one is dropped when the next starts, as its node may be gone.
     ExprTypes m_exprTypes;
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
-    std::set<const AstVar*> m_startConstps;  // Constants whose value is computed at the start
     std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
     // Generic and port associations of an instance, where they are not the ones written: those
     // of a component in its order and with its defaults, one per element of a view port
@@ -1464,7 +1448,7 @@ class Lowering final {
     DeclSet deferredNames() const;
     bool deferConstant(const Decl& decl);
     bool deferType(const TypeDecl& decl);
-    void completeDeferred();
+    void completeDeferred(const PackageUnit& pkg, const std::string& pubName);
     //! What the bodies of a package or package instance see
     const PackageInfo* packageOf(const Declaration& decl) const;
     bool elaborateInner(InnerPackage& package, bool report);
@@ -2175,7 +2159,7 @@ class Lowering final {
     bool needsStatic(const SubprogramDecl& decl, std::set<const SubprogramDecl*>& seen) const;
     bool needsStatic(const std::vector<StmtP>& stmts, DeclSet& names, bool inFunction,
                      std::set<const SubprogramDecl*>& seen) const;
-    bool suspendsAtRunTime(const Stmt& stmt) const;
+    bool loopsAtRunTime(const Stmt& stmt) const;
     //! Append the format text of one part of a report message; false when the part has
     //! no modelled text, with `failp` set to where the refusal points
     bool appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
@@ -2194,8 +2178,9 @@ class Lowering final {
                               const char* fallback);
     //! The display type a report or an assert of this severity prints with
     static VDisplayType severityDisplayType(Stmt::Severity severity);
-    //! The predefined type `severity_level`
-    VType severityType(FileLine* flp) const;
+    VType severityType(FileLine* flp) const { return predefinedEnum(flp, m_std.severityp); }
+    bool predefinedEnum(FileLine* flp, const std::string& mark, VType& out) const;
+    VType predefinedEnum(FileLine* flp, const TypeDef* typep) const;
     AstNodeStmt* reportBody(FileLine* flp, Stmt::Severity severity, const Expr* severityExprp,
                             const Expr* messagep, const char* fallback);
     AstNodeStmt* lowerReport(const Stmt& stmt);
@@ -2215,10 +2200,19 @@ class Lowering final {
     AstNodeStmt* lowerDeallocate(const Stmt& stmt, const Expr& call);
     AstNodeStmt* makeClearLine(FileLine* flp, AstVar* linep);
     AstNodeStmt* lowerReadline(const Stmt& stmt, const Expr& call);
-    AstNodeStmt* lowerTextRead(const Stmt& stmt, const Expr& call, bool hex);
+    class LineReader;
+    static int digitBits(const std::string& name);
+    AstNodeStmt* lowerTextRead(const Stmt& stmt, const Expr& call, int bits);
+    bool readsText(const std::vector<StmtP>& stmts) const;
+    std::unordered_map<const AstVar*, AstVar*> m_fileNameps;  // Names of the open files
+    AstVar* fileNameVar(FileLine* flp, const AstVar* filevarp);
+    AstNodeStmt* failRun(FileLine* flp, const std::string& fmt, AstNodeExpr* argsp);
+    AstNodeStmt* makeFileClose(FileLine* flp, AstVar* filevarp);
+    AstNodeStmt* makeFileClosed(FileLine* flp, AstVar* filevarp);
     AstNodeStmt* lowerFileOpenClose(const Stmt& stmt, const Expr& call, bool open);
     AstNodeStmt* makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
-                              const Expr* modep);
+                              const Expr* modep, const Expr* statusp = nullptr);
+    AstNodeStmt* assignTo(FileLine* flp, const Expr& place, AstNodeExpr* valuep);
     bool fileOpenMode(const Expr* modep, char& mode);
     AstNodeExpr* lowerEndfile(const Expr& expr);
     //! A failing assertion reports, and `severity failure` ends the run
@@ -2277,7 +2271,8 @@ class Lowering final {
     AstNodeExpr* lowerAttrWithArgs(FileLine* flp, const Expr& expr, const std::string& attribute,
                                    const VType& type);
     AstNodeExpr* lowerRangeAttr(FileLine* flp, const std::string& attribute, const VType& type);
-    bool lineAttribute(FileLine* flp, const std::string& attribute, const VType& prefix);
+    AstNodeExpr* lineAttribute(FileLine* flp, const std::string& attribute, const Expr& line);
+    AstNodeExpr* lineElement(const Expr& expr, AstNodeExpr* linep);
     AstNodeExpr* lowerAttr(const Expr& expr);
     static bool isDrivingValue(const Expr& expr) {
         return expr.kind == Expr::ATTR && expr.text == "driving_value";
@@ -2760,6 +2755,8 @@ public:
     void emitPackage(const PackageUnit& pkg, const Region& region, PackageTable::Impl& table,
                      const GenericBindings* bindingsp = nullptr,
                      const std::string& instanceName = {});
+    AstNodeModule* packageModule(const PackageUnit& pkg, const std::string& pubName);
+    void emitPackageConstant(const PackageUnit& pkg, const Decl& decl, const std::string& pubName);
     void emitPackageSignal(const PackageUnit& pkg, const Decl& decl, const std::string& pubName);
     PackageInfo publishedInfo();
     //! What one instance of a generic package consists of
@@ -2803,13 +2800,11 @@ bool canReport(const AstNode* nodesp);
 bool selectedBits(const AstVarRef* refp, int& lsb, int& width);
 //! The signals that some path through a process without a clock leaves as they are
 std::unordered_set<const AstVar*> latchedSignals(const AstNodeProcedure* procedurep);
-bool readsFile(const SubprogramDecl& subp);
 bool isUnconstrainedMark(const std::string& mark);
 //! Whether a base type is std_ulogic, boolean or bit
 bool isLogicType(const TypeDef* typep);
 bool isBooleanType(const TypeDef* typep);
 bool isBitType(const TypeDef* typep);
-bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits);
 bool unconstrainedVectorSpec(const TypeSpec& spec);
 //! Whether `func` holds for a part of an expression whose bits reach its value unchanged. Only an
 //! operation that selects, joins, extends or moves bits passes on those of an operand. Anything

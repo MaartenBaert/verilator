@@ -230,7 +230,8 @@ public:
 
 //! Types that the lowering makes itself
 struct StandardTypes final {
-    const TypeDef *booleanp, *bitp, *characterp, *severityp, *integerp, *realp, *timep, *stringp;
+    const TypeDef *booleanp, *bitp, *characterp, *severityp, *fileKindp, *fileStatusp, *integerp,
+        *realp, *timep, *stringp;
     const TypeDef *logicp, *sfixedp, *ufixedp;
     explicit StandardTypes(Declarations& all);
 };

@@ -33,7 +33,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -206,7 +205,7 @@ bool Lowering::deferType(const TypeDecl& decl) {
 
 //! Complete what this unit deferred, after its own constants, as the function may name one of
 //! them. Only the unit that declared it can do so: the scope of another unit is not its own.
-void Lowering::completeDeferred() {
+void Lowering::completeDeferred(const PackageUnit& pkg, const std::string& pubName) {
     std::vector<DeferredDecl> owned;
     std::vector<DeferredDecl> others;
     for (const DeferredDecl& deferred : m_deferred) {
@@ -220,8 +219,38 @@ void Lowering::completeDeferred() {
         }
         const Decl& decl = *deferred.constp;
         if (findObject(decl.names.front().declp)) continue;  // The package body declares it
-        if (!deferConstant(decl)) {
-            emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, true);
+        if (!deferConstant(decl)) emitPackageConstant(pkg, decl, pubName);
+    }
+}
+
+//! The module for the objects of the package being emitted that are variables
+AstNodeModule* Lowering::packageModule(const PackageUnit& pkg, const std::string& pubName) {
+    if (!m_pkgp) m_pkgp = m_packageModp;
+    if (!m_pkgp) {
+        m_pkgp = new AstPackage{pkg.flp, encodedName(pubName), pkg.libname};
+        m_pkgp->inLibrary(pkg.inLibrary);
+        m_rootp->addModulesp(m_pkgp);
+    }
+    return m_pkgp;
+}
+
+//! Declare a constant of a package. Its value is a variable if it is only known when the model
+//! starts, as where a function reads it from a file.
+void Lowering::emitPackageConstant(const PackageUnit& pkg, const Decl& decl,
+                                   const std::string& pubName) {
+    if (!decl.init
+        || (!callsAny(*decl.init, SubprogramDecl::VARIES) && !namesObject(*decl.init))) {
+        emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, !pkg.isBody);
+        return;
+    }
+    VL_RESTORER(m_modp);
+    m_modp = packageModule(pkg, pubName);
+    emitModuleConstant(decl, m_packageModp ? "__Vpkg_" + pubName + "__" : "");
+    if (m_packageModp) return;
+    for (const DeclaredName& name : decl.names) {
+        const Object* const objectp = findObject(name.declp);
+        if (objectp && objectp->isVariable()) {
+            m_designp->packageSignals[objectp->varp] = VN_AS(m_pkgp, Package);
         }
     }
 }
@@ -233,14 +262,8 @@ void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
     if (!resolveType(decl.type, type)) return;
     if (rejectUnmodelledObject(type, decl.flp)) return;
     for (const DeclaredName& name : decl.names) {
-        if (!m_pkgp) {
-            m_pkgp = m_packageModp;
-            if (!m_pkgp) {
-                m_pkgp = new AstPackage{pkg.flp, encodedName(pubName), pkg.libname};
-                m_pkgp->inLibrary(pkg.inLibrary);
-                m_rootp->addModulesp(m_pkgp);
-            }
-        }
+        VL_RESTORER(m_modp);
+        m_modp = packageModule(pkg, pubName);
         const std::string varName
             = m_packageModp ? "__Vpkg_" + pubName + "__" + name.first : name.first;
         AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, varName, type.dtp};
@@ -328,11 +351,11 @@ void Lowering::emitPackage(const PackageUnit& pkg, const Region& region, Package
         if (decl.kind == Decl::SIGNAL) {
             emitPackageSignal(pkg, decl, pubName);
         } else if (!deferConstant(decl)) {
-            emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, !pkg.isBody);
+            emitPackageConstant(pkg, decl, pubName);
         }
     };
     elaborateInOrder(pkg, emitDecl, [this]() { m_moduleScope = saveScope(); });
-    completeDeferred();
+    completeDeferred(pkg, pubName);
 
     PackageInfo info = publishedInfo();
     info.instance = !instanceName.empty();
@@ -806,7 +829,7 @@ void Lowering::emitModuleConstant(const Decl& decl, const std::string& prefix) {
             Object& object = declareObject(name.declp, Object{varp, rc.type});
             object.constant = true;
             object.initp = decl.init.get();
-            m_startConstps.insert(varp);
+            m_designp->startConstps.insert(varp);
             AstNodeExpr* const lhsp = new AstVarRef{rc.flp, varp, VAccess::WRITE};
             AstNodeStmt* const assignp
                 = newVariableAssign(rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp));

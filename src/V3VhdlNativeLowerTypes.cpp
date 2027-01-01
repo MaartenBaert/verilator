@@ -33,7 +33,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -323,8 +322,9 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     // Fold to the index range the attribute names, which a bracketed index selects
     typep = indexRangeLevel(expr, *typep);
     if (!typep || typep->kind == VType::LOGIC || typep->kind == VType::BIT
-        || typep->isCharacter()) {
-        return false;  // A scalar's bounds are values of its own type, not integers
+        || typep->isCharacter() || typep->kind == VType::LINE) {
+        // A scalar's bounds are values of its own type, not integers, and a line has any length
+        return false;
     }
     if (attribute == "length") {
         // Only an array has a length, which lowering reports
@@ -948,7 +948,7 @@ AstConst* Lowering::evalCall(const Expr& call, VType::Kind kind) const {
     Lowering& self = const_cast<Lowering&>(*this);
     const SubprogramDecl& subp = *ref.declp;
     VType result;
-    if (subp.impure || readsFile(subp) || behaviourOf(ref) == SubprogramDecl::VARIES
+    if (subp.impure || behaviourOf(ref) == SubprogramDecl::VARIES
         || !formalType(subp.returnType, result, &declaredScope(ref))
         || (kind == VType::LOGIC
                 ? !result.isBoolean()
@@ -1658,14 +1658,21 @@ AstVar* Lowering::newInternalVar(FileLine* flp, const std::string& name, AstNode
     return varp;
 }
 
+//! The statements that give an object its initial value. A call that elaboration cannot evaluate,
+//! such as one that reads a file, runs before the first process.
 AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const Expr& init) {
     FileLine* const flp = varp->fileline();
+    VL_RESTORER(m_materializeLocals);
+    m_materializeLocals = true;
     AstNodeExpr* const valuep
         = checkRange(init.flp, "initial value", type, lowerValue(init, type, "initial value"));
-    if (!valuep) return nullptr;
+    if (!valuep) {
+        discardPendingStmts();
+        return nullptr;
+    }
     AstNodeExpr* const lhsp = new AstVarRef{flp, varp, VAccess::WRITE};
-    if (m_variables.count(varp)) return newVariableAssign(flp, lhsp, valuep);
-    return new AstAssign{flp, lhsp, valuep};
+    return takePendingFor(m_variables.count(varp) ? newVariableAssign(flp, lhsp, valuep)
+                                                  : new AstAssign{flp, lhsp, valuep});
 }
 
 void Lowering::emitInitialValue(AstNodeModule* modp, AstVar* varp, const VType& type,
@@ -2818,7 +2825,10 @@ bool Lowering::resolveDeclaredType(const TypeSpec& spec, VType& out) {
             } else if (!typeOfObject(spec, base)) {
                 return false;
             }
-            if (lineAttribute(flp, "element", base)) return false;
+            if (base.kind == VType::LINE) {
+                unsupportedError(flp, "attribute 'element' of a line");
+                return false;
+            }
             UASSERT_OBJ(base.basep && base.isVector(), flp, "Element of a type without elements");
             out = arrayElement(base, flp);
             return true;
@@ -2919,10 +2929,7 @@ bool Lowering::resolveStandardType(const TypeSpec& spec, const std::string& mark
         out.intHigh = 0x7fffffff;
         return applyRange(spec, out);
     }
-    if (mark == "severity_level") {
-        out = severityType(flp);
-        return true;
-    }
+    if (predefinedEnum(flp, mark, out)) return true;
     if (isTimeMark(mark)) {
         out = timeType(flp, mark);
         return applyRange(spec, out);

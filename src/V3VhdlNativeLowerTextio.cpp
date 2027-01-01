@@ -18,7 +18,7 @@
 // variable and a `text` file is the integer descriptor $fopen returns. Each
 // operation is built from the file and string system functions the SystemVerilog
 // front end also produces, so nothing below the frontend knows about textio.
-// `read` and `hread` take the front of the line with a loop over its characters.
+// `read` and its relatives take the front of the line with a loop over its characters.
 //
 //*************************************************************************
 
@@ -197,10 +197,45 @@ AstNodeExpr* Lowering::lowerTimeWrite(const Expr& call) {
 }
 
 bool Lowering::isTextioProcedure(const std::string& name) {
-    static const std::set<std::string> names{"deallocate", "file_close", "file_open", "hread",
-                                             "hwrite",     "owrite",     "read",      "readline",
-                                             "swrite",     "tee",        "write",     "writeline"};
-    return names.count(name) != 0;
+    static const std::set<std::string> names{"deallocate", "file_close", "file_open", "hwrite",
+                                             "owrite",     "readline",   "sread",     "swrite",
+                                             "tee",        "write",      "writeline"};
+    return names.count(name) != 0 || digitBits(name) != 0;
+}
+
+//! Whether statements read a file, or a subprogram that they call does
+bool Lowering::readsText(const std::vector<StmtP>& stmts) const {
+    DeclSet names;
+    const std::function<void(const std::vector<StmtP>&)> add
+        = [&](const std::vector<StmtP>& list) {
+              for (const StmtP& stmtp : list) {
+                  if (!stmtp) continue;
+                  for (const Expr* const exprp : expressionsOf(*stmtp)) {
+                      collectExprNames(*exprp, names);
+                  }
+                  for (const auto& branch : stmtp->branches) add(branch.second);
+                  for (const auto& item : stmtp->caseItems) add(item.second);
+                  add(stmtp->body);
+              }
+          };
+    add(stmts);
+    std::set<SubprogramText> seen;
+    const std::function<bool(const Declaration&, const ScopeSave*)> reads
+        = [&](const Declaration& decl, const ScopeSave* scopep) {
+              if (!decl.isSubprogram()) return false;
+              const SubprogramRef ref = calledRef(decl, scopep);
+              if (ref.standardp) {
+                  const std::string& name = ref.standardp->name;
+                  return name == "endfile" || name == "readline" || digitBits(name) != 0;
+              }
+              if (!seen.insert(textOf(ref)).second) return false;
+              const ScopeSave& scope = declaredScope(ref);
+              return std::any_of(ref.declp->named.begin(), ref.declp->named.end(),
+                                 [&](const Declaration* declp) { return reads(*declp, &scope); });
+          };
+    return std::any_of(names.begin(), names.end(), [&](const Declaration* const declp) {
+        return declp && reads(*declp->targetp(), nullptr);
+    });
 }
 
 //! A module variable that holds a value the lowered textio statements pass along
@@ -245,7 +280,11 @@ AstNodeStmt* Lowering::lowerTextioCall(const Stmt& stmt, const Expr& call) {
     if (name == "writeline" || name == "tee") return lowerWriteline(stmt, call, name == "tee");
     if (name == "deallocate") return lowerDeallocate(stmt, call);
     if (name == "readline") return lowerReadline(stmt, call);
-    if (name == "read" || name == "hread") return lowerTextRead(stmt, call, name == "hread");
+    if (const int bits = digitBits(name)) return lowerTextRead(stmt, call, bits);
+    if (name == "sread") {
+        unsupportedError(call.flp, "'sread'");
+        return nullptr;
+    }
     return lowerFileOpenClose(stmt, call, name == "file_open");
 }
 
@@ -393,18 +432,15 @@ AstNodeStmt* Lowering::lowerWriteline(const Stmt& stmt, const Expr& call, bool t
     return AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp, makeClearLine(flp, linep));
 }
 
-//! `file_open (f, name, mode)` and `file_close (f)`
+//! `file_open ([status,] f, name [, mode])` and `file_close (f)`
 AstNodeStmt* Lowering::lowerFileOpenClose(const Stmt& stmt, const Expr& call, bool open) {
     FileLine* const flp = stmt.flp;
-    if (call.args.size() != (open ? 3U : 1U)) {
-        unsupportedError(flp, std::string{"'"} + (open ? "file_open" : "file_close")
-                                  + "' with this argument list");
-        return nullptr;
-    }
-    AstVar* const filevarp = textioObject(*call.args[0], VType::FILE, flp);
+    const std::size_t first = call.declp->targetp()->formals[0].isFile ? 0 : 1;
+    AstVar* const filevarp = textioObject(*actualOf(call, first), VType::FILE, flp);
     if (!filevarp) return nullptr;
-    if (!open) { return new AstFClose{flp, new AstVarRef{flp, filevarp, VAccess::READ}}; }
-    return makeFileOpen(flp, filevarp, *call.args[1], call.args[2].get());
+    if (!open) return makeFileClose(flp, filevarp);
+    return makeFileOpen(flp, filevarp, *actualOf(call, first + 1), actualOf(call, first + 2),
+                        first ? actualOf(call, 0) : nullptr);
 }
 
 //! How $fopen names a value of file_open_kind. A declaration without `open` reads (IEEE 1076-2008
@@ -416,9 +452,47 @@ bool Lowering::fileOpenMode(const Expr* modep, char& mode) {
     return true;
 }
 
-//! `f = $fopen (name, mode)`
+//! Close a file, and forget it: a later file may get the same descriptor
+AstNodeStmt* Lowering::makeFileClose(FileLine* flp, AstVar* filevarp) {
+    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+        new AstFClose{flp, new AstVarRef{flp, filevarp, VAccess::READ}},
+        makeFileClosed(flp, filevarp));
+}
+
+//! Start without an open file
+AstNodeStmt* Lowering::makeFileClosed(FileLine* flp, AstVar* filevarp) {
+    return new AstAssign{flp, new AstVarRef{flp, filevarp, VAccess::WRITE}, makeIntConst(flp, 0)};
+}
+
+//! End the run with an error, as a failing assertion does. `argsp` are the values in `fmt`.
+AstNodeStmt* Lowering::failRun(FileLine* flp, const std::string& fmt, AstNodeExpr* argsp) {
+    AstNodeStmt* const stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+        new AstDisplay{flp, VDisplayType::DT_FATAL, fmt, nullptr, argsp, 'd'},
+        new AstStop{flp, true});
+    return AstNode::addNextNull(stmtsp, endRun(flp));
+}
+
+//! The variable with the name of a file, for messages
+AstVar* Lowering::fileNameVar(FileLine* flp, const AstVar* filevarp) {
+    AstVar*& varp = m_fileNameps[filevarp];
+    if (!varp) varp = textioVar(flp, "name", findBasic(flp, VBasicDTypeKwd::STRING));
+    return varp;
+}
+
+//! Assign what a procedure of textio returns
+AstNodeStmt* Lowering::assignTo(FileLine* flp, const Expr& place, AstNodeExpr* valuep) {
+    AstNodeExpr* const placep = lowerDesignator(place, true);
+    if (!placep) {
+        valuep->deleteTree();
+        return nullptr;
+    }
+    const VType type = typeOfLowered(place, placep);
+    return newVariableAssign(flp, placep, resizeExpr(valuep, type, flp));
+}
+
+//! `f = $fopen (name, mode)`. Without a place for the status, a failure ends the run.
 AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
-                                    const Expr* modep) {
+                                    const Expr* modep, const Expr* statusp) {
     char mode = 0;
     if (!fileOpenMode(modep, mode)) {
         unsupportedError(modep->flp, "file open mode that is not static");
@@ -426,13 +500,33 @@ AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr&
     }
     AstNodeExpr* const namep = lowerExpr(nameExpr, nullptr);
     if (!namep) return nullptr;
-    AstNodeStmt* const pendingp = takePendingStmts();
-    AstNodeStmt* const openp
-        = new AstAssign{flp, new AstVarRef{flp, filevarp, VAccess::WRITE},
-                        new AstFOpen{flp, namep, makeStringConst(flp, std::string{mode})}};
-    return pendingp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(pendingp, openp) : openp;
+    AstNodeExpr* const textp = new AstCvtPackString{flp, namep};
+    textp->dtypep(findBasic(flp, VBasicDTypeKwd::STRING));
+    AstVar* const namevarp = fileNameVar(flp, filevarp);
+    const auto nameRef = [&]() { return new AstVarRef{flp, namevarp, VAccess::READ}; };
+    AstNodeStmt* const stmtsp
+        = takePendingFor(new AstAssign{flp, new AstVarRef{flp, namevarp, VAccess::WRITE}, textp});
+    AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+        stmtsp,
+        new AstAssign{flp, new AstVarRef{flp, filevarp, VAccess::WRITE},
+                      new AstFOpen{flp, nameRef(), makeStringConst(flp, std::string{mode})}});
+    AstNodeExpr* const failedp
+        = new AstEq{flp, new AstVarRef{flp, filevarp, VAccess::READ}, makeIntConst(flp, 0)};
+    failedp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    AstNodeStmt* failp = nullptr;
+    AstNodeStmt* openedp = nullptr;
+    if (statusp) {
+        const VType type = predefinedEnum(flp, m_std.fileStatusp);
+        openedp = assignTo(flp, *statusp, makeEnumConst(flp, type, 0));  // open_ok
+        failp = assignTo(flp, *statusp, makeEnumConst(flp, type, 2));  // name_error
+    } else {
+        failp = failRun(flp, "Cannot open file \"%s\"", nameRef());
+    }
+    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp,
+                                                      new AstIf{flp, failedp, failp, openedp});
 }
 
+//! `readline (f, l)`: the next line of the file without the characters that end it
 AstNodeStmt* Lowering::lowerReadline(const Stmt& stmt, const Expr& call) {
     FileLine* const flp = stmt.flp;
     if (call.args.size() != 2) {
@@ -451,29 +545,36 @@ AstNodeStmt* Lowering::lowerReadline(const Stmt& stmt, const Expr& call) {
     const auto lineRef = [&](VAccess access) { return new AstVarRef{flp, linep, access}; };
     const auto lenp = [&]() { return new AstLenN{flp, lineRef(VAccess::READ)}; };
     AstVar* const countp = textioVar(flp, "count", intDtp);
-    // $fgets keeps the newline that ends the line, which VHDL leaves out
-    AstNodeStmt* const getp = new AstAssign{
+    AstNodeStmt* stmtsp = new AstAssign{
         flp, new AstVarRef{flp, countp, VAccess::WRITE},
         new AstFGetS{flp, lineRef(VAccess::WRITE), new AstVarRef{flp, filevarp, VAccess::READ}}};
-    AstNodeExpr* const endsLinep = typed(
-        new AstLogAnd{
-            flp, typed(new AstGtS{flp, lenp(), makeIntConst(flp, 0)}, bitDtp),
-            typed(new AstEq{flp,
-                            new AstExtend{
-                                flp,
-                                new AstGetcN{
-                                    flp, lineRef(VAccess::READ),
-                                    typed(new AstSub{flp, lenp(), makeIntConst(flp, 1)}, intDtp)},
-                                32},
-                            makeIntConst(flp, '\n')},
-                  bitDtp)},
-        bitDtp);
-    AstNodeStmt* const trimp = new AstAssign{
-        flp, lineRef(VAccess::WRITE),
-        new AstSubstrN{flp, lineRef(VAccess::READ), makeIntConst(flp, 0),
-                       typed(new AstSub{flp, lenp(), makeIntConst(flp, 2)}, intDtp)}};
-    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(getp,
-                                                      new AstIf{flp, endsLinep, trimp, nullptr});
+    const auto add = [&](AstNodeStmt* stmtp) { AstNode::addNext(stmtsp, stmtp); };
+    AstNodeExpr* const emptyp = typed(
+        new AstEq{flp, new AstVarRef{flp, countp, VAccess::READ}, makeIntConst(flp, 0)}, bitDtp);
+    add(new AstIf{flp, emptyp,
+                  failRun(flp, "readline at the end of file \"%s\"",
+                          new AstVarRef{flp, fileNameVar(flp, filevarp), VAccess::READ}),
+                  nullptr});
+    // $fgets keeps the newline, and the carriage return of a file from Windows before it
+    for (const char ending : {'\n', '\r'}) {
+        AstNodeExpr* const lastp
+            = new AstGetcN{flp, lineRef(VAccess::READ),
+                           typed(new AstSub{flp, lenp(), makeIntConst(flp, 1)}, intDtp)};
+        AstNodeExpr* const endsp = typed(
+            new AstLogAnd{
+                flp, typed(new AstGtS{flp, lenp(), makeIntConst(flp, 0)}, bitDtp),
+                typed(new AstEq{flp, new AstExtend{flp, lastp, 32}, makeIntConst(flp, ending)},
+                      bitDtp)},
+            bitDtp);
+        add(new AstIf{
+            flp, endsp,
+            new AstAssign{
+                flp, lineRef(VAccess::WRITE),
+                new AstSubstrN{flp, lineRef(VAccess::READ), makeIntConst(flp, 0),
+                               typed(new AstSub{flp, lenp(), makeIntConst(flp, 2)}, intDtp)}},
+            nullptr});
+    }
+    return stmtsp;
 }
 
 //! `endfile (f)`: the next character is peeked, as $feof is true only after a read hit the end
@@ -505,148 +606,315 @@ AstNodeExpr* Lowering::lowerEndfile(const Expr& expr) {
     return atEndp;
 }
 
-//! `read (l, v)` and `hread (l, v)`: skip blanks, then take the characters of one value
-//! from the front of the line (IEEE 1076-2008 16.4)
-AstNodeStmt* Lowering::lowerTextRead(const Stmt& stmt, const Expr& call, bool hex) {
-    FileLine* const flp = stmt.flp;
-    if (call.args.size() != 2 || call.args[1]->kind != Expr::NAME) {
-        unsupportedError(flp, std::string{"'"} + (hex ? "hread" : "read")
-                                  + "' with this argument list");
-        return nullptr;
+//######################################################################
+// Reading a value from a line
+
+//! Characters of std_ulogic that read as 0, as there are two states
+static const char* const UNKNOWN_CHARS = "UXZWL-";
+
+//! Collects the statements that take one value from the front of a line (IEEE 1076-2008 16.4).
+//! They advance a position in the line, and clear a flag if there is no such value.
+class Lowering::LineReader final {
+    Lowering& m_lowering;  // Makes the variables and the types
+    FileLine* const m_flp;  // The call
+    AstNodeDType* const m_intDtp;
+    AstNodeDType* const m_bitDtp;
+    AstVar* const m_linep;  // The line
+    AstVar* const m_posp;  // The next character
+    AstVar* const m_okp;  // Whether all is well so far
+    AstNodeStmt* m_stmtsp = nullptr;  // What is made, in order
+
+public:
+    LineReader(Lowering& lowering, FileLine* flp, AstVar* linep)
+        : m_lowering{lowering}
+        , m_flp{flp}
+        , m_intDtp{lowering.findBasic(flp, VBasicDTypeKwd::INT)}
+        , m_bitDtp{lowering.findBasic(flp, VBasicDTypeKwd::LOGIC)}
+        , m_linep{linep}
+        , m_posp{lowering.textioVar(flp, "pos", m_intDtp)}
+        , m_okp{lowering.textioVar(flp, "ok", m_bitDtp)} {
+        add(assign(m_posp, intConst(0)));
+        add(assign(m_okp, m_lowering.bitConst(m_flp, '1')));
     }
-    AstVar* const linep = textioObject(*call.args[0], VType::LINE, flp);
-    AstVar* const targetp = visibleVar(*call.args[1]);
-    VType type;
-    if (!linep) return nullptr;
-    if (!targetp || !actualType(*call.args[1], type) || !type.dtp
-        || !(type.kind == VType::INT || type.kind == VType::LOGIC || type.kind == VType::BIT
-             || type.kind == VType::VECTOR)
-        || type.isString()) {
-        unsupportedError(flp, "'read' into this type");
-        return nullptr;
+    void add(AstNodeStmt* stmtp) { m_stmtsp = AstNode::addNextNull(m_stmtsp, stmtp); }
+    AstNodeStmt* take() { return std::exchange(m_stmtsp, nullptr); }
+    AstNodeExpr* ok() const { return ref(m_okp); }
+
+    AstNodeExpr* ref(AstVar* varp, VAccess access = VAccess::READ) const {
+        return new AstVarRef{m_flp, varp, access};
     }
-    const bool isInt = type.kind == VType::INT;
-    if (isInt && hex) {
-        unsupportedError(flp, "'hread' into an integer");
-        return nullptr;
+    AstNodeStmt* assign(AstVar* varp, AstNodeExpr* valuep) const {
+        return new AstAssign{m_flp, ref(varp, VAccess::WRITE), valuep};
     }
-    if (hex && (type.kind != VType::VECTOR || type.width % 4 != 0)) {
-        unsupportedError(flp, "'hread' into a value whose width is not a multiple of 4");
-        return nullptr;
-    }
-    AstNodeDType* const intDtp = findBasic(flp, VBasicDTypeKwd::INT);
-    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
-    const auto typed = [](AstNodeExpr* nodep, AstNodeDType* dtp) {
+
+private:
+    AstNodeExpr* intConst(int64_t value) const { return m_lowering.makeIntConst(m_flp, value); }
+    static AstNodeExpr* typed(AstNodeExpr* nodep, AstNodeDType* dtp) {
         nodep->dtypep(dtp);
         return nodep;
-    };
-    const auto ic = [&](int64_t value) -> AstNodeExpr* { return makeIntConst(flp, value); };
-    AstVar* const posp = textioVar(flp, "pos", intDtp);
-    AstVar* const lenvarp = textioVar(flp, "len", intDtp);
-    AstVar* const accp = textioVar(flp, "value", type.dtp);
-    const auto ref = [&](AstVar* varp, VAccess access = VAccess::READ) -> AstNodeExpr* {
-        return new AstVarRef{flp, varp, access};
-    };
-    const auto lineRead = [&]() -> AstNodeExpr* { return ref(linep); };
-    const auto assign = [&](AstVar* varp, AstNodeExpr* valuep) -> AstNodeStmt* {
-        return new AstAssign{flp, ref(varp, VAccess::WRITE), valuep};
-    };
-    const auto bump = [&](AstVar* varp, int64_t by) -> AstNodeStmt* {
-        return assign(varp, typed(new AstAdd{flp, ref(varp), ic(by)}, intDtp));
-    };
-    // The character at `pos`, plus an offset
-    const auto charAt = [&](AstNodeExpr* indexp) -> AstNodeExpr* {
-        return new AstExtend{flp, new AstGetcN{flp, lineRead(), indexp}, 32};
-    };
-    const auto isChar = [&](AstNodeExpr* charp, int64_t code) -> AstNodeExpr* {
-        return typed(new AstEq{flp, charp, ic(code)}, bitDtp);
-    };
-    const auto both = [&](AstNodeExpr* lhsp, AstNodeExpr* rhsp) -> AstNodeExpr* {
-        return typed(new AstLogAnd{flp, lhsp, rhsp}, bitDtp);
-    };
-    const auto anyOf = [&](AstNodeExpr* lhsp, AstNodeExpr* rhsp) -> AstNodeExpr* {
-        return typed(new AstLogOr{flp, lhsp, rhsp}, bitDtp);
-    };
-    const auto inLine = [&]() -> AstNodeExpr* {
-        return typed(new AstLtS{flp, ref(posp), ref(lenvarp)}, bitDtp);
-    };
-    const auto loop = [&](AstNodeExpr* testp, AstNodeStmt* bodyp) -> AstNodeStmt* {
-        AstLoop* const loopp = new AstLoop{flp};
-        loopp->addStmtsp(new AstLoopTest{flp, loopp, testp});
+    }
+    AstNodeExpr* test(AstNodeExpr* nodep) const { return typed(nodep, m_bitDtp); }
+    AstNodeExpr* number(AstNodeExpr* nodep) const { return typed(nodep, m_intDtp); }
+    AstNodeExpr* both(AstNodeExpr* lhsp, AstNodeExpr* rhsp) const {
+        return test(new AstLogAnd{m_flp, lhsp, rhsp});
+    }
+    AstNodeExpr* either(AstNodeExpr* lhsp, AstNodeExpr* rhsp) const {
+        return test(new AstLogOr{m_flp, lhsp, rhsp});
+    }
+    AstNodeExpr* negated(AstNodeExpr* condp) const { return test(new AstLogNot{m_flp, condp}); }
+    AstNodeExpr* isEqual(AstNodeExpr* lhsp, int64_t value) const {
+        return test(new AstEq{m_flp, lhsp, intConst(value)});
+    }
+    AstNodeStmt* bump(AstVar* varp) const {
+        return assign(varp, number(new AstAdd{m_flp, ref(varp), intConst(1)}));
+    }
+    AstNodeStmt* fail() const { return assign(m_okp, m_lowering.bitConst(m_flp, '0')); }
+    AstNodeExpr* length() const { return new AstLenN{m_flp, ref(m_linep)}; }
+    AstNodeExpr* inLine() const { return test(new AstLtS{m_flp, ref(m_posp), length()}); }
+    //! Code of the character after the next `offset` ones, 0 after the end of the line
+    AstNodeExpr* peek(int offset = 0) const {
+        AstNodeExpr* const indexp
+            = offset ? number(new AstAdd{m_flp, ref(m_posp), intConst(offset)}) : ref(m_posp);
+        return new AstExtend{m_flp, new AstGetcN{m_flp, ref(m_linep), indexp}, 32};
+    }
+    AstNodeExpr* isBetween(AstVar* varp, char first, char last) const {
+        return both(test(new AstGteS{m_flp, ref(varp), intConst(first)}),
+                    test(new AstLteS{m_flp, ref(varp), intConst(last)}));
+    }
+    AstNodeExpr* isOneOf(AstVar* varp, const std::string& chars) const {
+        AstNodeExpr* condp = nullptr;
+        for (const char c : chars) {
+            AstNodeExpr* const samep = isEqual(ref(varp), c);
+            condp = condp ? either(condp, samep) : samep;
+        }
+        return condp;
+    }
+    AstNodeExpr* choose(AstNodeExpr* condp, AstNodeExpr* thenp, AstNodeExpr* elsep) const {
+        return number(new AstCond{m_flp, condp, thenp, elsep});
+    }
+    AstNodeStmt* loop(AstNodeExpr* testp, AstNodeStmt* bodyp) const {
+        AstLoop* const loopp = new AstLoop{m_flp};
+        loopp->addStmtsp(new AstLoopTest{m_flp, loopp, testp});
         loopp->addStmtsp(bodyp);
         return loopp;
-    };
-    AstNodeStmt* stmtsp = assign(posp, ic(0));
-    const auto add = [&](AstNodeStmt* nodep) {
-        stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp, nodep);
-    };
-    add(assign(lenvarp, new AstLenN{flp, lineRead()}));
-    // Blanks and tabs before the value
-    add(loop(
-        both(inLine(), anyOf(isChar(charAt(ref(posp)), ' '), isChar(charAt(ref(posp)), '\t'))),
-        bump(posp, 1)));
-    if (isInt) {
-        // An optional sign, then decimal digits
-        AstVar* const negp = textioVar(flp, "neg", bitDtp);
-        add(assign(negp, bitConst(flp, '0')));
-        add(new AstIf{flp, both(inLine(), isChar(charAt(ref(posp)), '-')),
-                      AstNode::addNext<AstNodeStmt, AstNodeStmt>(assign(negp, bitConst(flp, '1')),
-                                                                 bump(posp, 1)),
-                      new AstIf{flp, both(inLine(), isChar(charAt(ref(posp)), '+')), bump(posp, 1),
-                                nullptr}});
-        add(assign(accp, ic(0)));
-        AstNodeExpr* const digitp
-            = both(inLine(), both(typed(new AstGte{flp, charAt(ref(posp)), ic('0')}, bitDtp),
-                                  typed(new AstLte{flp, charAt(ref(posp)), ic('9')}, bitDtp)));
-        AstNodeExpr* const nextp
-            = typed(new AstAdd{flp, typed(new AstMul{flp, ref(accp), ic(10)}, intDtp),
-                               typed(new AstSub{flp, charAt(ref(posp)), ic('0')}, intDtp)},
-                    intDtp);
-        add(loop(digitp,
-                 AstNode::addNext<AstNodeStmt, AstNodeStmt>(assign(accp, nextp), bump(posp, 1))));
-        add(new AstIf{flp, ref(negp), assign(accp, typed(new AstNegate{flp, ref(accp)}, intDtp)),
-                      nullptr});
-    } else {
-        // One character per bit, or per hex digit
-        const int bitsPer = hex ? 4 : 1;
-        const int count = hex ? type.width / 4 : type.width;
-        AstVar* const indexp = textioVar(flp, "index", intDtp);
-        add(assign(accp, makeVectorConst(flp, type, 0)));
-        add(assign(indexp, ic(0)));
-        const auto chAt = [&]() -> AstNodeExpr* {
-            return charAt(typed(new AstAdd{flp, ref(posp), ref(indexp)}, intDtp));
-        };
-        AstNodeExpr* digitp = nullptr;
-        if (hex) {
-            // '0'-'9' are 48-57 and 'A'-'F' or 'a'-'f' are 65-70 or 97-102, whose low four
-            // bits are 0-9 and 1-6 (plus 9 for a letter)
-            AstNodeExpr* const letterp = typed(
-                new AstCond{flp, typed(new AstGt{flp, chAt(), ic('9')}, bitDtp), ic(9), ic(0)},
-                intDtp);
-            digitp = typed(
-                new AstAdd{flp, typed(new AstAnd{flp, chAt(), ic(15)}, intDtp), letterp}, intDtp);
-        } else {
-            // '1' and the weak 'H' are one; every other character is zero
-            digitp = typed(new AstCond{flp,
-                                       anyOf(isChar(chAt(), '1'),
-                                             anyOf(isChar(chAt(), 'H'), isChar(chAt(), 'h'))),
-                                       ic(1), ic(0)},
-                           intDtp);
-        }
-        AstNodeExpr* const shiftedp
-            = typed(new AstShiftL{flp, ref(accp), ic(bitsPer), type.width}, type.dtp);
-        AstNodeExpr* const mergedp
-            = typed(new AstOr{flp, shiftedp, resizeExpr(digitp, type, flp)}, type.dtp);
-        add(loop(
-            typed(new AstLtS{flp, ref(indexp), ic(count)}, bitDtp),
-            AstNode::addNext<AstNodeStmt, AstNodeStmt>(assign(accp, mergedp), bump(indexp, 1))));
-        add(assign(posp, typed(new AstAdd{flp, ref(posp), ic(count)}, intDtp)));
     }
-    // The rest of the line stays for the next read
-    add(assign(linep, new AstSubstrN{flp, lineRead(), ref(posp),
-                                     typed(new AstSub{flp, ref(lenvarp), ic(1)}, intDtp)}));
-    add(assign(targetp, ref(accp)));
-    return stmtsp;
+    static AstNodeStmt* list(std::initializer_list<AstNodeStmt*> stmtps) {
+        AstNodeStmt* headp = nullptr;
+        for (AstNodeStmt* const stmtp : stmtps) headp = AstNode::addNextNull(headp, stmtp);
+        return headp;
+    }
+    AstVar* newInt(const char* role) const { return m_lowering.textioVar(m_flp, role, m_intDtp); }
+
+public:
+    void skipBlanks() {
+        add(loop(both(inLine(), either(isEqual(peek(), ' '), isEqual(peek(), '\t'))),
+                 bump(m_posp)));
+    }
+
+    //! Characters of `bits` bits each, the first one on the left. `logic` takes the other values
+    //! of std_ulogic, and `separated` an underscore between two digits.
+    AstVar* readDigits(int width, int bits, bool logic, bool separated) {
+        const int count = (width + bits - 1) / bits;
+        AstNodeDType* const dtp = m_lowering.findVectorWidth(m_flp, VBasicDTypeKwd::LOGIC,
+                                                             VSigning::UNSIGNED, count * bits);
+        AstVar* const valuep = m_lowering.textioVar(m_flp, "value", dtp);
+        AstVar* const leftp = newInt("left");  // Digits to go
+        AstVar* const charp = newInt("char");
+        add(assign(valuep, zero(dtp)));
+        add(assign(leftp, intConst(count)));
+        AstNodeExpr* validp = nullptr;
+        AstNodeExpr* digitp = nullptr;
+        if (bits == 8) {
+            digitp = ref(charp);
+        } else if (bits == 1) {
+            validp = isOneOf(charp, logic ? std::string{"01H"} + UNKNOWN_CHARS : "01");
+            digitp = choose(isOneOf(charp, logic ? "1H" : "1"), intConst(1), intConst(0));
+        } else {
+            // The low bits of a letter are 1 to 6
+            validp = bits == 4
+                         ? either(isBetween(charp, '0', '9'),
+                                  either(isBetween(charp, 'A', 'F'), isBetween(charp, 'a', 'f')))
+                         : isBetween(charp, '0', '7');
+            digitp = ref(charp);
+            if (bits == 4) {
+                digitp = choose(test(new AstGtS{m_flp, ref(charp), intConst('9')}),
+                                number(new AstAdd{m_flp, digitp, intConst(9)}), ref(charp));
+            }
+            if (logic) {
+                validp = either(validp, isOneOf(charp, "XZ"));
+                digitp = choose(isOneOf(charp, "XZ"), intConst(0), digitp);
+            }
+        }
+        // value[left * bits +: bits] = digit
+        AstNodeExpr* const lsbp = number(new AstMul{m_flp, ref(leftp), intConst(bits)});
+        AstNodeStmt* takep = list(
+            {assign(leftp, number(new AstSub{m_flp, ref(leftp), intConst(1)})),
+             new AstAssign{m_flp, new AstSel{m_flp, ref(valuep, VAccess::WRITE), lsbp, bits},
+                           new AstSel{m_flp, digitp, 0, bits}}});
+        if (separated) {
+            AstVar* const openp = newInt("open");  // The last character was no digit
+            add(assign(openp, intConst(1)));
+            takep = list({assign(openp, intConst(0)), takep});
+            takep = new AstIf{m_flp, both(isEqual(ref(charp), '_'), isEqual(ref(openp), 0)),
+                              assign(openp, intConst(1)), new AstIf{m_flp, validp, takep, fail()}};
+        } else if (validp) {
+            takep = new AstIf{m_flp, validp, takep, fail()};
+        }
+        add(loop(both(ok(), test(new AstGtS{m_flp, ref(leftp), intConst(0)})),
+                 new AstIf{m_flp, inLine(), list({assign(charp, peek()), bump(m_posp), takep}),
+                           fail()}));
+        if (const int extra = count * bits - width) {
+            // The bits that the value has no place for have to be zero
+            AstNodeExpr* const cutp
+                = new AstRedOr{m_flp, new AstSel{m_flp, ref(valuep), width, extra}};
+            add(new AstIf{m_flp, test(cutp), fail(), nullptr});
+        }
+        add(new AstIf{m_flp, negated(ok()), assign(valuep, zero(dtp)), nullptr});
+        return valuep;
+    }
+
+    //! An optional sign and decimal digits
+    AstVar* readInteger() {
+        AstNodeDType* const wideDtp
+            = m_lowering.findVectorWidth(m_flp, VBasicDTypeKwd::LOGIC, VSigning::SIGNED, 64);
+        const auto wide = [&](int64_t value) -> AstNodeExpr* {
+            V3Number num{m_flp, 64, 0};
+            num.setQuad(static_cast<uint64_t>(value));
+            num.isSigned(true);
+            return typed(new AstConst{m_flp, num}, wideDtp);
+        };
+        AstVar* const widep = m_lowering.textioVar(m_flp, "value", wideDtp);
+        AstVar* const minusp = newInt("minus");
+        AstVar* const charp = newInt("char");
+        AstVar* const digitsp = newInt("digits");
+        add(assign(widep, wide(0)));
+        add(assign(digitsp, intConst(0)));
+        add(assign(minusp, choose(isEqual(peek(), '-'), intConst(1), intConst(0))));
+        add(new AstIf{m_flp, either(isEqual(peek(), '-'), isEqual(peek(), '+')), bump(m_posp),
+                      nullptr});
+        add(assign(charp, peek()));
+        AstNodeExpr* const nextp = typed(
+            new AstAdd{
+                m_flp, typed(new AstMulS{m_flp, ref(widep), wide(10)}, wideDtp),
+                typed(new AstExtendS{m_flp, number(new AstSub{m_flp, ref(charp), intConst('0')}),
+                                     64},
+                      wideDtp)},
+            wideDtp);
+        // A number that is too large already stays so
+        const auto isLarge
+            = [&]() { return test(new AstGtS{m_flp, ref(widep), wide(1LL << 31)}); };
+        add(loop(isBetween(charp, '0', '9'),
+                 list({new AstIf{m_flp, isLarge(), nullptr, assign(widep, nextp)},
+                       assign(digitsp, intConst(1)), bump(m_posp), assign(charp, peek())})));
+        AstNodeExpr* const limitp
+            = typed(new AstAdd{m_flp, wide((1LL << 31) - 1),
+                               typed(new AstExtendS{m_flp, ref(minusp), 64}, wideDtp)},
+                    wideDtp);
+        add(new AstIf{
+            m_flp, either(isEqual(ref(digitsp), 0), test(new AstGtS{m_flp, ref(widep), limitp})),
+            fail(), nullptr});
+        AstVar* const valuep = newInt("integer");
+        add(assign(valuep, number(new AstSel{m_flp, ref(widep), 0, 32})));
+        add(new AstIf{m_flp, isEqual(ref(minusp), 1),
+                      assign(valuep, number(new AstNegate{m_flp, ref(valuep)})), nullptr});
+        return valuep;
+    }
+
+    //! `true` or `false`, in any case
+    AstVar* readBoolean() {
+        AstVar* const valuep = m_lowering.textioVar(m_flp, "value", m_bitDtp);
+        const auto starts = [&](const std::string& word) {
+            AstNodeExpr* condp = nullptr;
+            for (std::size_t i = 0; i < word.size(); ++i) {
+                AstNodeExpr* const lowerp
+                    = number(new AstOr{m_flp, peek(static_cast<int>(i)), intConst(0x20)});
+                AstNodeExpr* const samep = isEqual(lowerp, word[i]);
+                condp = condp ? both(condp, samep) : samep;
+            }
+            return condp;
+        };
+        const auto skip = [&](int count) {
+            return assign(m_posp, number(new AstAdd{m_flp, ref(m_posp), intConst(count)}));
+        };
+        add(assign(valuep, starts("true")));
+        add(new AstIf{m_flp, ref(valuep), skip(4),
+                      new AstIf{m_flp, starts("false"), skip(5), fail()}});
+        return valuep;
+    }
+
+    //! Leave the rest of the line to the next read
+    AstNodeStmt* cutLine() const {
+        return assign(m_linep, new AstSubstrN{m_flp, ref(m_linep), ref(m_posp),
+                                              number(new AstSub{m_flp, length(), intConst(1)})});
+    }
+
+private:
+    AstNodeExpr* zero(AstNodeDType* dtp) const {
+        AstConst* const constp = new AstConst{m_flp, V3Number{m_flp, dtp->width(), 0}};
+        constp->dtypep(dtp);
+        return constp;
+    }
+};
+
+//! Bits that a procedure of textio reads from one character of a vector, 0 if it reads none
+int Lowering::digitBits(const std::string& name) {
+    return name == "read" || name == "bread" ? 1 : name == "oread" ? 3 : name == "hread" ? 4 : 0;
+}
+
+//! `read (l, value [, good])`, where `bits` is what one character of a vector has
+AstNodeStmt* Lowering::lowerTextRead(const Stmt& stmt, const Expr& call, int bits) {
+    FileLine* const flp = stmt.flp;
+    if (call.args.size() < 2 || call.args.size() > 3) {
+        unsupportedError(flp, "'" + call.text + "' with this argument list");
+        return nullptr;
+    }
+    const Expr& target = *call.args[1];
+    AstVar* const linep = textioObject(*call.args[0], VType::LINE, flp);
+    if (!linep) return nullptr;
+    VType type;
+    if (!actualType(target, type) || !type.dtp) {
+        unsupportedError(flp, "'" + call.text + "' into this type");
+        return nullptr;
+    }
+    const bool isBoolean = isBooleanType(call.declp->targetp()->formals[1].typep);
+    const bool isInteger = type.kind == VType::INT && !type.isPhysical();
+    const bool isText = type.isCharacter() || (type.isString() && type.elemWidth == 8);
+    const bool isDigits
+        = type.kind == VType::LOGIC || type.kind == VType::BIT || type.kind == VType::VECTOR;
+    if (!type.width || (!isBoolean && !isInteger && !isText && !isDigits)) {
+        unsupportedError(flp, "'" + call.text + "' into this type");
+        return nullptr;
+    }
+    // Those of textio end the run where there is no such value, and those of the packages of ieee
+    // report an error, go on, and leave what they refused out of the line
+    const bool logic = standardPackage(call) != "textio";
+    LineReader reader{*this, flp, linep};
+    if (!isText) reader.skipBlanks();
+    AstVar* const valuep = isBoolean   ? reader.readBoolean()
+                           : isInteger ? reader.readInteger()
+                           : isText
+                               ? reader.readDigits(type.width, 8, false, false)
+                               : reader.readDigits(type.width, bits, logic, logic || bits > 1);
+    if (call.args.size() == 3) {
+        reader.add(assignTo(flp, *call.args[2], reader.ok()));
+    } else {
+        const std::string fmt = call.text + " finds no such value in \"%s\"";
+        AstNodeStmt* const reportp = logic ? new AstDisplay{flp,     VDisplayType::DT_ERROR, fmt,
+                                                            nullptr, reader.ref(linep),      'd'}
+                                           : failRun(flp, fmt, reader.ref(linep));
+        reader.add(new AstIf{flp, reader.ok(), nullptr, reportp});
+    }
+    if (logic) {
+        reader.add(reader.cutLine());
+    } else {
+        reader.add(new AstIf{flp, reader.ok(), reader.cutLine(), nullptr});
+    }
+    AstNodeExpr* resultp = reader.ref(valuep);
+    if (isDigits && valuep->width() > type.width) {
+        resultp = new AstSel{flp, resultp, 0, type.width};
+    }
+    reader.add(assignTo(flp, target, resultp));
+    return takePendingFor(reader.take());
 }
 
 }  // namespace vhdlnative

@@ -32,7 +32,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -315,7 +314,9 @@ bool Lowering::elaborateInner(InnerPackage& package, bool report) {
     inner.m_genericActuals = m_genericActuals;
     inner.m_packageModp = m_modp;
     PackageTable::Impl table;
+    inner.variableSeqs() = variableSeqs();  // It adds variables to the same module
     inner.emitInstance(*package.instp, parts, table);
+    variableSeqs() = inner.variableSeqs();
     package.info = std::move(table.packages.at(package.instp->regionp));
     for (auto& entry : package.info.subprograms) {
         SubprogramRef& ref = entry.second;

@@ -32,7 +32,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -2360,7 +2359,8 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
     if (fn == "to_stdlogicvector" || fn == "to_stdulogicvector" || fn == "to_bitvector"
         || fn == "to_slv" || fn == "to_sulv") {
         const bool toLogic = fn != "to_bitvector";
-        if (argsp.size() == 2) {
+        // The other forms with a second argument give what a metavalue becomes
+        if (argsp.size() == 2 && expr.declp->targetp()->formals[1].typep->isInteger()) {
             // `to_stdlogicvector(arg, size)`: an integer to a vector of that length
             AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
             if (!valuep) return nullptr;
@@ -3229,6 +3229,7 @@ bool Lowering::hasOwnDirection(const Expr& object) const {
 
 AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType) {
     FileLine* const flp = expr.flp;
+    if (baseType.kind == VType::LINE && expr.kind == Expr::INDEX) return lineElement(expr, basep);
     if (!baseType.isVector()) {
         unsupportedError(flp, "index or slice of a non-array value");
         basep->deleteTree();
@@ -3525,6 +3526,11 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
     case Expr::SLICE: {
         VType prefixType;
         if (!expr.a || !typeOfPrefix(indexedPrefix(expr), prefixType)) return false;
+        if (prefixType.kind == VType::LINE && expr.kind == Expr::INDEX) {
+            out = vectorType(expr.flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, 8);
+            out.basep = m_std.characterp;
+            return true;
+        }
         if (!prefixType.isVector()) return false;
         if (expr.kind == Expr::INDEX && !isNamedSlice(expr)) {
             // One level per index: `m(i, j)` of a two-dimensional array names the
@@ -4170,11 +4176,39 @@ void Lowering::emitTransactions() {
     m_histories.clear();
 }
 
-//! Refuse an attribute whose prefix is a line: its text has no index range here
-bool Lowering::lineAttribute(FileLine* flp, const std::string& attribute, const VType& prefix) {
-    if (prefix.kind != VType::LINE) return false;
+//! An attribute of a line. Its text begins at 1, also after a part of it has been read.
+AstNodeExpr* Lowering::lineAttribute(FileLine* flp, const std::string& attribute,
+                                     const Expr& line) {
+    if (attribute == "left" || attribute == "low") return makeIntConst(flp, 1);
+    if (attribute == "length" || attribute == "right" || attribute == "high") {
+        AstNodeExpr* const linep = lowerDesignator(line, false);
+        return linep ? new AstLenN{flp, linep} : nullptr;
+    }
     unsupportedError(flp, "attribute '" + attribute + "' of a line");
-    return true;
+    return nullptr;
+}
+
+//! The character `l(i)` of a line
+AstNodeExpr* Lowering::lineElement(const Expr& expr, AstNodeExpr* linep) {
+    FileLine* const flp = expr.flp;
+    const AstVarRef* const refp = VN_CAST(linep, VarRef);
+    AstNodeExpr* indexp = nullptr;
+    if (expr.args.size() != 1 || !refp || refp->access() != VAccess::READ) {
+        unsupportedError(flp, "assignment to a part of a line");
+    } else {
+        const VType type = intType(flp);
+        indexp = lowerExpr(*expr.args[0], &type);
+    }
+    if (!indexp) {
+        linep->deleteTree();
+        return nullptr;
+    }
+    AstNodeExpr* const placep
+        = new AstSub{flp, resizeExpr(indexp, intType(flp), flp), makeIntConst(flp, 1)};
+    placep->dtypep(intType(flp).dtp);
+    AstNodeExpr* const charp = new AstGetcN{flp, linep, placep};
+    charp->dtypep(vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, 8).dtp);
+    return charp;
 }
 
 AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
@@ -4210,7 +4244,7 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
         unsupportedError(flp, "attribute '" + attribute + "' of an unresolved name");
         return nullptr;
     }
-    if (lineAttribute(flp, attribute, *info.typep)) return nullptr;
+    if (info.typep->kind == VType::LINE) return lineAttribute(flp, attribute, *expr.a);
     // An image has text, not a value, so it takes the argument path that folds it
     if (info.typep->isCharacter() && attribute != "image") {
         return lowerCharacterAttr(flp, expr, attribute, *info.typep);

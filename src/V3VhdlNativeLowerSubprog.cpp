@@ -33,7 +33,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -181,6 +180,11 @@ SubprogramDecl::Behaviour Lowering::behaviourOf(const SubprogramRef& ref) const 
         if (!seen.insert(textOf(used)).second) return false;
         reports |= subp.reports;
         if (subp.readsExternal) return true;
+        // A file may change until the model starts
+        if (std::any_of(subp.decls.begin(), subp.decls.end(),
+                        [](const Decl& decl) { return decl.kind == Decl::FILE; })) {
+            return true;
+        }
         const ScopeSave& scope = declaredScope(used);
         for (const Declaration* const declp : subp.named) {
             const bool changing = subp.impure || subp.kind == SubprogramDecl::PROCEDURE
@@ -440,12 +444,6 @@ void Lowering::noteOperands(const Stmt& stmt) const {
             }
         }
     }
-}
-
-//! Whether a subprogram opens a file to build its result while the design is elaborated
-bool readsFile(const SubprogramDecl& subp) {
-    return std::any_of(subp.decls.begin(), subp.decls.end(),
-                       [](const Decl& decl) { return decl.kind == Decl::FILE && decl.init; });
 }
 
 //! A mark of a standard array of bits, which leaves the bounds open
@@ -924,10 +922,7 @@ bool Lowering::openStandardMark(FileLine* flp, const Declaration* markp, const s
         out = openStringType(flp);
         return true;
     }
-    if (mark == "severity_level") {
-        out = severityType(flp);
-        return true;
-    }
+    if (predefinedEnum(flp, mark, out)) return true;
     if (isTimeMark(mark)) {
         out = timeType(flp, mark);
         return true;
@@ -1299,359 +1294,6 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
     return true;
 }
 
-//! `read`/`hread` take one value of `width` bits from the front of a line and leave
-//! the rest of it unread, which is what GHDL and nvc both do
-bool fileReadValue(const std::string& line, size_t& pos, int width, bool hex, std::string& bits) {
-    const size_t want = hex ? static_cast<size_t>((width + 3) / 4) : static_cast<size_t>(width);
-    std::string found;
-    size_t i = pos;
-    while (found.size() < want && i < line.size()) {
-        const char c = line[i];
-        const bool ok = hex ? std::isxdigit(static_cast<unsigned char>(c)) != 0
-                            : std::strchr("01xXzZwWlLhH-", c) != nullptr;
-        if (!ok) break;
-        found += c;
-        ++i;
-    }
-    if (found.empty()) return false;
-    pos = i;
-    bits.clear();
-    for (const char c : found) {
-        if (!hex) {
-            bits += static_cast<char>(
-                std::toupper(static_cast<unsigned char>(c)));  // As in a literal
-            continue;
-        }
-        const int v = std::isdigit(static_cast<unsigned char>(c))
-                          ? c - '0'
-                          : std::tolower(static_cast<unsigned char>(c)) - 'a' + 10;
-        for (int b = 3; b >= 0; --b) bits += char('0' + ((v >> b) & 1));
-    }
-    // The value is right-aligned in the target, so keep its low bits
-    if (static_cast<int>(bits.size()) > width) {
-        bits.erase(0, bits.size() - static_cast<size_t>(width));
-    }
-    while (static_cast<int>(bits.size()) < width) bits.insert(bits.begin(), '0');
-    return true;
-}
-
-bool Lowering::evalFileExpr(const Expr& expr, FileVal& out, FileVals& vals, FileReaders& files) {
-    out = FileVal{};
-    switch (expr.kind) {
-    case Expr::INT_LIT: out.i = expr.intValue; return true;
-    case Expr::TRUE_LIT: out.i = 1; return true;
-    case Expr::FALSE_LIT: out.i = 0; return true;
-    case Expr::BITS_LIT:
-        out.bits = expr.bits;
-        out.width = static_cast<int>(expr.bits.size());
-        return true;
-    case Expr::STRING_LIT: out.text = expr.spelling; return true;
-    case Expr::NAME: {
-        const auto it = vals.find(expr.declp);
-        if (it != vals.end()) {
-            out = it->second;
-            return true;
-        }
-        if (stringConstText(expr, out.text)) return true;
-        return evalInt(expr, out.i);
-    }
-    case Expr::PAREN: return evalFileExpr(*expr.a, out, vals, files);
-    case Expr::UNARY: {
-        FileVal operand;
-        if (!evalFileExpr(*expr.a, operand, vals, files)) return false;
-        out.i = expr.text == "-" ? -operand.i : operand.i;
-        return true;
-    }
-    case Expr::BINARY: {
-        FileVal lhs;
-        FileVal rhs;
-        if (!evalFileExpr(*expr.a, lhs, vals, files)) return false;
-        if (!evalFileExpr(*expr.b, rhs, vals, files)) return false;
-        const std::string& op = expr.text;
-        if (op == "+") {
-            out.i = lhs.i + rhs.i;
-        } else if (op == "-") {
-            out.i = lhs.i - rhs.i;
-        } else if (op == "*") {
-            out.i = lhs.i * rhs.i;
-        } else if (op == "/" && rhs.i) {
-            out.i = lhs.i / rhs.i;
-        } else if (op == "mod" && rhs.i) {
-            out.i = lhs.i % rhs.i;
-        } else {
-            return false;
-        }
-        return true;
-    }
-    case Expr::CALL:
-        // `endfile(f)`: whether the file has no line left to read
-        if (callsStandard(expr) && expr.text == "endfile" && expr.args[0]->kind == Expr::NAME) {
-            const auto it = files.find(expr.args[0]->declp);
-            out.i = it == files.end() || it->second.eof ? 1 : 0;
-            return true;
-        }
-        return false;
-    default: return false;
-    }
-}
-
-bool Lowering::fileAssign(const Stmt& stmt, FileVal& value, FileVals& vals, FileReaders& files) {
-    const Expr& target = *stmt.target;
-    if (target.kind == Expr::NAME) {
-        FileVal& slot = vals[target.declp];
-        if (!value.bits.empty()) {
-            if (!slot.width) slot.width = value.width;
-            slot.bits = value.bits;
-            return true;
-        }
-        slot = value;
-        return true;
-    }
-    // An element of an image: it is kept by index, and placed in the packed value
-    // once the bounds of the array it belongs to are known
-    if (target.kind == Expr::INDEX && target.a && target.a->kind == Expr::NAME
-        && target.args.size() == 1 && !value.bits.empty()) {
-        FileVal index;
-        if (!evalFileExpr(*target.args[0], index, vals, files)) return false;
-        FileVal& slot = vals[target.a->declp];
-        slot.width = static_cast<int>(value.bits.size());
-        slot.elems[static_cast<size_t>(index.i)] = value.bits;
-        return true;
-    }
-    unsupportedError(stmt.flp, "assignment target in a subprogram that reads a file");
-    return false;
-}
-
-bool Lowering::fileCall(const Stmt& stmt, FileVals& vals, FileReaders& files) {
-    const Expr& call = *stmt.value;
-    const std::string name = callsStandard(call) ? call.text : "";
-    if (call.args.size() != 2 || call.args[0]->kind != Expr::NAME
-        || call.args[1]->kind != Expr::NAME) {
-        unsupportedError(stmt.flp, "file operation with unexpected arguments");
-        return false;
-    }
-    const Declaration* const file = call.args[0]->declp;
-    const Declaration* const var = call.args[1]->declp;
-    if (name == "readline") {
-        const auto it = files.find(file);
-        if (it == files.end() || !it->second.in.is_open()) {
-            unsupportedError(stmt.flp, "read of a file that is not open");
-            return false;
-        }
-        std::string line;
-        if (!std::getline(it->second.in, line)) {
-            it->second.eof = true;
-            return false;
-        }
-        it->second.eof = false;
-        // A line variable holds the text, and its cursor in i
-        FileVal& slot = vals[var];
-        slot.text = line;
-        slot.i = 0;
-        slot.bits.clear();
-        return true;
-    }
-    if (name != "read" && name != "hread") {
-        unsupportedError(stmt.flp, "file operation '" + call.spelling + "'");
-        return false;
-    }
-    const auto lineIt = vals.find(file);
-    if (lineIt == vals.end()) {
-        unsupportedError(stmt.flp, "read from a line that was never filled");
-        return false;
-    }
-    // The width is the target's, not the line's: the line holds text only
-    const int width = vals[var].width;
-    if (width <= 0) {
-        unsupportedError(stmt.flp, "read into a value of unknown width");
-        return false;
-    }
-    std::string bits;
-    size_t pos = static_cast<size_t>(lineIt->second.i);
-    if (!fileReadValue(lineIt->second.text, pos, width, name == "hread", bits)) {
-        unsupportedError(stmt.flp, "read past the end of a line");
-        return false;
-    }
-    lineIt->second.i = static_cast<int64_t>(pos);
-    FileVal& slot = vals[var];
-    slot.bits = bits;
-    slot.width = width;
-    return true;
-}
-
-bool Lowering::evalFileStmts(const std::vector<StmtP>& stmts, FileVal& result, bool& returned,
-                             bool& exited, FileVals& vals, FileReaders& files) {
-    for (const StmtP& stmtp : stmts) {
-        if (!stmtp) continue;
-        const Stmt& stmt = *stmtp;
-        if (stmt.kind == Stmt::RETURN) {
-            if (!stmt.value || !evalFileExpr(*stmt.value, result, vals, files)) return false;
-            returned = true;
-            return true;
-        }
-        if (stmt.kind == Stmt::VAR_ASSIGN) {
-            FileVal value;
-            if (!stmt.value || !evalFileExpr(*stmt.value, value, vals, files)) return false;
-            if (!fileAssign(stmt, value, vals, files)) return false;
-            continue;
-        }
-        if (stmt.kind == Stmt::CALL) {
-            if (!fileCall(stmt, vals, files)) return false;
-            continue;
-        }
-        if (stmt.kind == Stmt::FOR) {
-            FileVal lo;
-            FileVal hi;
-            if (!stmt.b || !stmt.c || !evalFileExpr(*stmt.b, lo, vals, files)
-                || !evalFileExpr(*stmt.c, hi, vals, files)) {
-                unsupportedError(stmt.flp, "loop in a subprogram that reads a file");
-                return false;
-            }
-            for (int64_t k = lo.i; stmt.rangeAscending ? k <= hi.i : k >= hi.i;
-                 stmt.rangeAscending ? ++k : --k) {
-                FileVal& loopVar = vals[stmt.loopDeclp];
-                loopVar = FileVal{};
-                loopVar.i = k;
-                bool bodyReturned = false;
-                bool bodyExited = false;
-                if (!evalFileStmts(stmt.body, result, bodyReturned, bodyExited, vals, files)) {
-                    return false;
-                }
-                if (bodyReturned) {
-                    returned = true;
-                    return true;
-                }
-                if (bodyExited) break;
-            }
-            continue;
-        }
-        if (stmt.kind == Stmt::EXIT) {
-            FileVal cond;
-            cond.i = 1;
-            if (stmt.value && !evalFileExpr(*stmt.value, cond, vals, files)) return false;
-            if (cond.i) {
-                exited = true;
-                return true;
-            }
-            continue;
-        }
-        if (stmt.kind == Stmt::REPORT || stmt.kind == Stmt::ASSERT) continue;
-        unsupportedError(stmt.flp, "statement in a subprogram that reads a file");
-        return false;
-    }
-    return true;
-}
-
-AstNodeExpr* Lowering::evalFileInit(const SubprogramDecl& subp, const Expr& call,
-                                    const ScopeSave& base) {
-    FileVals vals;
-    FileReaders files;
-    // Bind the formals: a string one takes the actual's text, the rest its value
-    for (size_t i = 0; i < subp.formals.size() && i < call.args.size(); ++i) {
-        const FormalDecl& formal = subp.formals[i];
-        FileVal value;
-        bool known = true;
-        if (standardMark(formal.type) == "string") {
-            if (call.args[i]->kind == Expr::STRING_LIT) {
-                value.text = call.args[i]->spelling;
-            } else if (call.args[i]->kind == Expr::NAME) {
-                stringConstText(*call.args[i], value.text);
-                known = !value.text.empty();
-            } else {
-                known = false;
-            }
-        } else {
-            known = evalFileExpr(*call.args[i], value, vals, files);
-        }
-        if (!known) {
-            unsupportedError(call.args[i]->flp, "argument of a subprogram that reads a file");
-            return nullptr;
-        }
-        for (const auto& name : formal.names) vals[name.declp] = value;
-    }
-    const ScopeGuard guard{*this};
-    restoreScope(base);
-    // The locals, so a read knows how wide the value it fills is
-    for (const Decl& decl : subp.decls) {
-        if (decl.kind == Decl::FILE) {
-            std::string name;
-            if (decl.init && decl.init->kind == Expr::STRING_LIT) {
-                name = decl.init->spelling;
-            } else if (decl.init && decl.init->kind == Expr::NAME) {
-                const auto bound = vals.find(decl.init->declp);
-                if (bound != vals.end()) name = bound->second.text;
-                if (name.empty()) stringConstText(*decl.init, name);
-            }
-            if (name.empty()) {
-                unsupportedError(decl.flp, "file name that is not a string constant");
-                return nullptr;
-            }
-            char mode = 0;
-            if (!fileOpenMode(decl.fileMode.get(), mode) || mode != 'r') {
-                unsupportedError(decl.flp, "file opened for writing");
-                return nullptr;
-            }
-            for (const auto& one : decl.names) {
-                FileReader reader;
-                reader.in.open(name);
-                if (!reader.in.is_open()) {
-                    unsupportedError(decl.flp, "cannot open file '" + name + "'");
-                    return nullptr;
-                }
-                files.emplace(one.declp, std::move(reader));
-            }
-            continue;
-        }
-        VType declType;
-        if (!resolveType(decl.type, declType)) return nullptr;
-        for (const auto& one : decl.names) {
-            FileVal& slot = vals[one.declp];
-            slot.width = declType.width;
-            if (slot.bits.empty())
-                slot.bits = std::string(static_cast<size_t>(declType.width), '0');
-        }
-    }
-    VType retType;
-    if (!resolveType(subp.returnType, retType)) return nullptr;
-    FileVal result;
-    bool returned = false;
-    bool exited = false;
-    if (!evalFileStmts(subp.body, result, returned, exited, vals, files)) return nullptr;
-    if (!returned) {
-        unsupportedError(call.flp, "subprogram that reads a file returns no image");
-        return nullptr;
-    }
-    if (!result.elems.empty()) {
-        // An array of elements: indexOffset says where each one sits, counted in
-        // elements from the least significant
-        if (!retType.isVector() || retType.elemWidth <= 0) {
-            unsupportedError(call.flp, "image that is not an array of vectors");
-            return nullptr;
-        }
-        std::string bits(static_cast<size_t>(retType.width), '0');
-        for (const auto& elem : result.elems) {
-            const int offset = retType.indexOffset(VBound{static_cast<int64_t>(elem.first)});
-            if (offset < 0 || offset >= retType.length()) {
-                unsupportedError(call.flp, "image element outside the array bounds");
-                return nullptr;
-            }
-            const size_t begin = bits.size() - static_cast<size_t>(offset + 1) * retType.elemWidth;
-            const size_t count
-                = std::min(elem.second.size(), static_cast<size_t>(retType.elemWidth));
-            std::copy(elem.second.end() - static_cast<std::ptrdiff_t>(count), elem.second.end(),
-                      bits.begin()
-                          + static_cast<std::ptrdiff_t>(begin + retType.elemWidth - count));
-        }
-        result.bits = std::move(bits);
-    }
-    if (static_cast<int>(result.bits.size()) < retType.width) {
-        result.bits.insert(result.bits.begin(), retType.width - result.bits.size(), '0');
-    }
-    AstNodeExpr* const imagep = makeBitsConst(call.flp, retType.dtp, result.bits);
-    m_exprTypes[call.serial] = LoweredType{imagep, retType};
-    return imagep;
-}
-
 //! Whether a statement writes to a line or prints one
 bool Lowering::isLineOutput(const Stmt& stmt) const {
     return stmt.kind == Stmt::CALL && callsStandard(*stmt.value)
@@ -1693,11 +1335,6 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call) {
     // The captured environment supplies enclosing names; formals bind on top of them
     ScopeSave base;
     captureBaseFor(ref, base, env);
-    // A subprogram that reads a file builds its result at elaboration
-    if (readsFile(subp)) {
-        deleteInlineEnv(env);
-        return evalFileInit(subp, call, base);
-    }
     const bool canRun = m_materializeLocals;
     Copies copies;
     EvalBacks backs;
@@ -2763,23 +2400,26 @@ bool Lowering::declareLocals(const SubprogramDecl& subp, InlineEnv& env, bool ev
             return true;
         }
         if (evaluated && (type.kind == VType::LINE || type.kind == VType::FILE)) {
-            unsupportedError(decl.flp, "textio object, where elaboration needs the value");
+            unsupportedError(decl.flp, "file or line in a function whose value elaboration needs,"
+                                       " as files are read when the model starts");
             return false;
         }
         if (rejectUnmodelledObject(type, decl.flp)) return false;
         for (const auto& name : decl.names) {
             AstVar* const varp = evaluated ? nullptr : newLocal(decl.flp, name, type);
             if (varp) m_variables.insert(varp);
-            if (decl.kind == Decl::FILE && !decl.init) continue;  // Not open
+            if (decl.kind == Decl::FILE) {
+                addInit(decl.init ? makeFileOpen(decl.flp, varp, *decl.init, decl.fileMode.get())
+                                  : makeFileClosed(decl.flp, varp));
+                frame.filevarps.push_back(varp);
+                continue;
+            }
             AstNodeExpr* valuep = nullptr;
             if (decl.init) {
                 CallCheck check{*this, {decl.init.get()}};
                 noteOperands(*decl.init);
-                // What a file declaration has is the name of the file, not a value
-                valuep = decl.kind == Decl::FILE
-                             ? lowerExpr(*decl.init, &type)
-                             : checkRange(decl.flp, "initial value", type,
-                                          lowerValue(*decl.init, type, "initial value"));
+                valuep = checkRange(decl.flp, "initial value", type,
+                                    lowerValue(*decl.init, type, "initial value"));
                 if (!valuep && evaluated) return false;
                 check.add(m_pendingStmtp);
                 check.finish();
@@ -2836,6 +2476,9 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramRe
             m_retFrames.pop_back();
             if (fnp) joinReturns(frame, bodysp);
             resultp = AstNode::addNextNull(resultp, bodysp);
+            for (AstVar* const filevarp : m_inlineFrames.back().filevarps) {
+                resultp = AstNode::addNextNull(resultp, makeFileClose(subp.flp, filevarp));
+            }
         }
     }
     if (Speculation::errorCount()) discardPendingStmts();  // Of a statement that was dropped
