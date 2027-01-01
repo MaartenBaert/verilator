@@ -104,6 +104,10 @@ std::string encodedName(const std::string& name) VL_MT_DISABLED;
 void createModules(const std::vector<EntityUnit>& entities, AstNetlist* rootp, ModuleMap& modules,
                    const std::function<std::string(const std::string&)>& nameOf) VL_MT_DISABLED;
 
+struct NodeDeleter final {
+    void operator()(AstNode* nodep) const { nodep->deleteTree(); }
+};
+
 //! Design context shared by every lowering of one run. Entities whose generics lack
 //! a default get a module per generic binding; the specializations are cached by key.
 struct Design final {
@@ -117,6 +121,8 @@ struct Design final {
     std::unordered_map<const AstVar*, std::shared_ptr<V3Number>> inputDefaults;
     // For a copy of a pattern, the variable that tells where the '-' are
     std::unordered_map<const AstVar*, AstVar*> dontCareps;
+    // Variables that no statement uses. Others could get their addresses while tables have them.
+    std::vector<std::unique_ptr<AstVar, NodeDeleter>> unusedps;
     std::shared_ptr<const StandardTypes> standard;  // Those that the lowering makes itself
     const std::vector<PackageUnit>* packageUnitsp = nullptr;  // All specifications and bodies
     std::unordered_map<const AstVar*, AstPackage*> packageSignals;  // Where each one is

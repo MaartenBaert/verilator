@@ -2275,7 +2275,7 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
 //! Let the value of a call be the one that its last statement assigns to the result, if that is
 //! the only one and gives the same: nothing later in the expression changes what it reads
 void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stmtsp) {
-    const AstVar* const varp = VN_AS(fn.valuep, VarRef)->varp();
+    AstVar* const varp = VN_AS(fn.valuep, VarRef)->varp();
     AstNode* lastp = stmtsp;
     while (lastp->nextp()) lastp = lastp->nextp();
     AstAssign* const assignp = VN_CAST(lastp, Assign);
@@ -2298,6 +2298,7 @@ void Lowering::settleResult(const Expr& call, FnExpansion& fn, AstNodeStmt*& stm
     dropStmt(stmtsp, assignp);
     fn.valuep->deleteTree();
     fn.valuep = valuep;
+    m_designp->unusedps.emplace_back(varp->unlinkFrBack());
     if (fn.type.dtp) noteCallType(call, valuep, fn.type);
 }
 
