@@ -513,6 +513,101 @@ begin
 end;
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+-- Actuals that overlap, so that a check needs a value from before the procedure changed it
+entity actuals is
+end;
+architecture a of actuals is
+  constant CX : std_logic_vector(31 downto 0) := x"5a3c96e1";
+  signal clk : std_logic := '0';
+  signal n : integer := 0;
+  signal c : integer := 0;
+  signal b1, b2, b3, b4, b5, b6 : std_logic;
+  signal d : std_logic;
+  signal v : std_logic_vector(7 downto 0) := x"5a";
+begin
+  process (clk)
+    variable g, h : integer := 0;
+    variable b : std_logic;
+    -- Never, as v is always in range for the value of hi before
+    procedure down(hi : in integer; v : inout integer; r : out std_logic) is
+    begin
+      v := v - 1;
+      r := CX(hi downto 0)((v + 1) mod 32);
+    end;
+    -- The same with the variable itself
+    procedure direct(v : inout integer; r : out std_logic) is
+    begin
+      v := v - 1;
+      r := CX(g downto 0)((v + 1) mod 32);
+    end;
+    procedure loops(hi : in integer; v : inout integer; r : out std_logic) is
+      variable q : std_logic := '0';
+    begin
+      for i in 1 to 3 loop
+        q := q xor CX(hi + 3 downto 0)((v + i) mod 32);
+        v := v - 1;
+      end loop;
+      r := q;
+    end;
+    -- Always: what it changes is another variable
+    procedure apart(hi : in integer; v : inout integer; r : out std_logic) is
+    begin
+      v := v + 1;
+      r := CX(hi downto 0)(v);
+    end;
+    -- Always: a signal still has its value after an assignment
+    procedure later(hi : in integer; signal s : inout integer; r : out std_logic) is
+    begin
+      s <= s + 1;
+      r := CX(hi downto 0)(s + 1);
+    end;
+    -- Always: the result replaces the actual only after the call
+    function result(hi : integer) return integer is
+      variable r : integer;
+    begin
+      r := hi + 1;
+      if CX(hi downto 0)(r) = '1' then
+        r := r + 32;
+      end if;
+      return r;
+    end;
+  begin
+    if rising_edge(clk) then
+      g := n;
+      down(g, g, b);
+      b1 <= b;
+      g := n;
+      direct(g, b);
+      b2 <= b;
+      g := n;
+      loops(g, g, b);
+      b3 <= b;
+      g := n;
+      h := n;
+      apart(g, h, b);
+      b4 <= b;
+      later(c, c, b);
+      b5 <= b;
+      g := result(g);
+      b6 <= to_unsigned(g, 8)(0);
+    end if;
+  end process;
+  -- From 20, where the third alternative starts to leave the range; the others never
+  d <= v(n) when n < 8 else v(n - 8) when n < 16 else v(n - 12) when n < 22 else '0';
+  process begin
+    for i in 4 to 23 loop
+      n <= i;
+      wait for 1 ns;
+      clk <= '1';
+      wait for 1 ns;
+      clk <= '0';
+    end loop;
+    wait;
+  end process;
+end;
+library ieee;
+use ieee.std_logic_1164.all;
 entity t is
 end;
 architecture a of t is
@@ -524,4 +619,5 @@ begin
   bounds_i : entity work.bounds;
   apart_i : entity work.apart;
   copies_i : entity work.copies;
+  actuals_i : entity work.actuals;
 end;

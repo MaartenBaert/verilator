@@ -15,9 +15,9 @@
 //*************************************************************************
 //
 // The checks of --runtime-check-index and --runtime-check-resize. Where the lowering meets an
-// index or a resize, it adds a statement before the one being lowered, which sets a flag and stores
-// the values. So it runs where VHDL evaluates the expression. It has copies of all that it reads:
-// the expressions of the design stay as they are without the checks.
+// index or a resize, it adds a statement before the one being lowered, which sets a flag and
+// stores the values. So it runs where VHDL evaluates the expression. It has copies of all that it
+// reads: the expressions of the design stay as they are without the checks.
 //
 // Once a process is complete, a mark takes the place of each check, which is a comment, and the
 // check is kept outside of the tree until the end of the frontend. So the checks change nothing
@@ -36,6 +36,15 @@
 namespace vhdlnative {
 
 static const char* const CHECK_MARK = "VHDL run-time check ";
+
+//! For the statements of a check. Coverage is about the design. An '=' is right in any process,
+//! as no register reads the variables.
+static FileLine* quietFileline(FileLine* flp) {
+    FileLine* const newp = new FileLine{flp};
+    newp->coverageOn(false);
+    newp->modifyWarnOff(V3ErrorCode::BLKSEQ, true);
+    return newp;
+}
 
 //! Call f(check, mark) for the marks in these statements
 static void foreachCheck(Design& design, AstNode* nodesp,
@@ -72,29 +81,34 @@ bool Lowering::canCheck() const {
 }
 bool Lowering::checksIndex() const { return v3Global.opt.runtimeCheckIndex() && canCheck(); }
 
-//! Whether a statement is a check
-static bool isCheck(const Design& design, const AstNode* nodep) {
+//! The variable that a check sets: the flag of a place, or that of a guard, see guardLater. Null
+//! for any other statement.
+static const AstVar* setBy(const Design& design, const AstNode* nodep) {
     const AstIf* const ifp = VN_CAST(nodep, If);
     const AstAssign* const assignp = ifp ? VN_CAST(ifp->thensp(), Assign) : nullptr;
     const AstVarRef* const refp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
-    return refp && design.runCheckFlags.count(refp->varp());
+    if (!refp) return nullptr;
+    const AstVar* const varp = refp->varp();
+    return design.runCheckFlags.count(varp) || design.runCheckOperandps.count(varp) ? varp
+                                                                                    : nullptr;
 }
 //! The checks in these statements
 static std::vector<AstIf*> checksIn(const Design& design, AstNode* nodesp) {
     std::vector<AstIf*> checkps;
     if (design.runCheckFlags.empty() || !nodesp) return checkps;
     nodesp->foreachAndNext([&](AstIf* ifp) {
-        if (isCheck(design, ifp)) checkps.push_back(ifp);
+        if (setBy(design, ifp)) checkps.push_back(ifp);
     });
     return checkps;
 }
 //! The first of these statements that is no check
 const AstNode* Lowering::afterChecks(const AstNode* nodesp) const {
-    while (nodesp && isCheck(*m_designp, nodesp)) nodesp = nodesp->nextp();
+    while (nodesp && setBy(*m_designp, nodesp)) nodesp = nodesp->nextp();
     return nodesp;
 }
 //! Whether statements do nothing but check
 bool Lowering::onlyChecks(const AstNode* nodesp) const { return !afterChecks(nodesp); }
+bool Lowering::hasChecks(AstNode* nodesp) const { return !checksIn(*m_designp, nodesp).empty(); }
 //! The references in the checks of these statements, each with its check
 std::unordered_map<const AstNode*, AstIf*> Lowering::refsOfChecks(AstNode* nodesp) const {
     std::unordered_map<const AstNode*, AstIf*> refps;
@@ -131,6 +145,14 @@ static AstNodeExpr* newTest(AstNodeExpr* exprp) {
     return exprp;
 }
 
+//! A variable that only checks use. It gets into a module with them.
+static AstVar* newCheckOperand(Design& design, FileLine* flp, AstNodeDType* dtp) {
+    AstVar* const varp = new AstVar{
+        flp, VVarType::VAR, "__Vcheckop_" + std::to_string(design.runCheckOperandps.size()), dtp};
+    design.runCheckOperandps[varp].reset(varp);
+    return varp;
+}
+
 static void guardCheck(AstIf* ifp, const AstNodeExpr* condp, bool holds) {
     FileLine* const flp = ifp->fileline();
     AstNodeExpr* guardp = const_cast<AstNodeExpr*>(condp)->cloneTree(false);
@@ -146,16 +168,39 @@ bool Lowering::guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds
     return !checkps.empty();
 }
 
+//! A guard for the checks in `laterp`, which only count where a condition does not hold. It is a
+//! check itself, that a variable holds the result of: the other checks only read that.
+AstNodeStmt* Lowering::guardLater(const AstNodeExpr* condp, AstNode* laterp) {
+    FileLine* const flp = condp->fileline();
+    AstVar* const varp = newCheckOperand(*m_designp, flp, condp->findBitDType());
+    AstNodeExpr* const refp = new AstVarRef{flp, varp, VAccess::READ};
+    guardChecks(laterp, refp, true);
+    refp->deleteTree();
+    return new AstIf{
+        flp, newTest(new AstLogNot{flp, const_cast<AstNodeExpr*>(condp)->cloneTree(false)}),
+        new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                      new AstConst{flp, AstConst::BitTrue{}}}};
+}
+//! Add the checks that depend on a guard among these. A guard is before them.
+void Lowering::addDependentChecks(AstNode* nodesp, std::unordered_set<AstIf*>& checkps) const {
+    if (checkps.empty()) return;
+    std::unordered_set<const AstVar*> guardps;
+    for (AstIf* const ifp : checksIn(*m_designp, nodesp)) {
+        if (ifp->exists([&](const AstVarRef* refp) { return guardps.count(refp->varp()) != 0; })) {
+            checkps.insert(ifp);
+        }
+        const AstVar* const varp = setBy(*m_designp, ifp);
+        if (checkps.count(ifp) && m_designp->runCheckOperandps.count(varp)) guardps.insert(varp);
+    }
+}
+
 //! A value that a check reads, as often as it likes: a check computes its operands for itself, in
 //! statements that are a part of it. So nothing but the check tells that it is there.
 AstNodeExpr* Lowering::CheckOperands::hold(const AstNodeExpr* exprp) {
     AstNodeExpr* const valuep = const_cast<AstNodeExpr*>(exprp)->cloneTree(false);
     if (VN_IS(valuep, Const)) return valuep;
     FileLine* const flp = exprp->fileline();
-    AstVar* const varp = new AstVar{
-        flp, VVarType::VAR, "__Vcheckop_" + std::to_string(m_design.runCheckOperandps.size()),
-        exprp->dtypep()};
-    m_design.runCheckOperandps[varp].reset(varp);
+    AstVar* const varp = newCheckOperand(m_design, flp, exprp->dtypep());
     m_stmtsp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
         m_stmtsp, new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, valuep});
     return new AstVarRef{flp, varp, VAccess::READ};
@@ -187,10 +232,7 @@ void Lowering::addCheck(FileLine* flp, const std::string& text, const std::strin
     if (pair.second) {
         const std::string name = "__Vcheck_" + std::to_string(sites.size());
         RunCheckSite site;
-        // Coverage is about the design. No register reads the variables, so '=' is right for them.
-        FileLine* const quietFlp = new FileLine{flp};
-        quietFlp->coverageOn(false);
-        quietFlp->modifyWarnOff(V3ErrorCode::BLKSEQ, true);
+        FileLine* const quietFlp = quietFileline(flp);
         site.flp = quietFlp;
         site.key = key;
         site.text = place + text;
@@ -224,7 +266,9 @@ void Lowering::addCheck(FileLine* flp, const std::string& text, const std::strin
 //! the first one.
 void Lowering::markChecks(AstNodeStmt*& stmtsp) {
     for (AstIf* const ifp : checksIn(*m_designp, stmtsp)) {
-        const AstVar* const flagp = VN_AS(VN_AS(ifp->thensp(), Assign)->lhsp(), VarRef)->varp();
+        const auto flagIt = m_designp->runCheckFlags.find(setBy(*m_designp, ifp));
+        const std::size_t site
+            = flagIt == m_designp->runCheckFlags.end() ? RunCheck::GUARD : flagIt->second;
         AstComment* const markp = new AstComment{
             ifp->fileline(), CHECK_MARK + std::to_string(m_designp->runChecks.size())};
         if (ifp == stmtsp) {
@@ -235,8 +279,8 @@ void Lowering::markChecks(AstNodeStmt*& stmtsp) {
         } else {
             ifp->replaceWith(markp);
         }
-        m_designp->runChecks.push_back(RunCheck{m_designp->runCheckFlags.at(flagp),
-                                                std::unique_ptr<AstIf, NodeDeleter>{ifp}, false});
+        m_designp->runChecks.push_back(
+            RunCheck{site, std::unique_ptr<AstIf, NodeDeleter>{ifp}, false});
     }
 }
 
@@ -445,10 +489,39 @@ class RunChecks final {
         return new AstAssign{site.flp, new AstVarRef{site.flp, site.flagp.get(), VAccess::WRITE},
                              new AstConst{site.flp, AstConst::BitFalse{}}};
     }
+    //! Put a variable that only checks use into the module
+    void addVar(AstVar* varp, FileLine* flp) {
+        auto& ownerp = m_design.runCheckOperandps.at(varp);
+        if (ownerp) m_modp->addStmtsp(ownerp.release());
+        varp->fileline(flp);
+    }
+    //! A variable that holds whether the checks after it count, in the place of a mark
+    AstVar* addGuard(AstIf* ifp, AstComment* markp) {
+        FileLine* const flp = quietFileline(ifp->fileline());
+        AstAssign* const assignp = VN_AS(ifp->thensp(), Assign)->cloneTree(false);
+        AstVar* const varp = VN_AS(assignp->lhsp(), VarRef)->varp();
+        assignp->rhsp()->unlinkFrBack()->deleteTree();
+        assignp->rhsp(ifp->condp()->cloneTree(false));
+        assignp->foreach([&](AstNode* nodep) { nodep->fileline(flp); });
+        addVar(varp, flp);
+        markp->replaceWith(assignp);
+        VL_DO_DANGLING(markp->deleteTree(), markp);
+        return varp;
+    }
     //! Let a check in the tree store its values with conditional expressions, not in a branch.
     //! V3Life forgets the constant value of a variable that a branch reads, such as an index in an
     //! unrolled loop, and V3Dfg needs that.
-    static void keepValues(AstIf* ifp) {
+    void keepValues(AstIf* ifp, std::vector<AstVar*>& largeps) {
+        if (ifp->thensp()->nextp() && ifp->condp()->nodeCount() > MAX_LOCAL_VALUE_NODES) {
+            FileLine* const flp = ifp->fileline();
+            AstNodeExpr* const condp = ifp->condp()->unlinkFrBack();
+            AstVar* const varp = newCheckOperand(m_design, flp, condp->dtypep());
+            ifp->addHereThisAsNext(
+                new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, condp});
+            ifp->condp(new AstVarRef{flp, varp, VAccess::READ});
+            addVar(varp, flp);
+            largeps.push_back(varp);
+        }
         while (AstNode* const nextp = ifp->thensp()->nextp()) {
             AstAssign* const assignp = VN_AS(nextp->unlinkFrBack(), Assign);
             AstVar* const varp = VN_AS(assignp->lhsp(), VarRef)->varp();
@@ -460,9 +533,8 @@ class RunChecks final {
         }
     }
     //! Let a check in the tree compute its operands first. The large ones have a statement each,
-    //! for which it returns the variables.
-    std::vector<AstVar*> settleOperands(AstIf* ifp, FileLine* flp) {
-        std::vector<AstVar*> largeps;
+    //! and a variable in `largeps`.
+    void settleOperands(AstIf* ifp, FileLine* flp, std::vector<AstVar*>& largeps) {
         std::vector<AstAssign*> assignps;
         for (AstNode* nodep = ifp->thensp(); nodep; nodep = nodep->nextp()) {
             AstAssign* const assignp = VN_AS(nodep, Assign);
@@ -474,9 +546,7 @@ class RunChecks final {
             assignp->unlinkFrBack();
             if (assignp->rhsp()->nodeCount() > MAX_LOCAL_VALUE_NODES) {
                 ifp->addHereThisAsNext(assignp);
-                auto& ownerp = m_design.runCheckOperandps.at(varp);
-                if (ownerp) m_modp->addStmtsp(ownerp.release());
-                varp->fileline(flp);
+                addVar(varp, flp);
                 largeps.push_back(varp);
                 continue;
             }
@@ -490,7 +560,6 @@ class RunChecks final {
             }
             VL_DO_DANGLING(assignp->deleteTree(), assignp);
         }
-        return largeps;
     }
     //! Put the checks of a process in the place of the marks
     void addTo(AstNodeProcedure* procedurep) {
@@ -501,6 +570,11 @@ class RunChecks final {
         std::vector<const RunCheckSite*> holdps;  // Once each
         std::vector<std::pair<FileLine*, AstVar*>> startps;  // Variables with a value at the start
         foreachCheck(m_design, procedurep->stmtsp(), [&](RunCheck& check, AstComment* markp) {
+            if (check.site == RunCheck::GUARD) {
+                AstVar* const varp = addGuard(check.stmtp.get(), markp);
+                if (check.holds) startps.emplace_back(varp->fileline(), varp);
+                return;
+            }
             RunCheckSite& site = m_design.runCheckSites[check.site];
             if (check.holds) {
                 site.holds = true;
@@ -518,10 +592,12 @@ class RunChecks final {
             AstIf* const ifp = check.stmtp->cloneTree(false);
             ifp->foreach([&](AstNode* nodep) { nodep->fileline(site.flp); });
             markp->replaceWith(ifp);
-            for (AstVar* const varp : settleOperands(ifp, site.flp)) {
+            std::vector<AstVar*> largeps;
+            settleOperands(ifp, site.flp, largeps);
+            keepValues(ifp, largeps);
+            for (AstVar* const varp : largeps) {
                 if (check.holds) startps.emplace_back(site.flp, varp);
             }
-            keepValues(ifp);
             VL_DO_DANGLING(markp->deleteTree(), markp);
         });
         // All of them, as a latch would keep V3Dfg from taking the process apart

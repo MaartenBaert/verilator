@@ -24,6 +24,7 @@
 #include "V3VhdlNativeAst.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -123,7 +124,8 @@ struct RunCheckSite final {
 };
 //! A check, for which a process has a mark until its end
 struct RunCheck final {
-    std::size_t site;  // Index of its RunCheckSite
+    static constexpr std::size_t GUARD = SIZE_MAX;
+    std::size_t site;  // Index of its RunCheckSite, or GUARD if it is for other checks
     std::unique_ptr<AstIf, NodeDeleter> stmtp;  // Sets the flag
     bool holds;  // The flag tells what the last run found. Else a run only sets it, as an edge
                  // does.

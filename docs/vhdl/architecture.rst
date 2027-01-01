@@ -634,7 +634,11 @@ values. So it runs where VHDL evaluates the expression, and what later rewrites 
   ``if``, and any other one takes the place of its variable. What only a check needs is lowered by ``lowerForCheck``. If that is not possible without
   an error or other statements, there is no check.
 - A condition that VHDL evaluates first, but which is not a statement here, has to guard the checks after it: ``CheckGuard`` for the left operand of a
-  short circuit, ``guardChecks`` for the alternatives of a concurrent assignment.
+  short circuit, ``guardChecks`` for the alternatives of a concurrent assignment. There, ``guardLater`` makes a check whose result is a variable
+  instead of a flag: that an alternative is not taken, and none before it. So each check reads one variable, however many alternatives there are.
+- ``settleCopies`` lets a body use an actual instead of a copy of it. That moves the writes of the copy forward to the actual, and the reads of the copy
+  see what the actual has by then. What the checks read does not decide whether it does so. A check that would read anything that
+  is written between the value it needs and its own place is dropped, with the checks whose guard it is.
 - ``V3Dfg`` has to take the processes apart as it does without the checks, or there are more ``UNOPTFLAT`` warnings. So combinational logic is the
   only one that writes the flags of its checks, and ``keepValues`` stores the values without a branch.
 - A flag is reported at the end of the time step, by an ``always_postponed``. Where a process may run again because its inputs had not

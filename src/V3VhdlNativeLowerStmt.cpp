@@ -50,23 +50,36 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
     AstNodeExpr* restp = nullptr;  // Value when no alternative is taken
     AstNodeStmt* const targetPendingp = takePendingStmts();
     AstNodeStmt* pendingp = nullptr;  // Those of the alternatives
+    AstNodeStmt* laterp = nullptr;  // With checks, those after the first one in pendingp
+    bool checked = false;  // There are checks at run time in those
     for (std::size_t i = conc.alternatives.size(); i-- > 0;) {
         const auto& alt = conc.alternatives[i];
         AstNodeExpr* valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
-        AstNodeStmt* const valuePendingp = takePendingStmts();
+        AstNodeStmt* valuePendingp = takePendingStmts();
         AstNodeExpr* const condp
             = valuep && alt.second ? lowerExpr(*alt.second, nullptr) : nullptr;
         AstNodeStmt* const condPendingp = takePendingStmts();
-        bool guarded = false;
-        if (condp) {
-            UASSERT_OBJ(condp->width() == 1, condp, "Condition that is not a boolean");
-            guarded = guardChecks(pendingp, condp, false);
-            if (guardChecks(valuePendingp, condp, true)) guarded = true;
+        UASSERT_OBJ(!condp || condp->width() == 1, condp, "Condition that is not a boolean");
+        if (condp && checked) {
+            // Only the checks of the next alternative need this guard, as those after it have
+            // another one that depends on it
+            AstNodeStmt* const guardp = guardLater(condp, pendingp);
+            guardChecks(valuePendingp, condp, true);
+            valuePendingp = AstNode::addNextNull(valuePendingp, guardp);
+        } else if (condp) {
+            checked = guardChecks(valuePendingp, condp, true);
+        } else {
+            checked = hasChecks(valuePendingp);
         }
-        pendingp = AstNode::addNextNull(pendingp, valuePendingp);
-        // The checks may read what the statements of the condition compute
-        pendingp = guarded ? AstNode::addNextNull(condPendingp, pendingp)
-                           : AstNode::addNextNull(pendingp, condPendingp);
+        checked = checked || hasChecks(condPendingp);
+        if (checked) {
+            // The checks may read what the statements of the condition compute
+            laterp = AstNode::addNextNull(pendingp, laterp);
+            pendingp = AstNode::addNextNull(condPendingp, valuePendingp);
+        } else {
+            pendingp = AstNode::addNextNull(AstNode::addNextNull(pendingp, valuePendingp),
+                                            condPendingp);
+        }
         if (!valuep || (alt.second && !condp)) {
             if (valuep) valuep->deleteTree();
             if (restp) VL_DO_CLEAR(restp->deleteTree(), restp = nullptr);
@@ -82,6 +95,7 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
         condexprp->dtypep(type.dtp);
         restp = condexprp;
     }
+    pendingp = AstNode::addNextNull(pendingp, laterp);
     m_pendingStmtp = AstNode::addNextNull(targetPendingp, pendingp);
     return restp;
 }

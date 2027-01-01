@@ -2158,6 +2158,16 @@ static void dropStmt(AstNodeStmt*& stmtsp, AstNodeStmt* stmtp) {
     stmtp->deleteTree();
 }
 
+//! Whether two references to one variable may select the same bits
+static bool mayOverlap(const AstVarRef* ap, const AstVarRef* bp) {
+    int aLsb = 0;
+    int aWidth = 0;
+    int bLsb = 0;
+    int bWidth = 0;
+    return !selectedBits(ap, aLsb, aWidth) || !selectedBits(bp, bLsb, bWidth)
+           || (aLsb < bLsb + bWidth && bLsb < aLsb + aWidth);
+}
+
 //! Let the body of a call use the actuals themselves where that gives the same as the copies.
 //! This looks at the statements that are generated, so it does not matter how the source writes
 //! or reads an object. Takes the copies.
@@ -2167,6 +2177,10 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
         int at;  // Number of the statement of the list it is in
         bool later;  // Writes a signal, whose value changes after a delta
         AstIf* checkp;  // The check at run time that it is in. That decides nothing here.
+    };
+    //! Whether another process may change a variable during a wait
+    const auto isVisible = [&](const AstVar* varp) {
+        return !m_variables.count(varp) || m_designp->sharedVariables.count(varp);
     };
     // The largest first, as another one may have to stay a copy because of it. The positions
     // last, as the places use them.
@@ -2229,23 +2243,10 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
         copy.actualp->foreach([&](AstVarRef* readp) {
             AstVar* const varp = readp->varp();
             if (varp->isParam()) return;
-            // Another process may change it during the wait
-            keep
-                |= waiting && (!m_variables.count(varp) || m_designp->sharedVariables.count(varp));
-            int lsb = 0;
-            int width = 0;
-            if (!selectedBits(readp, lsb, width)) {
-                lsb = 0;
-                width = varp->width();
-            }
+            keep |= waiting && isVisible(varp);
             for (const Use& use : uses[varp]) {
                 if (use.at <= start || use.at > last || use.at == end || use.checkp) continue;
-                int useLsb = 0;
-                int useWidth = 0;
-                if (selectedBits(use.refp, useLsb, useWidth)
-                    && (useLsb >= lsb + width || lsb >= useLsb + useWidth)) {
-                    continue;
-                }
+                if (!mayOverlap(use.refp, readp)) continue;
                 if (use.refp->access().isWriteOrRW()) {
                     if (use.later || (readp != basep && use.refp == lastp)) continue;
                     aliased = true;
@@ -2263,29 +2264,50 @@ void Lowering::settleCopies(Copies& copies, AstNodeStmt*& stmtsp) {
                       " a copy");
         }
         if (keep || aliased) continue;
-        // No check where only that reads the copy, after something that may change the actual
-        std::unordered_set<AstIf*> lateps;
+        // Without the copy, its writes reach the actual earlier, and its reads give what the
+        // actual has by then. A check that would read another value because of that is dropped.
+        std::unordered_set<AstIf*> changedps;
+        const auto isWritten = [&](const AstVar* varp, int to, const AstVarRef* readp) {
+            const std::vector<Use>& varUses = uses[varp];
+            return std::any_of(varUses.begin(), varUses.end(), [&](const Use& use) {
+                return use.refp->access().isWriteOrRW() && !use.later && use.at <= to
+                       && (use.at > start || (copy.fresh && use.at == start))
+                       && (!readp || mayOverlap(use.refp, readp));
+            });
+        };
         for (const Use& use : own) {
-            if (!use.checkp || use.at <= last) continue;
-            const auto between
-                = [&](int place) { return place > start && place >= last && place <= use.at; };
-            bool late = std::any_of(waits.begin(), waits.end(), between);
+            if (!use.checkp || use.at < start) continue;
+            const bool waited = std::any_of(waits.begin(), waits.end(), [&](int wait) {
+                return wait > start && wait <= use.at;
+            });
             copy.actualp->foreach([&](const AstVarRef* readp) {
-                for (const Use& other : uses[readp->varp()]) {
-                    late |= other.refp->access().isWriteOrRW() && between(other.at);
+                const AstVar* const varp = readp->varp();
+                if (varp->isParam()) return;
+                if ((waited && isVisible(varp)) || isWritten(varp, use.at, readp)
+                    || (basep && readp != basep && varp == basep->varp()
+                        && isWritten(copy.varp, use.at, nullptr))) {
+                    changedps.insert(use.checkp);
                 }
             });
-            if (late) lateps.insert(use.checkp);
         }
+        if (basep) {
+            for (const Use& use : uses[basep->varp()]) {
+                if (use.checkp && use.at > start && use.at < end && mayOverlap(use.refp, basep)
+                    && isWritten(copy.varp, use.at, nullptr)) {
+                    changedps.insert(use.checkp);
+                }
+            }
+        }
+        addDependentChecks(stmtsp, changedps);
         for (const Use& use : own) {
             if ((use.at == start && !copy.fresh) || use.at == end) continue;
-            if (lateps.count(use.checkp)) continue;
+            if (changedps.count(use.checkp)) continue;
             AstNodeExpr* const newp = copy.actualp->cloneTree(false);
             if (use.refp->access().isWriteOrRW()) { placeBase(newp)->access(use.refp->access()); }
             use.refp->replaceWith(newp);
             use.refp->deleteTree();
         }
-        for (AstIf* const ifp : lateps) dropStmt(stmtsp, ifp);
+        for (AstIf* const ifp : changedps) dropStmt(stmtsp, ifp);
         if (!copy.fresh) dropStmt(stmtsp, copy.startp);
         if (copy.backp) dropStmt(stmtsp, copy.backp);
     }

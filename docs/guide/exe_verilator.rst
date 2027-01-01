@@ -2077,6 +2077,9 @@ Summary:
      there, are not checked. That includes the values of constants, ranges and generics, and
      what is done in a call of a function whose arguments are constants.
    - An access out of range may not be reported if it is in a statement without any effect.
+   - A slice may not be checked if one of its bounds calls a function.
+   - In a procedure, an access may not be checked if it depends on a parameter or variable
+     that the procedure also changes through another parameter.
    - For a check in a subprogram, the message also has the place of the call.
 
    Registers without a reset may have any value at the start, which can give messages

@@ -2646,7 +2646,10 @@ class Lowering final {
         AstNodeExpr* hold(const AstNodeExpr* exprp);
         CheckBounds hold(const CheckBounds& bounds);
     };
+    bool hasChecks(AstNode* nodesp) const;
     bool guardChecks(AstNode* nodesp, const AstNodeExpr* condp, bool holds) const;
+    AstNodeStmt* guardLater(const AstNodeExpr* condp, AstNode* laterp);
+    void addDependentChecks(AstNode* nodesp, std::unordered_set<AstIf*>& checkps) const;
     void markChecks(AstNodeStmt*& stmtsp);
     void addCheck(FileLine* flp, const std::string& text, const std::string& what,
                   AstNodeExpr* badp, const std::vector<AstNodeExpr*>& valueps,
