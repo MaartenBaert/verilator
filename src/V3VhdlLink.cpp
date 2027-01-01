@@ -539,6 +539,10 @@ void V3VhdlLink::addDefault(const std::string& module, AstVar* varp,
     varp->valuep(constp);
 }
 
+bool V3VhdlLink::hasDefaults(const AstNodeModule* modp) {
+    return s_defaults.count(modp->origName());
+}
+
 void V3VhdlLink::checkDefaults() {
     for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
         if (modp->dead() || modp->parameterizedTemplate()) continue;

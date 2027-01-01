@@ -20,20 +20,20 @@ def make_lib(name, *flags):
              cmd=[
                  "perl", os.environ["VERILATOR_ROOT"] + "/bin/verilator", "--cc", "--Mdir", lib_dir,
                  "--prefix", "V" + name, "--lib-create", name, "--top-module", "sub",
-                 "-Wno-SYMRSVDWORD", *flags, test.top_filename
+                 "-Wno-SYMRSVDWORD", "-DSUB", *flags, test.top_filename
              ],
              verilator_run=True)
 
 
 # The names of the ports of this one are others in the wrapper
-make_lib("named", "--emit-accessors")
-test.file_grep_count(lib_dir + "/named.sv", r"^ +=", 9)
+make_lib("named", "--emit-accessors", "-Wno-PINMISSING")
+test.file_grep_count(lib_dir + "/named.sv", r"^ +=", 21)
 
-make_lib("libsub", "--build")
+make_lib("libsub", "--build", "-Wno-fatal")
 # What the wrapper cannot have
 for port in ("a", "str", "inf"):
-    test.file_grep(test.obj_dir + "/libsub.log", r"-Info: .*has no default for '" + port + "'")
-test.file_grep_count(test.obj_dir + "/libsub.log", r"has no default", 3)
+    test.file_grep(test.obj_dir + "/libsub.log", r"%Warning-PINMISSING: .*Default of '" + port + "'")
+test.file_grep_count(test.obj_dir + "/libsub.log", r"PINMISSING: ", 3)
 
 test.compile(verilator_flags2=[
     "--binary", "-DLIB", lib_dir + "/libsub.sv", "-LDFLAGS", "sub/liblibsub.a"

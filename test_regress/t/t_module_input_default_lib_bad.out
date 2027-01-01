@@ -1,0 +1,8 @@
+%Warning-PINMISSING: t/t_module_input_default_lib_bad.v:8:23: Default of 'a' is lost, as the wrapper of a library or hierarchical block cannot have such a value
+                                                            : ... note: In instance 't'
+                                                            : ... Instances that leave it open have 0 instead. Connect it in all of them, then turn this off here
+    8 |     input logic [7:0] a[2] = '{1, 2},
+      |                       ^
+                     ... For warning description see https://verilator.org/warn/PINMISSING?v=latest
+                     ... Use "/* verilator lint_off PINMISSING */" and lint_on around source to disable this message.
+%Error: Exiting due to
