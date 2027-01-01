@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: a std.textio file builds a memory image at elaboration
+-- DESCRIPTION: Verilator: a std.textio file gives a memory its initial value
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3,
@@ -38,7 +38,7 @@ architecture rtl of t is
     return image;
   end function load_image;
 
-  -- The image is read while the design is elaborated, not while it runs
+  -- The image is read when the model starts, so a model can run with other files
   signal mem : image_t := load_image("t/t_vhdl_file_init.dat");
 begin
   o0 <= mem(0);

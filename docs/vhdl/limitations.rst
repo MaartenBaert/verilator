@@ -638,13 +638,42 @@ string, and ``hwrite`` and ``owrite`` append what ``to_hstring`` and ``to_ostrin
 ``file f : text open read_mode is "name";``, ``file_open(f, "name", mode)`` with
 ``read_mode``, ``write_mode`` or ``append_mode``, ``file_close``, ``readline`` and
 ``endfile`` read and write real files, relative to the directory the model runs in.
-``read`` takes an integer, a ``bit``, a ``std_logic`` or a vector from the front of
-a line after skipping blanks, and ``hread`` a vector whose width is a multiple of
-four. A character that is not ``1`` or ``H`` reads as 0, and the ``good`` argument is
-not supported. A file may be a subprogram parameter. A file declared in a package,
-``file_open`` with a status, ``read`` of a real or a string, ``oread`` and
-``bwrite`` are refused. A ``std_logic`` value other than ``'0'`` and
+``file_open`` may have a status, which becomes ``open_ok`` or ``name_error``. Without one, a file that
+cannot be opened ends the run with a message that names it, and so does ``readline`` at the end of a file.
+
+``read`` takes an integer, a ``boolean``, a ``character``, a ``string``, a ``bit``, a ``std_logic`` or a
+vector from the front of a line, and ``hread``, ``oread`` and ``bread`` take a vector, of which the
+digits may have more bits than the vector if these are zero. A ``std_logic`` other than ``1`` and ``H``
+reads as 0. A ``good`` argument tells if there was such a value. Without one, a line that has none is an
+error: for ``std_logic`` and its vectors the run goes on with zeros, and for other types it ends.
+``l'length``, ``l'range`` and the other bounds of a line can be read, and so can one
+character ``l(i)``. A file may be a subprogram parameter. ``l.all``, an assignment to a part of a line, ``sread``,
+a file declared in a package, and ``read`` of a real, of a ``time`` or into a value
+whose width is known only at run time are refused. A ``std_logic`` value other than ``'0'`` and
 ``'1'`` prints as in a report message (see above).
+
+A function may read a file to give a signal, a variable or a constant its value, which is the usual way to
+load a memory::
+
+  impure function load(name : string) return mem_t is
+    file f : text open read_mode is name;
+    variable l : line;
+    variable r : mem_t := (others => (others => '0'));
+  begin
+    for i in mem_t'range loop
+      exit when endfile(f);
+      readline(f, l);
+      hread(l, r(i));
+    end loop;
+    return r;
+  end function;
+
+  signal ram : mem_t := load("program.hex");
+
+It runs when the model starts, before any process, and not when Verilator reads the design. So one model can run many programs without
+a new build, and the file is looked for in the directory in which the model runs. Such a
+function can do what a process can do without waiting. What elaboration needs, such as the bounds of a type or the condition of
+a generate statement, cannot depend on a file and is refused.
 
 Timing
 ~~~~~~
@@ -823,8 +852,8 @@ Known limitations
 - An external name whose path goes through a block label is not found: the frontend flattens
   blocks into their module and does not map such a path, so ``V3LinkDot`` finds no scope.
 - A subprogram generic of a package that is left to its ``is <>`` or named default is refused.
-- A function that opens a file cannot be folded into a constant: the file is opened at
-  elaboration, and one that the design only writes at run time does not exist yet.
+- A file is read when the model starts, so the bounds of a type, a generate condition and a generic
+  cannot depend on one.
 - A process that is neither logic nor a register, or a latch on a combinational loop (see
   :doc:`architecture`), keeps the previous value of each signal it is sensitive to and compares
   it in every evaluation, all of a memory included. Each change that such a process makes to its
@@ -837,7 +866,7 @@ Known limitations
 - The initial value of a large memory costs little if most elements have the same value, as in
   ``(others => (others => '0'))``, also with a program at the start or the end. A memory whose words have different values, from a function or from an aggregate, is written
   in the generated C++, 12 characters for each 32 bits: 1M words take about 10 s and 1 GB in Verilator, and 13 MB of C++ that the C++
-  compiler reads in about 5 s. Each place that reads a large constant with an index known only at run time takes
+  compiler reads in about 5 s. One that is read from a file has no such cost. Each place that reads a large constant with an index known only at run time takes
   another copy of it in Verilator, about 16 MB for 1M words. Where elaboration evaluates a call, a procedure sets one
   element of an array that it gets as ``inout`` without copying the array, but a function copies each array that it gets.
 - Some whole-core elaborations can exhaust memory.

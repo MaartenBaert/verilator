@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_vhdl_ram_file_unsup.vhdl:16:10: Unsupported: VHDL file or line in a function whose value elaboration needs, as files are read when the model starts.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_ram_file_unsup.vhdl:28:19: Unsupported: VHDL non-static range constraint.
+%Error-UNSUPPORTED: t/t_vhdl_ram_file_unsup.vhdl:29:24: Unsupported: VHDL non-static range constraint.
+%Error-UNSUPPORTED: t/t_vhdl_ram_file_unsup.vhdl:31:3: Unsupported: VHDL generate condition that is not static.
+%Error: Exiting due to

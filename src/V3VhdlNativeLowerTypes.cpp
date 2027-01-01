@@ -321,8 +321,8 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     const std::string& attribute = expr.text;
     // Fold to the index range the attribute names, which a bracketed index selects
     typep = indexRangeLevel(expr, *typep);
-    if (!typep || typep->kind == VType::LOGIC || typep->kind == VType::BIT
-        || typep->isCharacter() || typep->kind == VType::LINE) {
+    if (!typep || typep->kind == VType::LOGIC || typep->kind == VType::BIT || typep->isCharacter()
+        || typep->kind == VType::LINE) {
         // A scalar's bounds are values of its own type, not integers, and a line has any length
         return false;
     }
@@ -1675,6 +1675,28 @@ AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const 
                                                   : new AstAssign{flp, lhsp, valuep});
 }
 
+//! Run statements before the first process. They may have a function body with variables of its
+//! own, and only what the design declares, `ownp`, is worth a message that nothing else drives it.
+void Lowering::addInitial(AstNodeModule* modp, FileLine* flp, AstNodeStmt* stmtsp,
+                          const AstVar* ownp) {
+    AstInitialStatic* const initp = new AstInitialStatic{flp, stmtsp};
+    if (!VN_IS(stmtsp, Assign) || stmtsp->nextp()) {
+        initp->foreach([&](const AstVarRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (varp != ownp && refp->access().isWriteOrRW()) varp->fileline(quietLine(varp));
+        });
+    }
+    modp->addStmtsp(initp);
+}
+
+//! The place of a variable that is not in the source, which gets no messages
+FileLine* Lowering::quietLine(const AstVar* varp) {
+    FileLine* const flp = new FileLine{varp->fileline()};
+    flp->modifyWarnOff(V3ErrorCode::UNDRIVEN, true);
+    flp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
+    return flp;
+}
+
 void Lowering::emitInitialValue(AstNodeModule* modp, AstVar* varp, const VType& type,
                                 const Expr* initp) {
     if (!m_variables.count(varp)) {
@@ -1683,7 +1705,7 @@ void Lowering::emitInitialValue(AstNodeModule* modp, AstVar* varp, const VType& 
     if (!initp) {
         m_defaultObjects.push_back({varp, type, nullptr});
     } else if (AstNodeStmt* const assignp = makeInitialAssign(varp, type, *initp)) {
-        modp->addStmtsp(new AstInitialStatic{varp->fileline(), assignp});
+        addInitial(modp, varp->fileline(), assignp, varp);
     }
 }
 

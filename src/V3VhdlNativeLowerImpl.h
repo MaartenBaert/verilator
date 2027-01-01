@@ -2201,6 +2201,8 @@ class Lowering final {
     AstNodeStmt* makeClearLine(FileLine* flp, AstVar* linep);
     AstNodeStmt* lowerReadline(const Stmt& stmt, const Expr& call);
     class LineReader;
+    void addInitial(AstNodeModule* modp, FileLine* flp, AstNodeStmt* stmtsp, const AstVar* ownp);
+    static FileLine* quietLine(const AstVar* varp);
     static int digitBits(const std::string& name);
     AstNodeStmt* lowerTextRead(const Stmt& stmt, const Expr& call, int bits);
     bool readsText(const std::vector<StmtP>& stmts) const;

@@ -788,7 +788,7 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
                 AstNodeStmt* const openp
                     = decl.init ? makeFileOpen(decl.flp, varp, *decl.init, decl.fileMode.get())
                                 : nullptr;
-                if (openp) m_modp->addStmtsp(new AstInitialStatic{decl.flp, openp});
+                if (openp) addInitial(m_modp, decl.flp, openp, varp);
                 continue;
             }
             traceDeclared(varp);
@@ -833,7 +833,7 @@ void Lowering::emitModuleConstant(const Decl& decl, const std::string& prefix) {
             AstNodeExpr* const lhsp = new AstVarRef{rc.flp, varp, VAccess::WRITE};
             AstNodeStmt* const assignp
                 = newVariableAssign(rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp));
-            m_modp->addStmtsp(new AstInitialStatic{rc.flp, takePendingFor(assignp)});
+            addInitial(m_modp, rc.flp, takePendingFor(assignp), varp);
         }
     }
     discardPendingStmts();
