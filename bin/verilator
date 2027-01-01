@@ -574,6 +574,9 @@ detailed descriptions of these arguments.
     --report-unoptflat          Extra diagnostics for UNOPTFLAT
     --rr                        Run Verilator and record with rr
     --rtmd                      Create run time model descriptors
+    --runtime-check-index       Report VHDL indexes out of range at run time
+    --runtime-check-resize      Report VHDL numbers that resize changes at run time
+    --runtime-checks            Enable all checks at run time
     --runtime-debug             Enable model runtime debugging
     --savable                   Enable model save-restore
     --sc                        Create SystemC output

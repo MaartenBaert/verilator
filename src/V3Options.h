@@ -340,6 +340,8 @@ private:
     bool m_relativeIncludes = false;  // main switch: --relative-includes
     bool m_reportUnoptflat = false;  // main switch: --report-unoptflat
     bool m_rtmd = false;            // main switch: --rtmd
+    bool m_runtimeCheckIndex = false;  // main switch: --runtime-check-index
+    bool m_runtimeCheckResize = false;  // main switch: --runtime-check-resize
     bool m_savable = false;         // main switch: --savable
     VOptionBool m_schedZeroDelay;  // main switch: --sched-zero-delay
     bool m_stdPackage = true;       // main switch: --std-package
@@ -687,6 +689,8 @@ public:
     bool quietStats() const VL_MT_SAFE { return m_quietStats; }
     bool reportUnoptflat() const { return m_reportUnoptflat; }
     bool rtmd() const { return m_rtmd; }
+    bool runtimeCheckIndex() const { return m_runtimeCheckIndex; }
+    bool runtimeCheckResize() const { return m_runtimeCheckResize; }
     bool verilate() const { return m_verilate; }
     bool vpi() const { return m_vpi.isTrue(); }
     bool waiverMultiline() const { return m_waiverMultiline; }

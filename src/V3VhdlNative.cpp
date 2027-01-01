@@ -2408,6 +2408,7 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
     vhdlnative::dropDefaults(rootp, ctx.design, ctx.topps);
     vhdlnative::resolveHighZDrivers(rootp, ctx.design);
     vhdlnative::makeCombProcesses(rootp, ctx.design, ctx.topps);
+    vhdlnative::addRunChecks(ctx.design);
     vhdlnative::linkPackageSignalRefs(rootp, ctx.design);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);

@@ -108,6 +108,25 @@ struct NodeDeleter final {
     void operator()(AstNode* nodep) const { nodep->deleteTree(); }
 };
 
+//! Something to check at run time, as often as one process does
+struct RunCheckSite final {
+    FileLine* flp;  // Source location
+    std::string key;  // The same for one place in the source in every process of a module
+    std::string text;  // What to report, with a place for each value
+    std::string what;  // What to report along with the number of times
+    std::unique_ptr<AstVar, NodeDeleter> flagp;  // Whether it is wrong, until it is placed
+    std::vector<std::unique_ptr<AstVar, NodeDeleter>> valueps;  // The values to report
+    bool holds = false;  // See RunCheck
+    bool placed = false;  // A process has it
+};
+//! A check, for which a process has a mark until its end
+struct RunCheck final {
+    std::size_t site;  // Index of its RunCheckSite
+    std::unique_ptr<AstIf, NodeDeleter> stmtp;  // Sets the flag
+    bool reruns;  // The process may run again in the same time step, so that clears the flag
+    bool holds;  // The flag tells what the value is until the next run
+};
+
 //! Design context shared by every lowering of one run. Entities whose generics lack
 //! a default get a module per generic binding; the specializations are cached by key.
 struct Design final {
@@ -214,6 +233,9 @@ struct Design final {
     std::unordered_map<const AstNode*, ProcessInfo> processes;
     std::unordered_set<const AstVar*> sharedVariables;  // Variables declared outside processes
     AstVar* startVarp = nullptr;  // See newStartRef
+    std::vector<RunCheckSite> runCheckSites;
+    std::unordered_map<const AstVar*, std::size_t> runCheckFlags;  // The site of each flag
+    std::vector<RunCheck> runChecks;
     //! A place whose simulation may differ from the synthesized logic. Reported once all
     //! instances are known, as lengthErrors.
     struct AuditNote final {
@@ -345,6 +367,9 @@ void auditTiming(const Design& design, const std::vector<AstNodeModule*>& topps)
 //! one without a clock that a clock depends on.
 void makeCombProcesses(AstNetlist* rootp, Design& design,
                        const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
+
+//! Put the checks of --runtime-check-index and --runtime-check-resize in the place of their marks
+void addRunChecks(Design& design) VL_MT_DISABLED;
 
 //! Lower one entity/architecture pair into the module created for its entity. False
 //! if the entity's generics have no defaults to elaborate, and no binding supplied

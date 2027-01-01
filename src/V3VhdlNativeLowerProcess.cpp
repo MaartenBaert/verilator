@@ -489,6 +489,8 @@ public:
     }
 
     // METHODS
+    //! Whether some run gets to a statement
+    bool runs(const AstNode* stmtp) const { return m_liveps.count(stmtp) != 0; }
     //! Visit the references and external names of the statements that run, all of them in the body
     void foreachLive(AstNode* nodep, const std::function<void(AstNode*)>& f) const {
         for (; nodep; nodep = nodep->nextp()) {
@@ -1436,6 +1438,7 @@ void Lowering::resolveTest(const EventTest& test, AstNode* nodesp, AstNodeExpr* 
         refp->replaceWith(valuep->cloneTree(false));
         VL_DO_DANGLING(refp->deleteTree(), refp);
     }
+    resolveChecks(test, nodesp, eventp, levelp);
     eventp->deleteTree();
     levelp->deleteTree();
 }
@@ -1448,8 +1451,9 @@ bool Lowering::holdsWithoutEvent(const AstNodeExpr* condp, const EventTests& tes
 }
 
 //! If a wait condition only holds on an event of the one signal it tests, the item for that,
-//! and the condition for when it resumed the wait. Else null, with nothing changed.
-AstSenItem* Lowering::takeEdge(EventTests& tests, AstNodeExpr*& condp) {
+//! and the condition for when it resumed the wait. Else null, with nothing changed. `checksp` are
+//! the marks of its checks.
+AstSenItem* Lowering::takeEdge(EventTests& tests, AstNodeExpr*& condp, AstNodeStmt* checksp) {
     const EventTest test = tests[0];
     FileLine* const flp = condp->fileline();
     if (test.signalp->width() != 1 || holdsWithoutEvent(condp, tests)) return nullptr;
@@ -1462,8 +1466,10 @@ AstSenItem* Lowering::takeEdge(EventTests& tests, AstNodeExpr*& condp) {
     const bool rising = holds(true);
     const bool falling = holds(false);
     const bool edge = rising != falling;
-    resolveTest(test, holderp, bitConst(flp, '1'),
-                edge ? bitConst(flp, rising ? '1' : '0') : test.signalp->cloneTree(false));
+    for (AstNode* const nodep : {static_cast<AstNode*>(holderp), static_cast<AstNode*>(checksp)}) {
+        resolveTest(test, nodep, bitConst(flp, '1'),
+                    edge ? bitConst(flp, rising ? '1' : '0') : test.signalp->cloneTree(false));
+    }
     condp = holderp->condp()->unlinkFrBack();
     holderp->deleteTree();
     AstSenItem* const itemp = new AstSenItem{flp,
@@ -1634,6 +1640,10 @@ struct Lowering::ActivationEmitter final {
             if (usedps.count(test.eventp) || usedps.count(test.levelp)) {
                 tests.push_back(test);
             } else {
+                for (AstNodeStmt* const stmtsp : {m_act.firstp, m_act.bodyp}) {
+                    m_lower.resolveTest(test, stmtsp, m_lower.bitConst(m_flp, '0'),
+                                        m_lower.bitConst(m_flp, '0'));
+                }
                 test.deleteTree();
             }
         }
@@ -1825,6 +1835,11 @@ struct Lowering::ActivationEmitter final {
     }
     //! Emit a process that finds out itself which signals have an event
     void emitGeneral() {
+        // An edge has the values that its registers take, but the rest follows its inputs
+        if (!m_act.waits) {
+            m_lower.settleChecks(m_act.bodyp, false,
+                                 [&](const AstNode* markp) { return m_offp->runs(markp); });
+        }
         addChanged(m_act.signalps);
         for (const EventTest& test : m_act.tests) {
             addItem(VEdgeType::ET_CHANGED, test.signalp->cloneTree(false));
@@ -1875,7 +1890,10 @@ struct Lowering::ActivationEmitter final {
     void emitLogic() {
         // Without an event to test, nothing happens after a wait
         AstNodeStmt*& stmtsp = m_act.waits ? m_act.firstp : m_act.bodyp;
-        if (!m_act.waits) addChanged(m_act.signalps);
+        if (!m_act.waits) {
+            m_lower.settleChecks(stmtsp, true);
+            addChanged(m_act.signalps);
+        }
         addStart();
         AstNodeStmt* const bodyp = stmtsp;
         stmtsp = nullptr;
@@ -2019,6 +2037,8 @@ struct Lowering::ActivationEmitter final {
     }
 
     void emit() {
+        m_lower.markChecks(m_act.firstp);
+        m_lower.markChecks(m_act.bodyp);
         const EdgeTests edges{m_act.tests, m_act.bodyp};
         if (m_act.firstp) {
             // No signal has an event at time zero
@@ -2107,6 +2127,8 @@ void Lowering::noteMissing(FileLine* flp, const std::vector<AstVar*>& missingps,
 //! signals it is sensitive to, which are deleted.
 void Lowering::emitWire(FileLine* flp, AstNodeStmt* stmtsp,
                         const std::vector<AstNodeExpr*>& signalps, bool association) {
+    markChecks(stmtsp);
+    settleChecks(stmtsp, true);
     VarBits listed = selectedBits(signalps);
     for (AstNodeExpr* const signalp : signalps) signalp->deleteTree();
     std::unordered_set<const AstVar*> ownps;
@@ -4222,7 +4244,8 @@ class TimingAudit final {
             if (!pinp->modVarp()->isWritable()) valuep = VN_CAST(pinp->exprp(), NodeExpr);
         } else {
             AstAlways* const alwaysp = VN_CAST(node.blockp->nodep, Always);
-            AstNode* const stmtp = alwaysp ? alwaysp->stmtsp() : node.blockp->nodep;
+            AstNode* stmtp = alwaysp ? alwaysp->stmtsp() : node.blockp->nodep;
+            while (VN_IS(stmtp, Comment) && stmtp->nextp()) stmtp = stmtp->nextp();
             AstNodeAssign* const assignp = VN_CAST(stmtp, NodeAssign);
             if (assignp && (!alwaysp || !assignp->nextp())) valuep = assignp->rhsp();
         }

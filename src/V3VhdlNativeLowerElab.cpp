@@ -2074,7 +2074,7 @@ AstNodeExpr* Lowering::lowerInput(const Expr& actual, const VType& type) {
             return refp ? refp->varp()->isParam() : !VN_IS(nodep, Dot) && !VN_IS(nodep, ParseRef);
         });
     };
-    if (!valuep || (!pendingp && ((named && isElement(valuep)) || isConstant()))) {
+    if (!valuep || (onlyChecks(pendingp) && ((named && isElement(valuep)) || isConstant()))) {
         if (pendingp) pendingp->deleteTree();
         activation.deleteTree();
         return valuep;
@@ -2603,6 +2603,7 @@ bool Lowering::bindBlockPorts(const Concurrent& conc) {
 
 void Lowering::emitConcurrent(const Concurrent& conc) {
     const Concurrent& stmt = conc;
+    m_checkSites.clear();
     if (stmt.kind == Concurrent::CALL) {
         emitAsProcess(stmt);
         return;
@@ -2644,6 +2645,8 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         }
         if (!takenp) return;  // No condition was true and there is no else part
         LocalPart part{*this};
+        VL_RESTORER_COPY(m_checkPlace);
+        enterCheckPlace(stmt.labelSpelling);
         const std::string savedSuffix = m_genSuffix;
         m_genSuffix = savedSuffix + "__gen" + std::to_string(++m_genSeq);
         emitLocalDecls(part, *takenp, "__Vgen_");
@@ -2660,6 +2663,8 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         if (!bindBlockGenericActuals(stmt, genericValues)) return;
         // A block's declarative items are visible to its statements only
         LocalPart part{*this};
+        VL_RESTORER_COPY(m_checkPlace);
+        enterCheckPlace(stmt.labelSpelling);
         if (!declareBlockGenerics(stmt, genericValues) || !bindBlockPorts(stmt)) return;
         emitLocalDecls(part, stmt, "__Vblk_");
         ++m_blockDepth;
@@ -2708,6 +2713,11 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
         LocalPart part{*this};
         const std::string savedSuffix = m_genSuffix;
         m_genSuffix = savedSuffix + "__gen" + std::to_string(++m_genSeq);
+        VL_RESTORER_COPY(m_checkPlace);
+        enterCheckPlace(stmt.labelSpelling + "("
+                        + (enumLoop ? paramType.literals[static_cast<std::size_t>(value)]
+                                    : std::to_string(value))
+                        + ")");
         declareInteger(stmt.loopDeclp, value, enumLoop ? &paramType : nullptr);
         emitLocalDecls(part, stmt, "__Vgen_");
         for (const auto& bodyConcp : stmt.body) {
@@ -2857,7 +2867,8 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         m_eventTestsp = &tests;
         stmtsp = lowerWire(stmt);
         // What stops the simulation or prints something must only run for the value that is taken
-        ordered = !stmt.alternatives.empty() && canReport(m_pendingStmtp);
+        ordered = !stmt.alternatives.empty()
+                  && (canReport(m_pendingStmtp) || hasMixedChecks(m_pendingStmtp));
         if (stmtsp) stmtsp = takePendingFor(stmtsp);
         discardPendingStmts();
     }

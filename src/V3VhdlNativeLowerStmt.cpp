@@ -48,12 +48,25 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
     if (conc.alternatives.empty()) return nullptr;
     const std::vector<bool> dead = maybeDead(conditionsOf(conc.alternatives));
     AstNodeExpr* restp = nullptr;  // Value when no alternative is taken
+    AstNodeStmt* const targetPendingp = takePendingStmts();
+    AstNodeStmt* pendingp = nullptr;  // Those of the alternatives
     for (std::size_t i = conc.alternatives.size(); i-- > 0;) {
         const auto& alt = conc.alternatives[i];
-        AstNodeExpr* const valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
-        if (!valuep) {
-            if (restp) restp->deleteTree();
-            return nullptr;
+        AstNodeExpr* valuep = lowerValue(*alt.first, type, "assignment value", dead[i]);
+        AstNodeStmt* const valuePendingp = takePendingStmts();
+        AstNodeExpr* const condp
+            = valuep && alt.second ? lowerExpr(*alt.second, nullptr) : nullptr;
+        if (condp) {
+            UASSERT_OBJ(condp->width() == 1, condp, "Condition that is not a boolean");
+            guardChecks(pendingp, condp, false);
+            guardChecks(valuePendingp, condp, true);
+        }
+        pendingp = AstNode::addNextNull(AstNode::addNextNull(pendingp, valuePendingp),
+                                        takePendingStmts());
+        if (!valuep || (alt.second && !condp)) {
+            if (valuep) valuep->deleteTree();
+            if (restp) VL_DO_CLEAR(restp->deleteTree(), restp = nullptr);
+            break;
         }
         if (!alt.second) {
             // The final else: it decides the value when no condition holds
@@ -61,17 +74,11 @@ AstNodeExpr* Lowering::lowerAlternatives(const Concurrent& conc, const VType& ty
             restp = valuep;
             continue;
         }
-        AstNodeExpr* condp = lowerExpr(*alt.second, nullptr);
-        if (!condp) {
-            valuep->deleteTree();
-            if (restp) restp->deleteTree();
-            return nullptr;
-        }
-        UASSERT_OBJ(condp->width() == 1, condp, "Condition that is not a boolean");
         AstCond* const condexprp = new AstCond{flp, condp, valuep, restp};
         condexprp->dtypep(type.dtp);
         restp = condexprp;
     }
+    m_pendingStmtp = AstNode::addNextNull(targetPendingp, pendingp);
     return restp;
 }
 
@@ -2483,9 +2490,9 @@ void Lowering::lowerSequentialWaitProcess(const Process& process) {
         allp->deleteTree();
         return;
     }
-    AstNodeStmt* const driversp = lowerDrivers(allp);
-    m_modp->addStmtsp(
-        new AstInitial{flp, AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(driversp, allp)});
+    AstNodeStmt* stmtsp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(lowerDrivers(allp), allp);
+    markChecks(stmtsp);
+    m_modp->addStmtsp(new AstInitial{flp, stmtsp});
 }
 
 //! For each variable read, the waits that can be the last one run before a read of it.
@@ -2685,7 +2692,9 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     }
     // `wait on` names the sensitivity; a bare `wait until` takes it from the condition
     if (stmt.waitItems.empty()) {
-        if (!stmt.delay && !condPendingp && tests.size() == 1) itemsp = takeEdge(tests, condp);
+        if (!stmt.delay && onlyChecks(condPendingp) && tests.size() == 1) {
+            itemsp = takeEdge(tests, condp, condPendingp);
+        }
         if (!itemsp) itemsp = makeWaitSensitivity(*stmt.value);
         if (!itemsp) {
             unsupportedError(flp, "wait statement without a sensitivity item");
@@ -2807,13 +2816,14 @@ void Lowering::lowerTimedWaitProcess(const WaitProcessLowering& ctx) {
     }
     loopp->addStmtsp(new AstLoopTest{flp, loopp, runp});
     if (bodyp) loopp->addStmtsp(bodyp);
-    AstNodeStmt* const allp = closeBlock(m_runEndp, loopp);
+    AstNodeStmt* allp = closeBlock(m_runEndp, loopp);
     if (!tests.empty()) {
         unsupportedError(flp, "'event after 'wait for'");
         allp->deleteTree();
         for (const EventTest& test : tests) test.deleteTree();
         return;
     }
+    markChecks(allp);
     m_modp->addStmtsp(new AstInitial{flp, allp});
 }
 
