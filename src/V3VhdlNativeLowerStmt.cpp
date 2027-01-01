@@ -691,12 +691,14 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
                 continue;
             }
             ++driver;
+            // A force overlays the signal's drivers; it is not one (IEEE 1076-2008 10.5.2.1)
+            std::unordered_set<const AstVarRef*> forcedps;
+            stmtp->foreach([&](AstNode* nodep) {
+                if (!VN_IS(nodep, AssignForce) && !VN_IS(nodep, Release)) return;
+                nodep->foreach([&](AstVarRef* refp) { forcedps.insert(refp); });
+            });
             stmtp->foreach([&](AstVarRef* refp) {
-                if (refp->access() != VAccess::WRITE) return;
-                // A force overlays the signal's drivers; it is not one (IEEE 1076-2008 10.5.2.1)
-                for (AstNode* backp = refp; backp && backp != stmtp; backp = backp->backp()) {
-                    if (VN_IS(backp, AssignForce) || VN_IS(backp, Release)) return;
-                }
+                if (refp->access() != VAccess::WRITE || forcedps.count(refp)) return;
                 AstVar* const varp = refp->varp();
                 if (!design.unresolvedSignals.count(varp)) return;
                 // A record element or array element covers only its own bits
