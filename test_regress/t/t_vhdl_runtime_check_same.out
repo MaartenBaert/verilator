@@ -30,3 +30,10 @@ copies
   @( clk)
   @( x)
   @(posedge clk)
+linted
+  @( clk)
+  @( d)
+  @( u)
+  @( v)
+  @(posedge clk)
+  @(posedge u[0])

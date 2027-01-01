@@ -140,6 +140,9 @@ o(20) <= x;
 end process;
 o(21) <= v((k * k + 1) mod 11 - 2) when rising_edge(clk);  -- 0, 3, 8
 inst : entity work.child port map (clk => clk, d => v(k), q => t1);  -- 8, 9
+-- The index: 1 to 3, 5, 8. The large value that 'mod' reads is computed by the check itself.
+o(22) <= v((((k * k + k * n + kn * k + n * n + 2 * k + kn * n + 3 * n + kn * kn + 5 * kn + k * 3)
+mod 37 + k * n + kn * n) mod 7) downto 0)(n);
 process
 begin
 for i in 0 to 9 loop

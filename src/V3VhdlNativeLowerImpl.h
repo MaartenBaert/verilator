@@ -2638,7 +2638,17 @@ class Lowering final {
     const AstNode* afterChecks(const AstNode* nodesp) const;
     bool onlyChecks(const AstNode* nodesp) const;
     std::unordered_map<const AstNode*, AstIf*> refsOfChecks(AstNode* nodesp) const;
+    bool m_forCheck = false;  // Lowering an expression that only a check needs
+    //! A value that holdForCheck keeps, with the variable that stands for it
+    struct CheckValue final {
+        std::unique_ptr<AstVar, NodeDeleter> varp;
+        std::unique_ptr<AstNodeExpr, NodeDeleter> valuep;
+    };
+    std::unordered_map<const AstVar*, CheckValue> m_checkValues;  // By that variable
     AstNodeExpr* lowerForCheck(const Expr& expr, const VType* contextp);
+    AstNodeExpr* holdForCheck(AstNodeExpr* valuep);
+    AstNodeStmt* computeHeld(AstNode* nodesp,
+                             std::unordered_map<const AstVar*, AstVar*>& varps) const;
     //! The statements with which a check computes what it reads
     struct CheckOperands final {
         Design& m_design;  // Owns the variables

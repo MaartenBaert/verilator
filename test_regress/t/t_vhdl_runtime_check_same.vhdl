@@ -197,3 +197,32 @@ begin
     end if;
   end process;
 end;
+
+-- No lint warnings about a check: only that of q(0) reads 'u' at an edge, where 'u' is also a
+-- reset (SYNCASYNCNET), and the minimum has a comparison that is always false (UNSIGNED)
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity linted is
+  port (clk, d : in std_logic; u : in unsigned(3 downto 0); v : in std_logic_vector(7 downto 0);
+        q : out std_logic_vector(3 downto 0));
+end;
+architecture a of linted is
+begin
+  process (clk)
+  begin
+    if rising_edge(clk) then
+      q(0) <= v(to_integer(u) downto 0)(0);
+    end if;
+  end process;
+  process (clk, u)
+  begin
+    if u(0) = '1' then
+      q(1) <= '0';
+    elsif rising_edge(clk) then
+      q(1) <= d;
+    end if;
+  end process;
+  q(2) <= xor u;
+  q(3) <= v(to_integer(minimum(u, "0000")) + 2);
+end;

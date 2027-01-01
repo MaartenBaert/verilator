@@ -37,12 +37,12 @@ namespace vhdlnative {
 
 static const char* const CHECK_MARK = "VHDL run-time check ";
 
-//! For the statements of a check. Coverage is about the design. An '=' is right in any process,
-//! as no register reads the variables.
+//! For the statements of a check. Coverage and warnings are about the design: an '=' at an edge, a
+//! signal that is read there or a comparison that is always false mean nothing in a check.
 static FileLine* quietFileline(FileLine* flp) {
     FileLine* const newp = new FileLine{flp};
     newp->coverageOn(false);
-    newp->modifyWarnOff(V3ErrorCode::BLKSEQ, true);
+    newp->modifyWarnOff(V3ErrorCode::I_LINT, true);
     return newp;
 }
 
@@ -125,6 +125,8 @@ AstNodeExpr* Lowering::lowerForCheck(const Expr& expr, const VType* contextp) {
     AstNodeExpr* valuep = nullptr;
     {
         const Trying trying{*this};
+        VL_RESTORER(m_forCheck);
+        m_forCheck = true;
         valuep = lowerExpr(expr, contextp);
         if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
     }
@@ -151,6 +153,41 @@ static AstVar* newCheckOperand(Design& design, FileLine* flp, AstNodeDType* dtp)
         flp, VVarType::VAR, "__Vcheckop_" + std::to_string(design.runCheckOperandps.size()), dtp};
     design.runCheckOperandps[varp].reset(varp);
     return varp;
+}
+
+//! A large value that an expression for a check reads several times, as for forManyReads. There is
+//! no statement for it: each check with the variable computes it for itself, see computeHeld.
+AstNodeExpr* Lowering::holdForCheck(AstNodeExpr* valuep) {
+    FileLine* const flp = valuep->fileline();
+    AstVar* const varp = new AstVar{flp, VVarType::VAR, "__Vcheckheld", valuep->dtypep()};
+    CheckValue& held = m_checkValues[varp];
+    held.varp.reset(varp);
+    held.valuep.reset(valuep);
+    return new AstVarRef{flp, varp, VAccess::READ};
+}
+//! The statements that compute what holdForCheck keeps for these nodes of one check, which then
+//! read a variable of that check. `varps` has those variables.
+AstNodeStmt* Lowering::computeHeld(AstNode* nodesp,
+                                   std::unordered_map<const AstVar*, AstVar*>& varps) const {
+    AstNodeStmt* stmtsp = nullptr;
+    if (m_checkValues.empty() || !nodesp) return stmtsp;
+    nodesp->foreachAndNext([&](AstVarRef* refp) {
+        const auto it = m_checkValues.find(refp->varp());
+        if (it == m_checkValues.end()) return;
+        AstVar*& varp = varps[refp->varp()];
+        if (!varp) {
+            AstNodeExpr* const valuep = it->second.valuep->cloneTree(false);
+            FileLine* const flp = valuep->fileline();
+            varp = newCheckOperand(*m_designp, flp, valuep->dtypep());
+            AstAssign* const assignp
+                = new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, valuep};
+            // What the value itself reads comes first
+            stmtsp = AstNode::addNextNull(stmtsp, computeHeld(assignp, varps));
+            stmtsp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(stmtsp, assignp);
+        }
+        refp->varp(varp);
+    });
+    return stmtsp;
 }
 
 static void guardCheck(AstIf* ifp, const AstNodeExpr* condp, bool holds) {
@@ -254,11 +291,14 @@ void Lowering::addCheck(FileLine* flp, const std::string& text, const std::strin
         stmtsp->addNext(new AstAssign{
             flp, new AstVarRef{flp, site.valueps[i].get(), VAccess::WRITE}, valueps[i]});
     }
-    if (operands.m_stmtsp) stmtsp->addNext(operands.m_stmtsp);
     AstIf* const ifp = new AstIf{flp, badp, stmtsp};
     for (const CheckGuard* guardp = m_checkGuardp; guardp; guardp = guardp->m_outerp) {
         guardCheck(ifp, guardp->m_condp, guardp->m_holds);
     }
+    std::unordered_map<const AstVar*, AstVar*> heldps;
+    if (AstNodeStmt* const heldp = computeHeld(ifp, heldps)) ifp->addThensp(heldp);
+    if (AstNodeStmt* const heldp = computeHeld(operands.m_stmtsp, heldps)) ifp->addThensp(heldp);
+    if (operands.m_stmtsp) ifp->addThensp(operands.m_stmtsp);
     addPendingStmt(ifp);
 }
 
@@ -426,7 +466,11 @@ bool Lowering::checkSkipped(const Expr& outer, const Expr& prefix, const VType& 
 
 //! Check that a signed number keeps its value with fewer bits
 void Lowering::checkResize(FileLine* flp, const AstNodeExpr* valuep, const VType& target) {
-    if (!v3Global.opt.runtimeCheckResize() || !canCheck() || VN_IS(valuep, Const)) return;
+    if (!v3Global.opt.runtimeCheckResize() || !canCheck()) return;
+    if (AstConst* const constp = foldStatic(const_cast<AstNodeExpr*>(valuep))) {
+        constp->deleteTree();
+        return;
+    }
     CheckOperands operands{*m_designp};
     AstNodeExpr* const numberp = operands.hold(valuep);
     // The result has the sign, so it is the same number if the bits left out are equal to that

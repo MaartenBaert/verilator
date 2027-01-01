@@ -298,7 +298,7 @@ end if;
 d(i) <= v(i + k);
 end loop;
 r1 <= resize(s, 4);  -- 8, 9
-r2 <= resize(s + s2, r2'length);  -- Never
+r2 <= resize(s + s2, r2'length) + resize(resize(signed'("10101001"), 5), 3);  -- Never, also as constants are not checked
 tw(to_integer(unsigned(std_logic_vector(s(3 downto 0))))) <= '1';  -- 8, 9
 end if;
 end process;

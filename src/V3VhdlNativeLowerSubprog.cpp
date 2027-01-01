@@ -1316,6 +1316,7 @@ AstNodeExpr* Lowering::holdInTemp(FileLine* flp, const std::string& name, AstNod
 //! for a division by zero, then runs there, as a call does: only where the operand is evaluated.
 AstNodeExpr* Lowering::forManyReads(AstNodeExpr* valuep) {
     if (!m_materializeLocals || valuep->nodeCount() <= MAX_LOCAL_VALUE_NODES) return valuep;
+    if (m_forCheck) return holdForCheck(valuep);
     return holdInTemp(valuep->fileline(), "operand", valuep);
 }
 

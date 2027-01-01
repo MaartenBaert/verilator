@@ -13,7 +13,7 @@ test.scenarios('vlt')
 test.top_filename = 't/t_vhdl_runtime_check_same.vhdl'
 
 lines = []
-for top in ('enables', 'reset', 'load', 'calls', 'keeps', 'copies'):
+for top in ('enables', 'reset', 'load', 'calls', 'keeps', 'copies', 'linted'):
     results = []
     for flags in ([], ['--runtime-check-index'], ['--runtime-check-resize'], ['--runtime-checks']):
         out_dir = test.obj_dir + '/' + top + '-'.join(flags)
