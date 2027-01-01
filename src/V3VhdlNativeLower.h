@@ -335,6 +335,10 @@ void removeSelfAssigns(AstNetlist* rootp,
 //! are not provably a function or a register
 void auditTiming(const Design& design, const std::vector<AstNodeModule*>& topps) VL_MT_DISABLED;
 
+//! Turn off the warnings of Verilator that follow from a rule of Verilog, or that name what the
+//! source does not have
+void quietForeignRules(const std::vector<AstNodeModule*>& modules) VL_MT_DISABLED;
+
 //! Turn each process that is provably combinational into a combinational block. Report any other
 //! one without a clock that a clock depends on.
 void makeCombProcesses(AstNetlist* rootp, Design& design,

@@ -112,16 +112,23 @@ bool isExternalName(const AstNode* nodep) {
     return nodep->dtypep() && (VN_IS(nodep, Dot) || VN_IS(nodep, ParseRef));
 }
 
+//! Where the name in the source starts in that of a variable, npos if it has none there
+std::size_t sourceNameAt(const std::string& name) {
+    if (!VString::startsWith(name, "__V")) return 0;
+    // As the declarations of a process, a block, a generate statement and an entity are mangled
+    for (const std::string prefix : {"__Vvar_", "__Vblk_", "__Vgen_", "__Vprc_", "__Vext_"}) {
+        if (!VString::startsWith(name, prefix)) continue;
+        const std::size_t pos = name.find("__", prefix.size());
+        if (pos != std::string::npos) return pos + 2;
+    }
+    return std::string::npos;
+}
+
 //! The name of a variable as the source has it
 std::string sourceName(const AstVar* varp) {
     const std::string name = varp->prettyName();
-    // As the declarations of a process, a block and a generate statement are mangled
-    for (const std::string prefix : {"__Vvar_", "__Vblk_", "__Vgen_", "__Vprc_"}) {
-        if (!VString::startsWith(name, prefix)) continue;
-        const std::size_t pos = name.find("__", prefix.size());
-        if (pos != std::string::npos) return "'" + name.substr(pos + 2) + "'";
-    }
-    return varp->prettyNameQ();
+    const std::size_t pos = sourceNameAt(name);
+    return pos && pos != std::string::npos ? "'" + name.substr(pos) + "'" : varp->prettyNameQ();
 }
 
 //! Whether an assignment gives a signal the value it has
@@ -5219,6 +5226,34 @@ std::unordered_set<const AstVar*> latchedSignals(const AstNodeProcedure* procedu
 void dropDefaults(AstNetlist* rootp, const Design& design,
                   const std::vector<AstNodeModule*>& topps) {
     DefaultDrops{rootp, design, topps};
+}
+
+void quietForeignRules(const std::vector<AstNodeModule*>& modules) {
+    const auto quiet = [](AstNode* nodep, std::initializer_list<V3ErrorCode> codes) {
+        FileLine* flp = nullptr;  // Another node may have the present one
+        for (const V3ErrorCode code : codes) {
+            if (nodep->fileline()->warnIsOff(code)) continue;
+            if (!flp) flp = new FileLine{nodep->fileline()};
+            flp->modifyWarnOff(code, true);
+        }
+        if (flp) nodep->fileline(flp);
+    };
+    for (AstNodeModule* const modp : modules) {
+        // The name of the file is for the search with -y, which finds no VHDL
+        quiet(modp, {V3ErrorCode::DECLFILENAME});
+        modp->foreach([&](AstVar* varp) {
+            // The result or a local variable of one call of a function, and other variables that
+            // the source does not have
+            if (sourceNameAt(varp->name()) == std::string::npos) {
+                quiet(varp, {V3ErrorCode::UNDRIVEN, V3ErrorCode::UNUSEDSIGNAL});
+            }
+        });
+        // A variable has no other kind of assignment. What loses the message is the assignment and
+        // not the variable, as that may be a signal that Verilog assigns too.
+        modp->foreach([&](AstAlways* alwaysp) {
+            alwaysp->foreach([&](AstAssign* assignp) { quiet(assignp, {V3ErrorCode::BLKSEQ}); });
+        });
+    }
 }
 
 void makeCombProcesses(AstNetlist* rootp, Design& design,
