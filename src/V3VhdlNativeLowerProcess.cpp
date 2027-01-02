@@ -5300,16 +5300,17 @@ class CombProcesses final {
             if (!isHold(assignp)) return;
             const AstVar* const varp = VN_AS(assignp->rhsp()->baseFromp(true), VarRef)->varp();
             assignp->rhsp()->foreach([&](const AstVarRef* refp) { holdps.insert(refp); });
-            if (!alwaysp || !alwaysp->sentreep()) return;
-            alwaysp->sentreep()->foreach([&](const AstVarRef* refp) {
-                if (refp->varp() == varp) holdps.insert(refp);
-            });
         });
-        nodep->foreach([&](AstVarRef* refp) {
+        const auto addRefs = [&](AstVarRef* refp) {
             addRef(refp, refp->access().isReadOrRW() && !holdps.count(refp),
                    refp->access().isWriteOrRW());
-        });
-        if (!alwaysp) return;
+        };
+        if (!alwaysp) {
+            nodep->foreach(addRefs);
+            return;
+        }
+        // Without its sensitivity list, which does not matter for logic and may have more
+        alwaysp->stmtsp()->foreachAndNext(addRefs);
         Block& block = m_blocks.back();
         block.comb = alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN;
         if (!bodyp) return;
@@ -5457,56 +5458,74 @@ class CombProcesses final {
         }
         return false;
     }
-    //! Values do not matter once the simulation has ended, so leave out the branches that end it
-    void dropEnds(AstAlways* alwaysp, AstNode* stmtsp) {
+    //! Values do not matter once the simulation has ended, so leave out the branches that end it.
+    //! If a loop may follow, they set a flag, which each loop tests first, as it may never end
+    //! with what the source excludes that way. V3Split leaves a process with a jump as it is, so
+    //! this is none.
+    void dropEnds(AstAlways* alwaysp) {
+        FileLine* const flp = quietFileline(alwaysp->fileline());
+        AstVar* const endedp = new AstVar{
+            flp, VVarType::MODULETEMP, "__Vended" + cvtToStr(m_nexts++), alwaysp->findBitDType()};
+        dropEnds(alwaysp->stmtsp(), endedp, false);
+        const auto isEnded = [&](const AstVarRef* refp) { return refp->varp() == endedp; };
+        if (!alwaysp->exists(isEnded)) {
+            VL_DO_DANGLING(endedp->deleteTree(), endedp);
+            return;
+        }
+        alwaysp->addHereThisAsNext(endedp);
+        alwaysp->foreach([&](AstLoop* loopp) {
+            loopp->stmtsp()->addHereThisAsNext(new AstLoopTest{
+                flp, loopp, new AstLogNot{flp, new AstVarRef{flp, endedp, VAccess::READ}}});
+        });
+        alwaysp->stmtsp()->addHereThisAsNext(newEnded(endedp, false));
+    }
+    static AstNodeStmt* newEnded(AstVar* endedp, bool value) {
+        FileLine* const flp = endedp->fileline();
+        return new AstAssign{flp, new AstVarRef{flp, endedp, VAccess::WRITE},
+                             new AstConst{flp, AstConst::BitTrue{}, value}};
+    }
+    static void dropEnds(AstNode* stmtsp, AstVar* endedp, bool loopFollows) {
+        const AstNode* lastp = nullptr;  // The last statement with a loop
+        for (const AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
+            if (nodep->exists([](const AstLoop*) { return true; })) lastp = nodep;
+        }
         for (AstNode *nodep = stmtsp, *nextp; nodep; nodep = nextp) {
             nextp = nodep->nextp();
-            if (nextp && BodyVisitor::endsRun(nodep)) {  // A jump
-                nextp->unlinkFrBackWithNext()->deleteTree();
+            const bool follows = loopFollows || lastp;
+            if (nodep == lastp) lastp = nullptr;
+            if (BodyVisitor::endsRun(nodep)) {
+                if (nextp) nextp->unlinkFrBackWithNext()->deleteTree();  // A jump
+                if (follows) nodep->addHereThisAsNext(newEnded(endedp, true));
+                VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
                 return;
             }
-            for (AstNode* const branchp : BodyVisitor::branchesOf(nodep)) {
-                dropEnds(alwaysp, branchp);
-            }
-            if (AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
-                dropEnds(alwaysp, blockp->stmtsp());
-            }
-            if (AstLoop* const loopp = VN_CAST(nodep, Loop)) leaveAtEnds(alwaysp, loopp);
             AstIf* const ifp = VN_CAST(nodep, If);
             const bool thens = ifp && alwaysEnds(ifp->thensp());
-            if (!ifp || (!thens && !alwaysEnds(ifp->elsesp()))) continue;
-            AstNode* const keptp = thens ? ifp->elsesp() : ifp->thensp();
-            if (keptp) ifp->addNextHere(keptp->unlinkFrBackWithNext());
-            VL_DO_DANGLING(ifp->unlinkFrBack()->deleteTree(), ifp);
-        }
-    }
-    //! The end of the simulation leaves a loop and those in it, as nothing else may do that. What
-    //! follows still runs. A flag does this, as V3Split leaves a process with a jump as it is.
-    void leaveAtEnds(AstAlways* alwaysp, AstLoop* loopp) {
-        std::vector<AstJumpGo*> gops;
-        loopp->foreach([&](AstJumpGo* gop) {
-            if (gop->backp()->nextp() == gop && BodyVisitor::endsRun(gop->backp())) {
-                gops.push_back(gop);
+            const bool elses = ifp && !thens && alwaysEnds(ifp->elsesp());
+            for (AstNode* const branchp : BodyVisitor::branchesOf(nodep)) {
+                dropEnds(branchp, endedp, follows);
             }
-        });
-        if (gops.empty()) return;
-        FileLine* const flp = quietFileline(loopp->fileline());
-        AstVar* const flagp = new AstVar{
-            flp, VVarType::MODULETEMP, "__Vended" + cvtToStr(m_nexts++), alwaysp->findBitDType()};
-        alwaysp->addHereThisAsNext(flagp);
-        const auto assign = [&](bool value) {
-            return new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE},
-                                 new AstConst{flp, AstConst::BitTrue{}, value}};
-        };
-        for (AstJumpGo* const gop : gops) {
-            gop->replaceWith(assign(true));
-            VL_DO_DANGLING(gop->deleteTree(), gop);
+            if (AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
+                dropEnds(blockp->stmtsp(), endedp, follows);
+            }
+            if (AstLoop* const loopp = VN_CAST(nodep, Loop)) {
+                dropEnds(loopp->stmtsp(), endedp, true);
+            }
+            if (!thens && !elses) continue;
+            // The other branch runs in any case
+            if (AstNode* const keptp = thens ? ifp->elsesp() : ifp->thensp()) {
+                ifp->addNextHere(keptp->unlinkFrBackWithNext());
+            }
+            AstNode* const endsp = thens ? ifp->thensp() : ifp->elsesp();
+            if (endsp) endsp->unlinkFrBackWithNext()->deleteTree();
+            if (!follows) {
+                VL_DO_DANGLING(ifp->unlinkFrBack()->deleteTree(), ifp);
+            } else if (thens) {
+                ifp->addThensp(newEnded(endedp, true));
+            } else {
+                ifp->addElsesp(newEnded(endedp, true));
+            }
         }
-        loopp->foreach([&](AstLoop* innerp) {
-            innerp->stmtsp()->addHereThisAsNext(new AstLoopTest{
-                flp, innerp, new AstLogNot{flp, new AstVarRef{flp, flagp, VAccess::READ}}});
-        });
-        loopp->addHereThisAsNext(assign(false));
     }
     //! Let what the values of a process leave open where the simulation has ended start as zero.
     //! It would look like a latch or a stored variable, which `before` did not have.
@@ -5545,17 +5564,15 @@ class CombProcesses final {
         m_inputps.emplace(alwaysp, inputsOf(alwaysp));
         AstAlways* const valuesp = alwaysp->cloneTree(false);
         alwaysp->addHereThisAsNext(valuesp);
-        const auto it = m_design.processes.find(alwaysp);
-        if (it != m_design.processes.end()) m_design.processes.emplace(valuesp, it->second);
-        dropEnds(valuesp, valuesp->stmtsp());
+        dropEnds(valuesp);
         std::vector<AstNode*> dropps;
         valuesp->foreach([&](AstNode* nodep) {
             if (BodyVisitor::isMessage(nodep)) dropps.push_back(nodep);
         });
         for (AstNode* const nodep : dropps) nodep->unlinkFrBack();
         for (AstNode* const nodep : dropps) nodep->deleteTree();
-        keepNeeded(valuesp, false);
-        assignAtEnds(valuesp, BodyVisitor{alwaysp->stmtsp()});
+        if (valuesp->stmtsp()) keepNeeded(valuesp, false);
+        if (valuesp->stmtsp()) assignAtEnds(valuesp, BodyVisitor{alwaysp->stmtsp()});
         std::unordered_set<const AstVar*> signalps;
         std::vector<AstAssignDly*> assignps;
         alwaysp->foreach([&](AstAssignDly* assignp) {
@@ -5587,6 +5604,12 @@ class CombProcesses final {
             return refp->access().isWriteOrRW() && signalps.count(refp->varp());
         });
         keepNeeded(alwaysp, true);
+        const auto it = m_design.processes.find(alwaysp);
+        if (!valuesp->stmtsp()) {  // Each value came with the end of the simulation
+            VL_DO_DANGLING(valuesp->unlinkFrBack()->deleteTree(), valuesp);
+        } else if (it != m_design.processes.end()) {
+            m_design.processes.emplace(valuesp, it->second);
+        }
     }
     //! Leave out what the values, or the messages, do not need
     static void keepNeeded(AstAlways* alwaysp, bool messages) {

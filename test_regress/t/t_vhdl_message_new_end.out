@@ -1,0 +1,4 @@
+[1000] -Info: t_vhdl_message_new_end.vhdl:54: t: values 6 7 7
+[1000] %Fatal: t_vhdl_message_new_end.vhdl:28: Assertion failed in t: division by zero
+%Error: t/t_vhdl_message_new_end.vhdl:28: Verilog $stop
+Aborting...

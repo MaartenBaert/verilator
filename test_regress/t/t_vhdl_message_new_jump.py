@@ -15,7 +15,7 @@ test.top_filename = 't/t_vhdl_message_new_jump.vhdl'
 # A warning about a latch or another combinational loop would be an error
 test.compile(verilator_flags2=[
     '--binary', '--language', 'vhdl', '--top-module', 't', '--stats', '-Wno-VHDLAUDIT',
-    '-Wno-VHDLCLOCK', 't/t_vhdl_message_new_jump.vlt'
+    '-Wno-VHDLCLOCK', '-Wno-VHDLSENS', 't/t_vhdl_message_new_jump.vlt'
 ])
 
 test.execute(expect_filename=test.golden_filename)
