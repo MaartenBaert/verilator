@@ -573,10 +573,15 @@ Integers, ranges and packing
 
 ``integer`` is 32-bit signed, with ``natural`` and ``positive`` as subtypes.
 Subtype bounds are checked statically; runtime range violations are not
-detected, except for an index or a slice with :vlopt:`--runtime-check-index`. Enumeration encoding follows declaration order. Arrays and records
-are packed into one wide vector: indexing becomes a bit select and a dynamic
-index becomes a variable part-select, so model and compile cost grow with total
-packed width. There is no independent V3 variable or type per element.
+detected, except for an index or a slice with :vlopt:`--runtime-check-index`. Enumeration encoding follows declaration order.
+
+An array or a record is one vector, with the first element or field in the high bits. Where the
+design only uses its elements and fields, and copies of it, the model has a variable for each of
+them, as for a packed structure of SystemVerilog. It stays one vector if it is public, if an index
+is only known at run time, as in a memory, or if an expression or a sensitivity list uses all of
+it. Then the cost of the model grows with its width. :vlopt:`--decompose-threshold` keeps small ones
+whole, which is faster in some designs, and :vlopt:`-fno-decompose-vhdl` all of them. The names of
+the separate variables, such as ``r__DOT__count``, are not part of the interface of the model.
 
 Waveform tracing
 ~~~~~~~~~~~~~~~~

@@ -1894,12 +1894,18 @@ class ConstVisitor final : public VNVisitor {
     bool ifConcatMergeableBiop(const AstNode* nodep) {
         return (VN_IS(nodep, And) || VN_IS(nodep, Or) || VN_IS(nodep, Xor));
     }
+    //! Whether V3Decompose may make a variable of each part of this one of VHDL
+    static bool hasParts(const AstNode* fromp) {
+        const AstVarRef* const refp = VN_CAST(fromp, VarRef);
+        return refp && refp->varp()->vhdlShapep();
+    }
     bool ifAdjacentSel(const AstSel* lhsp, const AstSel* rhsp) {
         if (!v3Global.opt.fAssemble()) return false;  // opt disabled
         if (!lhsp || !rhsp) return false;
         const AstNode* const lfromp = lhsp->fromp();
         const AstNode* const rfromp = rhsp->fromp();
         if (!lfromp || !rfromp || !AstNode::sameGateTree(lfromp, rfromp)) return false;
+        if (hasParts(lfromp)) return false;
         const AstConst* const lstartp = VN_CAST(lhsp->lsbp(), Const);
         const AstConst* const rstartp = VN_CAST(rhsp->lsbp(), Const);
         if (!lstartp || !rstartp) return false;  // too complicated
@@ -1931,7 +1937,7 @@ class ConstVisitor final : public VNVisitor {
                                           : AstNode::sameGateTree(rhsp, lselp->fromp()) ? rhsp
                                                                                         : nullptr;
         if (!lfromp || !rfromp) return false;
-        if (!AstNode::sameGateTree(lfromp, rfromp)) return false;
+        if (!AstNode::sameGateTree(lfromp, rfromp) || hasParts(lfromp)) return false;
 
         const int32_t lstart = lselp ? lselp->lsbConst() : 0;
         const int32_t rstart = rselp ? rselp->lsbConst() : 0;
@@ -2469,6 +2475,7 @@ class ConstVisitor final : public VNVisitor {
         if (!varNotReferenced(nextp->rhsp(), varref2p->varp())) return false;
         // If a variable is marked split_var, access to the variable should not be merged.
         if (varref1p->varp()->attrSplitVar() || varref2p->varp()->attrSplitVar()) return false;
+        if (hasParts(varref1p)) return false;
         // Swap?
         if ((con1p->toSInt() != con2p->toSInt() + sel2p->width())
             && (con2p->toSInt() != con1p->toSInt() + sel1p->width())) {
@@ -3254,6 +3261,12 @@ class ConstVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
 
+    //! A select with a variable index in a part, which V3Decompose could not find any more
+    static bool selsInPart(const AstSel* nodep) {
+        const AstSel* const belowp = VN_AS(nodep->fromp(), Sel);
+        return !VN_IS(nodep->lsbp(), Const) && VN_IS(belowp->lsbp(), Const)
+               && hasParts(belowp->fromp());
+    }
     void replaceSelSel(AstSel* nodep) {
         // SEL(SEL({x},a,b),c,d) => SEL({x},a+c,d)
         // cppcheck-suppress constVariablePointer // children unlinked below
@@ -4735,7 +4748,7 @@ class ConstVisitor final : public VNVisitor {
     TREEOPV("AstSel{matchSelRand(nodep)}",      "DONE");
     TREEOPV("AstSel{operandSelExtend(nodep)}",  "DONE");
     TREEOPV("AstSel{operandSelFull(nodep)}",    "replaceWChild(nodep, nodep->fromp())");
-    TREEOPV("AstSel{$fromp.castSel}",           "replaceSelSel(nodep)");
+    TREEOPV("AstSel{$fromp.castSel, !selsInPart(nodep)}", "replaceSelSel(nodep)");
     TREEOPV("AstSel{$fromp.castAdd, operandSelBiLower(nodep)}", "DONE");
     TREEOPV("AstSel{$fromp.castAnd, operandSelBiLower(nodep)}", "DONE");
     TREEOPV("AstSel{$fromp.castOr,  operandSelBiLower(nodep)}", "DONE");

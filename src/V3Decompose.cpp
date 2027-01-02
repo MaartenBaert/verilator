@@ -250,9 +250,14 @@ protected:
         return structp && structp->packed();
     }
 
-    // Is the type an aggregate that can be split, as enabled by the options
-    static bool isSplittableType(const AstNodeDType* dtypep) {
-        if (isPacked(dtypep)) return v3Global.opt.fDecomposePacked();
+    // Is the type an aggregate that can be split, as enabled by the options. A packed one is
+    // not worth it up to a number of bits, unless the user asks for it with split_var.
+    static bool isSplittableType(const AstNodeDType* dtypep, const AstVar* varp) {
+        if (isPacked(dtypep)) {
+            return v3Global.opt.fDecomposePacked()
+                   && (dtypep->width() > v3Global.opt.decomposeThreshold()
+                       || varp->attrSplitVar());
+        }
         if (isUnpacked(dtypep)) {
             // Not splittable if has member default values
             if (const AstStructDType* const structp = VN_CAST(dtypep->skipRefp(), StructDType)) {
@@ -338,7 +343,7 @@ protected:
             childpr->parentp = placep;
             childpr->rootp = placep->rootp;
             childpr->dtypep = comps.at(idx).dtypep;
-            childpr->splittable = isSplittableType(childpr->dtypep);
+            childpr->splittable = isSplittableType(childpr->dtypep, placep->rootp->vscp->varp());
             childpr->wantsSplit = placep->rootp->vscp->varp()->attrSplitVar();
         }
         return childpr.get();
@@ -413,7 +418,7 @@ class DecomposeRecord final : public VNVisitorConst, public DecomposeBase {
         if (!varp->user1()) {
             const bool eligible = [&]() {
                 // Check data type
-                if (!isSplittableType(varp->dtypep())) return false;
+                if (!isSplittableType(varp->dtypep(), varp)) return false;
                 // Check properties
                 const char* const reasonp = varp->cannotSplitKindReason();
                 // Warn that it cannot be split if user explicitly requested splitting
@@ -538,7 +543,7 @@ class DecomposeRecord final : public VNVisitorConst, public DecomposeBase {
     void referencedWhole(AstNodeExpr* nodep, Place* placep) {
         // If the reference is one of the sides of a splittable assignment, it can stay
         if (m_assignp && (nodep == m_assignp->lhsp() || nodep == m_assignp->rhsp())
-            && isSplittableType(placep->dtypep)) {
+            && isSplittableType(placep->dtypep, placep->rootp->vscp->varp())) {
             // Mark it for visitAssignment
             nodep->user1p(placep);
             return;

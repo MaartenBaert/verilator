@@ -30,6 +30,7 @@
 #include "V3FileLine.h"
 #include "V3VhdlNativeLowerImpl.h"
 #include "V3VhdlNativeTypes.h"
+#include "V3VhdlShape.h"
 
 #include <algorithm>
 #include <cctype>
@@ -196,6 +197,37 @@ void normalizeBitSelects(AstNetlist* rootp) {
         const AstBasicDType* const dtp = VN_CAST(selp->dtypep(), BasicDType);
         if (!dtp || dtp->isSigned() || !dtp->keyword().isSameish(VBasicDTypeKwd::LOGIC)) return;
         selp->dtypep(bitDtp);
+    });
+}
+
+//! The parts of a type. A field without bits counts as nothing.
+static std::unique_ptr<V3VhdlShape> shapeOf(const VType& type) {
+    std::unique_ptr<V3VhdlShape> shapep{new V3VhdlShape};
+    shapep->width = type.width;
+    if (type.kind == VType::RECORD) {
+        for (const VField& field : type.fields.data()) {
+            if (field.width > 0) shapep->fields.emplace_back(field.name, shapeOf(*field.type));
+        }
+    } else if (type.kind == VType::ARRAY && type.elemWidth > 1) {
+        shapep->elemp = shapeOf(*type.elemp);
+        shapep->left = type.width / type.elemWidth - 1;
+        if (type.hasStaticBounds() && type.staticLow() >= 0) {
+            shapep->left = static_cast<int>(type.staticLeft());
+            shapep->right = static_cast<int>(type.staticRight());
+        }
+    }
+    return shapep;
+}
+
+void markShapes(AstNetlist* rootp, const Design& design) {
+    if (!v3Global.opt.fDecomposeVhdl()) return;
+    std::unordered_map<const AstNodeDType*, const V3VhdlShape*> shapeps;
+    rootp->foreach([&](AstVar* varp) {
+        const auto it = design.shapes.find(varp->dtypep());
+        if (it == design.shapes.end()) return;
+        const V3VhdlShape*& shapepr = shapeps[varp->dtypep()];
+        if (!shapepr) shapepr = V3VhdlShape::keep(shapeOf(*it->second));
+        varp->vhdlShapep(shapepr);
     });
 }
 

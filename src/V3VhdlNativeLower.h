@@ -94,6 +94,7 @@ private:
 };
 
 struct Design;
+class VType;
 
 //! Elaborate the declarative parts of all packages
 void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable& table,
@@ -150,6 +151,8 @@ struct Design final {
     std::shared_ptr<const StandardTypes> standard;  // Those that the lowering makes itself
     const std::vector<PackageUnit>* packageUnitsp = nullptr;  // All specifications and bodies
     std::unordered_map<const AstVar*, AstPackage*> packageSignals;  // Where each one is
+    // What the data types of records and arrays stand for, see markShapes
+    std::unordered_map<const AstNodeDType*, std::shared_ptr<const VType>> shapes;
     std::unordered_map<std::string, const EntityUnit*> entities;  // Folded entity name -> entity
     // Folded entity name -> default architecture
     std::unordered_map<std::string, const Architecture*> archs;
@@ -339,6 +342,8 @@ void linkPackageSignalRefs(AstNetlist* rootp, const Design& design) VL_MT_DISABL
 //! Type each one-bit select as `bit`, as the optimizer does for the one-bit values it builds,
 //! so two selects of one bit compare equal wherever it merges them
 void normalizeBitSelects(AstNetlist* rootp) VL_MT_DISABLED;
+//! Remember the parts of the variables that are records or arrays, for V3Decompose
+void markShapes(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Report every unresolved signal that more than one emitted statement drives
 void checkDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;

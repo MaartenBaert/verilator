@@ -398,6 +398,7 @@ RAW_OBJS_PCH_ASTNOMT = \
   V3VhdlNativeParse.o \
   V3VhdlNativeStd.o \
   V3VhdlParse.o \
+  V3VhdlShape.o \
   V3Width.o \
   V3WidthCommit.o \
   V3WidthSel.o \

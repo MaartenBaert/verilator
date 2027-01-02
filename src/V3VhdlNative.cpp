@@ -2410,6 +2410,7 @@ std::set<AstNodeModule*> V3VhdlNative::emit(AstNetlist* rootp,
     vhdlnative::linkPackageSignalRefs(rootp, ctx.design);
     vhdlnative::makeInoutsFourState(rootp);
     vhdlnative::normalizeBitSelects(rootp);
+    vhdlnative::markShapes(rootp, ctx.design);
     linkForeignModules(ctx);
     makeStandIns(ctx);
     encodeNames(rootp);

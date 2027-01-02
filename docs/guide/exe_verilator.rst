@@ -573,6 +573,21 @@ Summary:
    detailed messages. See :vlopt:`--debug` for other implications of
    enabling debug.
 
+.. option:: --decompose-threshold <bits>
+
+   Set the largest width of a packed array or packed structure, and of a record
+   or an array of VHDL, that is kept whole instead of split into a variable for
+   each of its parts. This also applies to the packed parts of a type that is
+   split itself. A variable with :option:`/*verilator&32;split_var*/` is split
+   whatever its width. The default is 0, which splits everything that can be
+   split.
+
+   A value of 64 may give a faster model, as what fits in one word is then
+   copied, cleared and compared with one instruction. This is worth a try if a
+   design moves small structures or records of flags through memories. A
+   design that computes some parts of such a variable from other parts of it
+   may then get :option:`UNOPTFLAT` warnings, which splitting avoids.
+
 .. option:: --no-decoration
 
    Alias for ``--decorations none``.
@@ -924,17 +939,25 @@ Summary:
 
 .. option:: -fno-decompose
 
-   Alias for :vlopt:`-fno-decompose-packed` and :vlopt:`-fno-decompose-unpacked`.
+   Alias for :vlopt:`-fno-decompose-packed`, :vlopt:`-fno-decompose-unpacked`
+   and :vlopt:`-fno-decompose-vhdl`.
 
 .. option:: -fno-decompose-packed
 
-   Rarely needed. Disable splitting packed arrays and packed structures into
-   separate variables.
+   Rarely needed. Disable splitting packed arrays and packed structures, and
+   records and arrays of VHDL, into separate variables. See also
+   :vlopt:`--decompose-threshold`.
 
 .. option:: -fno-decompose-unpacked
 
    Rarely needed. Disable splitting unpacked arrays and unpacked structures
    into separate variables.
+
+.. option:: -fno-decompose-vhdl
+
+   Rarely needed. Disable splitting records and arrays of VHDL into separate
+   variables, so that each of them is one vector in the model. See also
+   :vlopt:`--decompose-threshold`.
 
 .. option:: -fno-dedup
 

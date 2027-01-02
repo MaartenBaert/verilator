@@ -226,6 +226,7 @@ set(HEADERS
     V3VhdlNativeStdTable.h
     V3VhdlNativeTypes.h
     V3VhdlParse.h
+    V3VhdlShape.h
     V3Waiver.h
     V3Width.h
     V3WidthCommit.h
@@ -442,6 +443,7 @@ set(COMMON_SOURCES
     V3VhdlNativeParse.cpp
     V3VhdlNativeStd.cpp
     V3VhdlParse.cpp
+    V3VhdlShape.cpp
     V3Waiver.cpp
     V3Width.cpp
     V3WidthCommit.cpp

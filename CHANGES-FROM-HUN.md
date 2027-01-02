@@ -108,6 +108,9 @@ Added for Verilog, in files of their own:
 
 For both languages, a clock has no edge at the start, neither rising nor falling (`V3SchedTrigger`). The first evaluation of a hierarchical block or a library sees its clocks and resets too (`V3ProtectLib`).
 
+Records and arrays of VHDL get their parts just before `V3Decompose` (`V3VhdlShape`), which then makes a variable of each, as it does for a packed structure of Verilog. Designs with large records run up to 1.5 times
+as fast. `--decompose-threshold` keeps small ones whole, for both languages, and `-fno-decompose-vhdl` all those of VHDL.
+
 The other changes are mostly small fixes of errors that ordinary Verilog runs into. Some of them have been sent to the official project.
 
 ## Results on the same tests

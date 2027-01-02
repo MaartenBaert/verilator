@@ -379,6 +379,7 @@ private:
     uint32_t    m_coverageMaxRealBins = 1024;  // main switch: --coverage-max-real-bins
     int         m_coverageMaxWidth = 256; // main switch: --coverage-max-width
     int         m_debugAllocRandom = 0;  // main switch: --debug-alloc-random <seed>
+    int         m_decomposeThreshold = 0;  // main switch: --decompose-threshold
     int         m_expandLimit = 256;  // main switch: --expand-limit
     int         m_gateStmts = 100;    // main switch: --gate-stmts
     int         m_hierChild = 0;      // main switch: --hierarchical-child
@@ -481,6 +482,7 @@ private:
     bool m_fDeadMethods;   // main switch: -fno-dead-methods: remove dead methods
     bool m_fDecomposePacked;  // main switch: -fno-decompose-packed: packed decomposition
     bool m_fDecomposeUnpacked;  // main switch: -fno-decompose-unpacked: unpacked decomposition
+    bool m_fDecomposeVhdl;  // main switch: -fno-decompose-vhdl: records and arrays of VHDL
     bool m_fExpand;      // main switch: -fno-expand: expansion of C macros
     bool m_fFuncBalanceCat = true;  // main switch: -fno-func-balance-cat: expansion of C macros
     bool m_fFuncSplitCat = true;  // main switch: -fno-func-split-cat: expansion of C macros
@@ -708,6 +710,7 @@ public:
     int coverageMaxWidth() const { return m_coverageMaxWidth; }
     int debugAllocRandom() const { return m_debugAllocRandom; }
     bool dumpTreeAddrids() const VL_MT_SAFE;
+    int decomposeThreshold() const { return m_decomposeThreshold; }
     int expandLimit() const { return m_expandLimit; }
     int gateStmts() const { return m_gateStmts; }
     int ifDepth() const { return m_ifDepth; }
@@ -850,6 +853,7 @@ public:
     bool fDecompose() const { return m_fDecomposePacked || m_fDecomposeUnpacked; }
     bool fDecomposePacked() const { return m_fDecomposePacked; }
     bool fDecomposeUnpacked() const { return m_fDecomposeUnpacked; }
+    bool fDecomposeVhdl() const { return m_fDecomposePacked && m_fDecomposeVhdl; }
     bool fExpand() const { return m_fExpand; }
     bool fFuncBalanceCat() const { return m_fFuncBalanceCat; }
     bool fFuncSplitCat() const { return m_fFuncSplitCat; }

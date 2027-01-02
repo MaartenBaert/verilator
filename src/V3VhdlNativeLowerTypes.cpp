@@ -2179,7 +2179,7 @@ bool Lowering::registerArrayType(const TypeDecl& decl, VType& type) {
         arr.indexAscending = arr.ascending;
         arr.indexp = indexTypes[k];
         arr.setArrayWidth();
-        arr.dtp = findVectorWidth(flp, arr.kwd, VSigning::NOSIGN, arr.width);
+        arr.dtp = rangeDType(flp, arr);
         cur = arr;
     }
     type = cur;  // The outermost array type
@@ -2215,7 +2215,7 @@ bool Lowering::registerRecordType(const TypeDecl& decl, VType& type) {
     type.fields.assign(std::move(fields));
     type.layOutFields();
     // An unconstrained record (no fixed width) has no packed dtype until constrained
-    type.dtp = type.width ? findVectorWidth(flp, kwd, VSigning::NOSIGN, type.width)
+    type.dtp = type.width ? shapedDType(flp, type)
                           : findBasic(flp, kwd == VBasicDTypeKwd::BIT ? VBasicDTypeKwd::BIT
                                                                       : VBasicDTypeKwd::LOGIC);
     return true;
@@ -2436,7 +2436,7 @@ bool Lowering::applyIndexConstraints(const TypeSpec& spec, VType& out, bool rang
             level.elemWidth = level.elemp->width;
             if (level.dtp) {  // Its own range is in its type
                 level.setArrayWidth();
-                level.dtp = findVectorWidth(flp, level.kwd, level.signing, level.width);
+                level.dtp = rangeDType(flp, level);
             }
         }
         if (!level.isVector()) {
@@ -2616,7 +2616,7 @@ void Lowering::setRecordField(FileLine* flp, VField& field, const VType& range) 
 //! Recompute a record's total width, MSB-first element offsets and packed dtype
 void Lowering::finalizeRecordFields(FileLine* flp, VType& rec) const {
     rec.layOutFields();
-    if (rec.width) rec.dtp = findVectorWidth(flp, rec.kwd, VSigning::UNSIGNED, rec.width);
+    if (rec.width) rec.dtp = shapedDType(flp, rec);
 }
 
 std::vector<TypeSpec::MemberConstraint>
@@ -2756,7 +2756,7 @@ void Lowering::sizeAggregateType(const Expr& agg, VType& type) {
     }
     if (type.dtp) {  // The type has its own range
         type.setArrayWidth();
-        type.dtp = findVectorWidth(agg.flp, type.kwd, type.signing, type.width);
+        type.dtp = rangeDType(agg.flp, type);
     } else {
         constrainAggregateType(agg, type);
     }

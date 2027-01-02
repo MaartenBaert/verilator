@@ -916,6 +916,15 @@ class Lowering final {
                                   int width) const {
         return findVector(flp, kwd, signing, width - 1, 0, false);
     }
+    //! The data type of a record, or of an array of elements of several bits: a vector, of which
+    //! markShapes finds the parts by the node
+    AstNodeDType* shapedDType(FileLine* flp, const VType& type) const {
+        AstNodeDType* const dtp = findVectorWidth(flp, type.kwd, VSigning::NOSIGN, type.width);
+        if (type.width > 0) {
+            m_designp->shapes.emplace(dtp, std::make_shared<const VType>(type));
+        }
+        return dtp;
+    }
     VType vectorType(FileLine* flp, VBasicDTypeKwd kwd, VSigning signing, int width) const {
         VType type;
         type.kind = VType::VECTOR;
@@ -928,6 +937,7 @@ class Lowering final {
     }
     //! The data type of an array: its bits, and of a vector also the index range if that is static
     AstNodeDType* rangeDType(FileLine* flp, const VType& type) const {
+        if (type.kind == VType::ARRAY && type.elemWidth > 1) return shapedDType(flp, type);
         if (type.kind == VType::ARRAY || !type.hasStaticBounds()) {
             return findVectorWidth(flp, type.kwd, type.signing, type.width);
         }

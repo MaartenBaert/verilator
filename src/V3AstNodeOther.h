@@ -2443,6 +2443,7 @@ class AstVar final : public AstNode {
     VRandAttr m_rand;  // Randomizability of this variable (rand, randc, etc)
     int m_pinNum = 0;  // For JSON, if non-zero the connection pin number
     int m_libInoutId = 0;  // Identifies the three ports of a lowered library inout
+    const class V3VhdlShape* m_vhdlShapep = nullptr;  // Parts of a VHDL record or array
     bool m_libInoutEnable : 1;  // Port is the lowered library inout's enable
     bool m_ansi : 1;  // Params or pins declared in the module header, rather than the body
     bool m_declTyped : 1;  // Declared as type (for dedup check)
@@ -2624,6 +2625,7 @@ public:
         combineType(type);
         if (examplep->childDTypep()) childDTypep(examplep->childDTypep()->cloneTree(true));
         dtypeFrom(examplep);
+        m_vhdlShapep = examplep->m_vhdlShapep;
     }
     ASTGEN_MEMBERS_AstVar;
     void dump(std::ostream& str) const override;
@@ -2885,6 +2887,8 @@ public:
     bool attrFileDescr() const { return m_attrFileDescr; }
     bool attrSFormat() const { return m_attrSFormat; }
     bool attrSplitVar() const { return m_attrSplitVar; }
+    const V3VhdlShape* vhdlShapep() const { return m_vhdlShapep; }
+    void vhdlShapep(const V3VhdlShape* shapep) { m_vhdlShapep = shapep; }
     bool attrFsmState() const { return m_attrFsmState; }
     bool attrFsmArcInclCond() const { return m_attrFsmArcInclCond; }
     VFsmExpandType attrFsmStateExpand() const { return m_attrFsmStateExpand; }

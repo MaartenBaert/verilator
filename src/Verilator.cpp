@@ -127,6 +127,7 @@
 #include "V3VhdlCopy.h"
 #include "V3VhdlGenerics.h"
 #include "V3VhdlLink.h"
+#include "V3VhdlShape.h"
 #include "V3Waiver.h"
 #include "V3Width.h"
 #include "V3WidthCommit.h"
@@ -440,6 +441,7 @@ static void process() {
             V3FirstChange::resetLogicAll(v3Global.rootp(), true);
 
             // Decompose arrays and structs into their elements and members
+            V3VhdlShape::applyAll(v3Global.rootp());
             if (v3Global.opt.fDecompose()) V3Decompose::decomposeAll(v3Global.rootp());
 
             // Split packed variables into bit ranges

@@ -326,6 +326,14 @@ to write out. ``V3VhdlConst``, just before ``V3Premit`` moves constants to the c
 mostly repeats one element: the variable is filled with the element, and then gets the part that is different. In code that runs more than once it only fills with zeros, as copying a constant is faster
 than filling with anything else.
 
+**Parts of records and arrays.** A record or an array is one vector for the frontend and for nearly all passes, and every
+select is one of bits. ``shapedDType`` gives each of these types a node of its own, by which ``markShapes`` finds the parts of a
+variable at the end of the frontend. It stores them in ``AstVar::vhdlShapep``, a ``V3VhdlShape``. ``V3VhdlShape::applyAll``, just before
+``V3Decompose``, turns that into a packed structure or array, so that ``V3Decompose`` can make a variable of each part as it does for
+SystemVerilog. It is not done earlier, as some passes treat a structure in another way than a vector: ``V3Tristate`` does not combine
+the assignments of one process to it. Until then ``V3Const`` does not merge selects of the variable, as it would put the
+parts together again.
+
 Every other call, and every procedure, is a copy of the body as statements, made by
 ``expandSubprogram``. They are pending until the statement around the call is complete, so there has
 to be a ``StatementSink``. ``bindSubprogramFormals`` binds each formal to a variable with the value of

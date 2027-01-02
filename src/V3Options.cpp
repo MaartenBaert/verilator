@@ -1474,6 +1474,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-debug-sigsegv", CbCall, throwSigsegv).undocumented();  // See also --debug-abort
     DECL_OPTION("-debug-stack-check", OnOff, &m_debugStackCheck).undocumented();
     DECL_OPTION("-debug-width", OnOff, &m_debugWidth).undocumented();
+    DECL_OPTION("-decompose-threshold", Set, &m_decomposeThreshold);
     DECL_OPTION("-decoration", CbCall, [this, fl]() { decorations(fl, "medium"); });
     DECL_OPTION("-decorations", CbVal, [this, fl](const char* optp) { decorations(fl, optp); });
     DECL_OPTION("-no-decoration", CbCall, [this, fl]() { decorations(fl, "none"); });
@@ -1544,9 +1545,11 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-fdecompose", CbFOnOff, [this](bool flag) {
         m_fDecomposePacked = flag;
         m_fDecomposeUnpacked = flag;
+        m_fDecomposeVhdl = flag;
     });
     DECL_OPTION("-fdecompose-packed", FOnOff, &m_fDecomposePacked);
     DECL_OPTION("-fdecompose-unpacked", FOnOff, &m_fDecomposeUnpacked);
+    DECL_OPTION("-fdecompose-vhdl", FOnOff, &m_fDecomposeVhdl);
     DECL_OPTION("-fdedup", FOnOff, &m_fDedupe);
     DECL_OPTION("-fdfg", CbFOnOff, [this](bool flag) { m_fDfg = flag; });
     DECL_OPTION("-fdfg-break-cycles", CbFOnOff, [fl](bool) {
@@ -2519,6 +2522,7 @@ void V3Options::optimize(int level) {
     m_fDeadMethods = flag;
     m_fDecomposePacked = flag;
     m_fDecomposeUnpacked = flag;
+    m_fDecomposeVhdl = flag;
     m_fExpand = flag;
     m_fGate = flag;
     m_fInline = flag;
