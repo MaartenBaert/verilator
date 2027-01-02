@@ -828,8 +828,7 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
         const AstNode* nodep;  // The assignment or pin
         const AstVar* fromp;  // What it reads
         const AstVar* targetp;  // What it drives
-        uint64_t lo;  // First bit it drives
-        uint64_t hi;  // One past the last bit
+        VIntervalSet<uint64_t> bits;  // That it drives
         bool stored;  // By a register or latch, which stores '0' or '1'
     };
     std::vector<Copy> copies;
@@ -837,6 +836,9 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
     // By signal, the first bit of each range that equally many statements drive, and how many
     std::unordered_map<const AstVar*, std::map<uint64_t, int>> drivers;
     std::unordered_map<const AstVar*, VIntervalSet<uint64_t>> driven;  // By one statement
+    std::unordered_map<const AstVar*,
+                       std::vector<std::pair<const AstVar*, VIntervalSet<uint64_t>>>>
+        actuals;  // What each port drives
     const auto sources = [](const AstNode* valuep) {
         std::vector<const AstVar*> result;
         passesOn(valuep, [&](const AstNode* partp) {
@@ -846,20 +848,23 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
         });
         return result;
     };
+    const auto bitsOf = [](const AstVarRef* refp) -> VIntervalSet<uint64_t> {
+        int lsb = 0;
+        int width = 0;
+        selectedBits(refp, lsb, width);
+        const uint64_t lo = lsb;
+        return {lo, lo + std::max(width, 1)};
+    };
     const auto addWrites = [&](const AstNode* nodep, const AstNode* targetp,
                                const std::vector<const AstVar*>& fromps,
                                const std::function<bool(const AstVar*)>& isStored) {
         targetp->foreach([&](const AstVarRef* refp) {
             if (!refp->access().isWriteOrRW()) return;
-            int lsb = 0;
-            int width = 0;
-            selectedBits(refp, lsb, width);
-            const uint64_t lo = lsb;
-            const uint64_t hi = lo + std::max(width, 1);
+            const VIntervalSet<uint64_t> bits = bitsOf(refp);
             for (const AstVar* const fromp : fromps) {
-                copies.push_back({nodep, fromp, refp->varp(), lo, hi, isStored(refp->varp())});
+                copies.push_back({nodep, fromp, refp->varp(), bits, isStored(refp->varp())});
             }
-            driven[refp->varp()].add({lo, hi});
+            driven[refp->varp()].add(bits);
         });
     };
     const auto endStatement = [&]() {
@@ -884,7 +889,9 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
                 }
                 if (!portp->isWritable()) return;
                 pinp->exprp()->foreach([&](const AstVarRef* refp) {
-                    if (refp->access().isWriteOrRW()) edges[portp].push_back(refp->varp());
+                    if (!refp->access().isWriteOrRW()) return;
+                    edges[portp].push_back(refp->varp());
+                    actuals[portp].push_back({refp->varp(), bitsOf(refp)});
                 });
                 // V3Tristate connects a port that it resolves, with its pull
                 std::vector<const AstVar*> fromps;
@@ -911,6 +918,43 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
     for (auto& entry : drivers) {
         int count = 0;
         for (auto& change : entry.second) change.second = count += change.second;
+    }
+    // Whether several statements drive one of these bits in the unit of the signal
+    const auto isShared = [&](const AstVar* varp, const VIntervalSet<uint64_t>& bits) {
+        const std::map<uint64_t, int>& counts = drivers.at(varp);
+        bool shared = false;
+        bits.foreach([&](uint64_t lo, uint64_t hi) {
+            shared = shared
+                     || std::any_of(std::prev(counts.upper_bound(lo)), counts.lower_bound(hi),
+                                    [](const std::pair<const uint64_t, int>& range) {
+                                        return range.second > 1;
+                                    });
+        });
+        return shared;
+    };
+    for (const Design::Hold& hold : design.holds) {
+        // Through an inout port, V3Tristate does not tell the unit that something drives it
+        std::vector<std::pair<const AstVar*, VIntervalSet<uint64_t>>> todo{{hold.varp, hold.bits}};
+        Vars seen;
+        while (!todo.empty()) {
+            const auto target = std::move(todo.back());
+            todo.pop_back();
+            if (!seen.insert(target.first).second) continue;
+            const bool outside = target.first != hold.varp;
+            if ((hold.idle || outside) && design.resolvedps.count(target.first)
+                && isShared(target.first, target.second)) {
+                unsupportedError(
+                    hold.flp, std::string{"assignment of a signal to itself "}
+                                  + (outside ? "through an inout port" : "outside of a clock edge")
+                                  + ", as something else drives the signal too; leave"
+                                    " the assignment out");
+                break;
+            }
+            if (!target.first->isInout()) continue;
+            const auto it = actuals.find(target.first);
+            if (it == actuals.end()) continue;
+            todo.insert(todo.end(), it->second.begin(), it->second.end());
+        }
     }
     const auto spread = [&](Vars& varps) {
         std::vector<const AstVar*> todo{varps.begin(), varps.end()};
@@ -951,11 +995,7 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
             const bool hidesPull = pulled.count(copy.targetp) && zeros.count(copy.fromp);
             if (!weak.count(copy.fromp) && !hidesPull) continue;
         } else {
-            const std::map<uint64_t, int>& counts = drivers.at(copy.targetp);
-            if (std::none_of(
-                    std::prev(counts.upper_bound(copy.lo)), counts.lower_bound(copy.hi),
-                    [](const std::pair<const uint64_t, int>& range) { return range.second > 1; }))
-                continue;
+            if (!isShared(copy.targetp, copy.bits)) continue;
         }
         unsupportedError(
             copy.nodep->fileline(),

@@ -269,6 +269,14 @@ struct Design final {
     // Subprograms that no package publishes under their declaration, as they are in another one or
     // in a generic package: the body, or the declaration if it has none
     std::unordered_map<const Declaration*, const SubprogramDecl*> unpublishedSubprograms;
+    //! An assignment of a signal to itself. With another driver, it takes over what that gives.
+    struct Hold final {
+        const AstVar* varp;
+        VIntervalSet<uint64_t> bits;
+        FileLine* flp;  // Source location
+        bool idle;  // It runs between clock edges, where it was taken to do nothing
+    };
+    std::vector<Hold> holds;
     // Signals whose 'driving_value is read, and where
     std::vector<std::pair<const AstVar*, FileLine*>> drivingValues;
     bool realElements = false;  // Some object has a real element

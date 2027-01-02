@@ -21,6 +21,7 @@ architecture rtl of t is
   signal d : nibble := x"0";
   signal q, r : nibbles(0 to 7) := (others => x"0");
   signal p : nibbles(0 to 1) := (others => x"0");
+  signal bus1, bus2, own : std_logic := 'Z';
 begin
   process (all) begin  -- Beside a register of its own
     q(0) <= d;
@@ -155,6 +156,29 @@ begin
     end if;
   end process;
 
+  -- With another driver it is no hold: the process takes over the value that the other one gives
+  bus1 <= d(0) when c = '1' else 'Z';
+  process (clk) begin
+    if rising_edge(clk) then
+      if rst = '1' then
+        bus1 <= 'Z';
+      else
+        bus1 <= bus1;
+      end if;
+    end if;
+  end process;
+  bus2 <= d(0) when c = '1' else 'Z';
+  bus2 <= own;
+  process (clk) begin
+    if rising_edge(clk) then
+      if rst = '1' then
+        own <= 'Z';
+      else
+        own <= bus2;
+      end if;
+    end if;
+  end process;
+
   process
     variable random : unsigned(15 downto 0) := x"ace1";
     variable changes : natural := 0;
@@ -175,6 +199,7 @@ begin
         assert q(k) = r(k) report "q(" & integer'image(k) & ") at step " & integer'image(i)
           severity failure;
       end loop;
+      assert to_x01(bus1) = to_x01(bus2) report "bus at step " & integer'image(i) severity failure;
       if q /= old then
         changes := changes + 1;
       end if;
