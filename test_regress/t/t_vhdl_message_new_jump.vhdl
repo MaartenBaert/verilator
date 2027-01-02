@@ -80,7 +80,9 @@ architecture a of t is
   signal x, b1, y1, z1, b2, y2, z2, b3, y3, z3, b4, y4, z4 : unsigned(7 downto 0) := x"00";
   signal m, n : unsigned(1 downto 0) := "00";
   signal c, q, d : std_ulogic := '0';
-  signal count : natural := 0;
+  signal count, late : natural := 0;
+  signal g, h, k : std_ulogic := '0';
+  signal e1, e2 : unsigned(7 downto 0) := x"00";
 begin
   -- exit, next and return
   p1 : process (all)
@@ -166,6 +168,39 @@ begin
       count <= count + 1;
     end if;
   end process;
+  -- A latch on the way of a clock, whose messages read what it drives, also in another way
+  p7 : process (all)
+  begin
+    if x(0) = '1' then
+      g <= x(1);
+    end if;
+    assert g = '0' or x(2) = '0' report "gated";
+  end process;
+  h <= not g;
+  p8 : process (x)
+  begin
+    if x(1) = '1' then
+      k <= x(3);
+    end if;
+    if h = '1' and k = '1' then
+      report "latches";
+    end if;
+  end process;
+  p9 : process (g)
+  begin
+    if rising_edge(g) then
+      late <= late + count;
+    end if;
+  end process;
+  -- All values come with the end of the simulation
+  p10 : process (all)
+  begin
+    if x = 255 then
+      e1 <= e2;
+      report "never" severity failure;
+    end if;
+  end process;
+  e2 <= e1 + 1;
   process
   begin
     for i in 0 to 15 loop
@@ -173,7 +208,8 @@ begin
       x <= to_unsigned(i * 37 mod 255, 8);
       wait for 1 ns;
       report "values " & to_hstring(x & y1 & z1 & y2 & z2 & y3 & z3 & y4 & z4) & " "
-        & to_string(m & n & q) & " " & integer'image(count);
+        & to_string(m & n & q) & " " & integer'image(count)
+        & " " & std_ulogic'image(g) & std_ulogic'image(k) & " " & integer'image(late) & " " & to_hstring(e1 & e2);
     end loop;
     wait for 1 ns;
     std.env.finish;

@@ -643,10 +643,10 @@ splits a process into independent parts, such that often only some of them are o
 none is, but a message that reads several parts joins them. So if the process is on a loop,
 ``splitMessages`` leaves it with the messages and what they read, and moves the values to a process
 of their own without any message. The values that both need are computed twice. What ends the
-simulation does not end the process with the values: ``dropEnds`` leaves out the branches that do
-so, because ``V3Split`` does not split a process with a jump either. Only a loop has to end there,
-as nothing else may end it, which takes a flag. A concurrent statement that calls a function with a
-message is treated as a process.
+simulation does not end the process with the values, because ``V3Split`` does not split a process
+with a jump either: ``dropEnds`` leaves out the branches that do so. If a loop
+may follow, they set a flag that each loop tests first, as a loop may never end with the values that
+the source excludes by such an end. A concurrent statement that calls a function with a message is treated as a process.
 
 Once a process is logic, ``guardMessages`` gives it an object of the class ``VlVhdlMessages``, in
 ``include/verilated_vhdl_messages.h``. A statement at the start of the process tells it that an

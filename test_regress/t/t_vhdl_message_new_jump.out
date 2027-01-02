@@ -1,85 +1,88 @@
 [0] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 1
-[0] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 0
+[0] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 0
 [0] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 0
-[2000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 000303000100021214 00000 0
-[3000] -Info: t_vhdl_message_new_jump.vhdl:141: t: bits
+[2000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 000303000100021214 00000 0 '0''0' 0 0001
+[3000] -Info: t_vhdl_message_new_jump.vhdl:143: t: bits
 [3000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
-[3000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 0
-[3000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 1
+[3000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 0
+[3000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 1
 [3000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
-[4000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 251214262C25240608 10100 1
-[5000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 1
-[5000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 0
-[5000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 2
+[4000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 251214262C25240608 10100 1 '0''0' 0 0001
+[5000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 1
+[5000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 0
+[5000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 2
 [5000] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 75
-[6000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 4A1D1D4B544A4C0608 10100 1
-[7000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 0
+[5000] -Info: t_vhdl_message_new_jump.vhdl:186: t: latches
+[6000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 4A1D1D4B544A4C0608 10100 1 '0''1' 0 0001
+[7000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 0
 [7000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 4
+[7000] %Error: t_vhdl_message_new_jump.vhdl:177: Assertion failed in t: gated
 [7000] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 59
 [7000] -Info: t_vhdl_message_new_jump.vhdl:24: t: low 111
-[8000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 6F4446717F3A3C0608 01011 2
+[8000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 6F4446717F3A3C0608 01011 2 '1''1' 1 0001
 [9000] %Error: t_vhdl_message_new_jump.vhdl:43: Assertion failed in t: part 148
-[9000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 2
-[9000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 0
+[9000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 2
+[9000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 0
 [9000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
 [9000] -Info: t_vhdl_message_new_jump.vhdl:24: t: low 148
-[10000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 94080A9499C1C00608 00101 2
-[11000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 0
-[11000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 1
+[10000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 94080A9499C1C00608 00101 2 '1''1' 1 0001
+[11000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 0
+[11000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 1
 [11000] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 237
 [11000] -Info: t_vhdl_message_new_jump.vhdl:24: t: low 185
-[12000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values B91919BAC4ECEE1416 00100 3
+[11000] -Info: t_vhdl_message_new_jump.vhdl:186: t: latches
+[12000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values B91919BAC4ECEE1416 00100 3 '0''1' 1 0001
 [13000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
-[13000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 1
-[13000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 0
+[13000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 1
+[13000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 0
 [13000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 3
 [13000] -Info: t_vhdl_message_new_jump.vhdl:24: t: low 222
-[14000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values DE2628DFEC8B8A0608 11110 3
+[14000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values DE2628DFEC8B8A0608 11110 3 '0''1' 1 0001
 [15000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 0
 [15000] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 5
-[16000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 040303040904060608 00100 3
-[17000] -Info: t_vhdl_message_new_jump.vhdl:141: t: bits
-[17000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 0
-[17000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 1
-[18000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 2919192A3429281416 00100 4
+[16000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 040303040904060608 00100 3 '0''1' 1 0001
+[17000] -Info: t_vhdl_message_new_jump.vhdl:143: t: bits
+[17000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 0
+[17000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 1
+[18000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 2919192A3429281416 00100 4 '0''1' 1 0001
 [19000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
-[19000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 1
-[19000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 0
+[19000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 1
+[19000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 0
 [19000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 3
 [19000] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 79
-[20000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 4E26284F5C4E500608 11010 4
-[21000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 0
-[21000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 2
-[21000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 3
+[20000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 4E26284F5C4E500608 11010 4 '0''1' 1 0001
+[21000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 0
+[21000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 2
+[21000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 3
 [21000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 1
 [21000] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 39
 [21000] -Info: t_vhdl_message_new_jump.vhdl:24: t: low 115
-[22000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 732121757726280608 10111 5
+[22000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 732121757726280608 10111 5 '1''0' 5 0001
 [23000] %Error: t_vhdl_message_new_jump.vhdl:43: Assertion failed in t: part 152
-[23000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 3
-[23000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 0
+[23000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 3
+[23000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 0
 [23000] -Info: t_vhdl_message_new_jump.vhdl:24: t: low 152
-[24000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 98111198A1CDCC1214 00101 5
+[24000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 98111198A1CDCC1214 00101 5 '1''0' 5 0001
 [25000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
-[25000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 0
-[25000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 1
+[25000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 0
+[25000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 1
 [25000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
 [25000] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 233
 [25000] -Info: t_vhdl_message_new_jump.vhdl:24: t: low 189
-[26000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values BD1214BECCE8EA0608 10110 6
+[26000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values BD1214BECCE8EA0608 10110 6 '0''0' 5 0001
 [27000] %Error: t_vhdl_message_new_jump.vhdl:43: Assertion failed in t: part 226
-[27000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 1
-[27000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 0
-[27000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 2
-[27000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 3
+[27000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 1
+[27000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 0
+[27000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 2
+[27000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 3
 [27000] -Info: t_vhdl_message_new_jump.vhdl:24: t: low 226
-[28000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values E21D1DE3E4B7B60608 00100 6
+[28000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values E21D1DE3E4B7B60608 00100 6 '0''0' 5 0001
 [29000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 0
 [29000] -Info: t_vhdl_message_new_jump.vhdl:32: t: high 9
-[30000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 0803030811080A1214 00100 6
-[31000] -Info: t_vhdl_message_new_jump.vhdl:141: t: bits
+[30000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 0803030811080A1214 00100 6 '0''0' 5 0001
+[31000] -Info: t_vhdl_message_new_jump.vhdl:143: t: bits
 [31000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
-[31000] -Info: t_vhdl_message_new_jump.vhdl:92: t: exit 0
-[31000] -Info: t_vhdl_message_new_jump.vhdl:99: t: next 1
+[31000] -Info: t_vhdl_message_new_jump.vhdl:94: t: exit 0
+[31000] -Info: t_vhdl_message_new_jump.vhdl:101: t: next 1
 [31000] -Info: t_vhdl_message_new_jump.vhdl:50: t: seek 2
-[32000] -Info: t_vhdl_message_new_jump.vhdl:175: t: values 2D12142E3C2D2C0608 10010 7
+[32000] -Info: t_vhdl_message_new_jump.vhdl:210: t: values 2D12142E3C2D2C0608 10010 7 '0''0' 5 0001

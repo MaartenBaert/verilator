@@ -249,7 +249,8 @@ class ReorderVisitor final : public VNVisitor {
     std::vector<ReorderLogicVertex*> m_stmtStackps;  // Current statements being tracked
 
     // METHODS
-    void cleanupBlockGraph(AstNode* nodep) {
+    // Returns false if all statements must stay in order
+    bool cleanupBlockGraph(AstNode* nodep) {
         // Transform the graph into what we need
         UINFO(5, "ReorderBlock " << nodep);
 
@@ -296,6 +297,7 @@ class ReorderVisitor final : public VNVisitor {
             if (lastOfColor[color]) new ReorderStrictEdge{m_graphp, lastOfColor[color], vtxp};
             lastOfColor[color] = vtxp;
         }
+        if (lastOfColor.size() == 1) return false;
 
         // And a real ordering to get the statements into something reasonable
         // We don't care if there's cutable violations here...
@@ -304,6 +306,7 @@ class ReorderVisitor final : public VNVisitor {
         m_graphp->acyclic(&ReorderEdge::followCyclic);
         m_graphp->rank(&ReorderEdge::followCyclic);  // Or order(), but that's more expensive
         if (dumpGraphLevel() >= 9) m_graphp->dumpDotFilePrefixed("reorderg_opt", false);
+        return true;
     }
 
     void reorderBlock(AstNode* nodep) {
@@ -377,8 +380,7 @@ class ReorderVisitor final : public VNVisitor {
         }
 
         // Reorder statements in this block
-        cleanupBlockGraph(nodep);
-        reorderBlock(nodep);
+        if (cleanupBlockGraph(nodep)) reorderBlock(nodep);
 
         // 'nodep' might no longer be the head of the list, rewind
         while (nodep->backp()->nextp() == nodep) nodep = nodep->backp();
