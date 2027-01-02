@@ -1264,7 +1264,7 @@ private:
             }
             if (!again && settled == reporting) break;
             settled = !again;
-            m_live = m_exits.back().meeting.paths.reached();
+            m_live = true;
             m_flow.cancel(m_exits.back().meeting.paths);
             m_exits.pop_back();
         }

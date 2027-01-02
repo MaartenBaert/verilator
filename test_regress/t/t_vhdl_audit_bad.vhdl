@@ -28,7 +28,7 @@ entity t is
     q_both, q_count, q_two, q_never, q_and, q_short : out std_logic;
     q_calls, q_index, q_nested, q_local : out unsigned(3 downto 0);
     q_set, q_set2, q_kept, q_while, q_deep, q_copies : out std_logic;
-    q_default : out unsigned(3 downto 0);
+    q_default, q_exit : out unsigned(3 downto 0);
     q_held : out std_logic_vector(1 downto 0));
 end;
 
@@ -258,6 +258,20 @@ begin
   begin
     if rising_edge(clk) then
       q_default <= n - given;
+    end if;
+  end process;
+
+  -- In a loop that only an exit ends
+  process (clk)
+    variable i : natural range 0 to 3;
+  begin
+    if rising_edge(clk) or falling_edge(clk) then
+      i := 0;
+      loop
+        q_exit(i) <= a(i);
+        exit when i = 3;
+        i := i + 1;
+      end loop;
     end if;
   end process;
 end;

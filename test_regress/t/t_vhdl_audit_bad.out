@@ -15,6 +15,7 @@
 %Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:196:7: Signal 'q_kept' does not keep the value that a clock edge gives it, as a register does; use a signal for the register and another one for the logic
 %Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:234:22: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
 %Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:260:22: Parts of this expression have effects on each other by 'n', and VHDL does not define their order; do each call in a statement of its own
+%Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:271:9: Signal 'q_exit' changes on both edges of clock 'clk', which no register does; use one register for each edge
 %Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:47:19: Shared variable 'ram' is used by several processes, whose order VHDL does not define; use a signal
 %Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:47:19: Shared variable 'swap' is used by several processes, whose order VHDL does not define; use a signal
 %Warning-VHDLAUDIT: t/t_vhdl_audit_bad.vhdl:42:10: Signal 'clash' has several drivers; drive it in one process or statement
