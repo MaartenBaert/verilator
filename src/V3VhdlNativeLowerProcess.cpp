@@ -169,6 +169,7 @@ class BodyVisitor final : public VNVisitorConst {
 public:
     // TYPES
     using IsVariable = std::function<bool(const AstVar*)>;
+    enum class Effects : uint8_t { ALL, VALUES, MESSAGES };  // What neededStmts() starts from
 
 private:
     //! What the current path did with a variable or signal
@@ -663,10 +664,22 @@ public:
     //! and those that compute what any of these read. The others may as well not run, so the
     //! process does not follow what they read. That a value is held in a temporary, or in a
     //! variable of the source, before a clock edge that reads it, then makes no difference.
-    //! Without `messages`, those are no effect, nor is the jump after the end of the simulation.
+    //! For the values, a message is no effect, nor is the jump after the end of the simulation.
+    //! For the messages, one in a function that is called counts too.
     std::unordered_set<const AstNode*>
     neededStmts(AstNode* stmtsp, const std::unordered_set<const AstVar*>& storedps,
-                bool messages = true) const {
+                Effects effects = Effects::ALL) const {
+        const auto isRoot = [&](AstNode* nodep) {
+            if (effects == Effects::ALL) return hasOwnEffect(nodep, storedps);
+            // The next text of a line matters if it is read
+            const bool effect = !VN_IS(nodep, SFormat) && hasOwnEffect(nodep, storedps);
+            if (effects == Effects::VALUES) return effect && !isMessage(nodep);
+            bool message = false;
+            foreachOwn<AstNode>(nodep, [&](const AstNode* subp) {
+                if (isMessage(subp)) message = true;
+            });
+            return effect || message;
+        };
         std::unordered_map<const AstNode*, AstNode*> outerps;  // The statement around each
         std::unordered_map<const AstVar*, std::vector<AstNode*>> writerps;
         // The tests and jumps that decide how far a loop or a jump block runs
@@ -681,20 +694,19 @@ public:
                   for (; nodep; nodep = nodep->nextp()) {
                       if (!m_liveps.count(nodep)) continue;
                       outerps.emplace(nodep, outerp);
-                      if (hasOwnEffect(nodep, storedps) && (messages || !isMessage(nodep))) {
-                          need(nodep);
-                      }
-                      if (AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
-                          assignp->lhsp()->foreach([&](const AstVarRef* refp) {
-                              if (refp->access().isWriteOrRW()) {
-                                  writerps[refp->varp()].push_back(assignp);
-                              }
-                          });
-                      } else if (VN_IS(nodep, LoopTest)) {
+                      if (isRoot(nodep)) need(nodep);
+                      // Also in a function that it calls
+                      foreachOwnRef(nodep, [&](const AstVarRef* refp) {
+                          if (!refp->access().isWriteOrRW()) return;
+                          std::vector<AstNode*>& stmtps = writerps[refp->varp()];
+                          if (stmtps.empty() || stmtps.back() != nodep) stmtps.push_back(nodep);
+                      });
+                      if (VN_IS(nodep, LoopTest)) {
                           exitps[loopp].push_back(nodep);
                       } else if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
                           const AstNode* const beforep = nodep->backp();
-                          if (messages || beforep->nextp() != nodep || !isMessage(beforep)) {
+                          if (effects != Effects::VALUES || beforep->nextp() != nodep
+                              || !isMessage(beforep)) {
                               exitps[gop->blockp()].push_back(nodep);
                           }
                       }
@@ -738,7 +750,7 @@ public:
     }
     //! Visit the nodes that the values of the signals depend on, which a message does not
     void foreachValue(AstNode* stmtsp, const std::function<void(const AstNode*)>& f) const {
-        for (const AstNode* const nodep : neededStmts(stmtsp, {}, false)) {
+        for (const AstNode* const nodep : neededStmts(stmtsp, {}, Effects::VALUES)) {
             foreachOwn<AstNode>(nodep, f);
         }
     }
@@ -5138,6 +5150,11 @@ std::vector<AstNodeModule*> outerModules(AstNetlist* rootp, const Design& design
 // does not depend on a signal, but on the time.
 
 class NewMessages final {
+public:
+    // TYPES
+    using Inputs = std::set<AstVar*, AstVarLess>;
+
+private:
     // STATE
     AstAlways* const m_alwaysp;  // The process
     FileLine* m_flp = nullptr;  // Its source location
@@ -5182,7 +5199,7 @@ class NewMessages final {
         return varp;
     }
     //! Count an evaluation, for a process with these inputs
-    AstNodeStmt* newCount(const std::set<AstVar*, AstVarLess>& inputps) const {
+    AstNodeStmt* newCount(const Inputs& inputps) const {
         AstCExpr* const onep = new AstCExpr{m_flp, AstCExpr::Pure{}, "("};
         for (AstVar* const varp : inputps) {
             onep->add("(void)(");
@@ -5295,22 +5312,14 @@ class NewMessages final {
 
 public:
     // CONSTRUCTORS
-    NewMessages(AstAlways* alwaysp, int& processes)
+    //! Each change of an input is an evaluation
+    NewMessages(AstAlways* alwaysp, const Inputs& inputps, int& processes)
         : m_alwaysp{alwaysp}
         , m_name{"__Vmessage" + cvtToStr(processes) + "_"} {
         std::vector<AstNodeStmt*> messageps;
         std::unordered_set<const AstNode*> repeatedps;  // Those in a loop
-        std::set<AstVar*, AstVarLess> inputps;
-        std::unordered_set<const AstVar*> ownps;
-        alwaysp->foreach([&](const AstVarRef* refp) {
-            if (refp->access().isWriteOrRW()) ownps.insert(refp->varp());
-        });
         alwaysp->foreach([&](AstNode* nodep) {
             if (BodyVisitor::isMessage(nodep)) messageps.push_back(VN_AS(nodep, NodeStmt));
-            const AstVarRef* const refp = VN_CAST(nodep, VarRef);
-            if (refp && !refp->varp()->isParam() && !ownps.count(refp->varp())) {
-                inputps.insert(refp->varp());
-            }
         });
         alwaysp->foreach([&](const AstLoop* loopp) {
             loopp->foreach([&](const AstNode* nodep) {
@@ -5344,6 +5353,21 @@ public:
 
     // ACCESSORS
     bool any() const { return m_any; }
+
+    //! What a process reads and does not compute itself
+    static Inputs inputsOf(AstAlways* alwaysp) {
+        std::unordered_set<const AstVar*> ownps;
+        alwaysp->stmtsp()->foreachAndNext([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) ownps.insert(refp->varp());
+        });
+        Inputs resultps;
+        alwaysp->stmtsp()->foreachAndNext([&](const AstVarRef* refp) {
+            if (!refp->varp()->isParam() && !ownps.count(refp->varp())) {
+                resultps.insert(refp->varp());
+            }
+        });
+        return resultps;
+    }
 };
 
 //######################################################################
@@ -5373,6 +5397,8 @@ class CombProcesses final {
     std::size_t m_reporting = 0;  // Statistic
     int m_nexts = 0;  // Number of variables added
     int m_messages = 0;  // Number of processes that NewMessages changed
+    //! Inputs that a process with messages had before splitMessages()
+    std::unordered_map<const AstAlways*, NewMessages::Inputs> m_inputps;
 
     // METHODS
     void addRef(AstVarRef* refp, bool read, bool write) {
@@ -5450,8 +5476,9 @@ class CombProcesses final {
         });
         if (lines.empty()) return;
         const BodyVisitor body{alwaysp->stmtsp(), false, lines};
+        const auto& variableps = body.variableps();
         for (AstVar* const varp :
-             std::set<AstVar*, AstVarLess>{body.variableps().begin(), body.variableps().end()}) {
+             std::set<AstVar*, AstVarLess>{variableps.begin(), variableps.end()}) {
             if (!body.early().count(varp) || !lines.count(varp) || !body.leavesEmpty(varp))
                 continue;
             FileLine* const flp = alwaysp->fileline();
@@ -5525,70 +5552,91 @@ class CombProcesses final {
         }
         return resultps;
     }
-    //! Whether the process needs a signal of a loop that it is in itself for its messages only
-    static bool reportsLoop(const Block& block, const std::unordered_set<const AstVar*>& loopps) {
-        if (!block.bodyp) return false;
-        AstAlways* const alwaysp = VN_AS(block.nodep, Always);
-        if (!alwaysp->exists([](const AstNode* nodep) { return BodyVisitor::isMessage(nodep); })) {
-            return false;
-        }
-        const auto inLoop = [&](const AstVar* varp) { return loopps.count(varp) != 0; };
-        const auto& signalps = block.bodyp->signalps();
-        if (std::none_of(signalps.begin(), signalps.end(), inLoop)) return false;
-        std::unordered_set<const AstVar*> valueps;
-        block.bodyp->foreachValue(alwaysp->stmtsp(), [&](const AstNode* nodep) {
-            const AstVarRef* const refp = VN_CAST(nodep, VarRef);
-            if (refp && refp->access().isReadOrRW()) valueps.insert(refp->varp());
-        });
-        return std::any_of(block.readps.begin(), block.readps.end(), [&](const AstVar* varp) {
-            return inLoop(varp) && !block.bodyp->variableps().count(const_cast<AstVar*>(varp))
-                   && !valueps.count(varp);
-        });
+    static bool hasMessage(const AstNode* nodep) {
+        return nodep->exists([](const AstNode* subp) { return BodyVisitor::isMessage(subp); });
     }
-    //! Move what computes the signals to a process of its own, so that the other one has the
-    //! messages and sees what the signals settle at. What reports an error in a value stays with
-    //! the value.
+    //! Whether the process is in a loop and has messages
+    static bool reportsLoop(const Block& block, const std::unordered_set<const AstVar*>& loopps) {
+        if (!block.bodyp || !block.isComb()) return false;
+        const auto& variableps = block.bodyp->variableps();
+        const auto inLoop
+            = [&](AstVar* varp) { return loopps.count(varp) != 0 && !variableps.count(varp); };
+        return std::any_of(block.readps.begin(), block.readps.end(), inLoop)
+               && std::any_of(block.writeps.begin(), block.writeps.end(), inLoop)
+               && hasMessage(block.nodep);
+    }
+    //! Move what computes the signals to a process of its own without messages. What is left has
+    //! the messages, and computes the values that they need again.
     void splitMessages(AstAlways* alwaysp) {
+        m_inputps.emplace(alwaysp, NewMessages::inputsOf(alwaysp));
         AstAlways* const valuesp = alwaysp->cloneTree(false);
         alwaysp->addHereThisAsNext(valuesp);
         m_design.processes.emplace(valuesp, m_design.processes.at(alwaysp));
-        {
-            const BodyVisitor body{valuesp->stmtsp()};
-            BodyVisitor::prune(valuesp->stmtsp(), body.neededStmts(valuesp->stmtsp(), {}, false));
-        }
-        std::unordered_map<const AstVar*, AstVar*> newps;
-        valuesp->foreach([&](const AstNodeStmt* stmtp) {
-            if (VN_IS(stmtp, AssignDly)) return;
-            stmtp->foreach([&](const AstVarRef* refp) {
-                if (refp->access().isWriteOrRW()) newps.emplace(refp->varp(), nullptr);
-            });
+        pruneTo(valuesp, BodyVisitor::Effects::VALUES);
+        std::vector<AstNode*> dropps;
+        valuesp->foreach([&](AstNode* nodep) {
+            if (BodyVisitor::isMessage(nodep)) dropps.push_back(nodep);
         });
-        valuesp->foreach([&](const AstAssignDly* assignp) {
+        for (AstNode* const nodep : dropps) nodep->unlinkFrBack();
+        for (AstNode* const nodep : dropps) nodep->deleteTree();
+        std::unordered_set<const AstVar*> signalps;
+        std::vector<AstAssignDly*> assignps;
+        alwaysp->foreach([&](AstAssignDly* assignp) {
+            assignps.push_back(assignp);
             assignp->lhsp()->foreach([&](const AstVarRef* refp) {
-                if (refp->access().isWriteOrRW()) newps.erase(refp->varp());
+                if (refp->access().isWriteOrRW()) signalps.insert(refp->varp());
             });
         });
-        valuesp->foreach([&](AstVarRef* refp) {
+        // Each has variables of its own, which may be partly unused now
+        valuesp->foreach([&](const AstVarRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (!refp->access().isWriteOrRW() || signalps.count(varp)) return;
+            if (!varp->fileline()->warnIsOff(V3ErrorCode::UNUSEDSIGNAL)) {
+                varp->fileline(new FileLine{varp->fileline()});
+                varp->fileline()->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
+            }
+        });
+        rename(valuesp, [&](const AstVarRef* refp) { return !signalps.count(refp->varp()); });
+        for (AstAssignDly* const assignp : assignps) {
+            // A function that is called for the value may have a message
+            if (hasMessage(assignp)) {
+                assignp->addHereThisAsNext(new AstAssign{assignp->fileline(),
+                                                         assignp->lhsp()->cloneTree(false),
+                                                         assignp->rhsp()->cloneTree(false)});
+            }
+            assignp->unlinkFrBack()->deleteTree();
+        }
+        rename(alwaysp, [&](const AstVarRef* refp) {
+            return refp->access().isWriteOrRW() && signalps.count(refp->varp());
+        });
+        pruneTo(alwaysp, BodyVisitor::Effects::MESSAGES);
+    }
+    static void pruneTo(AstAlways* alwaysp, BodyVisitor::Effects effects) {
+        const BodyVisitor body{alwaysp->stmtsp()};
+        BodyVisitor::prune(alwaysp->stmtsp(), body.neededStmts(alwaysp->stmtsp(), {}, effects));
+    }
+    //! Use a new variable for each variable that the process writes, in these references
+    void rename(AstAlways* alwaysp, const std::function<bool(const AstVarRef*)>& these) {
+        std::unordered_map<const AstVar*, AstVar*> newps;
+        alwaysp->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW() && these(refp)) {
+                newps.emplace(refp->varp(), nullptr);
+            }
+        });
+        alwaysp->foreach([&](AstVarRef* refp) {
             const auto it = newps.find(refp->varp());
-            if (it == newps.end()) return;
+            if (it == newps.end() || !these(refp)) return;
             if (!it->second) {
-                it->second = new AstVar{valuesp->fileline(), VVarType::MODULETEMP,
+                it->second = new AstVar{quietFileline(alwaysp->fileline()), VVarType::MODULETEMP,
                                         "__Vvalue" + cvtToStr(m_nexts++), refp->varp()};
-                valuesp->addHereThisAsNext(it->second);
+                alwaysp->addHereThisAsNext(it->second);
             }
             refp->varp(it->second);
             refp->name(it->second->name());
         });
-        std::vector<AstNode*> dropps;
-        BodyVisitor{alwaysp->stmtsp()}.foreachValue(alwaysp->stmtsp(), [&](const AstNode* nodep) {
-            if (BodyVisitor::isMessage(nodep)) dropps.push_back(const_cast<AstNode*>(nodep));
-        });
-        for (AstNode* const nodep : dropps) nodep->unlinkFrBack()->deleteTree();
-        dropps.clear();
-        alwaysp->foreach([&](AstAssignDly* assignp) { dropps.push_back(assignp); });
-        for (AstNode* const nodep : dropps) nodep->unlinkFrBack()->deleteTree();
     }
-    //! A message is no reason for a loop either
+    //! A message is no reason for a loop either. Verilator splits a process into independent
+    //! parts, such that only some of them are in the loop, but a message may join these parts.
     void splitLoops(AstNetlist* rootp) {
         const std::unordered_set<const AstVar*> loopps = findLoops(true);
         std::vector<AstAlways*> alwaysps;
@@ -5712,7 +5760,10 @@ class CombProcesses final {
             for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
                 AstAlways* const alwaysp = VN_CAST(nodep, Always);
                 if (!alwaysp || alwaysp->keyword() == VAlwaysKwd::ALWAYS) continue;
-                if (!NewMessages{alwaysp, m_messages}.any()) continue;
+                NewMessages::Inputs inputps = NewMessages::inputsOf(alwaysp);
+                const auto it = m_inputps.find(alwaysp);
+                if (it != m_inputps.end()) inputps.insert(it->second.begin(), it->second.end());
+                if (!NewMessages{alwaysp, inputps, m_messages}.any()) continue;
                 ++m_reporting;
                 if (alwaysp->keyword() != VAlwaysKwd::CONT_ASSIGN) continue;
                 alwaysp->keyword(VAlwaysKwd::ALWAYS_STAR);

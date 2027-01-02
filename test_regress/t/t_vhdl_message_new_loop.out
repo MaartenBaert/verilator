@@ -1,0 +1,46 @@
+[0] -Info: t_vhdl_message_new_loop.vhdl:91: t: closed 0
+[2000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 01010407010002010100000000
+[4000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 02040506020103020400010000
+[5000] -Info: t_vhdl_message_new_loop.vhdl:91: t: closed 1
+[6000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 03030609030103030300000200
+[7000] -Info: t_vhdl_message_new_loop.vhdl:35: t: say 7
+[8000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 04060708010305040600000003
+[9000] -Info: t_vhdl_message_new_loop.vhdl:91: t: closed 3
+[10000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 0505080B010305050504000000
+[12000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 0608090A060507060800050000
+[13000] -Info: t_vhdl_message_new_loop.vhdl:28: t: index of 6
+[13000] -Info: t_vhdl_message_new_loop.vhdl:73: t: signals
+[13000] -Info: t_vhdl_message_new_loop.vhdl:91: t: closed 5
+[14000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 07070A0D070507070700000600
+[15000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b sees 9
+[15000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b5 sees 9
+[15000] -Info: t_vhdl_message_new_loop.vhdl:105: t: v 8 u 10
+[16000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 080A0B0C010709080A00000007
+[17000] -Info: t_vhdl_message_new_loop.vhdl:91: t: closed 7
+[18000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 09090C0F010709090908000000
+[19000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of x sees 9
+[19000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b sees 11
+[19000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b5 sees 11
+[19000] -Info: t_vhdl_message_new_loop.vhdl:105: t: v 10 u 12
+[19000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of x2 sees 9
+[20000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 0A0C0D0E0A090B0A0C00090000
+[21000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of x sees 10
+[21000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b sees 10
+[21000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b5 sees 10
+[21000] -Info: t_vhdl_message_new_loop.vhdl:105: t: v 11 u 11
+[21000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of x2 sees 10
+[21000] -Info: t_vhdl_message_new_loop.vhdl:91: t: closed 9
+[22000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 0B0B0E110B090B0B0B00000A00
+[23000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of x sees 11
+[23000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b sees 13
+[23000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b5 sees 13
+[23000] -Info: t_vhdl_message_new_loop.vhdl:105: t: v 12 u 14
+[23000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of x2 sees 11
+[24000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 0C0E0F10010B0D0C0E0000000B
+[25000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of x sees 12
+[25000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b sees 12
+[25000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of b5 sees 12
+[25000] -Info: t_vhdl_message_new_loop.vhdl:105: t: v 13 u 13
+[25000] %Error: t_vhdl_message_new_loop.vhdl:22: Assertion failed in t: f of x2 sees 12
+[25000] -Info: t_vhdl_message_new_loop.vhdl:91: t: closed 11
+[26000] -Info: t_vhdl_message_new_loop.vhdl:115: t: values 0D0D1013010B0D0D0D0C000000

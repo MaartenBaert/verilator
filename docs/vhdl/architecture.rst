@@ -624,9 +624,13 @@ is such a failure runs once, at time zero.
 **Messages in logic.** A message is no reason to wait for events. ``BodyVisitor`` follows what it
 reads, but not what it does, and the time may be read if only messages depend on that
 (``drivesTime``). A variable of type ``line`` is empty again after ``writeline``, so ``clearLines``
-lets a process start with an empty one if each run ends like that. If only the messages read a
-signal that the process itself drives, they would make a combinational loop that the hardware does
-not have: ``splitMessages`` moves the values to a process of their own.
+lets a process start with an empty one if each run ends like that.
+
+On a combinational loop, the values have to be computed as if there were no messages. ``V3Split``
+splits a process into independent parts, such that often only some of them are on the loop, or
+none is, but a message that reads several parts joins them. So if the process is on a loop,
+``splitMessages`` leaves it with the messages and what they read, and moves the values to a process
+of their own without any message. The values that both need are computed twice.
 
 Once a process is logic, ``NewMessages`` puts a condition around each message. The process counts
 its evaluations, and the message keeps the number of the last one that reached it and the values in
