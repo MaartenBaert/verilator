@@ -50,7 +50,7 @@ entity never is
 end entity;
 
 architecture rtl of never is
-  type results_t is array (1 to 10) of unsigned(15 downto 0);
+  type results_t is array (1 to 11) of unsigned(15 downto 0);
   signal results : results_t;
 begin
   p1 : process (all)
@@ -118,6 +118,18 @@ begin
   begin
     assert N = 3 report "never built: " & integer'image(to_integer(a)) severity error;
     results(10) <= a + 1;
+  end process;
+  p11 : process (all)
+    variable k : integer;
+    variable odd : boolean;
+  begin
+    k := N;
+    odd := a(0) = '1';
+    assert k < 9 or odd report "part" severity failure;
+    if not (k < 9) and (odd or a(1) = '1') then
+      report "part" severity failure;
+    end if;
+    results(11) <= a + k - 2;
   end process;
   -- None of these has a message that can appear
   c : process (all)

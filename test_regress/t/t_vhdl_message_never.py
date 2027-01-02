@@ -20,6 +20,6 @@ test.compile(verilator_flags2=[
 test.execute(expect_filename=test.golden_filename)
 
 # All of 'never', and none of those that have a message
-test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 11)
+test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 12)
 
 test.passes()

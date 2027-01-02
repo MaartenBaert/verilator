@@ -1626,16 +1626,27 @@ bool Lowering::changesKnown(const AstNodeStmt* stmtsp) const {
 }
 
 //! Take the integer variables in a condition for the constants that they hold here, if that
-//! decides it
+//! decides it, or a part of it that 'and', 'or' and 'not' combine with others. Takes it.
 AstNodeExpr* Lowering::decideCond(AstNodeExpr* condp) const {
-    if (!condp || changesKnown(m_pendingStmtp) || !knowsValue(condp)) return condp;
-    AstNodeExpr* const knownp = useKnownValues(condp->cloneTree(false));
-    if (!VN_IS(knownp, Const)) {
-        knownp->deleteTree();
+    if (!condp || changesKnown(m_pendingStmtp)) return condp;
+    if (knowsValue(condp)) {
+        AstNodeExpr* const knownp = useKnownValues(condp->cloneTree(false));
+        AstNodeExpr* const unusedp = VN_IS(knownp, Const) ? condp : knownp;
+        AstNodeExpr* const resultp = unusedp == condp ? knownp : condp;
+        unusedp->deleteTree();
+        return resultp;
+    }
+    if (condp->width() != 1
+        || !(VN_IS(condp, And) || VN_IS(condp, LogAnd) || VN_IS(condp, Or) || VN_IS(condp, LogOr)
+             || VN_IS(condp, Not) || VN_IS(condp, LogNot))) {
         return condp;
     }
-    condp->deleteTree();
-    return knownp;
+    for (AstNode* const partp : {condp->op1p(), condp->op2p()}) {
+        if (!partp) continue;
+        VNRelinker relinker;
+        relinker.relink(decideCond(VN_AS(partp->unlinkFrBack(&relinker), NodeExpr)));
+    }
+    return condp;
 }
 
 AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
