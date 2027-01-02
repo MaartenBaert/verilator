@@ -1,6 +1,5 @@
 [0] %Error: t_vhdl_message_never.vhdl:177: Assertion failed in t: changed by a call to 4
 [5000] %Error: t_vhdl_message_never.vhdl:26: Assertion failed in t: checked: 5
-[7000] %Error: t_vhdl_message_never.vhdl:177: Assertion failed in t: changed by a call to 4
 [8000] %Error: t_vhdl_message_never.vhdl:187: Assertion failed in t: changed in a branch
 [9000] -Info: t_vhdl_message_never.vhdl:194: t: a call in the condition
 [10000] %Error: t_vhdl_message_never.vhdl:210: Assertion failed in t: left the loop at 3

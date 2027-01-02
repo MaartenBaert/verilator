@@ -2062,6 +2062,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
                 []() { FileLine::globalWarnOff(V3ErrorCode::I_LINT, false); });
     DECL_OPTION("-Wwarn-style", CbCall,
                 []() { FileLine::globalWarnOff(V3ErrorCode::I_STYLE, false); });
+    DECL_OPTION("-vhdl-all-messages", OnOff, &m_vhdlAllMessages);
     DECL_OPTION("-vhdl-instances", CbVal, [this, &optdir](const char* valp) {
         m_vhdlInstances = parseFileArg(optdir, valp);
     });

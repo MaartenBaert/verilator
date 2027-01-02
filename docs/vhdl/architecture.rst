@@ -491,9 +491,9 @@ every unit is lowered, ``makeCombProcesses`` therefore turns each process that i
 an ``ALWAYS_STAR`` or ``ALWAYS_LATCH`` block with blocking assignments. ``BodyVisitor`` checks the
 lowered body, where calls and aliases are already resolved:
 
-- the body only computes and assigns: no report, file, ``force`` or external name, and no
-  variable that another process uses. A ``'Z'`` is allowed, as ``V3Tristate`` takes an
-  ``always @*`` for one driver like any other statement;
+- the body only computes and assigns: no file, ``force`` or external name, and no
+  variable that another process uses. Messages are allowed, see below. A ``'Z'`` is allowed, as
+  ``V3Tristate`` takes an ``always @*`` for one driver like any other statement;
 - every variable is assigned before it is read. An element written at a run-time index counts
   as assigned only after a default for the whole; the body of a loop that is not unrolled may
   not run at all.
@@ -620,6 +620,23 @@ turns into the usual time, file and line prefix, and ``DT_FATAL`` for a
 failure. Only a failure ends the run: it lowers like ``$fatal``, a ``DT_FATAL``
 display and a fatal ``AstStop`` at the statement. A process whose only stopper
 is such a failure runs once, at time zero.
+
+**Messages in logic.** A message is no reason to wait for events. ``BodyVisitor`` follows what it
+reads, but not what it does, and the time may be read if only messages depend on that
+(``drivesTime``). A variable of type ``line`` is empty again after ``writeline``, so ``clearLines``
+lets a process start with an empty one if each run ends like that. If only the messages read a
+signal that the process itself drives, they would make a combinational loop that the hardware does
+not have: ``splitMessages`` moves the values to a process of their own.
+
+Once a process is logic, ``NewMessages`` puts a condition around each message. The process counts
+its evaluations, and the message keeps the number of the last one that reached it and the values in
+its text. In a loop that is still there, it keeps the texts of this evaluation and of the last one
+that had any. These variables have ``ignoreSchedWrite``, as the counters of ``V3Coverage``, so the
+scheduler sees no logic that depends on itself, and they are not traced. What ends the simulation is
+under such a condition too, as the program exits at a second ``$finish``. The count reads all
+inputs, or a message that depends on no signal, only on the time, would not be evaluated with the
+process after ``V3Split``. :vlopt:`--vhdl-all-messages` only replaces the condition of each message,
+by one that is always true but that no pass can see through, so the logic gets the same schedule.
 
 **Checks at run time.** ``V3VhdlNativeLowerCheck.cpp`` has the checks of ``--runtime-check-index`` and
 ``--runtime-check-resize``. Where the lowering meets an index, ``checkIndex`` adds a pending statement: an ``if`` that sets a flag and stores the

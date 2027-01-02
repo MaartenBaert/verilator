@@ -340,6 +340,7 @@ private:
     bool m_relativeIncludes = false;  // main switch: --relative-includes
     bool m_reportUnoptflat = false;  // main switch: --report-unoptflat
     bool m_rtmd = false;            // main switch: --rtmd
+    bool m_vhdlAllMessages = false;  // main switch: --vhdl-all-messages
     bool m_vhdlSkipTranslateOff = false;  // main switch: --vhdl-skip-translate-off
     bool m_runtimeCheckIndex = false;  // main switch: --runtime-check-index
     bool m_runtimeCheckResize = false;  // main switch: --runtime-check-resize
@@ -786,6 +787,7 @@ public:
     string topModule() const { return m_topModule; }  // As AstNode::encodeName()
     bool noTraceTop() const { return m_noTraceTop; }
     string unusedRegexp() const { return m_unusedRegexp; }
+    bool vhdlAllMessages() const { return m_vhdlAllMessages; }
     string vhdlInstances() const { return m_vhdlInstances; }
     string vhdlInstancesOutput() const { return m_vhdlInstancesOutput; }
     bool vhdlSkipTranslateOff() const { return m_vhdlSkipTranslateOff; }

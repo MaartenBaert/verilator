@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: VHDL messages that can never appear leave a process combinational
+-- DESCRIPTION: Verilator: VHDL messages that can never appear are not in the logic
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3

@@ -2876,6 +2876,8 @@ std::unordered_set<const AstVar*> latchedSignals(const AstNodeProcedure* procedu
 bool isUnconstrainedMark(const std::string& mark);
 //! Whether a base type is std_ulogic, boolean or bit
 bool isLogicType(const TypeDef* typep);
+//! For what the source does not have: no coverage and no lint warnings
+FileLine* quietFileline(FileLine* flp);
 bool isBooleanType(const TypeDef* typep);
 bool isBitType(const TypeDef* typep);
 bool unconstrainedVectorSpec(const TypeSpec& spec);

@@ -532,8 +532,8 @@ memory that always use different addresses, and logic that passes from one bit t
 signal of more than 4096 bits.
 
 Logic has no delay, whatever it drives, so a register behind a gated clock samples what the
-registers in front had before the edge. A process that is more than logic, such as one with a
-report, a call of an impure function or a latch on a combinational loop, runs on events, and what
+registers in front had before the edge. A process that is more than logic, such as one that writes
+to a file, keeps a variable or is a latch on a combinational loop, runs on events, and what
 it drives changes after the registers do. If a clock passes such a process, :option:`COMBDLY`
 reports it, by default: move the clock to a process or an assignment of its own. The search takes
 all that a statement reads for all that it drives, so it also reports data that an assignment of a
@@ -600,7 +600,7 @@ Comments such as ``-- synthesis translate_off`` mean nothing, as in a VHDL simul
   a file, and constants that differ between simulation and synthesis. In a process with a clock edge they
   do not change when its registers load.
 - Checks for ``'U'`` or ``'X'``, such as ``assert not is_x(s)``, never fail, as the model has two states.
-- A report or an assertion in combinational logic may run more or fewer times than in a VHDL simulator.
+- A report or an assertion in combinational logic prints only what is new (see :ref:`vhdl_messages`).
 - ``wait``, ``after`` and other delays work with :vlopt:`--timing`, but the order of events at the same
   time may differ from that of a VHDL simulator (see the timing model above).
 - Access and protected types are refused.
@@ -633,6 +633,31 @@ a status argument is ignored.
 A function that is evaluated because elaboration needs its value, such as one that gives a constant
 its value, prints nothing: its reports, its assertions and the lines it writes are dropped. In a
 process or a concurrent statement, a call of constants prints what it reports.
+
+.. _vhdl_messages:
+
+Messages in combinational logic
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A process without a clock is logic, and a message in it changes nothing about that: a ``report``,
+an assertion, or a line written to the standard output. How often logic is evaluated depends on
+the model. So it prints a message only when that is new: when the statement is reached and was not in
+the evaluation before, or when its text is another one. Each instance does so for its own
+messages, and each call of a subprogram for those of that call. An iteration of a loop prints what
+no iteration printed in the evaluation before; the same text appears once.
+
+With :vlopt:`--vhdl-all-messages`, a message appears in each evaluation that reaches it, so about
+every cycle while its condition holds, and maybe several times at the same time. Values and
+waveforms are the same with and without the option.
+
+The log differs from that of other simulators in both cases, as a process runs there when one of
+its inputs changes. By default, a message is missing here if that repeats it. In both cases, a
+message may come from values that change again in the same time step, as in other simulators, but
+these need not be the same values. A text with ``now`` is new each time.
+
+The end of the simulation, by ``severity failure`` or ``std.env.finish``, comes the first time that it is
+reached. A process with a clock or a ``wait``, or that writes to a file, prints each time that it runs, and so does one that is not
+logic for another reason, such as a variable that counts.
 
 Strings whose length depends on a value
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

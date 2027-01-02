@@ -39,7 +39,7 @@ static const char* const CHECK_MARK = "VHDL run-time check ";
 
 //! For the statements of a check. Coverage and warnings are about the design: an '=' at an edge, a
 //! signal that is read there or a comparison that is always false mean nothing in a check.
-static FileLine* quietFileline(FileLine* flp) {
+FileLine* quietFileline(FileLine* flp) {
     FileLine* const newp = new FileLine{flp};
     newp->coverageOn(false);
     newp->modifyWarnOff(V3ErrorCode::I_LINT, true);

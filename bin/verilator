@@ -627,6 +627,7 @@ detailed descriptions of these arguments.
     --version                   Show program version and exits
     --vpi                       Enable VPI compiles
     --waiver-multiline          Create multiline --match for waivers
+    --vhdl-all-messages         Print messages of VHDL logic at each evaluation
     --vhdl-instances <filename>  Read the VHDL entities and generics that Verilog needs
     --vhdl-instances-output <filename>  Write the file for --vhdl-instances
     --vhdl-skip-translate-off   Leave out VHDL between translate_off and translate_on

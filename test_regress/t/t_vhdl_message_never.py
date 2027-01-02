@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL messages that can never appear leave a process combinational
+# DESCRIPTION: Verilator: VHDL messages that can never appear are not in the logic
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -19,7 +19,8 @@ test.compile(verilator_flags2=[
 
 test.execute(expect_filename=test.golden_filename)
 
-# All of 'never', and none of those that have a message
-test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 12)
+# All of 'never' and those of 't' that keep no variable. Only the latter have a message.
+test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 18)
+test.file_grep(test.stats, r'VHDL, combinational processes with messages\s+(\d+)', 6)
 
 test.passes()

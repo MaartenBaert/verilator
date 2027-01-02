@@ -32,6 +32,7 @@ end;
 
 library ieee;
 use ieee.std_logic_1164.all;
+use std.textio.all;
 
 entity t is
   port (clk : in std_logic; en : in std_logic; d : in std_logic; q, r : out std_logic);
@@ -39,19 +40,20 @@ end;
 
 architecture a of t is
   signal gated, inverted, noted, sampled, taken : std_logic;
+  file notes : text open write_mode is "t_vhdl_late_clock_lint.txt";
   signal route, behind, pins : std_logic_vector(1 downto 0);
 begin
-  process (all)  -- Warns: a report has events, and logic has none
+  process (all)  -- Warns: what writes to a file has events, and logic has none
   begin
     gated <= clk and en;
-    if en = '1' then report "enabled"; end if;
+    if en = '1' then write(notes, "enabled"); end if;
   end process;
   inverted <= not gated;
 
   process (all)  -- Good, no clock, though it shares a signal and an entity with one
   begin
     route(0) <= d;
-    report "data";
+    write(notes, "data");
   end process;
   route(1) <= clk;
   u_data : entity work.path port map (route(0), behind(0));
@@ -71,7 +73,7 @@ begin
   process (all)  -- Warns: an inout port takes the clock to the entity
   begin
     pins(0) <= clk;
-    report "clock";
+    write(notes, "clock");
   end process;
   pins(1) <= '0';
   u_pin : entity work.pin port map (pins(0), taken);

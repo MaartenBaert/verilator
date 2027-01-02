@@ -2541,6 +2541,16 @@ Summary:
 
    Displays program version and exits.
 
+.. option:: --vhdl-all-messages
+
+   Let combinational logic in VHDL print a message in each evaluation that
+   reaches it, so about every cycle while its condition holds. Without this
+   option, which is the default, it only prints messages that are new: those
+   that the evaluation before did not reach, and those with another text. The
+   log differs from that of other simulators in both cases, as these print when
+   an input of the process changes. Nothing else differs between the two. See
+   :ref:`vhdl_messages`.
+
 .. option:: --vhdl-instances <filename>
 
    Read which VHDL entities the Verilog modules instantiate with which

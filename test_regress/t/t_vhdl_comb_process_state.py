@@ -19,7 +19,7 @@ test.compile(verilator_flags2=[
 
 test.execute()
 
-test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 7)
+test.file_grep(test.stats, r'VHDL, processes made combinational\s+(\d+)', 8)
 test.file_grep_count(test.run_log_filename, r'ran with', 4)
 
 test.passes()
