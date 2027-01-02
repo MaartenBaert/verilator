@@ -626,21 +626,32 @@ reads, but not what it does, and the time may be read if only messages depend on
 (``drivesTime``). A variable of type ``line`` is empty again after ``writeline``, so ``clearLines``
 lets a process start with an empty one if each run ends like that.
 
+The end of the simulation is a message too, and what logic computes after it does not matter. So
+``BodyVisitor`` takes no path that ends there into account, or an assertion with ``severity failure``
+would turn the process into a latch.
+
 On a combinational loop, the values have to be computed as if there were no messages. ``V3Split``
 splits a process into independent parts, such that often only some of them are on the loop, or
 none is, but a message that reads several parts joins them. So if the process is on a loop,
 ``splitMessages`` leaves it with the messages and what they read, and moves the values to a process
-of their own without any message. The values that both need are computed twice.
+of their own without any message. The values that both need are computed twice. What ends the
+simulation does not end the process with the values: ``dropEnds`` leaves out the branches that do
+so, because ``V3Split`` does not split a process with a jump either. Only a loop has to end there,
+as nothing else may end it, which takes a flag. A concurrent statement that calls a function with a
+message is treated as a process.
 
-Once a process is logic, ``NewMessages`` puts a condition around each message. The process counts
-its evaluations, and the message keeps the number of the last one that reached it and the values in
-its text. In a loop that is still there, it keeps the texts of this evaluation and of the last one
-that had any. These variables have ``ignoreSchedWrite``, as the counters of ``V3Coverage``, so the
-scheduler sees no logic that depends on itself, and they are not traced. What ends the simulation is
-under such a condition too, as the program exits at a second ``$finish``. The count reads all
-inputs, or a message that depends on no signal, only on the time, would not be evaluated with the
-process after ``V3Split``. :vlopt:`--vhdl-all-messages` only replaces the condition of each message,
-by one that is always true but that no pass can see through, so the logic gets the same schedule.
+Once a process is logic, ``guardMessages`` gives it an object of the class ``VlVhdlMessages``, in
+``include/verilated_vhdl_messages.h``. A statement at the start of the process tells it that an
+evaluation starts, and ``isNew`` around each message tells whether to print that. It gets the number
+of the statement in the source and the arguments of the text, and keeps a hash of these for the
+messages of this evaluation and of the one before. So an iteration of a loop, unrolled or not, and a
+call, inlined or not, are all the same. A large argument, or one with a side effect, is computed once, into a
+variable that is then both hashed and printed. The object has ``ignoreSchedWrite``, as the counters of
+``V3Coverage``, so the scheduler sees no logic that depends on itself. What ends the simulation is
+under such a condition too, as the program exits at a second ``$finish``. The first statement also
+reads all inputs, or a message that depends on no signal, only on the time, would not be evaluated
+with the process after ``V3Split``. :vlopt:`--vhdl-all-messages` only calls another function, ``isAny``, which
+is always true, but no pass can see that, so the logic gets the same schedule.
 
 **Checks at run time.** ``V3VhdlNativeLowerCheck.cpp`` has the checks of ``--runtime-check-index`` and
 ``--runtime-check-resize``. Where the lowering meets an index, ``checkIndex`` adds a pending statement: an ``if`` that sets a flag and stores the

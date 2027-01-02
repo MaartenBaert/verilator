@@ -642,9 +642,9 @@ Messages in combinational logic
 A process without a clock is logic, and a message in it changes nothing about that: a ``report``,
 an assertion, or a line written to the standard output. How often logic is evaluated depends on
 the model. So it prints a message only when that is new: when the statement is reached and was not in
-the evaluation before, or when its text is another one. Each instance does so for its own
-messages, and each call of a subprogram for those of that call. An iteration of a loop prints what
-no iteration printed in the evaluation before; the same text appears once.
+the evaluation before, or when its text is another one. Each process of each instance does so for
+its own messages. If several iterations of a loop, or several calls of a subprogram, give the same
+text in one evaluation, it appears once.
 
 With :vlopt:`--vhdl-all-messages`, a message appears in each evaluation that reaches it, so about
 every cycle while its condition holds, and maybe several times at the same time. Values and
@@ -655,8 +655,9 @@ its inputs changes. By default, a message is missing here if that repeats it. In
 message may come from values that change again in the same time step, as in other simulators, but
 these need not be the same values. A text with ``now`` is new each time.
 
-The end of the simulation, by ``severity failure`` or ``std.env.finish``, comes the first time that it is
-reached. A process with a clock or a ``wait``, or that writes to a file, prints each time that it runs, and so does one that is not
+The end of the simulation, by ``severity failure`` or ``std.env.finish``, comes the first time that
+it is reached. What logic computes in that last time step has no meaning. A process with a clock or
+a ``wait``, or that writes to a file, prints each time that it runs, and so does one that is not
 logic for another reason, such as a variable that counts.
 
 Strings whose length depends on a value

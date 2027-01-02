@@ -3409,6 +3409,7 @@ class WidthVisitor final : public VNVisitor {
         nodep->dtypep(nodep);  // The array itself, not subDtype
         UINFO(4, "dtWidthed " << nodep);
     }
+    void visit(AstCDType* nodep) override { nodep->didWidth(true); }
     void visit(AstBasicDType* nodep) override {
         if (nodep->didWidthAndSet()) return;  // This node is a dtype & not both PRELIMed+FINALed
         if (nodep->generic()) return;  // Already perfect

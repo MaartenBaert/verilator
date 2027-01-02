@@ -113,6 +113,7 @@ class V3Global final {
                                             // (implies m_usesTiming)
     bool m_usesTiming = false;  // Design uses timing constructs
     bool m_usesForce = false;  // Design uses force/release statements
+    bool m_usesVhdlMessages = false;  // Logic in VHDL has messages
     bool m_usesZeroDelay = false;  // Design uses #0 delay (or non-constant delay)
     bool m_vhdlMode = false;  // Design sources are VHDL; skip the SV front half
     bool m_hasForceableSignals = false;  // Need to apply V3Force pass
@@ -218,6 +219,8 @@ public:
     void setHasAssignDeassign() { m_hasAssignDeassign = true; }
     bool usesForce() const { return m_usesForce; }
     void setUsesForce() { m_usesForce = true; }
+    bool usesVhdlMessages() const { return m_usesVhdlMessages; }
+    void setUsesVhdlMessages() { m_usesVhdlMessages = true; }
     V3HierGraph* hierGraphp() const { return m_hierGraphp; }
     void hierGraphp(V3HierGraph* graphp) { m_hierGraphp = graphp; }
     V3SolverBackend* solverBackendp() const { return m_solverBackendp; }

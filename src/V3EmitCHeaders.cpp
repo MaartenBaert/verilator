@@ -705,6 +705,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
         if (v3Global.useRandomizeMethods())
             puts("#include \"" + v3Global.solverBackendp()->runtimeHeader() + "\"\n");
         if (v3Global.usesForce()) puts("#include \"verilated_force.h\"\n");
+        if (v3Global.usesVhdlMessages()) puts("#include \"verilated_vhdl_messages.h\"\n");
 
         std::set<string> cuse_set;
         auto add_to_cuse_set = [&](string s) { cuse_set.insert(s); };

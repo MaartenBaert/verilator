@@ -221,6 +221,7 @@ class RtmdTypeBuilder final {
             if (VN_IS(dtypep, QueueDType)) return nullptr;
             if (VN_IS(dtypep, ClassRefDType)) return nullptr;
             if (VN_IS(dtypep, IfaceRefDType)) return nullptr;
+            if (VN_IS(dtypep, CDType)) return nullptr;
             // Fatal error for all other types
             dtypep->v3fatalSrc("Unhandled data type: " + dtypep->prettyTypeNameQ());
             return nullptr;  // LCOV_EXCL_LINE - unreachable
