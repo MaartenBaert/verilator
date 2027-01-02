@@ -5298,7 +5298,6 @@ class CombProcesses final {
         std::unordered_set<const AstVarRef*> holdps;  // What a hold reads, which is no input
         nodep->foreach([&](AstAssignDly* assignp) {
             if (!isHold(assignp)) return;
-            const AstVar* const varp = VN_AS(assignp->rhsp()->baseFromp(true), VarRef)->varp();
             assignp->rhsp()->foreach([&](const AstVarRef* refp) { holdps.insert(refp); });
         });
         const auto addRefs = [&](AstVarRef* refp) {
