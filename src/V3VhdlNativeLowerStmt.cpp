@@ -1608,6 +1608,36 @@ bool Lowering::shareSelector(const Stmt& stmt) {
     return valuep;
 }
 
+//! Whether a lowered condition is a constant, and its value
+bool Lowering::constantBit(AstNodeExpr* condp, bool& value) {
+    AstConst* const constp = foldStatic(condp);
+    const bool known = constp && constp->num().width() == 1 && !constp->num().isFourState();
+    if (known) value = constp->num().toUInt() != 0;
+    if (constp) constp->deleteTree();
+    return known;
+}
+
+//! Whether what the calls in an expression execute may change a variable of which something is
+//! known: that is from before the statement
+bool Lowering::changesKnown(const AstNodeStmt* stmtsp) const {
+    return stmtsp && stmtsp->existsAndNext([&](const AstVarRef* refp) {
+        return refp->access().isWriteOrRW() && m_known.count(refp->varp());
+    });
+}
+
+//! Take the integer variables in a condition for the constants that they hold here, if that
+//! decides it
+AstNodeExpr* Lowering::decideCond(AstNodeExpr* condp) const {
+    if (!condp || changesKnown(m_pendingStmtp) || !knowsValue(condp)) return condp;
+    AstNodeExpr* const knownp = useKnownValues(condp->cloneTree(false));
+    if (!VN_IS(knownp, Const)) {
+        knownp->deleteTree();
+        return condp;
+    }
+    condp->deleteTree();
+    return knownp;
+}
+
 AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
     VL_RESTORER_CLEAR(m_shared);
     if (!shareSelector(stmt)) return nullptr;
@@ -1623,6 +1653,7 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
     // In the order in which they run, as the call in a condition may change what the next one
     // and the branches read
     std::vector<Branch> branches(stmt.branches.size());
+    bool changed = false;  // By the calls in the conditions so far
     for (std::size_t i = 0; i < branches.size(); ++i) {
         const auto& source = stmt.branches[i];
         Branch& branch = branches[i];
@@ -1630,11 +1661,11 @@ AstNodeStmt* Lowering::lowerIf(const Stmt& stmt) {
         branch.taken = true;
         if (source.first && !foldCond(*source.first, branch.taken)) {
             branch.condp = lowerCond(*source.first);
+            changed = changed || changesKnown(m_pendingStmtp);
+            if (!changed) branch.condp = decideCond(branch.condp);
             branch.pendingp = takePendingStmts();
-            AstConst* const constp = foldStatic(branch.condp);
-            fixed = constp && constp->num().width() == 1 && !constp->num().isFourState();
-            branch.taken = fixed && constp->num().toUInt() != 0;
-            if (constp) constp->deleteTree();
+            fixed = constantBit(branch.condp, branch.taken);
+            branch.taken = fixed && branch.taken;
             if (fixed) VL_DO_CLEAR(branch.condp->deleteTree(), branch.condp = nullptr);
         }
         // A condition that is fixed decides its branch before it is lowered: a branch that
@@ -3762,8 +3793,16 @@ AstNodeStmt* Lowering::lowerAssert(const Stmt& stmt) {
 
 AstNodeStmt* Lowering::assertBody(FileLine* flp, const Expr& condition, const Expr* messagep,
                                   Stmt::Severity severity, const Expr* severityExprp) {
-    AstNodeExpr* const condp = lowerCond(condition);
+    AstNodeExpr* const condp = decideCond(lowerCond(condition));
     if (!condp) return nullptr;
+    // One that always holds leaves nothing but what the calls in its condition do
+    bool holds = false;
+    if (constantBit(condp, holds) && holds) {
+        condp->deleteTree();
+        if (messagep) noteSkipped(*messagep);
+        if (severityExprp) noteSkipped(*severityExprp);
+        return nullptr;
+    }
     AstNodeExpr* const failp = new AstNot{flp, condp};
     failp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
     // The severity and the message are evaluated only when the condition fails, so what

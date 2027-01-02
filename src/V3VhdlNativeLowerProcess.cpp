@@ -87,6 +87,11 @@ int constantCondition(const AstNodeExpr* exprp, const ValueOf& valueOf) {
     }
     const AstNodeBiop* const biopp = VN_CAST(exprp, NodeBiop);
     if (!biopp) return -1;
+    bool constant = false;
+    if (VN_IS(biopp->lhsp(), Const) && VN_IS(biopp->rhsp(), Const)
+        && Lowering::constantBit(const_cast<AstNodeExpr*>(exprp), constant)) {
+        return constant;
+    }
     const bool andOp = VN_IS(exprp, And) || VN_IS(exprp, LogAnd);
     const bool orOp = VN_IS(exprp, Or) || VN_IS(exprp, LogOr);
     const bool eqOp = VN_IS(exprp, Eq) || VN_IS(exprp, EqCase);
@@ -188,7 +193,7 @@ private:
     using Flow = VhdlFlow<const AstVar*, Use>;
 
     // STATE
-    const bool m_auditing;  // Look at the logic only, and leave out what never runs
+    const bool m_auditing;  // Look at the logic only, without the messages
     bool m_pure = true;  // The body only computes and assigns
     bool m_highZ = false;  // It has a high-impedance value, so it may be a tristate driver
     bool m_accumulates = false;  // The next run starts from other values than this one did
@@ -220,7 +225,6 @@ private:
         m_flow.change(refp->varp()).value = value;
     }
     int condition(const AstNodeExpr* exprp) const {
-        if (!m_auditing) return -1;
         return constantCondition(exprp, [this](const AstVar* varp) { return m_flow[varp].value; });
     }
     //! Forget the values of what these statements write
@@ -5083,6 +5087,14 @@ class CombProcesses final {
     void addStmt(AstNode* nodep) {
         m_blocks.emplace_back(nodep);
         AstAlways* const alwaysp = VN_CAST(nodep, Always);
+        std::unique_ptr<BodyVisitor> bodyp;
+        const auto it = m_design.processes.find(nodep);
+        if (alwaysp && it != m_design.processes.end()
+            && it->second.kind == Design::ProcessInfo::LOGIC) {
+            bodyp.reset(new BodyVisitor{alwaysp->stmtsp()});
+            // A message that never appears is no reason to wait for events
+            bodyp->removeDead(alwaysp->stmtsp());
+        }
         std::unordered_set<const AstVarRef*> holdps;  // What a hold reads, which is no input
         nodep->foreach([&](AstAssignDly* assignp) {
             if (!isHold(assignp)) return;
@@ -5100,11 +5112,7 @@ class CombProcesses final {
         if (!alwaysp) return;
         Block& block = m_blocks.back();
         block.comb = alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN;
-        const auto it = m_design.processes.find(alwaysp);
-        if (it == m_design.processes.end() || it->second.kind != Design::ProcessInfo::LOGIC) {
-            return;
-        }
-        std::unique_ptr<BodyVisitor> bodyp{new BodyVisitor{alwaysp->stmtsp()}};
+        if (!bodyp) return;
         // A shared variable has no events
         if (bodyp->isLogic() && alwaysp->forall([&](const AstVarRef* refp) {
                 return !m_design.sharedVariables.count(refp->varp());

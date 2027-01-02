@@ -726,6 +726,8 @@ class Lowering final {
     KnownValue valueOfName(const Expr& name, bool recorded) const;
     bool knowsValue(AstNodeExpr* exprp) const;
     AstNodeExpr* useKnownValues(AstNodeExpr* exprp) const;
+    bool changesKnown(const AstNodeStmt* stmtsp) const;
+    AstNodeExpr* decideCond(AstNodeExpr* condp) const;
     KnownValue valueOf(const Expr& expr, bool recorded, bool discrete) const;
     KnownValue valueOfPart(const Expr& expr, bool recorded, bool discrete) const;
     //! A constant or a type of a package that only the pass of its body can complete
@@ -2700,6 +2702,7 @@ public:
     bool leavesRangeOpen(const TypeSpec& spec) const;
     //! Fold a static expression to a constant, or null when one operand is not static
     static AstConst* foldStatic(AstNodeExpr* exprp);
+    static bool constantBit(AstNodeExpr* condp, bool& value);
     explicit Lowering(AstNetlist* rootp, const PackageTable::Impl* packagesp = nullptr,
                       const ModuleMap* modulesp = nullptr, Design* designp = nullptr)
         : m_rootp{rootp}
