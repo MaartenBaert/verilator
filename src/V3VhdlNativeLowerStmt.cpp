@@ -941,7 +941,7 @@ static void refuseCopies(AstNetlist* rootp, const Design& design) {
             todo.pop_back();
             if (!seen.insert(target.first).second) continue;
             const bool outside = target.first != hold.varp;
-            if ((hold.idle || outside) && design.resolvedps.count(target.first)
+            if ((hold.off || outside) && design.resolvedps.count(target.first)
                 && isShared(target.first, target.second)) {
                 unsupportedError(
                     hold.flp, std::string{"assignment of a signal to itself "}

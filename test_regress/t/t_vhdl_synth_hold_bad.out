@@ -4,4 +4,5 @@
 %Error-UNSUPPORTED: t/t_vhdl_synth_hold_bad.vhdl:20:7: Unsupported: VHDL assignment of a signal to itself through an inout port, as something else drives the signal too; leave the assignment out.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_vhdl_synth_hold_bad.vhdl:49:7: Unsupported: VHDL assignment of a signal to itself outside of a clock edge, as something else drives the signal too; leave the assignment out.
+%Error-UNSUPPORTED: t/t_vhdl_synth_hold_bad.vhdl:58:7: Unsupported: VHDL assignment of a signal to itself outside of a clock edge, as something else drives the signal too; leave the assignment out.
 %Error: Exiting due to

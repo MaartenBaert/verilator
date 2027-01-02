@@ -20,6 +20,7 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include "V3Container.h"
 #include "V3VhdlGenerics.h"
 #include "V3VhdlNativeAst.h"
 
@@ -274,7 +275,7 @@ struct Design final {
         const AstVar* varp;
         VIntervalSet<uint64_t> bits;
         FileLine* flp;  // Source location
-        bool idle;  // It runs between clock edges, where it was taken to do nothing
+        bool off;  // It runs without a clock edge
     };
     std::vector<Hold> holds;
     // Signals whose 'driving_value is read, and where

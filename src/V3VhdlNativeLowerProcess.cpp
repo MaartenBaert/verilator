@@ -2295,7 +2295,8 @@ struct Lowering::ActivationEmitter final {
             AstVarRef* const refp = VN_AS(assignp->lhsp()->baseFromp(true), VarRef);
             bool exact = false;
             m_lower.m_designp->holds.push_back({refp->varp(), refBits(refp, exact),
-                                                assignp->fileline(), m_offp->isIdle(assignp)});
+                                                assignp->fileline(),
+                                                !m_act.waits && m_offp->runs(assignp)});
         });
     }
 

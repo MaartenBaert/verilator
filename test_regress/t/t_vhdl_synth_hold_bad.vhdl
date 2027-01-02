@@ -29,11 +29,11 @@ use ieee.std_logic_1164.all;
 -- that between clock edges, or if the other driver is at the other side of a port.
 entity t is
   port (clk, d, e : in std_logic;
-        q, r, s, u : out std_logic);
+        q, r, s, u, v : out std_logic);
 end entity;
 
 architecture rtl of t is
-  signal q_i, r_i, s_i, u_i : std_logic := 'Z';
+  signal q_i, r_i, s_i, u_i, v_i : std_logic := 'Z';
 begin
   process (clk) begin
     if rising_edge(clk) then
@@ -50,7 +50,16 @@ begin
     end if;
   end process;
   r_i <= d when e = '1' else 'Z';
+  process (clk) begin
+    v_i <= '0';
+    if rising_edge(clk) then
+      v_i <= d;
+    else
+      v_i <= v_i;  -- Takes the place of the '0'
+    end if;
+  end process;
+  v_i <= d when e = '1' else 'Z';
   i : entity work.keep port map (clk, d, s_i, u_i);
   u_i <= d when e = '1' else 'Z';
-  (q, r, s, u) <= std_logic_vector'(q_i & r_i & s_i & u_i);
+  (q, r, s, u, v) <= std_logic_vector'(q_i & r_i & s_i & u_i & v_i);
 end architecture;
