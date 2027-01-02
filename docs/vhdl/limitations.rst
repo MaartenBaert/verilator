@@ -644,14 +644,18 @@ The characters come first, and the places that are not used hold NUL. It can be 
 indexed, be the selector of a ``case`` statement, be the value of a constant without bounds of its own, and go to and from subprograms. ``s'length``,
 ``s'right`` and ``s'high`` are of the actual text, never of the longest one. Limits:
 
-- A text that itself ends in NUL, such as ``integer'image(n) & NUL``, looks shorter than it is. In
-  a string of fixed length NUL is a character like any other.
+- Such a string should hold no NULs of its own: one at the end, as in ``integer'image(n) & NUL``,
+  makes it look shorter, and others are not printed. In a string of fixed length NUL is a character
+  like any other.
 - Where a length has to be known at elaboration, it is refused: ``string(1 to s'length)``,
   ``for i in s'range`` (``for i in 1 to s'length`` works), ``(1 to 20 - s'length => ' ')``, and a
   slice such as ``s(2 to s'length)``. ``buf(1 to s'length) := s`` works for a variable ``buf`` of
   fixed length.
-- An assignment to an object of fixed length is refused, also if the lengths would match whenever
-  it runs. So are such strings in ports and signals, and as an element of an array or a record.
+- Whatever has a fixed length cannot take such a string, also if the lengths would match whenever
+  it runs: a variable, a signal, a port, a generic, an element of an array or a record. A port
+  without bounds cannot either.
+- The longest length is that of the base type, as an integer may be outside its subtype when the
+  model runs: ``digit'image(d)`` has room for 11 characters, and is a string of varying length.
 - If a function returns strings with different left bounds, ``'left``, ``'right`` and indexes of its
   result are refused. What ``&`` makes of it has bounds again.
 - An index behind the last character reads NUL, or is reported with

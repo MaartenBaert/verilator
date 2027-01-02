@@ -51,11 +51,9 @@ static std::pair<int, int> textLengths(const VType& type) {
         const int unit = static_cast<int>(unitSuffix(type).size());
         return {1 + unit, 20 + unit};
     }
-    const bool bounded = type.intLow || type.intHigh;  // Else the predefined integer
-    const int low = static_cast<int>(std::to_string(bounded ? type.intLow : INT_MIN).size());
-    const int high = static_cast<int>(std::to_string(bounded ? type.intHigh : INT_MAX).size());
-    const int shortest = type.intLow > 0 ? low : type.intHigh < 0 ? high : 1;
-    return {shortest, std::max(low, high)};
+    // The argument may have any value of the base type. A variable of a subtype may too, as its
+    // range is not checked when it runs.
+    return {1, static_cast<int>(std::to_string(INT_MIN).size())};
 }
 
 //! The longest text that a format of realTextFormat gives
@@ -223,7 +221,7 @@ AstNodeExpr* Lowering::lowerRealText(const Expr& expr) {
 //! to_string of a scalar value, which this takes, as a value
 AstNodeExpr* Lowering::lowerScalarToString(const Expr& expr, AstNodeExpr* valuep) {
     FileLine* const flp = expr.flp;
-    VType type = typeOfLowered(*expr.args[0], valuep);
+    const VType type = typeOfLowered(*expr.args[0], valuep);
     const std::vector<std::string>& literals = type.literals.data();
     // A character literal is the character alone
     const bool named = std::none_of(literals.begin(), literals.end(),
@@ -232,7 +230,6 @@ AstNodeExpr* Lowering::lowerScalarToString(const Expr& expr, AstNodeExpr* valuep
     AstNodeExpr* argp = nullptr;
     if ((type.isInt() || type.isBoolean() || (type.kind == VType::ENUM && named))
         && appendScalarText(flp, type, valuep, fmt, argp)) {
-        (void)actualType(*expr.args[0], type);  // Its range
         return packText(expr, fmt, argp, textLengths(type));
     }
     unsupportedError(flp, "'to_string' of a value of this type");
@@ -387,7 +384,7 @@ AstNodeExpr* Lowering::lowerTextAttr(const Expr& expr, const VType& type) {
         const VBound left = type.room().left();
         if (attribute == "left" || attribute == "low") return makeIndex(flp, left);
         if (attribute == "length" || attribute == "right" || attribute == "high") {
-            AstNodeExpr* const textp = lowerExpr(*expr.a, nullptr);
+            AstNodeExpr* const textp = lowerAnyLength(*expr.a, nullptr);
             if (!textp) return nullptr;
             AstNodeExpr* const lengthp = textLength(textp, type);
             if (attribute == "length" || left.offset() == 1) return lengthp;
@@ -417,6 +414,14 @@ bool Lowering::checkVarying(FileLine* flp, const VType& target, const VType& sou
                                              " and its target has a static length.",
                                        true});
     return false;
+}
+
+//! An error if the type of a value has a length that varies, where it has to be static. The type
+//! gets one, to go on after the error.
+void Lowering::refuseLength(FileLine* flp, VType& type) const {
+    const VType fixed = type.varies() ? stringType(flp, type.width / 8) : type;
+    (void)checkVarying(flp, fixed, type, "value");
+    type = fixed;
 }
 
 //! Say which length in an expression that has to be static varies

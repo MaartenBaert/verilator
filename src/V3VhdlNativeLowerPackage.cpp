@@ -140,7 +140,7 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
         VType range = constType;
         constrainAggregateType(init, range);
         const bool bounded = range.isConstrained();
-        valuep = lowerExpr(init, bounded ? &range : nullptr);
+        valuep = lowerAnyLength(init, bounded ? &range : nullptr);
         if (!valuep) return false;
         // A null value keeps the bounds recorded while its expression was lowered
         if (!bounded) range = typeOfValue(init, valuep);

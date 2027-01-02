@@ -164,7 +164,7 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr) {
         return nullptr;
     }
     limitSize(flp, target);
-    AstNodeExpr* valuep = lowerExpr(*expr.a, &target);
+    AstNodeExpr* valuep = lowerAnyLength(*expr.a, &target);
     if (!valuep) return nullptr;
     if (!target.isConstrained()) {
         target = typeOfLowered(*expr.a, valuep);
@@ -451,7 +451,7 @@ AstNodeExpr* Lowering::lowerTypeConversion(FileLine* flp, const Expr& expr,
     const VType* const targetp = findType(expr.declp);
     if (!targetp) {
         // A string has the bounds of its operand (IEEE 1076-2008 9.3.6)
-        AstNodeExpr* const valuep = lowerExpr(*expr.a, nullptr);
+        AstNodeExpr* const valuep = lowerAnyLength(*expr.a, nullptr);
         if (!valuep) return nullptr;
         const VType type = typeOfValue(*expr.a, valuep);
         if (mark == "string" && isCharacterArray(type)) {
@@ -464,7 +464,7 @@ AstNodeExpr* Lowering::lowerTypeConversion(FileLine* flp, const Expr& expr,
     }
     const VType target = *targetp;  // The table may change
     const bool number = target.kind == VType::REAL || (target.isInt() && target.width == 32);
-    AstNodeExpr* valuep = lowerExpr(*expr.a, nullptr);
+    AstNodeExpr* valuep = lowerAnyLength(*expr.a, nullptr);
     if (!valuep) return nullptr;
     const VType::Kind valueKind = typeOfDType(valuep->dtypep()).kind;
     if (number && (valueKind == VType::INT || valueKind == VType::REAL)) {
@@ -600,7 +600,19 @@ AstNodeExpr* Lowering::shareValue(const Expr& expr, AstNodeExpr* valuep) {
     return valuep;
 }
 
+//! Lower an expression, for any place that needs a value of static width. A string of varying
+//! length is refused here, so that none gets into an object, port or generic with its padding.
 AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
+    AstNodeExpr* const valuep = lowerAnyLength(expr, contextp);
+    VType type;
+    if (!valuep || !noted(expr, type) || !type.varies()) return valuep;
+    refuseLength(expr.flp, type);
+    m_exprTypes[expr.serial] = LoweredType{valuep, type};
+    return valuep;
+}
+
+//! Lower an expression for a caller that looks at VType::varies of its type
+AstNodeExpr* Lowering::lowerAnyLength(const Expr& expr, const VType* contextp) {
     m_exprTypes.erase(expr.serial);
     if (expr.role == Expr::ROLE_UNKNOWN) {
         unsupportedError(expr.flp, "expression whose type depends on something unsupported");
@@ -761,7 +773,7 @@ AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
     case Expr::QUAL: return lowerQualification(flp, expr);
     case Expr::ATTR: return lowerAttr(expr);
     case Expr::SELECTED: return lowerSelectedExpr(expr);
-    case Expr::PAREN: return lowerExpr(*expr.a, contextp);
+    case Expr::PAREN: return lowerAnyLength(*expr.a, contextp);
     case Expr::UNARY: return lowerUnary(flp, expr, contextp);
     case Expr::BINARY: return lowerBinary(expr);
     case Expr::INDEX: return lowerDesignator(expr, false);
@@ -998,10 +1010,10 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, BinaryOperands& ops) {
     const bool function = expr.kind == Expr::CALL;
     const Expr& left = function ? *expr.args[0] : *expr.a;
     const Expr& right = function ? *expr.args[1] : *expr.b;
-    ops.lp = lowerExpr(left, nullptr);
+    ops.lp = lowerAnyLength(left, nullptr);
     if (!ops.lp) return false;
     ops.lt = typeOfLowered(left, ops.lp);
-    ops.rp = lowerExpr(right, nullptr);
+    ops.rp = lowerAnyLength(right, nullptr);
     if (!ops.rp) {
         VL_DO_CLEAR(ops.lp->deleteTree(), ops.lp = nullptr);
         return false;
@@ -2519,8 +2531,7 @@ AstNodeExpr* Lowering::lowerArrayMinMax(const Expr& array, bool maximum) {
     const VType type = typeOfLowered(array, arrayp);
     if (!type.isVector()
         || (type.elemp && (type.elemp->isVector() || type.elemp->elemp)
-            && !type.elemp->isCharacter())
-        || type.varies()) {
+            && !type.elemp->isCharacter())) {
         unsupportedError(flp, "minimum or maximum of a value that is not an array of scalars");
         arrayp->deleteTree();
         return nullptr;
@@ -3038,7 +3049,7 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write, WholeValue*
             unsupportedError(flp, "selection of a non-name expression");
             return nullptr;
         }
-        AstNodeExpr* const basep = expressionPrefix ? lowerExpr(prefix, nullptr)
+        AstNodeExpr* const basep = expressionPrefix ? lowerAnyLength(prefix, nullptr)
                                                     : lowerDesignator(prefix, write, wholep);
         if (!basep) return nullptr;
         if (!lowerSkippedBounds(*expr.a, prefix)) {
@@ -3460,7 +3471,7 @@ bool Lowering::isRunWidthSlice(const Expr& value) {
 //! varying length, with NULs above it.
 AstNodeExpr* Lowering::lowerWideValue(const Expr& value, const VType& type) {
     if (!isRunWidthSlice(value)) {
-        AstNodeExpr* const valuep = lowerExpr(value, &type);
+        AstNodeExpr* const valuep = lowerAnyLength(value, &type);
         VType valueType;
         if (!valuep || !noted(value, valueType) || !valueType.varies()) return valuep;
         return rightAligned(valuep, valueType);

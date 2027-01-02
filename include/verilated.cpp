@@ -2658,7 +2658,7 @@ double VL_ATOREAL_N(const std::string& str) VL_PURE {
 IData VL_NTOI_I(int obits, const std::string& str) VL_PURE { return VL_NTOI_Q(obits, str); }
 QData VL_NTOI_Q(int obits, const std::string& str) VL_PURE {
     QData out = 0;
-    const char* const datap = str.data();
+    const uint8_t* const datap = reinterpret_cast<const uint8_t*>(str.data());
     int pos = static_cast<int>(str.length()) - 1;
     int bit = 0;
     while (bit < obits && pos >= 0) {
@@ -2672,7 +2672,7 @@ void VL_NTOI_W(int obits, WDataOutP owp, const std::string& str, int truncFront)
     // Could also be called VL_CVT_PACK_STR_WN; converts string to wide
     const int words = VL_WORDS_I(obits);
     for (int i = 0; i < words; ++i) owp[i] = 0;
-    const char* const datap = str.data();
+    const uint8_t* const datap = reinterpret_cast<const uint8_t*>(str.data());
     int pos = static_cast<int>(str.length()) - 1 - truncFront;
     int bit = 0;
     while (bit < obits && pos >= 0) {

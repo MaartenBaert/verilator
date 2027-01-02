@@ -77,6 +77,12 @@ architecture sim of t is
     return found;
   end function;
 
+  function codes(s : string) return string is
+  begin
+    return integer'image(character'pos(s(1))) & " " & integer'image(character'pos(s(2))) & " "
+      & integer'image(character'pos(s(3)));
+  end function;
+
   procedure show(name, s : string) is
     variable l : line;
   begin
@@ -115,6 +121,8 @@ begin
 
       show("image", integer'image(n));
       show("range", small_t'image(small));
+      show("outside", small_t'image(n) & " " & positive'image(-n / 2) & " " & to_string(small));
+      show("codes", codes(character'image(character'val(200 + i))));
       show("state", state_t'image(state));
       show("fixed", named_t'image(a) & std_logic'image(flag));
       show("bool", boolean'image(n > 0));

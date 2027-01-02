@@ -127,7 +127,7 @@ AstNodeExpr* Lowering::lowerForCheck(const Expr& expr, const VType* contextp) {
         const Trying trying{*this};
         VL_RESTORER(m_forCheck);
         m_forCheck = true;
-        valuep = lowerExpr(expr, contextp);
+        valuep = lowerAnyLength(expr, contextp);
         if (valuep && trying.failed()) VL_DO_CLEAR(valuep->deleteTree(), valuep = nullptr);
     }
     AstNodeStmt* const pendingp = takePendingStmts();

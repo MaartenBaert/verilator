@@ -1531,7 +1531,9 @@ bool Lowering::derivePortType(const EntityUnit& entity, const Concurrent& conc,
             sizeAggregateType(value, type);
         }
         if (type.isConstrained() && !type.countsFromOrigin()) return true;
-        return typeOfUnused(value, type);
+        if (!typeOfUnused(value, type)) return false;
+        refuseLength(value.flp, type);
+        return true;
     };
     const auto fits = [&](const VType& type) {
         return base.kind == VType::RECORD ? type.kind == VType::RECORD : type.isVector();
@@ -2839,17 +2841,19 @@ AstNodeStmt* Lowering::lowerWire(const Concurrent& stmt) {
     const VType ltype = typeOfLowered(*stmt.target, lhsp);
     // A bare `x <= unaffected;` never assigns x. The target is lowered first, so its name
     // is still checked. A whole null array is a no-op, and a zero-width assignment fails in
-    // V3Width.
+    // V3Width. The value of a null string is lowered all the same, as its length may vary.
     const bool unaffected
         = stmt.kind == Concurrent::ASSIGN && stmt.value->kind == Expr::UNAFFECTED;
-    if (unaffected || (ltype.isVector() && ltype.width == 0)) {
+    const bool isNull = ltype.isVector() && ltype.width == 0;
+    if (unaffected || (isNull && !isCharacterArray(ltype))) {
         lhsp->deleteTree();
         return nullptr;
     }
     AstNodeExpr* const rhsp = stmt.kind == Concurrent::COND_ASSIGN
                                   ? lowerAlternatives(stmt, ltype)
                                   : lowerValue(*stmt.value, ltype, "assignment value");
-    if (!rhsp) {
+    if (!rhsp || isNull) {
+        if (rhsp) rhsp->deleteTree();
         lhsp->deleteTree();
         return nullptr;
     }

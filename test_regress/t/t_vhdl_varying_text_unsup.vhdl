@@ -6,6 +6,17 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+entity sub is
+  port (
+    fixed : in string(1 to 11) := (others => ' ');
+    open_range : in string := "abc"
+  );
+end entity;
+
+architecture rtl of sub is
+begin
+end architecture;
+
 entity t is
   port (
     n : in integer;
@@ -19,6 +30,7 @@ architecture rtl of t is
   signal three : string(1 to 3);
   signal other : string(1 to 3);
   signal longest : string(1 to 11);
+  signal empty : string(1 to 0);
 
   function word(v : integer) return string is
     constant WORDS : string := "onethree";
@@ -77,10 +89,19 @@ architecture rtl of t is
 begin
   three <= integer'image(n);
   longest <= integer'image(n);
+  empty <= integer'image(n);
+
+  -- With room for the longest text
+  whole : entity work.sub port map (fixed => integer'image(n));
+  part : entity work.sub port map (fixed(1 to 11) => integer'image(n));
+  unconstrained : entity work.sub port map (open_range => integer'image(n));
 
   process (n, c)
     subtype two_t is string(1 to 2);
+    variable none : string(1 to 0);
   begin
+    none := integer'image(n);
+    longest(3 to 2) <= integer'image(n);
     other <= character'image(c);
     pair <= (word(n), "abc");
     report head(integer'image(n));

@@ -445,7 +445,7 @@ void Lowering::explainNotStatic(const Expr* exprp) {
     VL_RESTORER(m_onlyFolds);
     m_materializeLocals = false;
     m_onlyFolds = true;
-    if (AstNodeExpr* const valuep = lowerExpr(*exprp, nullptr)) valuep->deleteTree();
+    if (AstNodeExpr* const valuep = lowerAnyLength(*exprp, nullptr)) valuep->deleteTree();
     (void)anyPart(*exprp, [&](const Expr& part) {
         const Object* const objectp = findObject(part);
         if (objectp && objectp->isVariable() && objectp->type.isInt()) {
@@ -2686,7 +2686,7 @@ std::string stringTextOfConst(AstConst* constp) {
 bool Lowering::typeOfUnused(const Expr& value, VType& type) {
     if (typeOfDesignator(value, type)) return true;
     const TypeProbe probe{*this};
-    AstNodeExpr* const valuep = lowerExpr(value, nullptr);
+    AstNodeExpr* const valuep = lowerAnyLength(value, nullptr);
     if (!valuep) return false;
     type = typeOfLowered(value, valuep);
     valuep->deleteTree();
@@ -2705,7 +2705,7 @@ bool Lowering::typeAhead(const Expr& value, VType& type) {
         type = ahead.type;
         return true;
     }
-    AstNodeExpr* const valuep = lowerExpr(value, nullptr);
+    AstNodeExpr* const valuep = lowerAnyLength(value, nullptr);
     if (!valuep) return false;
     type = typeOfLowered(value, valuep);
     m_ahead.push_back({value.serial, valuep, type});

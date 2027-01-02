@@ -55,7 +55,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         fmt += left ? staticFmt + padding : padding + staticFmt;
         return true;
     }
-    AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
+    AstNodeExpr* const valuep = lowerAnyLength(expr, nullptr);
     if (!valuep) return false;
     if (isNullDType(valuep->dtypep())) {  // No characters, only the field
         valuep->deleteTree();
@@ -530,7 +530,7 @@ AstNodeStmt* Lowering::makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr&
         unsupportedError(modep->flp, "file open mode that is not static");
         return nullptr;
     }
-    AstNodeExpr* const namep = lowerExpr(nameExpr, nullptr);
+    AstNodeExpr* const namep = lowerAnyLength(nameExpr, nullptr);
     if (!namep) return nullptr;
     AstNodeExpr* const textp = shownText(namep, typeOfLowered(nameExpr, namep));
     AstVar* const namevarp = fileNameVar(flp, filevarp);

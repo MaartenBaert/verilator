@@ -979,7 +979,7 @@ AstNodeExpr* Lowering::lowerValue(const Expr& value, const VType& target, const 
                                   bool dead) {
     VL_RESTORER(m_maybeDead);
     m_maybeDead += dead;
-    AstNodeExpr* const valuep = lowerExpr(value, &target);
+    AstNodeExpr* const valuep = lowerAnyLength(value, &target);
     if (!valuep) return nullptr;
     checkLength(target, value, valuep, what);
     return resizeExpr(valuep, target, value.flp);
@@ -1171,7 +1171,7 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
                 return false;
             }
             AstNodeExpr* const initp
-                = lowerExpr(*formal.init, constrained ? &formalType : nullptr);
+                = lowerAnyLength(*formal.init, constrained ? &formalType : nullptr);
             if (!initp) return false;
             InlineBinding binding{initp, false, VType{}, nullptr};
             binding.type = typeOfLowered(*formal.init, initp);
@@ -1268,7 +1268,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         AstNodeExpr* actualp = backsp && formalp->mode != PortMode::INPUT
                                    ? evalPlace(actual, place, whole)
                                : asLvalue && copiesp ? lowerDesignator(actual, true)
-                                                     : lowerExpr(actual, ctxp);
+                                                     : lowerAnyLength(actual, ctxp);
         if (!actualp) return false;
         InlineBinding binding{actualp, asLvalue, VType{}, nullptr};
         VType source;
@@ -1753,7 +1753,7 @@ bool Lowering::evalReport(const Stmt& stmt) {
 //! after an error.
 bool Lowering::lowerUnseen(const Expr& expr, const VType* contextp) {
     if (!hasToRun(expr)) return true;
-    AstNodeExpr* valuep = lowerExpr(expr, contextp);
+    AstNodeExpr* valuep = lowerAnyLength(expr, contextp);
     if (m_evaluating) valuep = evalConst(expr.flp, valuep);
     if (valuep) valuep->deleteTree();
     return valuep;
@@ -2672,7 +2672,7 @@ AstNodeExpr* Lowering::returnValue(const Stmt& stmt, VType& type) {
     const AheadScope ahead{*this};
     if (formalType(declared, type)) sizeAggregateType(*stmt.value, type);
     if (type.dtp && type.isConstrained()) return lowerValue(*stmt.value, type, "return value");
-    AstNodeExpr* const valuep = lowerExpr(*stmt.value, nullptr);
+    AstNodeExpr* const valuep = lowerAnyLength(*stmt.value, nullptr);
     if (valuep) type = typeOfValue(*stmt.value, valuep);
     return valuep;
 }

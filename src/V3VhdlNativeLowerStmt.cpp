@@ -1453,6 +1453,9 @@ AstNodeStmt* Lowering::lowerNullAssign(const Stmt& stmt) {
     if (value.kind == Expr::AGG_POSITIONAL || value.kind == Expr::AGG_NAMED
         || value.kind == Expr::AGG_OTHERS) {
         noteSkipped(value);  // It has no elements
+    } else if (typed && isCharacterArray(type)) {
+        // Lowered even without calls, as its length may vary
+        if (AstNodeExpr* const valuep = lowerExpr(value, &type)) valuep->deleteTree();
     } else {
         lowerUnseen(value, typed ? &type : nullptr);
     }
@@ -1600,7 +1603,7 @@ std::vector<bool> Lowering::maybeDead(const std::vector<const Expr*>& conditions
 //! that compare it. False after an error.
 bool Lowering::shareSelector(const Stmt& stmt) {
     if (!stmt.selector || !hasToRun(*stmt.selector)) return true;
-    AstNodeExpr* const valuep = lowerExpr(*stmt.selector, nullptr);
+    AstNodeExpr* const valuep = lowerAnyLength(*stmt.selector, nullptr);
     if (valuep) valuep->deleteTree();  // In m_shared
     return valuep;
 }
@@ -1789,7 +1792,7 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
 
 AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
-    AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
+    AstNodeExpr* const selectorp = lowerAnyLength(*stmt.selector, nullptr);
     if (!selectorp) return nullptr;
     AstNodeDType* const selDtp = selectorp->dtypep();
     const VType selType = typeOfLowered(*stmt.selector, selectorp);
@@ -3458,7 +3461,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         if (readsObject(expr) || callsImpure(expr)) return false;
         // Those of an earlier part of the message stay
         AstNodeStmt* const outerPendingp = takePendingStmts();
-        AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
+        AstNodeExpr* const valuep = lowerAnyLength(expr, nullptr);
         AstConst* const constp = foldStatic(valuep);
         if (valuep) valuep->deleteTree();
         if (!constp) discardPendingStmts();

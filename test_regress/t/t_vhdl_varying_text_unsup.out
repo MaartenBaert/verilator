@@ -1,24 +1,32 @@
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:38:30: Unsupported: VHDL attribute 'length' of a string whose length is only known at run time, where it has to be static.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:50:30: Unsupported: VHDL attribute 'length' of a string whose length is only known at run time, where it has to be static.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:38:18: Unsupported: VHDL non-static range constraint.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:44:25: Unsupported: VHDL attribute 'range' of a string whose length is only known at run time, where it has to be static.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:44:18: Unsupported: VHDL non-static range constraint.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:51:14: Unsupported: VHDL attribute 'range' of a string whose length is only known at run time, where it has to be static.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:51:5: Unsupported: VHDL loop range whose bounds are not static.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:58:27: Unsupported: VHDL attribute 'length' of a string whose length is only known at run time, where it has to be static.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:58:17: Unsupported: VHDL non-static aggregate choice range.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:58:17: Unsupported: VHDL run-time text in a report message.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:63:12: Unsupported: VHDL non-static slice width.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:68:26: Unsupported: VHDL attribute 'left' of a string whose length is only known at run time.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:94:17: Unsupported: VHDL element or slice of a value whose bounds are not static.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:94:17: Unsupported: VHDL run-time text in a report message.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:73:42: Unsupported: VHDL string whose length is only known at run time, as a part of an aggregate.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:75:16: Unsupported: VHDL run-time text in a report message.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:78:12: Unsupported: VHDL assignment value is a string whose length is only known at run time, and its target has a static length.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:79:14: Unsupported: VHDL assignment value is a string whose length is only known at run time, and its target has a static length.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:84:14: Unsupported: VHDL assignment value is a string whose length is only known at run time, and its target has a static length.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:85:14: Unsupported: VHDL aggregate element is a string whose length is only known at run time, and its target has a static length.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:86:17: Unsupported: VHDL actual is a string whose length is only known at run time, and its target has a static length.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:87:19: Unsupported: VHDL qualified operand is a string whose length is only known at run time, and its target has a static length.
-%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:72:36: Unsupported: VHDL constant value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:50:18: Unsupported: VHDL non-static range constraint.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:56:25: Unsupported: VHDL attribute 'range' of a string whose length is only known at run time, where it has to be static.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:56:18: Unsupported: VHDL non-static range constraint.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:63:14: Unsupported: VHDL attribute 'range' of a string whose length is only known at run time, where it has to be static.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:63:5: Unsupported: VHDL loop range whose bounds are not static.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:70:27: Unsupported: VHDL attribute 'length' of a string whose length is only known at run time, where it has to be static.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:70:17: Unsupported: VHDL non-static aggregate choice range.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:70:17: Unsupported: VHDL run-time text in a report message.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:75:12: Unsupported: VHDL non-static slice width.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:80:26: Unsupported: VHDL attribute 'left' of a string whose length is only known at run time.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:115:17: Unsupported: VHDL element or slice of a value whose bounds are not static.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:115:17: Unsupported: VHDL run-time text in a report message.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:85:42: Unsupported: VHDL string whose length is only known at run time, as a part of an aggregate.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:87:16: Unsupported: VHDL run-time text in a report message.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:90:12: Unsupported: VHDL assignment value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:91:14: Unsupported: VHDL assignment value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:92:12: Unsupported: VHDL assignment value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:95:46: Unsupported: VHDL value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:96:54: Unsupported: VHDL value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:97:59: Unsupported: VHDL value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:103:13: Unsupported: VHDL value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:104:24: Unsupported: VHDL value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:105:14: Unsupported: VHDL assignment value is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:106:14: Unsupported: VHDL aggregate element is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:107:17: Unsupported: VHDL actual is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:108:19: Unsupported: VHDL qualified operand is a string whose length is only known at run time, and its target has a static length.
+%Error-UNSUPPORTED: t/t_vhdl_varying_text_unsup.vhdl:84:36: Unsupported: VHDL value is a string whose length is only known at run time, and its target has a static length.
+%Error: t/t_vhdl_varying_text_unsup.vhdl:84:36: VHDL: constant value does not have the target's length (IEEE 1076-2008 9.3.6).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

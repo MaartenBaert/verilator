@@ -1848,6 +1848,7 @@ class Lowering final {
 
     AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerAnyLength(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerExprKind(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerCharLiteral(FileLine* flp, const Expr& expr, const VType& type);
     AstNodeExpr* lowerStringLiteral(FileLine* flp, const Expr& expr, const VType& type);
@@ -2152,6 +2153,7 @@ class Lowering final {
     void refuseVarying(FileLine* flp, const std::string& attribute) const;
     bool checkVarying(FileLine* flp, const VType& target, const VType& source,
                       const std::string& what) const;
+    void refuseLength(FileLine* flp, VType& type) const;
     void explainVarying(const Expr* exprp) const;
     //! Append the text of a message part fixed at elaboration; false when the part is
     //! not a string, and reported when it is one the frontend cannot print
