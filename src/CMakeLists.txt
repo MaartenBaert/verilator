@@ -214,6 +214,7 @@ set(HEADERS
     V3VariableOrder.h
     V3VhdlConst.h
     V3VhdlCopy.h
+    V3VhdlFlow.h
     V3VhdlGenerics.h
     V3VhdlLink.h
     V3VhdlNative.h

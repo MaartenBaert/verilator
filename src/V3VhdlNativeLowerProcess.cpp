@@ -27,6 +27,7 @@
 #include "V3Graph.h"
 #include "V3Hasher.h"
 #include "V3Stats.h"
+#include "V3VhdlFlow.h"
 #include "V3VhdlNativeLower.h"
 #include "V3VhdlNativeLowerImpl.h"
 
@@ -165,30 +166,26 @@ public:
     using IsVariable = std::function<bool(const AstVar*)>;
 
 private:
-    //! What happened on a path since some statement
-    struct Path final {
-        VarBits assigned;  // Bits assigned
-        VarBits held;  // Bits of signals that may have been told to keep their value after that
-        std::unordered_map<const AstVar*, int> values;  // New values of variables, -1 if unknown
-    };
-    //! What may have happened on some way to a statement
-    struct Past final {
-        std::unordered_set<AstVar*> heldps;  // Variables read before being assigned
-        std::unordered_set<AstVar*> drivenps;  // Signals in m_selfps that got a value
-        std::unordered_set<AstVar*> derivedps;  // Variables that got their value from signals
-        void add(const Past& that) {
-            heldps.insert(that.heldps.begin(), that.heldps.end());
-            drivenps.insert(that.drivenps.begin(), that.drivenps.end());
-            derivedps.insert(that.derivedps.begin(), that.derivedps.end());
+    //! What the current path did with a variable or signal
+    struct Use final {
+        VIntervalSet<uint64_t> assigned;  // Bits assigned, and not told to keep their value since
+        int value = -1;  // Of a one-bit variable, -1 if it is not known
+        // What may have happened on some way here
+        bool early = false;  // Read before being assigned
+        bool driven = false;  // A signal in m_selfps got a value
+        bool derived = false;  // A variable got its value from signals
+        void addFacts(const Use& that) {
+            early |= that.early;
+            driven |= that.driven;
+            derived |= that.derived;
+        }
+        //! Whether statements may find anything else if they start from this after `before`
+        bool matters(const Use& before) const {
+            return early != before.early || driven != before.driven || derived != before.derived
+                   || !before.assigned.minus(assigned).empty();
         }
     };
-    //! The paths that meet after a statement
-    struct Meeting final {
-        std::size_t level;  // Number of entries of m_paths outside of the statement
-        bool reached = false;  // There is one
-        Path path;  // What happened on all of them since the start of the statement
-        Past past;  // That of any of them
-    };
+    using Flow = VhdlFlow<const AstVar*, Use>;
 
     // STATE
     const bool m_auditing;  // Look at the logic only, and leave out what never runs
@@ -199,10 +196,9 @@ private:
     bool m_live = true;  // Some run gets here
     bool m_ended = false;  // The current path ended the simulation
     std::vector<AstVarRef*> m_targetps;  // References the current assignment writes
-    std::vector<Path> m_paths;  // The current path, by enclosing branch
-    std::unordered_map<const AstNode*, Meeting> m_exits;  // Of the enclosing loops and jump blocks
+    Flow m_flow;  // What the current path did
+    std::unordered_map<const AstNode*, Flow::Meeting> m_exits;  // Of the loops and jump blocks
     const AstLoop* m_loopp = nullptr;  // The innermost enclosing loop
-    Past m_past;  // Of the current path
     std::unordered_set<AstVar*> m_selfps;  // Signals that the body assigns to themselves
     const IsVariable m_isVariable;  // Not a signal; only for the runs between clock edges
     const BodyVisitor* const m_offp;  // Those runs, if these are others
@@ -218,24 +214,14 @@ private:
     std::unordered_map<const AstNode*, int> m_takens;  // Index of the branch, -1 if it varies
 
     // METHODS
-    //! Value of a one-bit variable on the current path, -1 if it is not known. Ignores what
-    //! happened in the entries of m_paths from `levels` on.
-    int valueOf(const AstVar* varp, std::size_t levels = std::string::npos) const {
-        const std::size_t skipped = m_paths.size() - std::min(levels, m_paths.size());
-        for (auto it = m_paths.rbegin() + skipped; it != m_paths.rend(); ++it) {
-            const auto valueIt = it->values.find(varp);
-            if (valueIt != it->values.end()) return valueIt->second;
-        }
-        return -1;
-    }
     //! Keep the value that a variable gets
     void setValue(const AstVarRef* refp, int value) {
-        if (refp->width() != 1 || (value < 0 && valueOf(refp->varp()) < 0)) return;
-        m_paths.back().values[refp->varp()] = value;
+        if (refp->width() != 1 || m_flow[refp->varp()].value == value) return;
+        m_flow.change(refp->varp()).value = value;
     }
     int condition(const AstNodeExpr* exprp) const {
         if (!m_auditing) return -1;
-        return constantCondition(exprp, [this](const AstVar* varp) { return valueOf(varp); });
+        return constantCondition(exprp, [this](const AstVar* varp) { return m_flow[varp].value; });
     }
     //! Forget the values of what these statements write
     void forgetWritten(AstNode* nodesp) {
@@ -249,78 +235,24 @@ private:
             iterateConst(stmtsp);
         }
     }
-    //! These bits, apart from those of the variable in `others`
-    static VIntervalSet<uint64_t> without(const VIntervalSet<uint64_t>& bits,
-                                          const VarBits& others, AstVar* varp) {
-        const auto it = others.find(varp);
-        return it == others.end() ? bits : bits.minus(it->second);
-    }
-    static void release(VarBits& bits, const VarBits::value_type& entry) {
-        const auto it = bits.find(entry.first);
-        if (it != bits.end()) it->second = it->second.minus(entry.second);
-    }
-    //! The current path is one of these. Only what all of them do is kept, so this takes no
-    //! memory for each.
-    void addPath(Meeting& meeting) {
-        if (m_ended) return;
-        meeting.past.add(m_past);
-        VarBits& assigned = meeting.path.assigned;
-        std::unordered_map<const AstVar*, int>& values = meeting.path.values;
-        const auto beginIt = m_paths.begin() + meeting.level;
-        for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
-            for (const auto& entry : pathIt->held) {
-                VIntervalSet<uint64_t> bits = entry.second;
-                for (auto laterIt = pathIt + 1; laterIt != m_paths.end(); ++laterIt) {
-                    bits = without(bits, laterIt->assigned, entry.first);
-                }
-                if (!bits.empty()) meeting.path.held[entry.first].add(bits);
-            }
-        }
-        if (!meeting.reached) {
-            meeting.reached = true;
-            for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
-                for (const auto& entry : pathIt->held) release(assigned, entry);
-                for (const auto& entry : pathIt->assigned) assigned[entry.first].add(entry.second);
-                for (const auto& entry : pathIt->values) values[entry.first] = entry.second;
-            }
+    //! Keep what all paths did, and what any of them may have done
+    static void join(const AstVar*, Use& joined, const Use& use, bool first) {
+        if (first) {
+            joined = use;
             return;
         }
-        for (auto it = assigned.begin(); it != assigned.end();) {
-            VIntervalSet<uint64_t> missing = it->second;
-            for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
-                const auto heldIt = pathIt->held.find(it->first);
-                if (heldIt != pathIt->held.end()) {
-                    missing.add(it->second.minus(it->second.minus(heldIt->second)));
-                }
-                missing = without(missing, pathIt->assigned, it->first);
-            }
-            if (!missing.empty()) it->second = it->second.minus(missing);
-            it = it->second.empty() ? assigned.erase(it) : std::next(it);
-        }
-        // What the other paths left alone has the value from before the statement
-        for (auto pathIt = beginIt; pathIt != m_paths.end(); ++pathIt) {
-            for (const auto& entry : pathIt->values) {
-                values.emplace(entry.first, valueOf(entry.first, meeting.level));
-            }
-        }
-        for (auto& entry : values) {
-            if (valueOf(entry.first) != entry.second) entry.second = -1;
-        }
+        joined.assigned = joined.assigned.minus(joined.assigned.minus(use.assigned));
+        if (joined.value != use.value) joined.value = -1;
+        joined.addFacts(use);
+    }
+    //! The current path is one of these
+    void addPath(Flow::Meeting& meeting) {
+        if (!m_ended) m_flow.meet(meeting, join);
     }
     //! Continue where these paths meet, which nothing gets to if there are none
-    void join(Meeting meeting) {
-        m_live = meeting.reached;
-        m_past = std::move(meeting.past);
-        Path& path = m_paths.back();
-        for (const auto& entry : meeting.path.held) {
-            release(path.assigned, entry);
-            path.held[entry.first].add(entry.second);
-        }
-        for (const auto& entry : meeting.path.assigned) {
-            release(path.held, entry);
-            path.assigned[entry.first].add(entry.second);
-        }
-        for (const auto& entry : meeting.path.values) { path.values[entry.first] = entry.second; }
+    void finish(Flow::Meeting meeting) {
+        m_live = meeting.reached();
+        m_flow.finish(std::move(meeting), join);
     }
     static AstNode* selectorOf(const AstNode* nodep) {
         if (const AstIf* const ifp = VN_CAST(nodep, If)) return ifp->condp();
@@ -370,29 +302,21 @@ private:
         iterateConst(selectorOf(nodep));
         // The choices of a case cover every value of the selector (IEEE 1076-2008 10.9)
         if (stmtps.empty()) return;
-        const Past before = m_past;
-        Meeting meeting{m_paths.size(), false, {}, {}};
+        Flow::Meeting meeting = m_flow.start();
         for (AstNode* const stmtp : stmtps) {
             VL_RESTORER(m_ended);
             m_live = true;
-            m_past = before;
-            m_paths.emplace_back();
             statements(stmtp);
             if (m_live) addPath(meeting);
-            m_paths.pop_back();
+            m_flow.rewind(meeting);
         }
-        join(std::move(meeting));
+        finish(std::move(meeting));
     }
-    void startExits(const AstNode* nodep) {
-        m_exits.emplace(nodep, Meeting{m_paths.size(), false, {}, {}});
-        m_paths.emplace_back();
-    }
-    void joinExits(const AstNode* nodep) {
-        m_paths.pop_back();
+    void finishExits(const AstNode* nodep) {
         const auto it = m_exits.find(nodep);
-        Meeting meeting = std::move(it->second);
+        Flow::Meeting meeting = std::move(it->second);
         m_exits.erase(it);
-        join(std::move(meeting));
+        finish(std::move(meeting));
     }
 
     // VISITORS
@@ -409,15 +333,11 @@ private:
         bool exact = false;
         VIntervalSet<uint64_t> bits = refBits(nodep, exact);
         // A signal keeps the value from before the run, only a variable changes at once
-        if (!m_signalps.count(nodep->varp())) {
-            for (const Path& path : m_paths) {
-                const auto it = path.assigned.find(nodep->varp());
-                if (it != path.assigned.end()) bits = bits.minus(it->second);
-            }
-        }
+        const Use& use = m_flow[nodep->varp()];
+        if (!m_signalps.count(nodep->varp())) bits = bits.minus(use.assigned);
         if (bits.empty()) return;
         m_early[nodep->varp()].add(bits);
-        m_past.heldps.insert(nodep->varp());
+        if (!use.early) m_flow.change(nodep->varp()).early = true;
     }
     void visit(AstNodeAssign* nodep) override {
         if (nodep->timingControlp() || !(VN_IS(nodep, Assign) || VN_IS(nodep, AssignDly))) {
@@ -433,35 +353,29 @@ private:
         }
         const bool hold = VN_IS(nodep, AssignDly) && isHold(nodep);
         const bool derived = m_isVariable && nodep->rhsp()->exists([this](const AstVarRef* refp) {
-            return m_past.derivedps.count(refp->varp())
+            return m_flow[refp->varp()].derived
                    || (!refp->varp()->isParam() && !m_isVariable(refp->varp()));
         });
         if (derived) m_derivedps.insert(nodep);
         for (AstVarRef* const refp : m_targetps) {
             AstVar* const varp = refp->varp();
             (VN_IS(nodep, AssignDly) ? m_signalps : m_variableps).insert(varp);
-            if (VN_IS(nodep, Assign)) {
-                if (m_past.heldps.count(varp)) m_accumulates = true;
-                if (derived) {
-                    m_past.derivedps.insert(varp);
-                } else if (nodep->lhsp() == refp) {
-                    m_past.derivedps.erase(varp);
-                }
-            } else if (hold) {
-                if (m_past.drivenps.count(varp)) m_cancelps.insert(nodep);
-            } else if (m_selfps.count(varp)) {
-                m_past.drivenps.insert(varp);
-            }
             bool exact = false;
             const VIntervalSet<uint64_t> bits = refBits(refp, exact);
             m_written[varp].add(bits);
-            Path& path = m_paths.back();
+            Use& use = m_flow.change(varp);
+            if (VN_IS(nodep, Assign)) {
+                if (use.early) m_accumulates = true;
+                if (derived || nodep->lhsp() == refp) use.derived = derived;
+            } else if (hold) {
+                if (use.driven) m_cancelps.insert(nodep);
+            } else if (m_selfps.count(varp)) {
+                use.driven = true;
+            }
             if (hold) {
-                release(path.assigned, {varp, bits});
-                path.held[varp].add(bits);
+                use.assigned = use.assigned.minus(bits);
             } else if (exact) {
-                release(path.held, {varp, bits});
-                path.assigned[varp].add(bits);
+                use.assigned.add(bits);
             }
             if (VN_IS(nodep, Assign) && refp->width() == 1) {
                 setValue(refp, nodep->lhsp() == refp ? condition(nodep->rhsp()) : -1);
@@ -475,11 +389,21 @@ private:
         VL_RESTORER(m_loopp);
         m_loopp = nodep;
         if (nodep->stmtsp()) forgetWritten(nodep->stmtsp());
-        startExits(nodep);
+        m_exits.emplace(nodep, m_flow.start());
+        statements(nodep->stmtsp());
         // One iteration may read what the one before left
-        for (int i = 0; i < 2; ++i) statements(nodep->stmtsp());
-        m_exits.at(nodep).past.add(m_past);
-        joinExits(nodep);
+        bool again = false;
+        m_flow.foreachChange(m_exits.at(nodep),
+                             [&](const AstVar*, const Use& before, const Use& use) {
+                                 again = again || use.matters(before);
+                             });
+        if (again) statements(nodep->stmtsp());
+        std::vector<std::pair<const AstVar*, Use>> uses;
+        m_flow.foreachChange(
+            m_exits.at(nodep),
+            [&](const AstVar* varp, const Use&, const Use& use) { uses.emplace_back(varp, use); });
+        finishExits(nodep);
+        for (const auto& entry : uses) m_flow.change(entry.first).addFacts(entry.second);
     }
     void visit(AstLoopTest* nodep) override {
         const int value = condition(nodep->condp());
@@ -488,10 +412,10 @@ private:
         if (value == 0) m_live = false;
     }
     void visit(AstJumpBlock* nodep) override {
-        startExits(nodep);
+        m_exits.emplace(nodep, m_flow.start());
         statements(nodep->stmtsp());
         if (m_live) addPath(m_exits.at(nodep));
-        joinExits(nodep);
+        finishExits(nodep);
     }
     void visit(AstJumpGo* nodep) override {
         addPath(m_exits.at(nodep->blockp()));
@@ -540,9 +464,7 @@ public:
                 assignp->rhsp()->foreach([this](const AstVarRef* refp) { m_keptps.insert(refp); });
             });
         }
-        m_paths.emplace_back();
-        auto& values = m_paths.back().values;
-        values.insert(known.begin(), known.end());
+        for (const auto& entry : known) m_flow.change(entry.first).value = entry.second;
         statements(stmtsp);
     }
     ~BodyVisitor() override = default;
@@ -559,9 +481,8 @@ public:
     bool isRepeatable() const { return isPure() && !m_accumulates; }
     //! Whether every path assigns all bits of the signal that any path does
     bool assigns(AstVar* varp) const {
-        const auto& assigned = m_paths.back().assigned;
-        const auto it = assigned.find(varp);
-        return it != assigned.end() && m_written.at(varp).minus(it->second).empty();
+        const VIntervalSet<uint64_t>& assigned = m_flow[varp].assigned;
+        return !assigned.empty() && m_written.at(varp).minus(assigned).empty();
     }
     //! Whether a statement assigns the signal to itself
     bool holds(AstVar* varp) const { return m_selfps.count(varp) != 0; }
@@ -957,11 +878,15 @@ public:
 private:
     // TYPES
     using Numbers = std::vector<int>;  // One of each run
-    using NumbersOf = std::map<const AstVar*, Numbers, AstVarLess>;
-    //! What the runs have done at some point of the body
-    struct State final {
+    //! What the runs know of a variable that the body assigns
+    struct Values final {
+        Numbers numbers;
+        Numbers lives;  // Where paths meet: condition for getting there on one that changed it
+    };
+    using Flow = VhdlFlow<const AstVar*, Values>;
+    struct Meeting final {
+        Flow::Meeting paths;
         Numbers lives;  // Condition for getting there
-        NumbersOf values;  // Of the variables that the body assigns
     };
     struct Edge final {
         const EventTest* testp;
@@ -970,10 +895,16 @@ private:
     //! A loop or a jump block around the current statement
     struct Exit final {
         const AstNode* nodep;
-        bool reached = false;  // Some path gets to what follows
+        Meeting meeting;  // Of the paths to what follows
+        int jumps;  // m_jumps before it
         bool crossed = false;  // A jump goes on to an outer one
         std::vector<bool> differs;  // Edges that decide when it ends
-        State state;  // That of all paths to what follows
+    };
+    //! What was found about a loop, when it was followed
+    struct LoopEdges final {
+        // Edges that change each variable
+        std::map<const AstVar*, std::vector<bool>, AstVarLess> changed;
+        std::vector<bool> ends;  // Edges that decide when it ends
     };
     //! A condition that is not constant is a choice by its first unknown bit
     struct Decision final {
@@ -1005,10 +936,13 @@ private:
     std::unordered_map<const AstNode*, int> m_kinds;  // Equal expressions have the same
     std::map<std::pair<const AstNode*, const AstVar*>, int> m_places;  // Kinds of new values
     int m_lastKind = 0;
-    State m_state;
+    Flow m_flow;
+    Numbers m_lives;  // Condition for getting to the current statement
     bool m_live = true;  // Some run may get here
     bool m_reporting = true;  // Not on a first pass through a loop
     std::vector<Exit> m_exits;
+    std::unordered_map<const AstLoop*, LoopEdges> m_loops;
+    int m_jumps = 0;  // Number of jumps so far, apart from those within a statement before
     // Assignments to each variable or signal so far, and the condition for each
     std::unordered_map<const AstVar*, std::vector<std::pair<AstNodeAssign*, Numbers>>> m_earlier;
     std::vector<AstNodeAssign*> m_togetherps;  // Assignments that the last run gets to
@@ -1103,17 +1037,16 @@ private:
     Numbers partsOf(const AstNode* nodep, int run) {
         Numbers parts;
         nodep->foreach([&](const AstVarRef* refp) {
-            const auto it = m_state.values.find(refp->varp());
-            parts.push_back(it != m_state.values.end() ? it->second[run]
-                                                       : known(refp->varp(), run));
+            const Numbers& numbers = m_flow[refp->varp()].numbers;
+            parts.push_back(numbers.empty() ? known(refp->varp(), run) : numbers[run]);
         });
         return parts;
     }
     int condition(AstNodeExpr* exprp, int run) {
         if (VN_IS(exprp, Const) || VN_IS(exprp, VarRef)) {
             if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
-                const auto it = m_state.values.find(refp->varp());
-                if (refp->width() == 1 && it != m_state.values.end()) return it->second[run];
+                const Numbers& numbers = m_flow[refp->varp()].numbers;
+                if (refp->width() == 1 && !numbers.empty()) return numbers[run];
             }
             const int value
                 = constantCondition(exprp, [&](const AstVar* varp) { return known(varp, run); });
@@ -1150,8 +1083,8 @@ private:
     int value(AstNodeExpr* exprp, int run) {
         if (exprp->width() == 1) return condition(exprp, run);
         if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
-            const auto it = m_state.values.find(refp->varp());
-            if (it != m_state.values.end()) return it->second[run];
+            const Numbers& numbers = m_flow[refp->varp()].numbers;
+            if (!numbers.empty()) return numbers[run];
         } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
             return chooseValue(false, condition(condp->condp(), run), value(condp->thenp(), run),
                                value(condp->elsep(), run));
@@ -1171,13 +1104,16 @@ private:
         return std::count(numbers.begin(), numbers.end(), numbers[0])
                == static_cast<std::ptrdiff_t>(numbers.size());
     }
-    //! Give a variable its values after this statement
-    void setValue(const AstNode* nodep, const AstVar* varp, Numbers numbers) {
+    //! The values that a variable has after this statement, which gives it these
+    Numbers valuesAfter(const AstNode* nodep, const AstVar* varp, Numbers numbers) {
         if (m_storedps.count(varp) && !allSame(numbers)) {
             const int same = newValue(nodep, varp, {});
             numbers.assign(numbers.size(), same);
         }
-        m_state.values[varp] = std::move(numbers);
+        return numbers;
+    }
+    void setValue(const AstNode* nodep, const AstVar* varp, const Numbers& numbers) {
+        m_flow.change(varp).numbers = valuesAfter(nodep, varp, numbers);
     }
     bool differ(const Numbers& numbers, std::size_t edge) const {
         return numbers[edge * 2] != numbers[edge * 2 + 1];
@@ -1185,65 +1121,67 @@ private:
 
     // Paths
     void updateLive() {
-        m_live = std::any_of(m_state.lives.begin(), m_state.lives.end(),
+        m_live = std::any_of(m_lives.begin(), m_lives.end(),
                              [](int condition) { return condition != NEVER; });
     }
-    //! Join the state with that of other paths to the same point, after this statement
-    void join(const AstNode* nodep, const State& that) {
-        const Numbers lives = m_state.lives;
-        for (const auto& entry : that.values) {
-            const Numbers& own = m_state.values.at(entry.first);
-            if (own == entry.second) continue;
-            const bool bit = entry.first->width() == 1;
-            setValue(nodep, entry.first, ofRuns([&](int run) {
-                         if (that.lives[run] == NEVER) return own[run];
-                         return chooseValue(bit, lives[run], own[run], entry.second[run]);
-                     }));
+    //! Another path to what follows this statement gives a variable these numbers
+    void join(const AstNode* nodep, const AstVar* varp, Values& joined, const Numbers& numbers,
+              const Numbers& lives) {
+        if (joined.numbers != numbers) {
+            const bool bit = varp->width() == 1;
+            joined.numbers = valuesAfter(nodep, varp, ofRuns([&](int run) {
+                                             if (joined.lives[run] == NEVER) return numbers[run];
+                                             return chooseValue(bit, lives[run], numbers[run],
+                                                                joined.numbers[run]);
+                                         }));
         }
-        m_state.lives = ofRuns([&](int run) { return either(lives[run], that.lives[run]); });
+        joined.lives = ofRuns([&](int run) { return either(joined.lives[run], lives[run]); });
     }
-    //! The current paths continue after a loop or jump block
-    void leave(Exit& exit) {
-        if (exit.reached) {
-            const State current = m_state;
-            std::swap(m_state, exit.state);
-            join(exit.nodep, current);
-            std::swap(m_state, exit.state);
-        } else {
-            exit.state = m_state;
-        }
-        exit.reached = true;
+    //! The current path gets to what follows this statement
+    void meet(const AstNode* nodep, Meeting& meeting) {
+        if (!meeting.paths.reached()) meeting.lives.assign(runs(), NEVER);
+        m_flow.meet(meeting.paths,
+                    [&](const AstVar* varp, Values& joined, const Values& values, bool first) {
+                        if (first) joined = {values.numbers, Numbers(runs(), NEVER)};
+                        join(nodep, varp, joined, values.numbers, m_lives);
+                    });
+        meeting.lives = ofRuns([&](int run) { return either(meeting.lives[run], m_lives[run]); });
+    }
+    //! Continue where these paths meet
+    void finish(const AstNode* nodep, Meeting meeting) {
+        m_live = meeting.paths.reached();
+        m_flow.finish(std::move(meeting.paths),
+                      [&](const AstVar* varp, Values& joined, const Values& values, bool) {
+                          join(nodep, varp, joined, values.numbers, ofRuns([&](int run) {
+                                   return both(meeting.lives[run], opposite(joined.lives[run]));
+                               }));
+                      });
+        if (m_live) m_lives = std::move(meeting.lives);
     }
     //! Continue after a loop or jump block, which every path to it reaches unless a jump leads
     //! further
     void finishExit(const Numbers& before) {
-        Exit& exit = m_exits.back();
-        m_live = exit.reached;
-        if (exit.reached) {
-            m_state = std::move(exit.state);
-            if (!exit.crossed) m_state.lives = before;
-        }
+        Exit exit = std::move(m_exits.back());
         m_exits.pop_back();
+        finish(exit.nodep, std::move(exit.meeting));
+        if (exit.crossed) return;
+        m_lives = before;
+        m_jumps = exit.jumps;
     }
     //! Follow lists of statements, each if its condition holds
     void branches(const AstNode* nodep, const std::vector<std::pair<Numbers, AstNode*>>& arms) {
-        const State before = m_state;
-        State after;
-        bool any = false;
+        const Numbers before = m_lives;
+        const int jumps = m_jumps;
+        Meeting meeting{m_flow.start(), {}};
         for (const auto& arm : arms) {
-            m_state = before;
-            for (int run = 0; run < runs(); ++run) {
-                m_state.lives[run] = both(before.lives[run], arm.first[run]);
-            }
+            m_lives = ofRuns([&](int run) { return both(before[run], arm.first[run]); });
             updateLive();
             statements(arm.second);
-            if (!m_live) continue;
-            if (any) join(nodep, after);
-            after = m_state;
-            any = true;
+            if (m_live) meet(nodep, meeting);
+            m_flow.rewind(meeting.paths);
         }
-        m_live = any;
-        m_state = any ? std::move(after) : before;
+        finish(nodep, std::move(meeting));
+        if (!m_live || jumps == m_jumps) m_lives = before;
     }
     void caseBranches(AstCase* casep) {
         std::vector<std::pair<Numbers, AstNode*>> arms;
@@ -1280,62 +1218,63 @@ private:
     }
     //! Follow any iteration of a loop, which finds the variables as an earlier one left them
     void loop(AstLoop* loopp) {
-        const State before = m_state;
+        const Numbers before = m_lives;
         const bool reporting = m_reporting;
-        // Edges that change each variable
-        std::map<const AstVar*, std::vector<bool>, AstVarLess> changed;
-        std::vector<bool> ends(m_edges.size(), false);  // Edges that decide when it ends
+        // An outer loop may have followed this one before, and found some
+        auto& changed = m_loops[loopp].changed;
+        std::vector<bool>& ends = m_loops[loopp].ends;
+        ends.resize(m_edges.size());
         loopp->foreach([&](const AstVarRef* refp) {
             if (refp->access().isReadOnly()) return;
-            const auto it = before.values.find(refp->varp());
-            if (it == before.values.end()) return;
+            const Numbers& numbers = m_flow[refp->varp()].numbers;
+            if (numbers.empty()) return;
             std::vector<bool>& edges = changed[refp->varp()];
             edges.resize(m_edges.size());
-            for (std::size_t i = 0; i < edges.size(); ++i) edges[i] = differ(it->second, i);
+            for (std::size_t i = 0; i < edges.size(); ++i) {
+                if (differ(numbers, i)) edges[i] = true;
+            }
         });
         const auto partsFor = [&](const std::vector<bool>& edges, int run) {
             return run < runs() - 1 && edges[run / 2] ? Numbers{run % 2} : Numbers{};
         };
-        for (bool again = true; again;) {
-            m_reporting = false;
-            for (const bool last : {false, true}) {
-                if (last && (again || !reporting)) break;
-                m_reporting = last;
-                m_state = before;
-                for (const auto& entry : changed) {
-                    m_state.values[entry.first] = ofRuns([&](int run) {
-                        return newValue(loopp, entry.first, partsFor(entry.second, run));
-                    });
-                }
-                for (int run = 0; run < runs() - 1; ++run) {
-                    if (!ends[run / 2]) continue;
-                    m_state.lives[run]
-                        = both(m_state.lives[run], unknown(placeOf(loopp, nullptr), {run % 2}));
-                }
-                m_exits.push_back({loopp, false, false, ends, {}});
-                statements(loopp->stmtsp());
-                again = false;
-                for (auto& entry : changed) {
-                    for (std::size_t i = 0; m_live && i < m_edges.size(); ++i) {
-                        if (entry.second[i] || !differ(m_state.values.at(entry.first), i)) {
-                            continue;
-                        }
-                        entry.second[i] = again = true;
-                    }
-                }
-                for (std::size_t i = 0; i < m_edges.size(); ++i) {
-                    if (ends[i] || !m_exits.back().differs[i] || differ(before.lives, i)) continue;
-                    ends[i] = again = true;
-                }
-                finishExit(before.lives);
+        for (bool settled = false;;) {
+            m_reporting = settled && reporting;
+            m_lives = before;
+            m_exits.push_back({loopp, {m_flow.start(), {}}, m_jumps, false, ends});
+            for (const auto& entry : changed) {
+                m_flow.change(entry.first).numbers = ofRuns([&](int run) {
+                    return newValue(loopp, entry.first, partsFor(entry.second, run));
+                });
             }
+            for (int run = 0; run < runs() - 1; ++run) {
+                if (!ends[run / 2]) continue;
+                m_lives[run] = both(m_lives[run], unknown(placeOf(loopp, nullptr), {run % 2}));
+            }
+            statements(loopp->stmtsp());
+            bool again = false;
+            for (auto& entry : changed) {
+                for (std::size_t i = 0; m_live && i < m_edges.size(); ++i) {
+                    if (entry.second[i] || !differ(m_flow[entry.first].numbers, i)) continue;
+                    entry.second[i] = again = true;
+                }
+            }
+            for (std::size_t i = 0; i < m_edges.size(); ++i) {
+                if (ends[i] || !m_exits.back().differs[i] || differ(before, i)) continue;
+                ends[i] = again = true;
+            }
+            if (!again && settled == reporting) break;
+            settled = !again;
+            m_live = m_exits.back().meeting.paths.reached();
+            m_flow.cancel(m_exits.back().meeting.paths);
+            m_exits.pop_back();
         }
+        finishExit(before);
         m_reporting = reporting;
     }
     //! The current paths may end this loop
     void noteEnd(Exit& exit) const {
         for (std::size_t i = 0; i < m_edges.size(); ++i) {
-            if (differ(m_state.lives, i)) exit.differs[i] = true;
+            if (differ(m_lives, i)) exit.differs[i] = true;
         }
     }
 
@@ -1348,8 +1287,8 @@ private:
         const VIntervalSet<uint64_t> bits = refBits(refp, exact);
         auto& earlier = m_earlier[refp->varp()];
         for (std::size_t i = 0; i < m_edges.size(); ++i) {
-            const int off = m_state.lives[i * 2];
-            const int kept = both(off, opposite(m_state.lives[i * 2 + 1]));
+            const int off = m_lives[i * 2];
+            const int kept = both(off, opposite(m_lives[i * 2 + 1]));
             if (kept == NEVER) continue;
             for (const auto& entry : earlier) {
                 AstVarRef* const otherp = VN_AS(entry.first->lhsp()->baseFromp(true), VarRef);
@@ -1358,7 +1297,7 @@ private:
                 m_found(entry.first, m_edges[i].testp, m_edges[i].level != 0);
             }
         }
-        earlier.emplace_back(assignp, m_state.lives);
+        earlier.emplace_back(assignp, m_lives);
     }
     void assign(AstNodeAssign* assignp) {
         const Numbers values = ofRuns([&](int run) { return value(assignp->rhsp(), run); });
@@ -1372,31 +1311,31 @@ private:
             for (std::size_t i = 0; i < m_edges.size(); ++i) {
                 const int off = i * 2;
                 const int on = off + 1;
-                const int reached = m_state.lives[on];
+                const int reached = m_lives[on];
                 const int other = targets[off] != targets[on] ? ALWAYS
                                   : bit ? opposite(equal(values[off], values[on]))
                                   : values[off] != values[on] ? ALWAYS
                                                               : NEVER;
-                if (both(reached, either(other, opposite(m_state.lives[off]))) != NEVER) {
+                if (both(reached, either(other, opposite(m_lives[off]))) != NEVER) {
                     m_found(assignp, m_edges[i].testp, m_edges[i].level != 0);
                 }
             }
             noteKept(assignp);
-            if (m_state.lives.back() != NEVER) m_togetherps.push_back(assignp);
-            if (std::any_of(m_state.lives.begin(), m_state.lives.end() - 1,
+            if (m_lives.back() != NEVER) m_togetherps.push_back(assignp);
+            if (std::any_of(m_lives.begin(), m_lives.end() - 1,
                             [](int condition) { return condition != NEVER; })) {
                 m_reachedps.insert(assignp);
             }
         }
-        NumbersOf after;
+        std::vector<std::pair<const AstVar*, Numbers>> after;
         assignp->lhsp()->foreach([&](const AstVarRef* refp) {
             const AstVar* const varp = refp->varp();
-            if (refp->access().isReadOnly() || !m_state.values.count(varp)) return;
-            after[varp] = assignp->lhsp() == refp ? values : ofRuns([&](int run) {
-                Numbers parts = targets[run];
-                parts.push_back(values[run]);
-                return newValue(assignp, varp, parts);
-            });
+            if (refp->access().isReadOnly() || !m_flow.has(varp)) return;
+            after.emplace_back(varp, assignp->lhsp() == refp ? values : ofRuns([&](int run) {
+                                   Numbers parts = targets[run];
+                                   parts.push_back(values[run]);
+                                   return newValue(assignp, varp, parts);
+                               }));
         });
         for (const auto& entry : after) setValue(assignp, entry.first, entry.second);
     }
@@ -1414,29 +1353,34 @@ private:
         } else if (AstLoopTest* const testp = VN_CAST(nodep, LoopTest)) {
             Exit& exit = *std::find_if(m_exits.rbegin(), m_exits.rend(),
                                        [](const Exit& outer) { return VN_IS(outer.nodep, Loop); });
-            const Numbers before = m_state.lives;
+            const Numbers before = m_lives;
             const Numbers goes = ofRuns([&](int run) { return condition(testp->condp(), run); });
             const auto go = [&](bool on) {
-                m_state.lives = ofRuns([&](int run) {
+                m_lives = ofRuns([&](int run) {
                     return both(before[run], on ? goes[run] : opposite(goes[run]));
                 });
                 updateLive();
             };
             go(false);
-            if (m_live) leave(exit);
+            if (m_live) meet(exit.nodep, exit.meeting);
+            ++m_jumps;
             noteEnd(exit);
             go(true);
         } else if (AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
-            const Numbers before = m_state.lives;
-            m_exits.push_back(
-                {blockp, false, false, std::vector<bool>(m_edges.size(), false), {}});
+            const Numbers before = m_lives;
+            m_exits.push_back({blockp,
+                               {m_flow.start(), {}},
+                               m_jumps,
+                               false,
+                               std::vector<bool>(m_edges.size(), false)});
             statements(blockp->stmtsp());
-            if (m_live) leave(m_exits.back());
+            if (m_live) meet(blockp, m_exits.back().meeting);
             finishExit(before);
         } else if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
+            ++m_jumps;
             for (auto it = m_exits.rbegin(); it != m_exits.rend(); ++it) {
                 if (it->nodep == gop->blockp()) {
-                    leave(*it);
+                    meet(it->nodep, it->meeting);
                     break;
                 }
                 it->crossed = true;
@@ -1445,12 +1389,13 @@ private:
             m_live = false;
         } else {
             // Nothing is known of what it assigns
-            NumbersOf after;
+            std::vector<std::pair<const AstVar*, Numbers>> after;
             nodep->foreach([&](const AstVarRef* refp) {
                 const AstVar* const varp = refp->varp();
-                if (refp->access().isReadOnly() || !m_state.values.count(varp)) return;
-                after[varp]
-                    = ofRuns([&](int run) { return newValue(nodep, varp, partsOf(nodep, run)); });
+                if (refp->access().isReadOnly() || !m_flow.has(varp)) return;
+                after.emplace_back(varp, ofRuns([&](int run) {
+                                       return newValue(nodep, varp, partsOf(nodep, run));
+                                   }));
             });
             for (const auto& entry : after) setValue(nodep, entry.first, entry.second);
         }
@@ -1474,7 +1419,7 @@ public:
                 m_edges.push_back({&test, -1});
             }
         }
-        m_state.lives.assign(runs(), ALWAYS);
+        m_lives.assign(runs(), ALWAYS);
         std::unordered_set<const AstVar*> signalps;
         stmtsp->foreachAndNext([&](const AstAssignDly* assignp) {
             assignp->lhsp()->foreach(
@@ -1483,8 +1428,8 @@ public:
         stmtsp->foreachAndNext([&](const AstVarRef* refp) {
             const AstVar* const varp = refp->varp();
             if (refp->access().isReadOnly() || signalps.count(varp)) return;
-            if (m_state.values.count(varp)) return;
-            m_state.values[varp].assign(runs(), newValue(nullptr, varp, {}));
+            if (m_flow.has(varp)) return;
+            m_flow.change(varp).numbers.assign(runs(), newValue(nullptr, varp, {}));
         });
         statements(stmtsp);
         for (AstNodeAssign* const assignp : m_togetherps) {
@@ -3143,40 +3088,23 @@ private:
         V3GraphVertex* at(uint64_t bit) const {
             return (*vertexps)[vertexps->size() == 1 ? 0 : bit - origin];
         }
-        bool operator==(const Value& that) const {
-            return id == that.id && lo == that.lo && hi == that.hi;
-        }
         bool operator<(const Value& that) const {
-            return std::tie(id, lo, hi) < std::tie(that.id, that.lo, that.hi);
+            return std::tie(id, lo) < std::tie(that.id, that.lo);
         }
     };
-    //! In ascending order
-    using Values = std::unordered_map<AstVar*, std::vector<Value>>;
-    struct State final {
-        Values variables;  // What a read of each variable may give
-        Values signals;  // What each signal may get at the end
-        void join(const State& that) {
-            const std::pair<Values*, const Values*> pairs[]{{&variables, &that.variables},
-                                                            {&signals, &that.signals}};
-            for (const auto& pair : pairs) {
-                for (const auto& entry : *pair.second) {
-                    std::vector<Value>& values = (*pair.first)[entry.first];
-                    if (values == entry.second) continue;
-                    std::vector<Value> joined;
-                    std::set_union(values.begin(), values.end(), entry.second.begin(),
-                                   entry.second.end(), std::back_inserter(joined));
-                    values = std::move(joined);
-                }
-            }
-        }
+    //! In ascending order, and with no bit of the same assignment twice
+    using Values = std::vector<Value>;
+    struct Bits final {
+        Values now;  // What a read of a variable may give
+        Values next;  // What a signal may get at the end
     };
+    using Flow = VhdlFlow<AstVar*, Bits>;
     //! A loop or a jump block around the current statement
     struct Exit final {
         const AstNode* nodep;
         V3GraphVertex* vtxp;  // What decides whether it ends early
-        bool jumped = false;  // Some path has done so
-        bool reached = false;  // Some path gets to what follows
-        State state;  // That of all of these paths
+        Flow::Meeting meeting;  // Of the paths to what follows
+        bool jumped = false;  // Some path ends it early
     };
     //! Where the bits of an expression go
     using Target = std::function<V3GraphVertex*(uint64_t)>;
@@ -3191,7 +3119,7 @@ private:
     const Constants m_constants;
     std::deque<std::vector<V3GraphVertex*>> m_vertexps;  // Those of each Value
     std::vector<V3GraphVertex*> m_allps;  // Every vertex made here
-    State m_state;  // On the current path
+    Flow m_flow;
     std::vector<Exit> m_exits;
     int m_jumps = 0;  // Number of jumps so far
     V3GraphVertex* m_controlp = nullptr;  // What decides whether the current statement runs
@@ -3210,12 +3138,9 @@ private:
     void read(AstVar* varp, uint64_t lo, uint64_t hi, const Target& target, uint64_t at,
               Weight weight) {
         if (varp->isParam()) return;
-        const auto it = m_state.variables.find(varp);
-        if (it != m_state.variables.end()) {
-            for (const Value& value : it->second) {
-                for (uint64_t bit = std::max(lo, value.lo); bit < std::min(hi, value.hi); ++bit) {
-                    connect(value.at(bit), target(at + bit - lo), weight);
-                }
+        for (const Value& value : m_flow[varp].now) {
+            for (uint64_t bit = std::max(lo, value.lo); bit < std::min(hi, value.hi); ++bit) {
+                connect(value.at(bit), target(at + bit - lo), weight);
             }
         }
         for (uint64_t bit = lo; bit < hi; ++bit) {
@@ -3331,15 +3256,17 @@ private:
         readWhole(exprp, vtxp);
         for (uint64_t bit = 0; bit < hi - lo; ++bit) connect(vtxp, target(at + bit), COPIES);
     }
-    static void foreachBit(const std::vector<Value>& values,
+    static void foreachBit(const Bits& bits,
                            const std::function<void(uint64_t, V3GraphVertex*)>& f) {
-        for (const Value& value : values) {
-            for (uint64_t bit = value.lo; bit < value.hi; ++bit) f(bit, value.at(bit));
+        for (const Values* const valuesp : {&bits.now, &bits.next}) {
+            for (const Value& value : *valuesp) {
+                for (uint64_t bit = value.lo; bit < value.hi; ++bit) f(bit, value.at(bit));
+            }
         }
     }
     //! These bits have another value now
-    static void forget(std::vector<Value>& values, uint64_t lo, uint64_t hi) {
-        std::vector<Value> kept;
+    static void forget(Values& values, uint64_t lo, uint64_t hi) {
+        Values kept;
         for (Value value : values) {
             if (value.lo < lo) {
                 Value below = value;
@@ -3349,18 +3276,44 @@ private:
             value.lo = std::max(value.lo, hi);
             if (value.lo < value.hi) kept.push_back(value);
         }
-        // Different parts of a value may have left the same one
-        std::sort(kept.begin(), kept.end());
-        kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
         values = std::move(kept);
     }
+    //! The bits may also have these values
+    static void add(Values& values, const Values& others) {
+        Values all;
+        std::merge(values.begin(), values.end(), others.begin(), others.end(),
+                   std::back_inserter(all));
+        values.clear();
+        for (const Value& value : all) {
+            if (!values.empty() && values.back().id == value.id && values.back().hi >= value.lo) {
+                values.back().hi = std::max(values.back().hi, value.hi);
+            } else {
+                values.push_back(value);
+            }
+        }
+    }
+    static void join(const AstVar*, Bits& joined, const Bits& bits, bool) {
+        add(joined.now, bits.now);
+        add(joined.next, bits.next);
+    }
+    //! Continue where these paths meet, which nothing gets to if there are none
+    void finish(Flow::Meeting meeting) {
+        m_live = meeting.reached();
+        m_flow.finish(std::move(meeting), join);
+    }
+    void finishExit() {
+        Flow::Meeting meeting = std::move(m_exits.back().meeting);
+        m_exits.pop_back();
+        finish(std::move(meeting));
+    }
+    static Values& part(Bits& bits, bool signal) { return signal ? bits.next : bits.now; }
     void assign(AstNodeAssign* assignp) {
         std::vector<AstVarRef*> refps;
         assignp->lhsp()->foreach([&](AstVarRef* refp) {
             if (refp->access().isWriteOrRW()) refps.push_back(refp);
         });
-        Values& values = VN_IS(assignp, Assign) ? m_state.variables : m_state.signals;
         const uint64_t rhsWidth = assignp->rhsp()->dtypep() ? assignp->rhsp()->width() : 0;
+        const bool signal = !VN_IS(assignp, Assign);
         std::vector<std::pair<AstVar*, Value>> newValues;
         for (AstVarRef* const refp : refps) {
             int lsb = 0;
@@ -3389,13 +3342,11 @@ private:
                 readAll(assignp->lhsp(), vertexps[0]);
             }
             newValues.emplace_back(refp->varp(), Value{lo, hi, &vertexps, lo, m_vertexps.size()});
-            if (exact) forget(values[refp->varp()], lo, hi);
+            if (exact) forget(part(m_flow.change(refp->varp()), signal), lo, hi);
         }
-        for (const auto& entry : newValues) values[entry.first].push_back(entry.second);
-    }
-    void leave(Exit& exit) {
-        exit.reached = true;
-        exit.state.join(m_state);
+        for (const auto& entry : newValues) {
+            part(m_flow.change(entry.first), signal).push_back(entry.second);
+        }
     }
     void branches(AstNode* selectorp, const std::vector<AstNode*>& stmtps) {
         VL_RESTORER(m_controlp);
@@ -3403,25 +3354,24 @@ private:
         connect(m_controlp, vtxp);
         readAll(selectorp, vtxp);
         m_controlp = vtxp;
-        const State before = m_state;
-        State after;
-        bool live = false;
+        Flow::Meeting meeting = m_flow.start();
         for (AstNode* const stmtp : stmtps) {
-            m_state = before;
             m_live = true;
             statements(stmtp);
-            if (!m_live) continue;
-            live = true;
-            after.join(m_state);
+            if (m_live) m_flow.meet(meeting, join);
+            m_flow.rewind(meeting);
         }
-        m_state = std::move(after);
-        m_live = live;
+        finish(std::move(meeting));
     }
     //! Follow statements that may run again after they have run, which then find all that the run
     //! before has left: the values of variables, and those that signals are to get
     void repeated(AstNode* stmtsp) {
-        std::vector<std::pair<bool, Value>> carried;  // Whether it is of a signal
-        std::vector<AstVar*> varps;  // Of each of these
+        struct Carried final {
+            AstVar* varp;
+            bool signal;
+            Value value;
+        };
+        std::vector<Carried> carried;
         std::map<std::pair<bool, AstVar*>, VIntervalSet<uint64_t>> written;
         stmtsp->foreachAndNext([&](AstNodeAssign* assignp) {
             assignp->lhsp()->foreach([&](AstVarRef* refp) {
@@ -3430,27 +3380,26 @@ private:
                 written[{!VN_IS(assignp, Assign), refp->varp()}].add(refBits(refp, exact));
             });
         });
-        const auto valuesOf = [&](bool signal, AstVar* varp) -> std::vector<Value>& {
-            return (signal ? m_state.signals : m_state.variables)[varp];
-        };
         for (const auto& entry : written) {
+            const bool signal = entry.first.first;
             AstVar* const varp = entry.first.second;
             entry.second.foreach([&](uint64_t lo, uint64_t hi) {
                 m_vertexps.emplace_back();
                 std::vector<V3GraphVertex*>& vertexps = m_vertexps.back();
                 const uint64_t count = hi - lo <= MAX_BITS ? hi - lo : 1;
                 for (uint64_t i = 0; i < count; ++i) vertexps.push_back(newVertex());
-                carried.emplace_back(entry.first.first,
-                                     Value{lo, hi, &vertexps, lo, m_vertexps.size()});
-                varps.push_back(varp);
-                valuesOf(entry.first.first, varp).push_back(carried.back().second);
+                const Value value{lo, hi, &vertexps, lo, m_vertexps.size()};
+                carried.push_back({varp, signal, value});
+                part(m_flow.change(varp), signal).push_back(value);
             });
         }
         statements(stmtsp);
-        for (std::size_t i = 0; i < varps.size() && m_live; ++i) {
-            const Value& again = carried[i].second;
-            for (const Value& value : valuesOf(carried[i].first, varps[i])) {
-                if (value == again) continue;
+        if (!m_live) return;
+        for (const Carried& entry : carried) {
+            const Value& again = entry.value;
+            const Bits& bits = m_flow[entry.varp];
+            for (const Value& value : entry.signal ? bits.next : bits.now) {
+                if (value.id == again.id) continue;
                 for (uint64_t bit = std::max(again.lo, value.lo);
                      bit < std::min(again.hi, value.hi); ++bit) {
                     connect(value.at(bit), again.at(bit), COPIES);
@@ -3464,11 +3413,9 @@ private:
         V3GraphVertex* const vtxp = newVertex();
         connect(m_controlp, vtxp);
         m_controlp = vtxp;
-        m_exits.push_back({nodep, vtxp, false, false, {}});
+        m_exits.push_back({nodep, vtxp, m_flow.start()});
         repeated(nodep->stmtsp());
-        m_live = m_exits.back().reached;
-        m_state = std::move(m_exits.back().state);
-        m_exits.pop_back();
+        finishExit();
     }
     void statement(AstNode* nodep) {
         if (AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
@@ -3496,15 +3443,13 @@ private:
             const int value = constantCondition(testp->condp(), KnownValues{});
             readAll(testp->condp(), it->vtxp);
             if (m_controlp != it->vtxp) connect(m_controlp, it->vtxp);
-            if (value <= 0) leave(*it);
+            if (value <= 0) m_flow.meet(it->meeting, join);
             if (!value) m_live = false;
         } else if (AstJumpBlock* const blockp = VN_CAST(nodep, JumpBlock)) {
-            m_exits.push_back({blockp, newVertex(), false, false, {}});
+            m_exits.push_back({blockp, newVertex(), m_flow.start()});
             statements(blockp->stmtsp());
-            if (m_live) leave(m_exits.back());
-            m_live = m_exits.back().reached;
-            m_state = std::move(m_exits.back().state);
-            m_exits.pop_back();
+            if (m_live) m_flow.meet(m_exits.back().meeting, join);
+            finishExit();
         } else if (const AstJumpGo* const gop = VN_CAST(nodep, JumpGo)) {
             // It decides what runs up to the end of the block, and in the loops within that
             ++m_jumps;
@@ -3515,7 +3460,7 @@ private:
                     it->jumped = true;
                 }
                 if (!found) continue;
-                leave(*it);
+                m_flow.meet(it->meeting, join);
                 break;
             }
             m_live = false;
@@ -3567,23 +3512,18 @@ public:
         } else {
             statement(nodep);
         }
-        if (!m_sink) return m_followed;
-        for (const Values* const valuesp : {&m_state.variables, &m_state.signals}) {
-            for (const auto& entry : *valuesp) {
-                foreachBit(entry.second, [&](uint64_t bit, V3GraphVertex* vtxp) {
-                    connect(vtxp, m_sink(entry.first, bit), COPIES);
-                });
-            }
-        }
+        if (!m_sink || !m_live) return m_followed;
+        m_flow.foreach([&](AstVar* varp, const Bits& bits) {
+            foreachBit(bits, [&](uint64_t bit, V3GraphVertex* vtxp) {
+                connect(vtxp, m_sink(varp, bit), COPIES);
+            });
+        });
         return m_followed;
     }
     //! Call a function with the bits that a signal gets, and the vertex of each value they may
     //! have
     void foreachValue(AstVar* varp, const std::function<void(uint64_t, V3GraphVertex*)>& f) const {
-        for (const Values* const valuesp : {&m_state.variables, &m_state.signals}) {
-            const auto it = valuesp->find(varp);
-            if (it != valuesp->end()) foreachBit(it->second, f);
-        }
+        if (m_live) foreachBit(m_flow[varp], f);
     }
     //! Add an expression that is connected to all bits of a port
     void addActual(AstNodeExpr* exprp, const Target& port, uint64_t width) {
