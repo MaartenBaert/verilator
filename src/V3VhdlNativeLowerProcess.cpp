@@ -918,7 +918,6 @@ private:
     static constexpr int ALWAYS = 1;
     static constexpr int CHOICE = -1;  // Kinds of values that are no expression
     static constexpr int EQUAL = -2;
-    static constexpr std::size_t MAX_DECISIONS = 1 << 16;  // Combine no conditions beyond that
 
     // STATE
     const std::vector<EventTest>& m_tests;
@@ -927,6 +926,8 @@ private:
     // Each edge has two runs, without an event at that level of the clock and with the edge.
     // Nothing is known of the events in one more run, the last.
     std::vector<Edge> m_edges;
+    // Combine no conditions beyond this number of them, which grows with the process
+    std::size_t m_maxDecisions = 1 << 16;
     std::vector<Decision> m_decisions{{INT_MAX, NEVER, NEVER}, {INT_MAX, ALWAYS, ALWAYS}};
     std::map<std::array<int, 3>, int> m_unique;  // Decision -> its index
     std::map<std::array<int, 3>, int> m_chosen;  // Arguments of choose() -> its result
@@ -983,7 +984,7 @@ private:
         const auto it = m_chosen.find(key);
         if (it != m_chosen.end()) return it->second;
         int result = 0;
-        if (m_decisions.size() > MAX_DECISIONS) {
+        if (m_decisions.size() > m_maxDecisions) {
             result = unknown(CHOICE, {condition, one, zero});
         } else {
             const int bit = std::min(
@@ -1426,6 +1427,7 @@ public:
                 [&](const AstVarRef* refp) { signalps.insert(refp->varp()); });
         });
         stmtsp->foreachAndNext([&](const AstVarRef* refp) {
+            m_maxDecisions += 8;
             const AstVar* const varp = refp->varp();
             if (refp->access().isReadOnly() || signalps.count(varp)) return;
             if (m_flow.has(varp)) return;
