@@ -2058,8 +2058,7 @@ bool Lowering::resolveArrayElement(const TypeDecl& decl, VType& elem) {
 
 bool isDiscrete(const VType& type) {
     return (type.kind == VType::INT && !type.isPhysical()) || type.kind == VType::ENUM
-           || type.kind == VType::BOOLEAN || type.kind == VType::LOGIC || type.kind == VType::BIT
-           || type.isCharacter();
+           || type.kind == VType::LOGIC || type.kind == VType::BIT || type.isCharacter();
 }
 
 //! Set the bounds of a discrete type to the positions of its values
@@ -2940,8 +2939,7 @@ bool Lowering::resolveDeclaredType(const TypeSpec& spec, VType& out) {
 bool Lowering::predefinedArrayType(FileLine* flp, const std::string& mark, VType& out) const {
     VType elem;
     if (mark == "boolean_vector") {
-        elem.kind = VType::BOOLEAN;
-        elem.dtp = findBasic(flp, VBasicDTypeKwd::BIT);
+        elem = logicType(flp);  // As the type boolean
         elem.basep = m_std.booleanp;
     } else if (mark == "time_vector") {
         predefinedIntegerType(flp, "time", elem);

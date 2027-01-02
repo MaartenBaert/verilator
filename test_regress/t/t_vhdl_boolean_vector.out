@@ -1,0 +1,16 @@
+[1000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 0 false false true false false true false false 0 0
+[2000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 1 false false true false false true false true 1 0
+[3000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 2 false true true true false true false false 1 0
+[4000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 3 false true true true false true true true 2 0
+[5000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 4 false false true true false false false false 1 0
+[6000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 5 true true false true true true false true 2 0
+[7000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 6 false true false false false true true false 2 0
+[8000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 7 true true false false false true true true 3 0
+[9000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 8 false true true false false false false false 1 1
+[10000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 9 false true false false false true false true 1 1
+[11000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 10 false false false false false true false false 1 1
+[12000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 11 false true false false false true false true 2 1
+[13000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 12 false false false true false false false false 0 1
+[14000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 13 true true false true true false false true 3 1
+[15000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 14 false true true false false true true false 3 1
+[16000] -Info: t_vhdl_boolean_vector.vhdl:57: t: 15 true true true false false true true true 4 1

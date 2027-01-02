@@ -89,8 +89,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     if (type.kind == VType::INT && !type.isPhysical()) return take('d', valuep);
     // %c ignores a width
     if (type.isCharacter() && type.width == 8) { return take(field > 0 ? 's' : 'c', valuep); }
-    if ((type.kind == VType::LOGIC || type.kind == VType::BIT || type.kind == VType::BOOLEAN)
-        && type.width == 1) {
+    if ((type.kind == VType::LOGIC || type.kind == VType::BIT) && type.width == 1) {
         if (!isBooleanType(expr.basep)) return take('b', valuep);
         const auto textOf = [&](const char* text) -> AstNodeExpr* {
             AstNodeExpr* const stringp = new AstCvtPackString{flp, makeStringConst(flp, text)};

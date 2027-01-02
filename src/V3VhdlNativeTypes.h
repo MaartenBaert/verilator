@@ -146,7 +146,6 @@ public:
     enum Kind : uint8_t {
         LOGIC,
         BIT,
-        BOOLEAN,
         INT,
         VECTOR,
         ARRAY,
@@ -365,7 +364,6 @@ public:
         switch (kind) {
         case LOGIC:
         case BIT:
-        case BOOLEAN:
         case REAL: return true;
         case INT: return !isPhysical();
         case VECTOR: return !isCharacter() && hasStaticBounds() && !isNull();
